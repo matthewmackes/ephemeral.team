@@ -1,0 +1,63 @@
+<h1 id="build-strategy">Build Strategy</h1>
+<h2 id="branding-decisions">Branding Decisions</h2>
+<ul>
+<li><strong>COMPANY_NAME</strong>: "MAP2" (not MAP2Audio)</li>
+<li><strong>PLUGIN_MANUFACTURER_CODE</strong>: Map2 (unchanged)</li>
+<li><strong>LV2URI</strong>: omit / use minimal placeholder</li>
+<li><strong>URL base</strong>: not important, skip</li>
+</ul>
+<h2 id="toolchain-critical">Toolchain (CRITICAL)</h2>
+<ul>
+<li><strong>Compiler</strong>: clang/clang++ (NOT gcc/g++)</li>
+<li>gcc 15.2.1 causes juce_vst3_helper (moduleinfotool) to crash during VST3 POST_BUILD step</li>
+<li>clang 21 + lld 21 work correctly</li>
+<li>Both are installed: <code>clang</code>, <code>clang++</code>, <code>lld</code>, <code>ld.lld</code></li>
+<li><strong>Generator</strong>: Unix Makefiles (NOT Ninja — parent juce-engine uses Unix Makefiles)</li>
+<li><strong>Linker</strong>: lld (via -fuse-ld=lld) — set in CMakeLists.txt target_link_options</li>
+</ul>
+<h2 id="juce-plugin-cmakeliststxt-required-settings">JUCE Plugin CMakeLists.txt Required Settings</h2>
+<pre><code class="language-cmake">juce_add_plugin(&lt;Name&gt;
+    ...
+    VST3_AUTO_MANIFEST FALSE   # REQUIRED: prevents crashing juce_vst3_helper call
+)
+</code></pre>
+<h2 id="build-command-pattern">Build Command Pattern</h2>
+<pre><code class="language-bash">cd juce-engine/&lt;PluginName&gt;
+cmake -B build \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_COMPILER=clang \
+  -DCMAKE_CXX_COMPILER=clang++
+cmake --build build --target &lt;PluginName&gt;_VST3 -j$(nproc)
+</code></pre>
+<p>Note: target is <code>&lt;PluginName&gt;_VST3</code> (not just <code>&lt;PluginName&gt;</code> which builds only the static shared code lib).</p>
+<h2 id="deploy">Deploy</h2>
+<pre><code class="language-bash">cp -r build/&lt;PluginName&gt;_artefacts/Release/VST3/&lt;ProductName&gt;.vst3 /home/mm/map2-audio/VSTs-MAP2/
+</code></pre>
+<h2 id="approach-pilot-first-then-automate">Approach: Pilot-First, Then Automate</h2>
+<h3 id="phase-1-pilot-plugin-wdfampplugin-vst3-complete">Phase 1: Pilot Plugin (WDFAmpPlugin + VST3) ✅ COMPLETE</h3>
+<ul>
+<li>Added VST3 to WDFAmpPlugin's FORMATS</li>
+<li>Added VST3_AUTO_MANIFEST FALSE</li>
+<li>Built with clang++</li>
+<li>Output: VSTs-MAP2/WDF Amp Simulator.vst3</li>
+</ul>
+<h3 id="phase-2-create-one-new-plugin-wrapper">Phase 2: Create One New Plugin Wrapper</h3>
+<p><strong>Goal</strong>: Prove wrapper creation pattern</p>
+<p><strong>Target</strong>: Peavey5150Processor → Peavey5150Plugin</p>
+<p><strong>Architecture</strong>: Each new plugin is a standalone CMake project like WDFAmpPlugin.<br>
+All plugins reuse the same pre-downloaded JUCE from juce-engine/build/_deps/juce-src.</p>
+<h3 id="phase-3-automate-for-remaining-processors">Phase 3: Automate for Remaining Processors</h3>
+<p><strong>Script</strong>: scripts/build_vst3_all.sh</p>
+<h2 id="output-folder">Output Folder</h2>
+<p><strong>Location</strong>: <code>/home/mm/map2-audio/VSTs-MAP2/</code><br>
+<strong>Naming</strong>: <code>&lt;ProductName&gt;.vst3</code> (directory on Linux, uses PRODUCT_NAME not plugin cmake name)<br>
+<strong>System install</strong>: COPY_PLUGIN_AFTER_BUILD TRUE also installs to <code>~/.vst3/</code></p>
+<h2 id="known-issues">Known Issues</h2>
+<ul>
+<li>juce_vst3_helper (moduleinfotool) segfaults during VST3 POST_BUILD when built with gcc</li>
+<li>Root cause: gcc 15 + juce_vst3_helper incompatibility (or dlopen issue)</li>
+<li>Fix: VST3_AUTO_MANIFEST FALSE in juce_add_plugin() skips juce_vst3_helper entirely</li>
+<li>Consequence: no moduleinfo.json in bundle (host scan slightly slower, plugin still works)</li>
+<li>cmake -E remove -f still prints "removing moduleinfo.json" even with AUTO_MANIFEST FALSE</li>
+<li>This is harmless — the remove step precedes the juce_vst3_helper call and is separate</li>
+</ul>

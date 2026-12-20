@@ -1,0 +1,325 @@
+<h1 id="navbar-bottom-nav-taskbar-relocate-the-shell-dock-carbon-icon-first">NAVBAR — bottom nav taskbar (relocate the shell dock, Carbon icon-first)</h1>
+<blockquote>
+<p><strong>HISTORICAL / SUPERSEDED (2026-07-30):</strong> This survey records an earlier<br>
+grouped-label dock proposal. Current taskbar authority is<br>
+<a href="platform-interfaces.md"><code>platform-interfaces.md</code></a> and <code>WL-UX-012</code>: full-width,<br>
+icon-only, search-first, with no second launcher or tray flyout. Retain this<br>
+file as design history only.</p>
+<p><strong>Design-standard note (2026-07-22):</strong> look-and-feel guidance in this doc is subordinate to the platform interface standard — see <a href="platform-interfaces.md">platform-interfaces.md</a> (Apple-HIG-principled Construct + Car). Feature/behavior content remains authoritative.</p>
+</blockquote>
+<p>Operator-locked 2026-07-03 (15-question <code>/plan</code> survey). Moves the shell's surface<br>
+launcher from the <strong>left vertical rail</strong> (<code>mde-shell-egui/src/dock.rs</code>, a <code>SidePanel::left</code>)<br>
+to a <strong>full-width horizontal taskbar pinned to the bottom edge</strong>, redrawn Carbon<br>
+icon-first, and <strong>merges the separate status chrome</strong> (<code>chrome.rs</code>) into the same bar.<br>
+Supersedes the left-rail layout of E12-3b; complements — does not replace — the locked<br>
+compact↔expand model in <a href="workbench-control-surface.md"><code>workbench-control-surface.md</code></a>.</p>
+<h2 id="locked-decisions">Locked decisions</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Bar model</td>
+<td><strong>Full-width taskbar</strong> — fixed height, spans the entire bottom edge (Windows/Carbon-console idiom). Not a centered floating dock.</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Status integration</td>
+<td><strong>Unified bottom bar</strong> — surface glyphs (left/center) + the status tray (clock, peer count, health, quick-toggles) on the right, in ONE bar. The separate status chrome is folded in.</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Surface organisation</td>
+<td><strong>Grouped with dividers</strong> — three sections separated by thin Carbon dividers: <strong>mesh-control</strong> (Workbench, Mesh Map, Instances, Desktop) ∣ <strong>apps</strong> (Music, Media, Files, Voice, Browser, Terminal, Chat, Editor) ∣ <strong>system</strong> (System, Storage, About).</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Left rail fate</td>
+<td><strong>Removed</strong> — the bottom bar fully replaces the left rail; one nav, no duplication.</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Labels</td>
+<td><strong>Icon + tiny always-on label</strong> — each glyph carries a small Carbon caption beneath it, always visible (icon-first, but named).</td>
+</tr>
+<tr>
+<td>6</td>
+<td>Size</td>
+<td><strong>Standard 48px bar</strong> (~24px glyphs) — balanced density for ~15 grouped glyphs + tray.</td>
+</tr>
+<tr>
+<td>7</td>
+<td>Active mark</td>
+<td><strong>Accent top-border + tint</strong> — a Carbon accent line along the top edge of the active glyph's cell, plus a brighter glyph tint.</td>
+</tr>
+<tr>
+<td>8</td>
+<td>Material</td>
+<td><strong>Flat Carbon, edge-to-edge</strong> — solid <code>layer</code>/<code>surface</code> token fill, a hairline top divider; no gloss/float.</td>
+</tr>
+<tr>
+<td>9</td>
+<td>Glyph tint</td>
+<td><strong>Two-tone</strong> — the active surface's glyph renders <strong>filled/solid</strong>, inactive glyphs render <strong>outline-only</strong>; both from <code>mde-theme</code> tokens (no raw hex).</td>
+</tr>
+<tr>
+<td>10</td>
+<td>Hover</td>
+<td><strong>One-line hint + cell highlight</strong> — hover reveals the surface's existing <code>hint</code> text as a tooltip and softly highlights the cell.</td>
+</tr>
+<tr>
+<td>11</td>
+<td>Badges</td>
+<td><strong>Live indicators</strong> — Chat unread badge (the ONE notification surface), Mesh Map peer count, System/node health-tinted dot; drawn on the glyph cells.</td>
+</tr>
+<tr>
+<td>12</td>
+<td>Narrow fit</td>
+<td><strong>Overflow to a 'More' (⋯) tray</strong> — when width can't fit all glyphs + tray, the least-used surfaces collapse into a <code>⋯</code> button that opens a small tray.</td>
+</tr>
+<tr>
+<td>13</td>
+<td>Order</td>
+<td><strong>Tray-style</strong> — apps pack from the left; the <strong>system</strong> group (System/Storage/About) is pushed hard right, next to the status tray.</td>
+</tr>
+<tr>
+<td>14</td>
+<td>Keyboard + menu</td>
+<td><strong>Full</strong> — <code>Super</code>+1…9/0 jump to a surface (reuse <code>hotkeys.rs</code>), arrow-key nav when the bar is focused, right-click a glyph for a context menu (pin, info, close).</td>
+</tr>
+<tr>
+<td>15</td>
+<td>Density</td>
+<td><strong>Tie to compact↔expand</strong> — the bar honours the locked workbench mode: <strong>expand</strong> = the 48px labeled bar; <strong>compact</strong> = a denser, icon-only (labels hidden) version. Reuses the control-surface mode enum.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="architecture">Architecture</h2>
+<p>The dock stays "pure chrome" (reads + writes the active [<code>Surface</code>]); only its<br>
+<strong>placement, layout axis, look, and the folded-in status tray</strong> change.</p>
+<ul>
+<li><strong>Placement / layout axis</strong> (<code>dock.rs</code> + <code>main.rs</code>): replace the<br>
+<code>egui::SidePanel::left("shell-dock")</code> mount with an<br>
+<code>egui::TopBottomPanel::bottom("shell-taskbar")</code> at a fixed 48px (expand) height;<br>
+  lay the entries out <strong>horizontally</strong> (<code>ui.horizontal</code>) instead of vertically. The<br>
+  surface <strong>body</strong> now fills the <code>CentralPanel</code> above the bar. The left rail is<br>
+  deleted, not toggled.</li>
+<li><strong>Grouping + order</strong> (<code>dock.rs</code>): the <code>ALL</code> table is partitioned into the three<br>
+  groups; render group A (mesh-control) then a <code>divider()</code>, group B (apps) then a<br>
+<code>divider()</code>, then <strong>flexible space</strong>, then the status tray, then group C (system)<br>
+  hard-right (tray-style, #13). A small <code>group_of(Surface) -&gt; Group</code> classifier keeps<br>
+  the partition declarative.</li>
+<li><strong>Glyph cell</strong> (<code>dock.rs</code>): each cell = the <code>brand::icons</code> Carbon glyph (filled when<br>
+  active, outline when idle — #9) + the tiny label (#5), an accent top-border strip +<br>
+  brighter tint when active (#7), a hover highlight + <code>hint</code> tooltip (#10), and any<br>
+  live badge (#11). All paint through <code>mde-egui::Style</code> tokens (§4).</li>
+<li><strong>Unified status tray</strong> (<code>chrome.rs</code> → the bar): the status widgets currently drawn<br>
+  by <code>chrome.rs</code> (clock, peer count, health, quick-toggles, role badge, version tag)<br>
+  move into a right-aligned tray segment of the taskbar. <code>chrome.rs</code> is retired to a<br>
+  tray-widget module (or its top strip removed); the shell no longer draws a separate<br>
+  status strip.</li>
+<li><strong>Badges</strong> (<code>dock.rs</code>): a <code>badge_for(Surface, &amp;ShellState) -&gt; Option&lt;Badge&gt;</code> reads<br>
+  the already-available state — Chat unread from <code>chat::total_unread</code>, peer count from<br>
+  the mesh mirror, node health from the host/system mirror — and paints a small Carbon<br>
+  count/dot on the cell.</li>
+<li><strong>Keyboard + context menu</strong> (<code>hotkeys.rs</code> + <code>dock.rs</code>): <code>Super</code>+N already exists in<br>
+<code>hotkeys.rs</code> — bind it to the visible order; add arrow-key focus traversal and a<br>
+<code>response.context_menu(...)</code> per cell (pin, info→About-of-surface, close-if-closable).</li>
+<li><strong>Overflow tray</strong> (<code>dock.rs</code>): measure available width; if the grouped glyphs + tray<br>
+  overflow, move trailing/low-priority surfaces into a <code>⋯</code> popup (<code>egui::menu</code>).</li>
+<li><strong>Compact↔expand tie</strong> (<code>main.rs</code> + <code>dock.rs</code>): the existing compact/expand mode<br>
+  (control-surface enum) selects the bar variant — expand = 48px + labels; compact =<br>
+  a shorter icon-only bar. One mode drives the whole shell.</li>
+</ul>
+<h2 id="acceptance-runtime-observable-per-task">Acceptance (runtime-observable, per task)</h2>
+<ul>
+<li>The shell boots with the launcher as a <strong>full-width bar on the bottom edge</strong>; the<br>
+<strong>left rail is gone</strong>; the surface body fills the space above it.</li>
+<li>The bar shows the three groups <strong>mesh-control ∣ apps ∣ system</strong> with Carbon dividers;<br>
+  system/Storage/About sit hard-right beside the status tray (clock/peers/health).</li>
+<li>Each glyph shows its Carbon icon + a tiny label; the <strong>active</strong> surface's glyph is<br>
+<strong>filled</strong> with an <strong>accent top-border</strong>, idle glyphs are outline-only; hover shows<br>
+  the hint tooltip + highlights the cell.</li>
+<li>Clicking a glyph switches the surface; <code>Super</code>+N jumps to the Nth; arrow keys move<br>
+  focus; right-click opens the context menu.</li>
+<li>Chat shows an unread badge when messages are pending; Mesh Map shows the live peer<br>
+  count; a degraded node shows a health-tinted dot.</li>
+<li>Narrowing the window collapses the least-used surfaces into a <code>⋯</code> tray (all still<br>
+  reachable); no glyph is silently dropped.</li>
+<li>Switching the shell to <strong>compact</strong> mode shrinks the bar to icon-only; <strong>expand</strong><br>
+  restores the 48px labeled bar.</li>
+<li>All colours/metrics come from <code>mde-theme</code>/<code>mde-egui</code> tokens (§4 — no raw hex); the<br>
+  bar builds + tests green and renders (§7).</li>
+</ul>
+<h2 id="risks">Risks</h2>
+<ul>
+<li><strong><code>chrome.rs</code> fold-in is the biggest change</strong> — the status widgets are 1040 lines;<br>
+  moving them into the bar's tray without regressing the clock/peers/health/toggles is<br>
+  the real work. Mitigate: move widget-by-widget, keep the same token styling.</li>
+<li><strong>Width budget</strong> — 15 grouped glyphs + labels + a status tray is tight on a small<br>
+  panel; the overflow tray (#12) + compact mode (#15) are the pressure valves. Measure<br>
+  before painting.</li>
+<li><strong>Interlocking files</strong> — <code>dock.rs</code>, <code>chrome.rs</code>, <code>main.rs</code> all move together; the<br>
+  tasks below largely <strong>serialise on these files</strong> (one worker sequence, not parallel).</li>
+<li><strong>EDITOR-1 just added <code>Surface::Editor</code></strong> — the bar must include it in the apps group<br>
+  (15 surfaces, not 14).</li>
+</ul>
+<h2 id="out-of-scope">Out of scope</h2>
+<ul>
+<li>A user-draggable/reorderable/pinnable bar as the default (#13 chose tray-style order,<br>
+  not user-reorder); pinning rides only in the context menu (#14) as a light touch.</li>
+<li>A second (top) bar — the design is one unified bottom bar.</li>
+<li>Auto-hide / reveal-on-hover behaviour (fixed bar; revisit if a full-screen surface<br>
+  needs it).</li>
+<li>Per-user themes/skins for the bar (single platform brand, QBRAND).</li>
+</ul>
+<h2 id="nav-bar-chooser-union-one-picker-operator-2026-07-03-follow-up-survey">Nav Bar ⇄ Chooser union — "one picker" (operator 2026-07-03, follow-up survey)</h2>
+<p>The operator locked a <strong>full merge</strong>: the bar and the Desktop <strong>Chooser</strong> (<code>chooser.rs</code>,<br>
+the "Picker" — a grid of discovered display sources: mesh peers, LAN, local VMs, the<br>
+TESTVM endpoints) become <strong>one picker system</strong> with two faces, sharing one<br>
+<code>ChooserState</code>. The Nav Bar picks <em>surfaces</em> (what) and <em>sources</em> (which remote desktop)<br>
+in one place; the standalone chooser becomes the picker's expanded view.</p>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>U1</td>
+<td>Degree of union</td>
+<td><strong>Full merge into one picker</strong> — surfaces + desktop sources + live sessions in one bar-anchored model; the chooser surface is its expanded face, not a separate island.</td>
+</tr>
+<tr>
+<td>U2</td>
+<td>Desktop entry</td>
+<td><strong>Split button</strong> — main click reconnects the last/active remote desktop (opens the picker if none); the caret opens a <strong>source flyout</strong> (the chooser's discovered+pinned sources as a bar popup).</td>
+</tr>
+<tr>
+<td>U3</td>
+<td>Live sessions</td>
+<td><strong>Temporary bar entries</strong> — each connected remote desktop shows as its own live glyph in the bar (taskbar running-window model), appearing on connect, removed on disconnect; click focuses that session.</td>
+</tr>
+<tr>
+<td>U4</td>
+<td>Two faces, one state</td>
+<td>The bar flyout (compact) and the <code>chooser.rs</code> surface (expanded) <strong>share one <code>ChooserState</code></strong> — single source of truth for sources/pins/sessions; the compact↔expand mode (#15) selects which face shows.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Mechanism:</strong> <code>chooser.rs</code> already owns <code>ChooserState</code> (sources, <code>ChooserPrefs</code> pins,<br>
+<code>take_connect</code>, <code>poll</code>, thumbnails) + <code>chooser_grid</code>/<code>connect_picker</code>. The union lifts a<br>
+<strong>compact projection</strong> of that state into the bar: (a) the Desktop cell renders as a<br>
+split button reading <code>ChooserState</code> for the last/active target + a caret popup that<br>
+reuses <code>connect_picker</code>/a slim <code>chooser_grid</code>; (b) a <code>sessions()</code> view of active VDI<br>
+connections (from the <code>vdi</code>/chooser session state) drives the temporary bar entries; (c)<br>
+the full <code>chooser_panel</code> stays as the expanded surface, now reading the <em>same</em> state the<br>
+bar mutates — no second store. Reuses the NAVBAR-5 badge + NAVBAR-7 flyout/overflow +<br>
+NAVBAR-8 compact↔expand machinery (§6: glue, not a second picker).</p>
+<p><strong>Sequencing:</strong> these ride <strong>after</strong> NAVBAR-1..3 (the bar must exist first) and touch<br>
+<code>dock.rs</code> + <code>chooser.rs</code> + <code>main.rs</code> — serialise with the other NAVBAR tasks on those<br>
+files.</p>
+<h2 id="navbar-w10-pixel-perfect-windows-10-taskbar-operator-2026-07-04-20-q-survey">NAVBAR-W10 — pixel-perfect Windows-10 taskbar (operator 2026-07-04, 20-Q survey)</h2>
+<p><strong>Supersedes</strong> (newest wins): lock #5 (icon+tiny-label → <strong>icons only, no text</strong>), lock #6<br>
+(48px → <strong>40px</strong>), lock #7 (top accent strip → <strong>bottom-edge underline</strong>), lock #3's<br>
+dividers (→ <strong>flat row</strong>), NAVBAR-4's "fold chrome into a tray segment" (→ <strong>remove the<br>
+top chrome bar entirely</strong>; the tray IS the status surface), and NAVBAR-8's bar-variant<br>
+(→ one constant bar; compact only collapses the tray). The un-cramp v2 metrics are<br>
+replaced by the Win10 metrics.</p>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>W1</td>
+<td>Top status bar</td>
+<td><strong>REMOVED</strong> — the shell has one bar, the bottom taskbar.</td>
+</tr>
+<tr>
+<td>W2</td>
+<td>Tray set</td>
+<td><strong>All</strong> current chrome slots become tray icons: Peers, Status(health), Signal, Bluetooth, Volume, Battery, Sessions, Chat. Right-justified, <strong>icons only</strong>, Carbon glyphs.</td>
+</tr>
+<tr>
+<td>W3</td>
+<td>Metrics</td>
+<td><strong>Pixel-per Win10 @100%</strong>: 40px bar, 24px app glyphs, <strong>16px tray glyphs</strong>; flat SURFACE fill + hairline top divider stays.</td>
+</tr>
+<tr>
+<td>W4</td>
+<td>App row</td>
+<td><strong>Flat icon row, no labels, no group dividers</strong> — all 15 surfaces as 24px glyphs from the left in ALL order (System/Storage/About ordinary icons at the row's end, before the tray).</td>
+</tr>
+<tr>
+<td>W5</td>
+<td>Active mark</td>
+<td><strong>Bottom-edge accent underline</strong> + subtle fill wash (the Win10 running/active idiom).</td>
+</tr>
+<tr>
+<td>W6</td>
+<td>Hover</td>
+<td><strong>Hover fill only — no tooltips, no labels anywhere.</strong></td>
+</tr>
+<tr>
+<td>W7</td>
+<td>Click</td>
+<td>Tray icon click = <strong>jump to the owning surface</strong> (Batt/BT/Vol→System, Peers/Status/Signal→Mesh Map, Sessions→Desktop). Exceptions: <strong>Chat</strong> = unread badge + a recent-messages flyout; <strong>Volume</strong> = mute micro-flyout; <strong>BT</strong> = power micro-flyout.</td>
+</tr>
+<tr>
+<td>W8</td>
+<td>Battery icon</td>
+<td><strong>Fill-level glyph</strong> — battery outline whose fill tracks charge (~4-5 steps) + a bolt overlay when charging; amber/red at low/critical.</td>
+</tr>
+<tr>
+<td>W9</td>
+<td>State</td>
+<td><strong>Tiny corner status dot</strong> on tray icons (OK/warn/danger), glyph keeps one tint.</td>
+</tr>
+<tr>
+<td>W10</td>
+<td>Overflow</td>
+<td><strong>^ chevron flyout</strong>; <strong>Signal + Peers hidden</strong> by default. <strong>Sessions appears only while a VDI session is active.</strong></td>
+</tr>
+<tr>
+<td>W11</td>
+<td>Clock</td>
+<td><strong>Time over date, stacked</strong> (Win10 corner); click → <strong>System</strong>.</td>
+</tr>
+<tr>
+<td>W12</td>
+<td>Brand</td>
+<td><strong>Watermark</strong> — Win10-activation-style ghost text, bottom-right above the bar, 3 lines: product ("Construct") · version line · node (hostname/role), from <code>brand::build</code>, painted on the backdrop layer. <strong>W12b (operator 2026-07-04): the watermark is a direct link — clicking it opens the About surface</strong> (hover brightens it slightly as the affordance; still no tooltip per W6).</td>
+</tr>
+<tr>
+<td>W13</td>
+<td>Compact mode</td>
+<td>The bar is constant; <strong>compact collapses the tray to ^ + clock</strong> (all icons into the flyout). Expand/Collapse chrome button is dropped.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Mechanism:</strong> <code>dock.rs</code> relayouts to the 40px flat row (labels/dividers/top-strip out,<br>
+underline in); a new <code>tray.rs</code> renders the right-justified icon strip (16px glyphs +<br>
+dots + badge + chevron flyout + stacked clock) by folding the SAME sources today's<br>
+<code>chrome.rs</code> slots read (mesh snapshot, <code>SeatSnapshot</code>, chat unread); <code>chrome.rs</code>'s top<br>
+strip is retired (its pure fold helpers move to/are reused by <code>tray.rs</code>); <code>main.rs</code><br>
+drops the top panel + gains nothing (the bar mounts as today); the watermark paints in<br>
+<code>backdrop.rs</code> from <code>brand::build</code>. New Carbon 16px-friendly glyphs (signal, sessions,<br>
+chevron, volume, bluetooth-small, battery fill set + bolt) join <code>brand::icons</code>;<br>
+peers/status reuse the node/health glyphs, chat reuses the surface glyph.</p>
+<p><strong>Risk:</strong> no labels + no tooltips = discoverability rests entirely on glyph recognition<br>
+(operator's explicit call, #20/W6); the flyouts + surfaces carry the names.</p>
+<h2 id="tasks-see-docsworklistmd-navbar-18-navbar-u1u4-navbar-w10-15">Tasks → see <code>docs/WORKLIST.md</code> NAVBAR-1..8 + NAVBAR-U1..U4 + NAVBAR-W10-1..5.</h2>

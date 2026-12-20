@@ -1,0 +1,152 @@
+<h1 id="t2483-ship-loop-17-deferred-items-pick-plan-iter-161">T2483 SHIP loop 17 — deferred items pick + plan (iter 161)</h1>
+<p><strong>Date:</strong> 2026-05-02 (iter 161, SHIP loop 17 start).<br>
+<strong>Goal:</strong> Pick from the 5 T2483 sub-items deferred in loop 16. Per the iter-160 closing log recommendation, the highest-impact deferred items are T2483-8 (server-side matrix endpoint), T2483-10 (interactive Bindings tests), and T2483-5 (live MIDI-learn helper). <strong>Loop 17 ships T2483-8 + T2483-10 + T2483-7 (banner dismissibility — small but operator-facing).</strong><br>
+<strong>Selected approach:</strong> prioritize backend leverage (T2483-8 changes one query into one row in dist/) + test-coverage closure (T2483-10) + a small UX polish (T2483-7) over the higher-cost items (T2483-5 needs WebSocket + UI redesign; T2483-9 needs cluster discovery wiring).</p>
+<hr>
+<h2 id="1-picked-sub-items-scoping">1. Picked sub-items + scoping</h2>
+<h3 id="t2483-8-server-side-apimidibindingsmatrix-endpoint">T2483-8 — server-side <code>/api/midi/bindings/matrix</code> endpoint</h3>
+<p><strong>Today</strong>: <code>useRoutingMatrix</code> hook fans out 10 separate TanStack Query requests (one per <code>BindingConsumerType</code>) every 5s poll.<br>
+<strong>After</strong>: one request to a new endpoint that does the source × consumer aggregation server-side.</p>
+<p><strong>Backend work</strong> (Python, <code>app/services/midi/</code>):<br>
+- New endpoint <code>GET /api/midi/bindings/matrix</code> returns <code>{ matrix: { [source_type]: { [consumer_type]: { count, enabled_count } } }, total_bindings: number }</code>.<br>
+- Implementation: read all bindings via the authority (no filter — the matrix is by definition unfiltered), aggregate in Python.<br>
+- Add a pytest case to <code>tests/test_midi_routes.py</code> (or wherever the existing route tests live).</p>
+<p><strong>Frontend work</strong> (<code>useRoutingMatrix.ts</code>):<br>
+- Replace <code>useQueries</code> fan-out with a single <code>useQuery</code> against <code>/api/midi/bindings/matrix</code>.<br>
+- Schema mirrors the existing client-side aggregation shape so <code>MidiServicesRoutingPage</code> doesn't change.<br>
+- <code>staleTime: 0</code>, <code>refetchInterval: 5000</code> (same cadence).</p>
+<h3 id="t2483-10-interactive-bindings-page-jest-tests">T2483-10 — interactive Bindings page jest tests</h3>
+<p><strong>Today</strong>: 0 interactive tests on <code>MidiServicesBindingsPage</code>. The iter-119 unit tests cover descriptor catalogue + matrix aggregation, but the filter form, mutation flows, and modal-open paths are uncovered.<br>
+<strong>After</strong>: <code>MidiServicesBindingsPage.test.tsx</code> exercises:<br>
+- Filter strategy switching (consumer/device/scope/none) renders the right value-input fields.<br>
+- URL sync round-trips the filter to <code>?consumer_type=...</code> etc.<br>
+- Source-type filter (iter 156) narrows the rendered rows.<br>
+- Add-binding button opens the create drawer.<br>
+- Per-row OverflowMenu Edit opens the edit drawer.<br>
+- Per-row Toggle calls the right mutation (mocked).<br>
+- Delete-confirm Modal opens + Cancel closes without calling the API.</p>
+<p><strong>Mocking approach</strong>:<br>
+- Mock the <code>midiBindingsApi</code> client at the module level (same pattern as iter-108 <code>useDevicePackBindings.test.tsx</code>).<br>
+- Wrap in <code>MemoryRouter</code> + <code>QueryClientProvider</code>.<br>
+- The Modal portal works inside jsdom per existing midi-services smoke tests.</p>
+<h3 id="t2483-7-banner-dismissibility-flag-localstorage-persistence">T2483-7 — banner dismissibility flag + localStorage persistence</h3>
+<p><strong>Today</strong>: <code>MidiServicesCrossLinkBanner</code> is non-dismissible; persistent on every per-device page visit.<br>
+<strong>After</strong>: optional Carbon close button on the InlineNotification. When dismissed, persist <code>{profileKey: dismissed_at}</code> in <code>localStorage['midi-services.banner-dismissed']</code>. Banner suppressed when its profileKey is in the map.</p>
+<hr>
+<h2 id="2-loop-17-scope-iters-161-170">2. Loop 17 scope (iters 161-170)</h2>
+<table>
+<thead>
+<tr>
+<th>Iter</th>
+<th>Sub-phase</th>
+<th>Goal</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>161</td>
+<td>(this doc)</td>
+<td>Audit + plan</td>
+</tr>
+<tr>
+<td>162</td>
+<td>T2483-8 backend</td>
+<td>New <code>GET /api/midi/bindings/matrix</code> route in <code>app/services/midi/routes.py</code>. Aggregation logic + Pydantic shape.</td>
+</tr>
+<tr>
+<td>163</td>
+<td>T2483-8 backend tests</td>
+<td>New pytest cases against the matrix endpoint.</td>
+</tr>
+<tr>
+<td>164</td>
+<td>T2483-8 frontend</td>
+<td><code>useRoutingMatrix.ts</code> refactored to single <code>useQuery</code> against the new endpoint.</td>
+</tr>
+<tr>
+<td>165</td>
+<td>T2483-8 frontend tests</td>
+<td>Existing <code>useRoutingMatrix.test.tsx</code> updated to mock the new endpoint shape.</td>
+</tr>
+<tr>
+<td>166</td>
+<td>T2483-7 banner dismissibility</td>
+<td><code>MidiServicesCrossLinkBanner</code> accepts <code>dismissible</code> prop + uses localStorage.</td>
+</tr>
+<tr>
+<td>167</td>
+<td>T2483-10 part A — Bindings filter form tests</td>
+<td>Mock midiBindingsApi + render BindingsPage; assert filter-strategy switching + URL sync.</td>
+</tr>
+<tr>
+<td>168</td>
+<td>T2483-10 part B — Bindings mutation flow tests</td>
+<td>Add-binding button opens create drawer; per-row Edit/Toggle/Delete actions fire.</td>
+</tr>
+<tr>
+<td>169</td>
+<td>Verification</td>
+<td>Full midi-services jest run + pytest run for the new backend route.</td>
+</tr>
+<tr>
+<td>170</td>
+<td>Roll-up</td>
+<td>SHIP loop 17 closing log.</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="3-key-design-decisions-locked-for-loop-17">3. Key design decisions (locked for loop 17)</h2>
+<h3 id="d1-t2483-8-backend-is-the-right-place-to-aggregate">D1: T2483-8 backend is the right place to aggregate</h3>
+<p>The matrix is genuinely a server-side concern: the source-of-truth for binding counts is the authority. Loop 12 iter 117 shipped a client-side fan-out as an interim — loop 17 closes the gap.</p>
+<h3 id="d2-t2483-8-frontend-stays-compatible-with-the-legacy-client-side-aggregation">D2: T2483-8 frontend stays compatible with the legacy client-side aggregation</h3>
+<p>The hook's return shape (<code>matrix</code>, <code>rowTotals</code>, <code>colTotals</code>, <code>totalBindings</code>, <code>isLoading</code>, <code>isError</code>) doesn't change. The new endpoint emits a slightly different wire shape but the hook normalizes. This means <code>MidiServicesRoutingPage.tsx</code> is untouched in iter 164.</p>
+<h3 id="d3-t2483-10-mocks-the-api-client-not-fetch">D3: T2483-10 mocks the API client, not fetch</h3>
+<p>Iter 108 mocked <code>globalThis.fetch</code>. Iter 167-168 mocks <code>midiBindingsApi</code> at the module level — same pattern as the existing <code>MidiHubLabPage.test.tsx</code>. Cleaner because mutation tests need to assert on the call shape, not the URL.</p>
+<h3 id="d4-t2483-7-banner-state-lives-in-localstorage-not-a-tanstack-queryd-backend-table">D4: T2483-7 banner state lives in localStorage, not a TanStack-Query'd backend table</h3>
+<p>Banner dismissal is purely client-local + per-device. Per CLAUDE.md "investigate before adding state" — this is operator UI preference, not platform state. localStorage is the right plane.</p>
+<h3 id="d5-carbon-only-dual-push-every-commit-continued">D5: Carbon-only + dual-push every commit (continued)</h3>
+<hr>
+<h2 id="4-risks-mitigations">4. Risks + mitigations</h2>
+<table>
+<thead>
+<tr>
+<th>Risk</th>
+<th>Likelihood</th>
+<th>Mitigation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>New backend endpoint breaks the existing fan-out hook before iter 164 lands</td>
+<td>low</td>
+<td>Iter 162 ships the new endpoint additively; iter 164 swaps the hook. The old fan-out keeps working during the cutover.</td>
+</tr>
+<tr>
+<td>Pytest setup for the matrix endpoint requires DB fixtures</td>
+<td>medium</td>
+<td>Iter 163 reads existing midi route tests to see the fixture pattern. If DB fixtures are heavy, the test asserts on the route shape with a mocked authority.</td>
+</tr>
+<tr>
+<td>Carbon Modal portal interaction inside jest mutation tests</td>
+<td>medium</td>
+<td>The iter-129/139 smoke tests already mount Modal-containing pages; loop-13/14 confirmed the portal works in jsdom. iter 167-168 follow the same jest-dom + render pattern.</td>
+</tr>
+<tr>
+<td>Banner dismissibility's localStorage key collides with future flag usage</td>
+<td>low</td>
+<td>Use a single namespaced key <code>midi-services.banner-dismissed</code> (per the iter-7 D4 D5 reading: feature-flag-style namespacing).</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="5-cross-references">5. Cross-references</h2>
+<ul>
+<li>T2483 worklist entry: <code>docs/PROJECT_WORKLIST.md</code></li>
+<li>iter-160 SHIP loop 16 closing log: where loop 17 was queued</li>
+<li>iter-117 useRoutingMatrix client-side fan-out (will be replaced)</li>
+<li>iter-103 BindingsPage (test target for T2483-10)</li>
+<li>iter-133 MidiServicesCrossLinkBanner (T2483-7 target)</li>
+<li>backend authority: <code>app/services/midi/routes.py</code> + <code>authority.py</code></li>
+<li>standing UI standard: <code>docs/design/CARBON_CONFORMANCE_STANDARD.md</code></li>
+</ul>

@@ -1,0 +1,53 @@
+<h1 id="wl-crit-006-rpm-signing-identity-receipt-r520">WL-CRIT-006 — RPM signing identity receipt (r520)</h1>
+<p>Date: 2026-08-13</p>
+<p>The canonical first-release RPM path now consumes a bounded, non-secret signing<br>
+identity receipt instead of trusting a caller-supplied fingerprint. The producer<br>
+uses the existing <code>MAGIC_MESH_SIGN_KEY</code>/<code>Magic Mesh Release Signing</code> GPG<br>
+configuration, requires exactly one primary secret-key fingerprint, and admits<br>
+it only when it equals the primary fingerprint in the tracked<br>
+<code>packaging/repo/RPM-GPG-KEY-magic-mesh</code> trust root. It emits only public identity<br>
+metadata: configured identity label, primary fingerprint, public-key SHA-256,<br>
+exact source revision, and exact commit epoch. It never invokes key generation,<br>
+secret-key export, RPM signing, or a release build.</p>
+<p>Production writes are canonical JSON bounded to 4 KiB, mode <code>0400</code>, fsynced,<br>
+and atomically published with no replacement. Inspection reopens a regular<br>
+non-symlink receipt with identity/size/change checks, requires canonical schema,<br>
+re-resolves the currently configured signing identity, rechecks the governed<br>
+public key, and requires exact revision and epoch equality. Missing, ambiguous,<br>
+foreign, stale, malformed, replaced, non-canonical, or mismatched input fails<br>
+before the canonical RPM path synchronizes source or performs build/signing<br>
+mutation.</p>
+<h2 id="exact-farm-gates">Exact farm gates</h2>
+<ul>
+<li><code>.50</code>, slot <code>crit006-rpm-identity-hostile-r4</code>:<br>
+<code>python3 install-helpers/test-produce-rpm-signing-identity-receipt.py</code> passed,<br>
+  followed by <code>install-helpers/test-release-input-preflight.sh</code> passing its valid<br>
+  fixture and hostile missing/mismatched/null preflight fixtures.</li>
+<li><code>.170</code>, slot <code>crit006-rpm-identity-compile-r4</code>:<br>
+<code>python3 -m py_compile install-helpers/produce-rpm-signing-identity-receipt.py install-helpers/test-produce-rpm-signing-identity-receipt.py</code><br>
+  passed.</li>
+<li><code>.50</code>, slot <code>crit006-rpm-identity-shellcheck-r4</code>:<br>
+<code>shellcheck -e SC2016 install-helpers/release-input-preflight.sh install-helpers/test-release-input-preflight.sh install-helpers/xcp-build.sh</code><br>
+  passed. <code>SC2016</code> excludes only the two pre-existing intentional remote-literal<br>
+  findings in untouched <code>xcp-build.sh</code> lines 87 and 532.</li>
+<li><code>.90</code>, slot <code>crit006-rpm-identity-bash-r4</code>:<br>
+<code>bash -n install-helpers/release-input-preflight.sh install-helpers/test-release-input-preflight.sh install-helpers/xcp-build.sh</code><br>
+  passed.</li>
+<li>Local <code>git diff --check</code> passed. No release, RPM build, key generation,<br>
+  private-key export, or signing mutation ran.</li>
+</ul>
+<h2 id="remaining-wl-crit-006-first-release-inputs">Remaining WL-CRIT-006 first-release inputs</h2>
+<ul>
+<li>Supply the real UX-014 A–F package assets admitted by the Kiron verifier.</li>
+<li>Supply the governed App VM catalog trust receipt/key and immutable App VM base<br>
+  image digest.</li>
+<li>Supply the signed Cuttlefish declaration, readiness relay, VDI agent, declared<br>
+  guest packages, and immutable Cuttlefish image digest.</li>
+<li>Supply the immutable bootc base-image digest.</li>
+<li>On the authorized release machine, produce this RPM signing identity receipt<br>
+  for the exact clean source revision and its commit epoch.</li>
+<li>Run the first full release build, then verify generated RPM payloads,<br>
+  signatures, release evidence, and artifact integrity.</li>
+<li>After release, perform the deferred non-blocking one-node installed acceptance,<br>
+  recovery, and corrected-forward proof required by WL-CRIT-006.</li>
+</ul>

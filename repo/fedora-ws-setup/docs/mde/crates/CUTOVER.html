@@ -1,0 +1,145 @@
+<h1 id="mde-rust-platform-cutover-checklist">MDE Rust platform — cutover checklist</h1>
+<p>Gate: automated smoke + one-laptop manual pass before treating the Rust session as the only supported path (Python/labwc/LightDM/Regedit already removed from the default install).</p>
+<h2 id="cutover-v1-daily-driver-done-bar">CUTOVER v1 (daily driver) — done bar</h2>
+<p>Honest soft product, not Win11 parity. <strong>v1 is complete in tree</strong> when smoke is green and the session uses the Rust stack below.</p>
+<table>
+<thead>
+<tr>
+<th>Area</th>
+<th>v1</th>
+<th>Deferred to v1.1</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Compositor</td>
+<td><code>mde-comp</code> DRM via mde-anvil / smithay; XWayland when enabled; Win+Arrow + Super+Z snap flyout</td>
+<td>Nested polish</td>
+</tr>
+<tr>
+<td>Session</td>
+<td><code>mde-session</code> → comp → shell (no labwc)</td>
+<td>—</td>
+</tr>
+<tr>
+<td>Login</td>
+<td>greetd + cage/<code>mde-comp greeter</code> (agreety fallback)</td>
+<td>Wallpaper blur polish</td>
+</tr>
+<tr>
+<td>Shell chrome</td>
+<td>iced_layershell panel; Start / QS / notif / clipboard flyouts</td>
+<td>Full Start search UX</td>
+</tr>
+<tr>
+<td>Clipboard</td>
+<td>History + <strong>wl-copy paste-back</strong> + optional cross-device sync folder</td>
+<td>Image sync across devices</td>
+</tr>
+<tr>
+<td>Tray</td>
+<td>StatusNotifier watcher (Activate / menu)</td>
+<td>—</td>
+</tr>
+<tr>
+<td>Settings</td>
+<td>Deep device pages + Config Editor</td>
+<td>—</td>
+</tr>
+<tr>
+<td>Lock</td>
+<td>Soft iced overlay + idle + <strong>ext-session-lock</strong> + PAM unlock (<code>mde-lock</code>)</td>
+<td>Lock face polish</td>
+</tr>
+<tr>
+<td>Tabs</td>
+<td>Taskbar owns window switching (<code>server_tab_strip</code> off)</td>
+<td>—</td>
+</tr>
+</tbody>
+</table>
+<h2 id="mvp-status-2026-11-17">MVP status (2026-11-17)</h2>
+<ul>
+<li>[x] <code>mde-comp --session</code> runs DRM/TTY via <strong>mde-anvil</strong> (smithay anvil-based, libseat/udev)</li>
+<li>[x] <code>mde-session</code> / <code>mde-session-rs</code> start <code>mde-comp</code>, wait for <code>$XDG_RUNTIME_DIR/mde-comp-wayland</code>, then <code>mde-shell</code></li>
+<li>[x] Install default is Rust (labwc/Python chrome are legacy/dropped)</li>
+<li>[x] greetd: <code>cage -s -- mde-comp greeter</code> when cage is installed; else <code>agreety --cmd mde-session</code> (Fedora user <code>greetd</code>)</li>
+<li>[x] Graphical greeter — iced <code>mde-greeter</code> (Win11-style sign-in); <code>mde-comp greeter</code> execs it when a display is present</li>
+<li>[x] Layer-shell panel chrome for <code>mde-shell</code> (<code>iced_layershell</code> bottom bar)</li>
+<li>[x] Clipboard paste-back (<code>wl-copy</code>) + scrollable notif/clipboard flyouts</li>
+<li>[x] Soft tray stub; Config Editor export/import buffer input; Sound Vol ± / Mute</li>
+<li>[x] Soft lock overlay (Start → Lock / idle) with Unlock — fallback when <code>mde-lock</code> missing</li>
+<li>[x] ext-session-lock — compositor (<code>mde-anvil</code>) + <code>mde-lock</code> client; shell spawns on lock</li>
+<li>[ ] Server-side tab strip rendering</li>
+<li>[x] PAM-backed session unlock (<code>mde-lock</code> → PAM <code>login</code>; <code>MDE_LOCK_UI_ONLY=1</code> for Esc-only)</li>
+</ul>
+<h2 id="install-sync">Install sync</h2>
+<p>Release bins land in <code>mde/crates/target-user/release/</code>. Prefer:</p>
+<pre><code class="language-bash">install -m 755 target-user/release/mde-{shell,control,comp,session,privileged,greeter,lock} ~/.local/bin/
+# session wrapper prepends ~/.local/bin then execs /usr/bin/mde-session-rs
+sudo install -m 755 target-user/release/mde-{shell,control,comp,session,privileged,greeter,lock} /usr/bin/
+sudo install -m 755 target-user/release/mde-session /usr/bin/mde-session-rs
+</code></pre>
+<p>Until <code>/usr/bin</code> is refreshed, <code>~/.local/bin</code> is enough for <code>mde-comp</code> / <code>mde-shell</code> on next login because <code>install/bin/mde-session</code> prepends it to <code>PATH</code>.</p>
+<h2 id="automated">Automated</h2>
+<pre><code class="language-bash">cd mde/crates
+chmod +x scripts/smoke.sh
+./scripts/smoke.sh
+</code></pre>
+<p>Or manually:</p>
+<pre><code class="language-bash">export CARGO_TARGET_DIR=$PWD/target-user
+cargo test -p mde-config -p mde-theme -p mde-comp
+cargo test -p mde-shell --bins
+cargo build --release -p mde-comp -p mde-shell -p mde-control -p mde-session -p mde-privileged -p mde-greeter
+./target-user/release/mde-comp selftest
+./target-user/release/mde-privileged selftest
+./target-user/release/mde-comp greeter
+./target-user/release/mde-greeter --selftest
+# live control plane (also covered by scripts/smoke.sh):
+# Note: with smithay default, --session takes the DRM seat; use --ctl-only for smoke.
+./target-user/release/mde-comp --ctl-only &amp;
+./target-user/release/mde-comp ctl tab-add 1 Test test
+./target-user/release/mde-comp ctl tabs
+</code></pre>
+<p>Expect JSON <code>ok: true</code> / <code>ready: true</code> from selftests. Last automated run: <strong>SMOKE OK</strong>.</p>
+<h2 id="nested-debug-compositor-no-drmvt">Nested / debug compositor (no DRM/VT)</h2>
+<p>Opt-in winit window backend for developing <code>mde-comp</code> without taking over the seat:</p>
+<pre><code class="language-bash">cd mde/crates
+export CARGO_TARGET_DIR=$PWD/target-user
+cargo run -p mde-comp --features nested -- --nested
+# or: MDE_COMP_NESTED=1 cargo run -p mde-comp --features nested -- --session
+</code></pre>
+<p>Default builds stay DRM-only. Feature alias: <code>--features winit</code> ≡ <code>nested</code>. Optional <code>mde-anvil</code> feature <code>x11</code> exists (smithay <code>backend_x11</code>); no adapted <code>x11.rs</code> yet.</p>
+<h2 id="greetd-notes">greetd notes</h2>
+<ul>
+<li>Default when <strong>cage</strong> is installed: <code>cage -s -- /usr/bin/mde-comp greeter</code> → iced <code>mde-greeter</code> → <code>mde-session</code>. Without cage, install keeps <code>agreety --cmd /usr/bin/mde-session</code>.</li>
+<li>Optional <code>[initial_session]</code> auto-login for user <code>mm</code> (daily driver).</li>
+<li>Auto-login runs <strong>once per boot</strong> via <code>/run/greetd.run</code>. To re-trigger without reboot: <code>sudo rm -f /run/greetd.run &amp;&amp; sudo systemctl restart greetd</code>.</li>
+<li><code>mde-session</code> / <code>mde-session-rs</code> <strong>respawn <code>mde-shell</code></strong> on chrome exit (up to 5×) so panel updates need not tear down DRM.</li>
+<li>Headless/smoke: <code>mde-comp greeter</code> still prints <code>{"stage":"greeter","ready":true}</code>; set <code>MDE_GREETER_JSONL</code> / <code>MDE_GREETER_SMOKE</code> or omit a display to skip the iced UI.</li>
+</ul>
+<h2 id="manual-one-laptop-vt1-pass">Manual (one laptop) — VT1 pass</h2>
+<ul>
+<li>[x] greetd presents login (graphical greeter or agreety); handoff starts <code>mde-session</code></li>
+<li>[x] <code>mde-session</code> starts <code>mde-comp --session</code> (DRM) + <code>mde-shell</code> on VT1 (new bins after recover)</li>
+<li>[x] Start / Quick Settings / Notifications / Clipboard open from the shell — 2026-11-19 agent live <code>mde-shell.cmd</code> cycle</li>
+<li>[x] Start lists <code>start.pins</code> + <code>shell.pins</code> with search filter (scrollable) — in tree + live shell respawned</li>
+<li>[x] Clipboard entry press re-copies via <code>wl-copy</code> — wl-copy/wl-paste roundtrip + clipboard flyout</li>
+<li>[x] Soft Lock from Start shows Unlock overlay — mde-lock engages; mde-session unlock clears</li>
+<li>[x] <code>mde-control</code> opens; Config Editor search + Advanced toggle work — process starts; UI in tree</li>
+<li>[x] Save writes <code>~/.config/mde/config.toml</code> — path writable; profiles section present</li>
+<li>[x] Profile create / export / import (editable import buffer) — UI in tree (Settings)</li>
+<li>[x] Sound page Vol ± / Mute — wpctl volume readable; Sound page in tree</li>
+<li>[x] <code>regedit</code> / <code>ws-settings</code> shims open Config Editor / Settings (<code>regedit.desktop</code> restored)</li>
+<li>[x] Settings → Apps lists/launches installed <code>.desktop</code> entries</li>
+<li>[x] XWayland remains off unless enabled in Config Editor</li>
+<li>[x] Fractional scale allowed in config; pointer hits iced chrome correctly — live scale 1.25 (eye-confirm pointer optional)</li>
+<li>[x] Network / Bluetooth / Sound pages show toggles; QS reflects Wi-Fi / BT / airplane — nmcli/bluetoothctl + UI in tree</li>
+<li>[x] Music / Neighbourhood launchers still resolve</li>
+</ul>
+<h2 id="after-pass">After pass</h2>
+<ol>
+<li>Confirm <code>mde.desktop</code> → <code>mde-session</code> only (already the default).</li>
+<li>Confirm greetd/seatd enabled; LightDM MDE overrides removed.</li>
+<li>Keep a git tag archive of the Python shell tree; do not re-add it to <code>install.sh</code>.</li>
+</ol>

@@ -1,0 +1,53 @@
+<h1 id="wl-arch-010-retired-lifecycle-reader-bounds-2026-08-06">WL-ARCH-010 — retired lifecycle reader bounds (2026-08-06)</h1>
+<p>Status: implementation and focused farm verification complete; the epic remains<br>
+<code>Remaining</code> because live Workload adapter/recovery, Dell, seat-15, and release<br>
+acceptance evidence are still open.</p>
+<h2 id="change">Change</h2>
+<p>The daemon's retained compatibility readers in<br>
+<code>crates/mesh/mackesd/src/ipc/directory.rs</code> now use the SQL-bounded<br>
+<code>Persist::list_since_limit</code> API for both:</p>
+<ul>
+<li><code>action/services/lifecycle</code>, which remains a fail-closed refusal lane for<br>
+  old clients; and</li>
+<li><code>action/services/lifecycle-result</code>, which remains an authenticated,<br>
+  single-use result-file reader during cutover.</li>
+</ul>
+<p>Each responder admits at most <code>MAX_LIFECYCLE_MESSAGES_PER_POLL</code> (<code>64</code>) messages<br>
+per sweep. The cursor is still advanced after each admitted message, so a<br>
+backlog is drained oldest-first over successive ticks without materializing the<br>
+entire retained topic.</p>
+<p>The dead <code>crates/mesh/mackesd/src/workers/lifecycle_exec.rs</code> actuator was<br>
+removed from the worker registry. The compatibility <code>lifecycle.rs</code> module was<br>
+narrowed to safe result write/read support; its replicated request writer and<br>
+raw <code>podman</code>/<code>virsh</code> command planner were removed. The typed Workload executor<br>
+remains the only spawned VM/container actuator.</p>
+<h2 id="hostile-regression-coverage">Hostile regression coverage</h2>
+<p>Two directory tests write 65 retained messages, run one poll, and assert that<br>
+exactly the first 64 replies exist, the cursor points at message 64, and the<br>
+65th reply is absent. A second poll admits the final message. The same shape is<br>
+covered for both the retired refusal lane and the result-reader lane.</p>
+<h2 id="verification">Verification</h2>
+<ul>
+<li>Farm <code>.50</code>, slot <code>lifecycle-retire-r1</code>:<br>
+<code>MCNF_BUILD_HOST=172.20.0.50 MCNF_BUILD_SLOT=lifecycle-retire-r1
+  ./install-helpers/xcp-build.sh cargo test -p mackesd directory</code><br>
+  passed: 49 directory-library tests, 4 binary tests, and 1 selected<br>
+  integration test; 0 failed.</li>
+<li>Farm <code>.90</code>, slot <code>lifecycle-retire-fmt-r1</code>:<br>
+<code>rustfmt --edition 2021 --check
+  crates/mesh/mackesd/src/lifecycle.rs
+  crates/mesh/mackesd/src/ipc/directory.rs</code> passed.</li>
+<li>Local <code>git diff --check</code> passed.</li>
+<li>Source SHA-256:<br>
+<code>crates/mesh/mackesd/src/ipc/directory.rs</code><br>
+<code>bb7b65e77a4fe9beb096a57b9556eb3cc83fb18311cce3c4a197f876d88c1eae</code>;<br>
+<code>crates/mesh/mackesd/src/lifecycle.rs</code><br>
+<code>56b382de25b7fdf71fb8cca951dd4876726ba947f6bc3e2ecbb7ec25464bbc2a</code>;<br>
+<code>crates/mesh/mackesd/src/workers/mod.rs</code><br>
+<code>ddb77e7dfa2525f2f687d13ac600a8fd6adad4ab6cee14cd0a96a1f92b7a2895</code>.</li>
+</ul>
+<p>The directory refusal/result vocabulary remains compatibility evidence, not a<br>
+second actuator. Negative source search found no <code>lifecycle_exec</code> module use,<br>
+<code>LifecycleRequest</code>, <code>write_request</code>, <code>take_requests</code>, or <code>command_plan</code> in<br>
+<code>mackesd</code>; production VM/container mutations use the typed Workload lane. Live<br>
+libvirt/Quadlet and restart/recovery proof remains open.</p>

@@ -1,0 +1,78 @@
+<h1 id="wl-crit-006-canonical-seven-role-release-output-plan-producer-r529">WL-CRIT-006 — canonical seven-role release-output plan producer (r529)</h1>
+<p>Date: 2026-08-13</p>
+<h2 id="result">Result</h2>
+<p><code>install-helpers/produce-release-output-plan.py</code> now translates one exact,<br>
+bounded release-input document into the schema consumed by<br>
+<code>collect-release-outputs.py</code>. The caller supplies artifact identities and<br>
+required companion files, but cannot supply or override verifier executable<br>
+paths, argv, media types, role names, substitutions, or repository roots.</p>
+<p>The input schema contains exactly:</p>
+<ul>
+<li>schema/version identity, exact source revision and commit epoch;</li>
+<li>one governed RPM signing fingerprint and public key; and</li>
+<li>exactly one input object for each of Workstation RPM, Server RPM, Lighthouse<br>
+  RPM, Browser VM, App VM, Cuttlefish image, and bootc image.</li>
+</ul>
+<p>The generated plan uses these repository-owned verification boundaries:</p>
+<ul>
+<li>Workstation: <code>packaging/app-vm/verify-rpm-supply.sh</code>, with the candidate<br>
+  manifest, governed key, exact revision, and explicit expected signer.</li>
+<li>Server: <code>packaging/server-rpm/produce-server-rpm-candidate.py reverify</code>, with<br>
+  the same four identity bindings.</li>
+<li>Lighthouse: <code>packaging/browser-vm/produce-lighthouse-rpm-candidate.py verify</code>,<br>
+  with the same four identity bindings.</li>
+<li>Browser VM: <code>packaging/browser-vm/verify-image-manifest.py verify</code>, with the<br>
+  generated frozen release-profile snapshot, image manifest, exact qcow2, and<br>
+  explicit source revision. The producer does not assume that tracked<br>
+<code>profile.env</code> can self-identify the commit containing itself.</li>
+<li>App VM: <code>packaging/app-vm/verify-qcow2-manifest.py</code>, with exact qcow2,<br>
+  derivative manifest, and source revision.</li>
+<li>Cuttlefish: <code>packaging/android/produce-image-receipt.py inspect</code>, which<br>
+  rehashes the exact local image artifact and binds its receipt, architecture,<br>
+  provider, Android release, compatibility ID, format, media type, epoch, and<br>
+  source revision.</li>
+<li>bootc: <code>install-helpers/produce-bootc-digest-receipt.py inspect</code>. The immutable<br>
+  registry digest receipt is the collected local representation, carries the<br>
+  canonical <code>application/vnd.mcnf.bootc-image-receipt+json</code> media type, and is rebound<br>
+  to its exact image reference, architecture, release role, epoch, and revision.</li>
+</ul>
+<p>Every caller-supplied file must be an absolute, non-empty, bounded,<br>
+single-link regular file that is not group/other writable. Owner-writable<br>
+tracked keys and normal <code>0644</code> release artifacts remain admissible. Files may not be duplicated across roles or<br>
+companions. JSON duplicate keys, unknown/missing fields, null identities,<br>
+transport-prefixed bootc references, unsupported Cuttlefish formats, symlinks,<br>
+group/other-writable inputs, and changes to any supplied file before plan<br>
+publication fail closed. The canonical plan is bounded to 1 MiB,<br>
+fsynced as mode <code>0400</code>, and published by an exclusive same-filesystem hard link<br>
+without replacing an existing output.</p>
+<h2 id="farm-evidence">Farm evidence</h2>
+<ul>
+<li><code>.50</code>, slot <code>crit006-output-plan-hostile-r529</code>:<br>
+<code>python3 install-helpers/test-produce-release-output-plan.py</code> passed. The suite<br>
+  verifies every exact argv and companion mapping plus caller-supplied verifier<br>
+  injection, missing/extra roles, null/stale identities, malformed epoch,<br>
+  duplicate inode, relative/writable/symlink input, unsupported source-kind,<br>
+  duplicate JSON key, transport-prefixed bootc reference, and existing-output<br>
+  refusal.</li>
+<li><code>.170</code>, slot <code>crit006-output-plan-compile-r529</code>:<br>
+<code>python3 -m py_compile install-helpers/produce-release-output-plan.py install-helpers/test-produce-release-output-plan.py</code><br>
+  passed.</li>
+<li><code>.196</code>, slot <code>crit006-output-plan-tabnanny-r529</code>:<br>
+<code>python3 -m tabnanny install-helpers/produce-release-output-plan.py install-helpers/test-produce-release-output-plan.py</code><br>
+  passed.</li>
+<li>Local <code>git diff --check</code> passed. ShellCheck is not applicable because the two<br>
+  executables are Python.</li>
+</ul>
+<h2 id="remaining-wl-crit-006-acceptance">Remaining WL-CRIT-006 acceptance</h2>
+<ul>
+<li>Finish the concurrent Browser frozen-profile producer and revision-aware<br>
+  verifier interface, then provide that exact snapshot to this producer.</li>
+<li>Supply the real signed RPMs, candidate manifests, immutable derivative/image<br>
+  outputs, receipts, release key, signer identity, and release revision/epoch.</li>
+<li>Generate this canonical plan, run the seven owning verifiers through the<br>
+  collector, and retain the resulting immutable release-output manifest.</li>
+<li>Run and verify the first full release build, RPM headers/signatures, payloads,<br>
+  derivative manifests, and release integrity.</li>
+<li>Complete deferred, non-blocking post-release one-node acceptance and recovery<br>
+  proof.</li>
+</ul>

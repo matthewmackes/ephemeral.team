@@ -1,0 +1,53 @@
+<h1 id="wl-func-017-vehicle-reboot-audit-truth-r8">WL-FUNC-017 vehicle reboot audit truth — r8</h1>
+<p>Date: 2026-08-09</p>
+<p>Base revision: <code>6d8475730fe38ce868d99b80c8bb47f3abd76fe5</code></p>
+<h2 id="production-correction">Production correction</h2>
+<p><code>events::append_and_alert</code> now returns <code>true</code> only after the hash-chained event<br>
+row commits. Store-open or append failure is logged and returns <code>false</code>. Alert<br>
+hooks remain best-effort and are explicitly outside that result; this evidence<br>
+does not claim hook delivery.</p>
+<p>The vehicle reboot path preserves HMAC authorization before the live ESN probe,<br>
+typed arming before SSH, and audit persistence after successful SSH. A successful<br>
+SSH reboot with a failed audit commit remains <code>ok: true</code> with<br>
+<code>applied: "reboot issued"</code>, reports <code>audited: false</code>, and returns the bounded<br>
+detail <code>reboot issued, but the audit event did not commit</code>.</p>
+<h2 id="exact-bigboy-verification">Exact BigBoy verification</h2>
+<p>Host: XEN-BIGBOY build VM <code>172.20.0.130</code></p>
+<p>Slot: <code>vehicle-audit-truth-r8</code></p>
+<p>Committed-audit fixture:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.130 MCNF_BUILD_SLOT=vehicle-audit-truth-r8 \
+  install-helpers/xcp-build.sh cargo test -p mackesd \
+  workers::vehicle::tests::successful_reboot_reports_audited_only_after_event_commit \
+  -- --exact --nocapture
+</code></pre>
+<p>Result: PASS — <code>1 passed; 0 failed; 4406 filtered out</code>. The test reopens the<br>
+SQLite store and proves the committed row is <code>admin_action</code>, actor<br>
+<code>peer:rig-1</code>, with the exact vehicle/reboot/ESN payload before accepting<br>
+<code>audited: true</code>.</p>
+<p>Hostile store-open failure fixture:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.130 MCNF_BUILD_SLOT=vehicle-audit-truth-r8 \
+  install-helpers/xcp-build.sh cargo test -p mackesd \
+  workers::vehicle::tests::successful_reboot_with_forced_audit_store_failure_is_not_fabricated \
+  -- --exact --nocapture
+</code></pre>
+<p>Result: PASS — <code>1 passed; 0 failed; 4406 filtered out</code>. A regular file blocks<br>
+the configured database parent, so store open fails deterministically after the<br>
+fake SSH reboot succeeds. The reply remains applied and successful while<br>
+<code>audited</code> is false and the bounded audit error is exact.</p>
+<p>Exact two-file formatting check after the final formatting-only adjustment:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.130 MCNF_BUILD_SLOT=vehicle-audit-truth-r8 \
+  install-helpers/xcp-build.sh sync
+ssh -i /root/.ssh/mackes_mesh_ed25519 -o BatchMode=yes mm@172.20.0.130 \
+  'cd ~/magic-mesh-farm-vehicle-audit-truth-r8 &amp;&amp; rustfmt --edition 2021 --check \
+   crates/mesh/mackesd/src/events.rs \
+   crates/mesh/mackesd/src/workers/vehicle.rs'
+</code></pre>
+<p>Result: PASS, exit 0 with no rustfmt diff.</p>
+<p>Scoped local <code>git diff --check</code> also passed.</p>
+<h2 id="source-identity">Source identity</h2>
+<pre><code class="language-text">ef70c42efbaa4fb769f596ef39964a8294d5717d50829bfb5159d137407bbfa0  crates/mesh/mackesd/src/events.rs
+ccd7051a4317fdb20408e6c7d9ced856b8ef8f6ace2fd65e62f23ee5fb1b24c7  crates/mesh/mackesd/src/workers/vehicle.rs
+50bdb3229f1c7031bfa1c7e2b838beeba34000cdbca27a2a5fdddc7a7bfbfb12  scoped source diff
+</code></pre>
+<p>No commit or live MG90 reboot was performed. Concurrent dirty<br>
+<code>desktop_sources</code>, shell-health, and unrelated evidence changes were not edited.</p>

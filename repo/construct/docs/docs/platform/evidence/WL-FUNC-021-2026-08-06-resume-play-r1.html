@@ -1,0 +1,55 @@
+<h1 id="wl-func-021-authenticated-music-resume-playback-2026-08-06">WL-FUNC-021 — authenticated Music Resume playback (2026-08-06)</h1>
+<p>Status: implementation slice complete; WL-FUNC-021 remains <code>Remaining</code> because<br>
+live provider, engine, seat, DLNA, and full Bus-parity acceptance are still<br>
+open.</p>
+<h2 id="goal">Goal</h2>
+<p>Close the daemon-backed Resume path for typed Episode, Chapter, and Audiobook<br>
+bookmark rows without creating a second queue authority or allowing the<br>
+standalone Music binary to mint a mutation token.</p>
+<h2 id="implementation">Implementation</h2>
+<ul>
+<li><code>crates/services/mde-musicd/src/queue.rs</code> adds the queue-authority<br>
+<code>select_or_enqueue</code> seam. It selects an existing entry or appends and selects<br>
+  a new typed resume entry atomically, preserving the cursor/list invariant.</li>
+<li><code>crates/services/mde-musicd/src/bus_responder.rs</code> now admits typed bookmark<br>
+  audio Resume requests through the existing selected-source candidate and<br>
+  engine path. The queue is cloned and committed only after engine admission;<br>
+  an unavailable engine or failed start cannot leave a partial queue mutation.<br>
+  Ordinary non-current Music rows retain the stricter <code>content_not_current</code><br>
+  behavior.</li>
+<li><code>crates/desktop/mde-music-egui/src/app.rs</code> emits a validated unsigned<br>
+<code>MusicActionRequestV1</code> containing the bookmark's source-qualified content<br>
+  kind and millisecond position. The Resume affordance is disabled in the<br>
+  standalone app and reports that the authenticated Construct shell is<br>
+  required.</li>
+<li><code>crates/desktop/mde-shell-egui/src/main.rs</code> installs the shell publisher.<br>
+  The shell signs the body with the existing root <code>music-workspace</code> authority<br>
+  and persists it on <code>action/music/workspace</code>; missing Bus state fails closed.</li>
+</ul>
+<p>No armed token is retained in the Music UI, and no second executor, Bus writer,<br>
+bookmark store, or provider session owner was introduced.</p>
+<h2 id="farm-verification">Farm verification</h2>
+<ul>
+<li><code>.90</code>, slot <code>music-resume-full-r1</code>: <code>cargo test -p mde-musicd</code> — <code>167 passed,
+  0 failed</code>; doctests <code>0 passed, 0 failed</code>.</li>
+<li><code>.50</code>, slot <code>music-resume-ui-r2</code>: <code>cargo test -p mde-music-egui</code> — <code>39 passed,
+  0 failed</code>; this includes the typed Resume source-kind/position regression.</li>
+<li><code>.90</code>, slot <code>music-resume-shell-r2</code>: the full <code>mde-shell-egui</code><br>
+<code>--no-default-features</code> build compiled and ran <code>1451</code> tests; <code>1439 passed</code><br>
+  and <code>12 failed</code> in pre-existing Car pixel, shell catalog, IAC fixture,<br>
+  navigation, surface-taxonomy, and switcher tests outside this Music slice.<br>
+  The focused Music mount test<br>
+<code>shell_mounts_and_renders_the_media_surface</code> passed <code>1/1</code>.</li>
+<li><code>.50</code>, slot <code>music-resume-format-r1</code>: the repository-wide <code>cargo fmt --all
+  -- --check</code> reports broad pre-existing drift across unrelated dirty files;<br>
+  it also reported existing file-wide drift in the touched large modules. No<br>
+  bulk formatter rewrite was applied. <code>git diff --check</code> passed locally.</li>
+<li>BigBoy <code>.130</code> was down/unreachable for this slice; no BigBoy result is<br>
+  claimed.</li>
+</ul>
+<h2 id="remaining-proof">Remaining proof</h2>
+<p>This is fixture-backed farm evidence, not live playback. Live provider decode,<br>
+network-loss cache playback, audible engine proof, live seat handoff, DLNA<br>
+session/control, UI removal of the legacy worker after full Bus parity, Dell<br>
+seat acceptance, and release/RPM gates remain required before WL-FUNC-021 or<br>
+the broader drain goal can close.</p>

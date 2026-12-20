@@ -1,0 +1,64 @@
+<h1 id="back-end-stack-maintenance-w1460w1485">Back End Stack maintenance (W1460–W1485)</h1>
+<p>One watched maintenance run for the Back End Stack server (172.20.0.2): update, stop, reboot, start, reconnect, shown live on every Leanback TV.</p>
+<h2 id="parts">Parts</h2>
+<table>
+<thead>
+<tr>
+<th>Where</th>
+<th>What</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>mde/server/arr-stack/maint/mde-backend-maint</code></td>
+<td>The run (Python 3.6, root). <code>preflight</code>, <code>run &lt;plan&gt; [--dry-run] [--security-only]</code>, <code>resume</code>, <code>cancel</code>, <code>rollback [--dry-run]</code>.</td>
+</tr>
+<tr>
+<td><code>mde-backend-maint@&lt;plan&gt;.service</code></td>
+<td>Runs one plan. <code>KillMode=process</code>, <code>SuccessExitStatus=1 2 3</code> (the journal, not the unit, says whether it failed).</td>
+</tr>
+<tr>
+<td><code>mde-backend-maint-resume.service</code></td>
+<td>Boot oneshot: continues a run that rebooted (only when the journal says <code>running</code> at phase <code>reboot</code>).</td>
+</tr>
+<tr>
+<td><code>mde-backend-maint-api</code> (+ <code>.socket</code>, <code>@.service</code>)</td>
+<td>Port 8098, token in <code>X-Api-Key</code> (<code>/etc/mde-backend/maint.token</code>). <code>POST /maint/start/&lt;plan&gt;</code> (409 if running), <code>POST /maint/cancel</code>, <code>GET /maint/preflight</code>. Fixed verbs; no command text reaches a shell.</td>
+</tr>
+<tr>
+<td><code>mde-backend-maint-schedule</code> (+ timer)</td>
+<td>Optional. Inert unless <code>/etc/mde-backend/schedule</code> exists (plan, window, days, min gap). Decisions logged to <code>/var/lib/mde-backend/schedule.log</code>.</td>
+</tr>
+<tr>
+<td><code>mde-backend-status</code></td>
+<td>The read-only report on :8099 now carries <code>maint</code>, <code>boot_id</code>, <code>kernel</code>.</td>
+</tr>
+<tr>
+<td>TV: <code>mde-media-core/src/arr.rs</code> (<code>Maint</code>, <code>parse_maint</code>, <code>maint_start</code>, <code>maint_cancel</code>), <code>mde-leanback-app/src/mediamgmt.rs</code>, <code>settings/pages.rs</code> (<code>media.maint.*</code> rows, PIN)</td>
+<td>Parse, poll (2 s while running or offline), show rows and notices. TV needs <code>"maint": {"url", "api_key"}</code> in <code>arr.json</code>.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="plans">Plans</h2>
+<p><code>containers</code> (pull images, restart) · <code>full</code> (dnf upgrade, images, reboot if needed) · <code>restart</code> (no updates) · <code>reboot</code> (reboot only).</p>
+<h2 id="phases-journal-phase">Phases (journal <code>phase</code>)</h2>
+<p><code>preflight → snapshot → drain → stop → update → reboot → boot → start → verify → done | failed | cancelled</code></p>
+<ul>
+<li><strong>snapshot:</strong> arr configs, Jellyfin DBs and settings, Airsonic data volume and <code>/STORAGE1B/subsonic</code> (each under 2 GB), image ids; last 3 kept in <code>/var/lib/mde-backend/snapshots</code>.</li>
+<li><strong>drain:</strong> pauses NZBGet (unless already paused) and waits for post-processing.</li>
+<li><strong>stop:</strong> NZBGet, Sonarr, Radarr, Prowlarr, AIRSONIC, jellyfin-V8, then <code>pod-arr.service</code>.</li>
+<li><strong>start:</strong> reverse order, each gated on its HTTP health URL with one retry. Pod members come back with <code>pod-arr.service</code>; Jellyfin and Airsonic start in their own <code>systemd-run --scope</code> (a plain <code>podman start</code> inside the unit orphans them).</li>
+<li><strong>cancel:</strong> honoured before <code>update</code>; after that the run finishes.</li>
+</ul>
+<h2 id="journal-varlibmde-backendmaintjson">Journal <code>/var/lib/mde-backend/maint.json</code></h2>
+<p><code>id, plan, result (running|done|failed|cancelled), phase, step, started, ended, downtime_s, containers{name:{state,t,note}}, preflight, snapshot, digests_before, packages, error, notice, log[last 60], boot_id, dry_run</code>. <code>history.jsonl</code> keeps one line per finished run.</p>
+<h2 id="if-a-run-dies-mid-way">If a run dies mid-way</h2>
+<ol>
+<li><code>cat /var/lib/mde-backend/maint.json</code> — <code>phase</code> and <code>log</code> say where.</li>
+<li><code>podman ps -a</code>; start what is down: pod members <code>systemctl start pod-arr.service</code>, others <code>systemd-run --scope --unit=mde-ctr-&lt;name&gt;-$(date +%s) podman start &lt;name&gt;</code>.</li>
+<li>Check each container's parent is a live <code>conmon</code>, not PID 1 (<code>ps -o ppid= -p $(podman inspect -f '{{.State.Pid}}' &lt;name&gt;)</code>). An orphan: <code>podman stop</code> (it errors but kills it), then start in a scope.</li>
+<li>Configs and databases: the newest <code>snapshots/</code> folder (restored by hand). Images: <code>mde-backend-maint rollback</code> re-tags the pod services' recorded ids and restarts them; Jellyfin and Airsonic are listed but must be recreated by hand from the old id in <code>digests_before</code>.</li>
+<li>Clear a stuck journal by hand only if no run is really active: set <code>"result": "failed"</code>.</li>
+</ol>
+<h2 id="tested">Tested</h2>
+<p>Dry-run on the build host and the server; two real <code>restart</code> runs on 2026-12-08. Not yet exercised for real: <code>containers</code> and <code>full</code> plans, dnf upgrade, reboot + resume, cancel, rollback.</p>

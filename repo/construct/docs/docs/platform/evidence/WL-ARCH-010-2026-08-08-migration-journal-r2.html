@@ -1,0 +1,38 @@
+<h1 id="wl-arch-010-durable-migration-command-journal-2026-08-08">WL-ARCH-010 durable migration command journal — 2026-08-08</h1>
+<p>Cold-migration effects still execute only through <code>WorkloadComputeWorker</code>, but<br>
+the reconciler boundary is no longer volatile. Each bounded, typed migration<br>
+command is atomically persisted as <code>Pending</code> before its actuator call, changed<br>
+to <code>Applied</code> after a terminal result, and removed only after the containing<br>
+directory is synchronized. Startup recovery replays only pending commands;<br>
+applied records are cleaned without repeating their effects. Retryable recovery<br>
+is paced at the same bounded backoff used by Workload reconciliation.</p>
+<p>Journal admission rejects unknown fields, duplicate JSON keys, oversized domain<br>
+definitions, invalid identities, symlink/non-regular records, and more than 32<br>
+retained commands. The production libvirt adapter treats replayed shutdown,<br>
+define/start, observation, and relinquish operations idempotently while still<br>
+refusing unrelated backend errors.</p>
+<h2 id="verification">Verification</h2>
+<ul>
+<li><code>lint-workload-authority.sh --self-test</code>: passed.</li>
+<li><code>lint-workload-authority.sh</code>: passed; the gate now requires the durable<br>
+  migration boundary as well as reconciler ownership.</li>
+<li>BigBoy <code>.130</code>, slot <code>arch010-migration-journal-tests-r2</code>:<br>
+  the first broad test-target build exhausted <code>/home</code> before execution. After<br>
+  reclaiming completed isolated slots, slot<br>
+<code>arch010-migration-journal-tests-r3</code> ran<br>
+<code>cargo test --locked -p mackesd --lib workload_compute::tests -- --nocapture</code>:<br>
+  31 passed, 0 failed, 4,348 filtered out.</li>
+<li>Focused remote rustfmt for <code>workload_compute.rs</code>: passed.</li>
+<li><code>git diff --check</code>: passed.</li>
+</ul>
+<h2 id="source-hashes">Source hashes</h2>
+<pre><code class="language-text">9d83dfc666f9b873a04fc76186b135e2cd7b91c301bffb487228c0f338d7ae5b  crates/mesh/mackesd/src/workers/workload_compute.rs
+4de755c08ec1ca42ad549b52d7337af7a0505f9f641b73b90e173ef562a5b7d4  install-helpers/lint-workload-authority.sh
+394f4c87c7aca883098e9605a8458f04bb8ad472b630842ad6bc487a5e47a3dc  docs/platform/workload-authority-inventory.md
+</code></pre>
+<h2 id="remaining-acceptance-gap">Remaining acceptance gap</h2>
+<p>This closes the node-local migration-command loss window, not the entire<br>
+distributed migration protocol. Source/target event cursors and pending<br>
+commit/rollback state in <code>compute_migrate</code> remain memory-backed, and live<br>
+libvirt crash/recovery plus Dell/seat-15 attachment proof remain open. ARCH-010<br>
+therefore remains <code>Remaining</code>.</p>

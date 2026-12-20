@@ -1,0 +1,120 @@
+<h1 id="edtb-the-word-97-toolbar-for-the-text-editor-mde-editor-egui">EDTB — the Word-97 toolbar for the text editor (<code>mde-editor-egui</code>)</h1>
+<blockquote>
+<p><strong>Design-standard note (2026-07-22):</strong> look-and-feel guidance in this doc is subordinate to the platform interface standard — see <a href="platform-interfaces.md">platform-interfaces.md</a> (Apple-HIG-principled Construct + Car). Feature/behavior content remains authoritative.</p>
+</blockquote>
+<p>Operator-locked 2026-07-04 (10-Q <code>/plan</code> survey). An extensive toolbar chrome for the<br>
+editor surface matching the features/functions of <strong>Microsoft Word 97</strong> — the menu bar<br>
++ Standard toolbar + Formatting toolbar — adapted honestly to a plain-text/markdown<br>
+editor on the Construct platform. Companions: <code>editor.md</code> (the editor architecture;<br>
+EDITOR-1..4/7/9 landed, EDITOR-5 in flight).</p>
+<h2 id="locked-decisions">Locked decisions</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Formatting semantics</td>
+<td><strong>Markdown-backed</strong> — formatting buttons make real, visible markup edits: Bold → <code>**sel**</code>, Italic → <code>*sel*</code>, Style dropdown → <code>#</code>-heading levels, lists → line prefixes. The buffer stays plain text; tree-sitter's markdown grammar highlights it. (Underline: md has none — insert <code>&lt;u&gt;…&lt;/u&gt;</code>, honest HTML-in-md.)</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Bars</td>
+<td><strong>All three</strong> — the menu bar (File/Edit/View/Insert/Format/Tools/Table/Help) + the Standard toolbar (New/Open/Save/Print/Cut/Copy/Paste/Undo/Redo/Find/Zoom…) + the Formatting toolbar (Style/Font/Size/B/I/U/lists/indent).</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Look</td>
+<td><strong>Carbon-dark Word layout</strong> — the exact Word-97 button order/grouping/dropdowns drawn in Carbon tokens + line-art glyphs (§4). Not the beveled-grey retro skin.</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Function scope</td>
+<td><strong>Everything real, phased</strong> — §7 hard rule: no dead buttons. A control appears only when its backend lands (print/spell/preview are later phases); no disabled placeholders.</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Print</td>
+<td><strong>CUPS <code>lp</code></strong> — Print sends the buffer as formatted plain text (mono; optional line numbers); Print Preview shows the paginated text. PDF-pretty rendering is a possible later upgrade.</td>
+</tr>
+<tr>
+<td>6</td>
+<td>Spelling</td>
+<td><strong>System hunspell</strong> + dictionaries (an RPM <code>Requires</code>); red squiggly underlines in the widget + the F7 spell dialog.</td>
+</tr>
+<tr>
+<td>7</td>
+<td>Font + Size dropdowns</td>
+<td><strong>Global shell setting</strong> — they set the platform-wide font/size (persisted shell config, applied live), not a per-buffer view. (Zoom stays the editor-view scale control, separate per Word.)</td>
+</tr>
+<tr>
+<td>8</td>
+<td>Tables + lists</td>
+<td><strong>Word grid-picker → markdown table</strong> — Insert Table opens the rows×cols hover grid, inserts a md-table skeleton; Bullets/Numbering toggle <code>-</code> / <code>1.</code> prefixes on selected lines; Increase/Decrease Indent shifts list nesting.</td>
+</tr>
+<tr>
+<td>9</td>
+<td>Bar visibility</td>
+<td><strong>Compact-aware</strong> — expanded mode shows all three bars; compact mode collapses to the menu bar only. (No per-bar View toggles.)</td>
+</tr>
+<tr>
+<td>10</td>
+<td>Preview</td>
+<td><strong>Split preview toggle</strong> — View→Preview (+ toolbar button) opens a side-by-side rendered-markdown pane (headings/bold/lists/tables via Carbon text styles).</td>
+</tr>
+</tbody>
+</table>
+<h2 id="architecture">Architecture</h2>
+<p>New modules in <code>crates/desktop/mde-editor-egui</code>: <code>menu_bar.rs</code> (the 8 Word menus →<br>
+existing seams: file ops, clipboard, undo/redo, finder/palette, view toggles),<br>
+<code>toolbar.rs</code> (Standard + Formatting strips over shared button/dropdown widgets),<br>
+<code>md_actions.rs</code> (the pure markdown edit engine: wrap-selection, heading-set,<br>
+line-prefix toggles, indent shift, table skeleton — all <code>Buffer</code> edits, unit-testable),<br>
+<code>table_picker.rs</code> (the hover grid), later <code>print.rs</code> (lp pipe), <code>spell.rs</code> (hunspell<br>
+seam), <code>preview.rs</code> (split rendered pane). <code>panel.rs</code> mounts: menu bar → toolbars →<br>
+(tree | editor | preview). Every action routes through the same seams the palette<br>
+uses (<code>EditorSurface</code>/<code>Buffer</code>/widget clipboard), §6 glue. Menus/toolbars honor the<br>
+compact↔expand mode (#9). The Font/Size global setting persists via the shell's<br>
+config path + applies through the mde-egui font install (its own task — cross-crate).</p>
+<h2 id="phases-per-lock-4-a-button-ships-only-with-its-backend">Phases (per lock #4 — a button ships only with its backend)</h2>
+<ul>
+<li><strong>P1 (EDTB-1..4):</strong> menu bar + Standard (minus Print/Spell) + Formatting bars, md<br>
+  actions, grid-picker tables, zoom, compact-aware; Font/Size global-setting wiring.</li>
+<li><strong>P2 (EDTB-5):</strong> Print + Print Preview (CUPS).</li>
+<li><strong>P3 (EDTB-6):</strong> hunspell spelling + squiggles + F7 dialog (RPM <code>Requires: hunspell</code>).</li>
+<li><strong>P4 (EDTB-7):</strong> the split markdown preview.</li>
+</ul>
+<h2 id="acceptance-runtime-observable">Acceptance (runtime-observable)</h2>
+<ul>
+<li>The editor shows the Word-97 menu bar + two toolbars (Carbon-dark, Word order);<br>
+  compact mode leaves only the menu bar.</li>
+<li>B/I/U/Style/lists/indent make the real markup edits at every caret (multi-cursor<br>
+  aware); undo groups sanely; the grid picker inserts a working md table.</li>
+<li>New/Open/Save/SaveAs/Cut/Copy/Paste/Undo/Redo/Find/Zoom all drive the real seams.</li>
+<li>Font/Size dropdowns change the platform font/size persistently (visible everywhere).</li>
+<li>P2: Print produces paper via CUPS; Preview paginates. P3: misspellings squiggle +<br>
+  F7 walks them (hunspell present via RPM). P4: the split preview renders headings/<br>
+  bold/lists/tables live as you type.</li>
+</ul>
+<h2 id="risks">Risks</h2>
+<ul>
+<li><strong>mde-editor-egui contention</strong> — EDITOR-5 (widget.rs) is in flight; EDTB P1 lands in<br>
+  panel.rs + new modules → serialize EDTB behind EDITOR-5's landing.</li>
+<li><strong>hunspell</strong> = a system/RPM dep on the airgapped farm (build-time header need is<br>
+  avoidable by shelling <code>hunspell -a</code> — decide in EDTB-6).</li>
+<li><strong>Global font setting</strong> crosses crates (shell config + mde-egui fonts install) —<br>
+  keep it a small, honest, persisted setting; don't rebuild a settings framework.</li>
+<li>Word-97 breadth invites dead buttons — lock #4's phasing is the guard.</li>
+</ul>
+<h2 id="out-of-scope">Out of scope</h2>
+<ul>
+<li>True rich text / .rtf; WYSIWYG editing (the preview is read-only rendering).</li>
+<li>Word's Drawing toolbar, Columns, mail-merge, macros, grammar check.</li>
+<li>Toolbar customization/drag (Word had it; fixed layout here).</li>
+</ul>
+<h2 id="tasks-docsworklistmd-edtb-17">Tasks → <code>docs/WORKLIST.md</code> EDTB-1..7.</h2>

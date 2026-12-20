@@ -1,0 +1,30 @@
+<h1 id="wl-func-021-mesh-statussyncthing-churn-reduction-2026-08-07">WL-FUNC-021 — mesh-status/Syncthing churn reduction (2026-08-07)</h1>
+<h2 id="audit">Audit</h2>
+<p><code>packaging/systemd/mesh-status.timer</code> invokes the oneshot every 30 seconds on<br>
+every node. The helper previously rewrote the replicated<br>
+<code>&lt;workgroup&gt;/&lt;hostname&gt;/shell-status.json</code> on every invocation, even when the<br>
+version, role, and service booleans were unchanged. The only changing field<br>
+was <code>updated_ms</code>; no current consumer reads that field, and the peer snapshot<br>
+reader consumes the stable service/version payload.</p>
+<h2 id="scoped-mitigation">Scoped mitigation</h2>
+<p><code>install-helpers/mesh-status-snapshot.sh</code> now compares the existing and<br>
+candidate peer records after removing only the numeric <code>updated_ms</code> field. It<br>
+rewrites when the record is missing, unreadable, malformed, or materially<br>
+changed, and otherwise performs no write. The existing direct best-effort write<br>
+and graceful failure behavior are retained. The local aggregate snapshot and<br>
+timer cadence were not changed.</p>
+<h2 id="verification">Verification</h2>
+<p><code>bash -n install-helpers/mesh-status-snapshot.sh</code> passed locally. The focused<br>
+root probe ran the helper three times against a temporary workgroup on farm<br>
+host <code>.90</code>, slot <code>mesh-status-dedupe-r1</code>, with stable stubbed service probes.<br>
+The first run created the peer record; the second run left its inode mtime and<br>
+SHA-256 unchanged despite a new candidate timestamp; a third run with a<br>
+changed <code>nebula</code> probe rewrote the record and the aggregate snapshot completed:</p>
+<pre><code class="language-text">first_mtime=1786075589 second_mtime=1786075589 third_mtime=1786075592
+first_sha=5ba2d758d222e6c11795b921d0a385472d421d177b3c73342afed88307deb623
+second_sha=5ba2d758d222e6c11795b921d0a385472d421d177b3c73342afed88307deb623
+third_sha=f19bb6615dba71397a58960592216855e6a70674386ed5328513d222b9b65ede
+PASS root probe: stable peer record was not rewritten; changed service state rewrote it; aggregate snapshot completed
+</code></pre>
+<p>This is source/probe evidence only; installed-seat post-change CPU sampling and<br>
+live Syncthing counters remain open.</p>

@@ -1,0 +1,352 @@
+<h1 id="sonobus-aoo-bench-gate-handoff-t2521-4-t2521-10">SonoBus / AOO Bench-Gate Handoff — T2521-4 + T2521-10</h1>
+<p><strong>Filed:</strong> 2026-05-15 (cycle 30 of the T2521 deploy run)<br>
+<strong>Owner:</strong> Operator (bench session required)<br>
+<strong>Scope:</strong> This document hands off the two remaining bench-gated<br>
+T2521 subtasks. Every other piece of T2521 (decision lock, authority,<br>
+schema, routes, WS, GUI, Q12 gate, snapshot picker, RPM/systemd/<br>
+firewall scaffolding, licensing notices, vendor skeleton) is already<br>
+<strong>shipped code-side and exercised by 154 pytest + 13 jest cases</strong> on<br>
+the current <code>master</code> branch.</p>
+<p>This handoff is intentionally action-oriented: the operator can use<br>
+it as a runbook for the bench session, and a future contributor can<br>
+read the "Acceptance" sections to know exactly what closes each task.</p>
+<hr>
+<h2 id="whats-already-in-place-no-operator-action-needed">What's already in place (no operator action needed)</h2>
+<table>
+<thead>
+<tr>
+<th>Subtask</th>
+<th>Status</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>T2521-1</strong> Decisions Q1–Q21</td>
+<td>✓ Done</td>
+<td><code>docs/architecture/SONOBUS_AOO_TRANSPORT.md</code> §0</td>
+</tr>
+<tr>
+<td><strong>T2521-2</strong> Architecture doc</td>
+<td>✓ Done</td>
+<td><code>docs/architecture/SONOBUS_AOO_TRANSPORT.md</code></td>
+</tr>
+<tr>
+<td><strong>T2521-3</strong> Authority + DB</td>
+<td>✓ Done</td>
+<td><code>app/services/sonobus/binding_*.py</code>; 45 pytest cases</td>
+</tr>
+<tr>
+<td><strong>T2521-5</strong> REST + WS</td>
+<td>✓ Done (cycles 26-28)</td>
+<td><code>app/services/sonobus/binding_routes.py</code> — 25 endpoints + <code>/api/sonobus/events</code> WS; 53 pytest cases</td>
+</tr>
+<tr>
+<td><strong>T2521-6</strong> Carbon workspace</td>
+<td>✓ Done (cycle 27)</td>
+<td><code>web/src/app/pages/sonobus/</code> — 9 region pages + shell + tabs; 14 jest cases; nav entry in <code>GlobalTreeNav</code></td>
+</tr>
+<tr>
+<td><strong>T2521-7</strong> Snapshot + Q12</td>
+<td>✓ Done (cycle 28)</td>
+<td><code>AudioInterfaceRegistry</code> SonoBus projection; <code>SnapshotInterfacePicker</code> SonoBus group; <code>recorder_service.assert_no_sonobus_interface_ids</code>; 18 regression tests</td>
+</tr>
+<tr>
+<td><strong>T2521-8</strong> Installer/RPM</td>
+<td>✓ Done (cycle 29)</td>
+<td><code>packaging/rpm/map2.spec</code> install + %preun + %postun; <code>systemd/map2-sonobus-transport.service</code>; <code>systemd/firewalld/map2-sonobus.xml</code>; <code>etc/map2/sonobus.env.example</code>; 17 pytest cases</td>
+</tr>
+<tr>
+<td><strong>T2521-9</strong> Licensing</td>
+<td>✓ Done</td>
+<td><code>docs/THIRD_PARTY_NOTICES.md</code> AOO BSD-3 + 3 fetched deps; <code>docs/architecture/LICENSE_COMPATIBILITY.md</code>; 8 pytest cases</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Total T2521 test surface: 154 pytest + 13 jest cases, all green.</strong></p>
+<hr>
+<h2 id="t2521-4-map2-sonobus-transport-c-daemon">T2521-4 — <code>map2-sonobus-transport</code> C++ daemon</h2>
+<p><strong>Why bench-gated:</strong> This is the RT audio path. The daemon hands<br>
+PCM samples between the JACK/PipeWire client thread (RT scheduled<br>
+FF/80) and the AOO source/sink runtime over UDP. Wire-up requires:</p>
+<ul>
+<li>A real audio interface bound to JACK/PipeWire at 48 kHz / 64 samples</li>
+<li>Two MAP2 nodes on the same LAN so peer discovery + AOO transport<br>
+    can be exercised end-to-end</li>
+<li>RT priority elevation (<code>LimitRTPRIO=40</code> in the systemd unit,<br>
+    backed by <code>rtkit-daemon</code>)</li>
+<li>An audible test source (the operator's guitar / signal generator)<br>
+    so latency + dropouts can be measured</li>
+</ul>
+<p>None of those are reproducible in an autonomous run.</p>
+<h3 id="what-still-needs-to-land">What still needs to land</h3>
+<ol>
+<li>
+<p><strong>Vendor the AOO source tree</strong> into <code>vendor/aoo/</code>:<br>
+   - Clone <code>https://git.iem.at/cm/aoo</code> at a release tag (latest<br>
+     stable at handoff time: <code>v2.0-pre</code>)<br>
+   - Verify the BSD-3-Clause <code>LICENSE</code> lands at <code>vendor/aoo/LICENSE</code><br>
+   - Update <code>vendor/aoo/VERSION</code> with the upstream commit and the<br>
+     vendor-pull ISO timestamp<br>
+   - <strong>Do NOT manually create <code>vendor/aoo/CMakeLists.txt</code></strong> — that<br>
+     file ships with the AOO source. The pytest gate<br>
+<code>test_vendor_aoo_has_no_cmakelists_yet</code> enforces absence until<br>
+     the source pull lands.</p>
+</li>
+<li>
+<p><strong>Daemon binary</strong> at <code>juce-engine/SonoBusDaemon/</code>:<br>
+   - New CMake target <code>map2-sonobus-transport</code> (standalone executable)<br>
+   - Links AOO + libuv (UDS bridge) + JACK or PipeWire client<br>
+   - Reads UDS messages from the backend's <code>SonoBusBindingAuthority</code><br>
+     and updates AOO sources/sinks accordingly<br>
+   - Publishes per-binding metrics (RTT, loss, jitter, resends,<br>
+     observed_latency) back through the same UDS to feed<br>
+<code>GET /api/sonobus/diagnostics</code><br>
+   - Pushes peer-up/peer-down + session-start/session-stop +<br>
+     metric-snapshot events into the existing <code>/api/sonobus/events</code><br>
+     WS surface so the GUI Diagnostics page populates live</p>
+</li>
+<li>
+<p><strong>Supervisor</strong> at <code>app/services/sonobus/daemon_supervisor.py</code>:<br>
+   - Lifecycle: start / stop / restart on systemd-unit failure<br>
+   - Health probe: feeds <code>daemon_running</code> + <code>daemon_endpoint</code> fields<br>
+     into <code>GET /api/sonobus/status</code> (currently <code>False</code> / <code>None</code>)<br>
+   - Mirrors the controller-host supervisor pattern from<br>
+<code>app/services/maschine/maschine_mk1_daemon.py</code></p>
+</li>
+<li>
+<p><strong>Engine binding</strong> in <code>juce-engine/Source/Map2AudioEngine.cpp</code>:<br>
+   - SonoBus stream taps: <code>setSonoBusInputId(stream_id)</code> and<br>
+<code>setSonoBusOutputId(stream_id)</code> invoked from the snapshot<br>
+     publish path when <code>AudioStateDesiredIO.requested_*_interface_id</code><br>
+     carries a <code>sonobus:</code> ID<br>
+   - RT-safe: bind in <code>prepareToPlay</code>, swap atomic flag references,<br>
+     never call <code>malloc</code> from <code>processBlock</code></p>
+</li>
+<li>
+<p><strong>Wire-up follow-ups already filed software-side:</strong><br>
+   - <code>app/services/sonobus/__init__.py</code> exports <code>assert_not_sonobus_id</code><br>
+     — Recorder side already gates it; if other services pick up<br>
+     interface IDs later they call the same helper<br>
+   - <code>_sonobus_records_from_bindings</code> projects bindings into the<br>
+<code>AudioInterfaceRegistry</code> — daemon-side discovery results will<br>
+     additionally land via the registry's existing capability merge<br>
+     point</p>
+</li>
+</ol>
+<h3 id="acceptance-criteria-closes-t2521-4">Acceptance criteria (closes T2521-4)</h3>
+<ul>
+<li>[ ] <code>map2-sonobus-transport</code> daemon binary builds clean with<br>
+<code>cmake --build juce-engine/build --target map2-sonobus-transport</code></li>
+<li>[ ] Daemon starts via <code>systemctl start map2-sonobus-transport.service</code><br>
+      with the shipped systemd unit and reaches the<br>
+<code>/api/sonobus/status</code> daemon_running=True check within 5s</li>
+<li>[ ] Daemon-side metrics (RTT, loss%, jitter) populate<br>
+<code>/api/sonobus/diagnostics</code> for every enabled binding</li>
+<li>[ ] WS events (peer-up/peer-down/session-start/session-stop/metric-<br>
+      snapshot) reach the GUI Diagnostics page in real time</li>
+<li>[ ] Engine <code>setSonoBusInputId</code> / <code>setSonoBusOutputId</code> bind streams<br>
+      without RT regressions (paired ON-vs-OFF 5-min soak shows no<br>
+      delta on the JUCE callback jitter percentile)</li>
+</ul>
+<hr>
+<h2 id="t2521-10-bench-validation-matrix">T2521-10 — Bench validation matrix</h2>
+<p><strong>Why bench-gated:</strong> Requires two physical MAP2 nodes on the same LAN<br>
+with synchronized clocks and an impairment emulator (<code>tc netem</code> or a<br>
+managed switch with policy shaping). Each soak runs ≥10 minutes per<br>
+profile and produces evidence artifacts under<br>
+<code>docs/fit-for-purpose-evidence/&lt;YYYYMMDD&gt;/sonobus-validation/</code>.</p>
+<h3 id="profile-matrix-per-the-q19-lock-same-lan-impairment">Profile matrix (per the Q19 lock — same-LAN + impairment)</h3>
+<table>
+<thead>
+<tr>
+<th>Profile</th>
+<th>Latency target</th>
+<th>Jitter cap</th>
+<th>Loss tolerance</th>
+<th>Expected outcome</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>pcm_lowest_latency</code> (default)</td>
+<td>≤ 12 ms p99</td>
+<td>≤ 0.5 ms</td>
+<td>&lt; 0.1%</td>
+<td>0 xruns, 0 audible glitches</td>
+</tr>
+<tr>
+<td><code>pcm_resilient</code></td>
+<td>≤ 25 ms p99</td>
+<td>≤ 1.5 ms</td>
+<td>&lt; 1.5%</td>
+<td>0 audible glitches; up to 4 resend events / minute</td>
+</tr>
+<tr>
+<td><code>pcm_studio</code></td>
+<td>≤ 40 ms p99</td>
+<td>≤ 4 ms</td>
+<td>&lt; 4%</td>
+<td>Reliable for asynchronous tracking; not for live performance</td>
+</tr>
+</tbody>
+</table>
+<h3 id="required-evidence-artifacts-one-per-profile-per-impairment-level">Required evidence artifacts (one per profile per impairment level)</h3>
+<ol>
+<li><code>xrun_count.txt</code> — total xrun count across the soak (target: 0)</li>
+<li><code>peak_jitter_ms.txt</code> — peak JUCE-callback jitter (target: ≤ 0.35 ms)</li>
+<li><code>audio_rtt_ms.txt</code> — measured loopback RTT (target: ≤ profile cap)</li>
+<li><code>cpu_load.txt</code> — daemon + engine CPU% (target: ≤ 30% on isolated cores)</li>
+<li><code>resend_rate.txt</code> — AOO resend events per minute (target: profile-defined)</li>
+<li><code>screenshot_diagnostics.png</code> — <code>/sonobus/diagnostics</code> page at end of soak</li>
+<li><code>screenshot_overview.png</code> — <code>/sonobus</code> overview page at end of soak</li>
+<li><code>bench_runbook.md</code> — operator narrative + observed-vs-expected delta</li>
+</ol>
+<h3 id="impairment-matrix-tc-netem-applied-on-the-receiver-side-nic">Impairment matrix (tc netem, applied on the receiver-side NIC)</h3>
+<table>
+<thead>
+<tr>
+<th>Impairment</th>
+<th>Command</th>
+<th>Soak length</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Clean</td>
+<td>(none)</td>
+<td>30 min</td>
+</tr>
+<tr>
+<td>Light jitter</td>
+<td><code>tc qdisc add dev &lt;nic&gt; root netem delay 5ms 2ms 25%</code></td>
+<td>15 min</td>
+</tr>
+<tr>
+<td>Moderate loss</td>
+<td><code>tc qdisc add dev &lt;nic&gt; root netem loss 1%</code></td>
+<td>15 min</td>
+</tr>
+<tr>
+<td>Burst loss</td>
+<td><code>tc qdisc add dev &lt;nic&gt; root netem loss 5% 25%</code></td>
+<td>15 min</td>
+</tr>
+<tr>
+<td>Reorder</td>
+<td><code>tc qdisc add dev &lt;nic&gt; root netem delay 5ms reorder 25% 50%</code></td>
+<td>15 min</td>
+</tr>
+</tbody>
+</table>
+<p>Each (profile × impairment) combination produces the 8 artifacts above.</p>
+<h3 id="acceptance-criteria-closes-t2521-10">Acceptance criteria (closes T2521-10)</h3>
+<ul>
+<li>[ ] Three profiles × five impairment levels = 15 soak runs complete</li>
+<li>[ ] All artifacts populated under<br>
+<code>docs/fit-for-purpose-evidence/&lt;YYYYMMDD&gt;/sonobus-validation/</code></li>
+<li>[ ] Each profile meets its latency / jitter / xrun targets in the<br>
+      "Clean" impairment column at minimum</li>
+<li>[ ] At least the default <code>pcm_lowest_latency</code> profile passes all<br>
+      five impairment columns with 0 audible glitches (or the<br>
+      observed degradation is documented + filed as a follow-up)</li>
+<li>[ ] UI smoke: SonoBus Overview + Diagnostics pages stay<br>
+      responsive throughout the soak (no React re-mount storms,<br>
+      no WS handshake regressions)</li>
+<li>[ ] Installer smoke: <code>rpm -e map2 &amp;&amp; rpm -i map2-...rpm</code><br>
+      cycles cleanly — <code>%preun</code> stops the daemon, <code>%postun</code> drops<br>
+      the firewalld fragment, a follow-on <code>rpm -i</code> restores both</li>
+</ul>
+<hr>
+<h2 id="bench-session-runbook-operator-facing">Bench-session runbook (operator-facing)</h2>
+<p>When the operator runs the bench session, the following order<br>
+minimizes setup churn:</p>
+<ol>
+<li>
+<p><strong>Pre-flight (10 min)</strong><br>
+   - Reboot the primary MAP2 node so the GRUB <code>isolcpus=4,5</code><br>
+     kernel cmdline takes effect (see <code>docs/PROJECT_WORKLIST.md</code> §5<br>
+     RT/latency)<br>
+   - Confirm <code>systemctl is-enabled map2-sonobus-transport.service</code><br>
+     returns "enabled" (T2521-8 systemd unit)<br>
+   - Confirm <code>firewall-cmd --list-services</code> includes <code>map2-sonobus</code><br>
+     on the chosen zone</p>
+</li>
+<li>
+<p><strong>T2521-4 daemon bring-up (60-90 min)</strong><br>
+   - Vendor AOO source → <code>vendor/aoo/</code><br>
+   - Build the daemon target<br>
+   - Wire the supervisor<br>
+   - First-light test: a single binding between the two nodes plays<br>
+     pink noise without audible artifacts</p>
+</li>
+<li>
+<p><strong>T2521-10 soak runs (~4 hours wall clock for the full matrix)</strong><br>
+   - Execute the 15 (profile × impairment) soak runs from the matrix<br>
+   - Capture the 8 artifacts per run<br>
+   - Write the closeout <code>bench_runbook.md</code> per profile</p>
+</li>
+<li>
+<p><strong>Closeout</strong><br>
+   - Flip T2521-4 + T2521-10 worklist entries to <code>[✓] Done</code><br>
+   - Cross-link this handoff doc + the evidence dir<br>
+   - Flip parent T2521 epic to <code>[✓] Done</code> — full SonoBus deploy<br>
+     complete</p>
+</li>
+</ol>
+<hr>
+<h2 id="how-to-validate-the-code-side-t2521-surface-today">How to validate the code-side T2521 surface today</h2>
+<p>Without the daemon, the operator can still exercise the wire contract<br>
+end-to-end:</p>
+<pre><code class="language-bash"># Backend running on :8080
+curl http://127.0.0.1:8080/api/sonobus/status      # → daemon_running:false, authority_ok:true
+curl http://127.0.0.1:8080/api/sonobus/network     # → bind interface list, UDP 10000-10100
+curl http://127.0.0.1:8080/api/sonobus/diagnostics # → empty bindings list, daemon_running:false
+curl http://127.0.0.1:8080/api/sonobus/profiles    # → 3 built-in presets
+
+# Front-end on :3000 — every region page renders against the
+# stubbed daemon state without errors:
+xdg-open http://127.0.0.1:3000/sonobus
+xdg-open http://127.0.0.1:3000/sonobus/connections
+xdg-open http://127.0.0.1:3000/sonobus/peers
+xdg-open http://127.0.0.1:3000/sonobus/groups
+xdg-open http://127.0.0.1:3000/sonobus/routing
+xdg-open http://127.0.0.1:3000/sonobus/network
+xdg-open http://127.0.0.1:3000/sonobus/profiles
+xdg-open http://127.0.0.1:3000/sonobus/diagnostics
+</code></pre>
+<p>The Snapshot Publish picker also surfaces a "SonoBus peers" group<br>
+once the binding authority has any rows; manually seed one with:</p>
+<pre><code class="language-bash">curl -X POST http://127.0.0.1:8080/api/sonobus/bindings \
+  -H 'Content-Type: application/json' \
+  -d '{
+    &quot;consumer_type&quot;: &quot;sonobus_stream&quot;,
+    &quot;consumer_id&quot;: &quot;manual-test-1&quot;,
+    &quot;consumer_label&quot;: &quot;manual test&quot;,
+    &quot;binding_kind&quot;: &quot;stream&quot;,
+    &quot;source_type&quot;: &quot;aoo_source&quot;,
+    &quot;source_descriptor&quot;: {&quot;aoo_source_id&quot;: 1001, &quot;channel_count&quot;: 2},
+    &quot;target_type&quot;: &quot;aoo_sink&quot;,
+    &quot;target_descriptor&quot;: {&quot;listener_peer_endpoint&quot;: &quot;10.0.0.10:10001&quot;},
+    &quot;group_id&quot;: &quot;manual-test&quot;,
+    &quot;talker_node_id&quot;: &quot;this-node&quot;,
+    &quot;listener_node_id&quot;: &quot;peer-node&quot;,
+    &quot;scope&quot;: &quot;global&quot;
+  }'
+</code></pre>
+<p>The Routing matrix at <code>/sonobus/routing</code> will immediately show<br>
+the talker × listener cell light up — confirming every layer above<br>
+the daemon is reachable.</p>
+<hr>
+<h2 id="references">References</h2>
+<ul>
+<li><code>docs/architecture/SONOBUS_AOO_TRANSPORT.md</code> — full architecture</li>
+<li><code>docs/architecture/LICENSE_COMPATIBILITY.md</code> — BSD-3 ↔ AGPLv3 matrix</li>
+<li><code>docs/THIRD_PARTY_NOTICES.md</code> — AOO + dep license rows</li>
+<li><code>docs/PROJECT_WORKLIST.md</code> — T2521 epic entry</li>
+<li><code>vendor/aoo/README.md</code> — vendor skeleton + landing posture</li>
+<li><code>systemd/map2-sonobus-transport.service</code> — RT/non-RT systemd unit</li>
+<li><code>systemd/firewalld/map2-sonobus.xml</code> — firewalld zone fragment</li>
+<li><code>packaging/rpm/map2.spec</code> — RPM install + uninstall hooks</li>
+<li><code>etc/map2/sonobus.env.example</code> — operator-override environment</li>
+</ul>

@@ -1,0 +1,1330 @@
+<h1 id="mcnf-build-development-environment-canonical-reference">MCNF Build &amp; Development Environment — canonical reference</h1>
+<blockquote>
+<p><strong>This is the development toolchain and build environment for the MCNF platform.</strong><br>
+It is canonical: read it before building, and <strong>do not rediscover it</strong>. If you<br>
+find something here is wrong or has drifted, fix <em>this file</em> (and the pointer in<br>
+<code>AI_GOVERNANCE.md §10</code>) rather than relearning it from scratch. Every item below<br>
+was learned the hard way; the "Gotchas index" exists so no one repeats that.</p>
+</blockquote>
+<h2 id="release-authority-and-compatibility-contract">Release authority and compatibility contract</h2>
+<p>The 2026-07-30 fit-for-purpose decision makes <strong>GitHub required checks</strong> the<br>
+release authority and the farm the heavy self-hosted execution backend. Farm<br>
+jobs must return traceable job IDs, artifact digests, and gate results to the<br>
+GitHub candidate. <code>install-helpers/ci-gate.sh</code> is the farm-side backend and<br>
+reporting path, not a competing release authority. Until that integration and<br>
+the signed release-evidence bundle are operational, production promotion is<br>
+blocked; engineering previews must disclose unavailable live evidence.</p>
+<p>The workflow's authoritative backend is the explicit self-hosted runner label<br>
+<code>[self-hosted, linux, x64, mcnf-farm]</code>. That runner must have the repository<br>
+checkout, the farm SSH key, <code>jq</code>, and the <code>mm</code> account's access to<br>
+<code>install-helpers/xcp-build.sh</code>; a hosted runner or an unlabeled machine must<br>
+not satisfy <code>farm-gate</code>. The follow-on <code>github-required</code> job verifies the<br>
+uploaded <code>ci-gate-status.json</code> and sibling log before the check can pass.</p>
+<p>Every release must publish a compatibility matrix covering the oldest supported<br>
+ABI and each target role. The matrix must name the bootc image baseline,<br>
+lighthouse package target, workstation package target, farm-native target, and<br>
+channel transaction targets. RPM dependency and transaction checks are part of<br>
+the release evidence; a successful compile alone is not compatibility proof.</p>
+<p>There are <strong>two surfaces</strong>, but only one does heavy builds:</p>
+<ol>
+<li><strong>The build farm</strong> (five <strong>Fedora 42</strong> VMs across five dom0s — real IPs <code>172.20.0.50</code> / <code>.90</code> / <code>.130</code> / <code>.170</code> / <code>.196</code>; descriptive hostnames except BigBoy's <code>mcnf-build-52</code>, see §3) — the <strong>only</strong> real path for heavy <code>cargo</code> (<code>build</code>/<code>test</code>/<code>check</code>/<code>clippy</code>), the release gates, and native farm RPM cuts. All five are declared in OpenTofu; <code>.196</code> is adopt-only until its documented state import. Drive the farm with <code>install-helpers/xcp-build.sh</code> and route a job with <code>MCNF_BUILD_HOST</code>. gcc 15 there, so <code>mold</code> works as-is.</li>
+<li><strong>The local dev host</strong> (<code>172.20.145.192</code>, Rocky 9.8) — <strong>fmt / metadata / probe only.</strong> Heavy local <code>cargo</code> is <strong>hard-disabled</strong> here by <code>cargo-farm-guard.sh</code> (installed ahead of the real <code>cargo</code> via <code>install-helpers/install-drain-guardrails.sh</code>): local <code>target/</code> dirs fill the disk and wedge the drain, so <code>build</code>/<code>test</code>/<code>check</code>/<code>clippy</code>/<code>run</code> exit 97 and redirect you to the farm. <code>fmt</code> still runs locally (<code>rustup run 1.94.0 rustfmt</code>). This host's gcc 11.5 rejects <code>mold</code> anyway — see §5 for the fresh-box gold-linker override.</li>
+</ol>
+<p><strong>AI directive:</strong> all AI agents must use the build farm for build/test/gate work<br>
+unless the command is only a tiny local syntax/probe check. Parallelize<br>
+independent verification across <code>.50</code> / <code>.90</code> / <code>.130</code> / <code>.170</code> using explicit<br>
+<code>MCNF_BUILD_HOST</code> + <code>MCNF_BUILD_SLOT</code>; put the long pole on BigBoy (<code>.130</code>).<br>
+Avoid containers when a direct farm-host fixture is enough. Farm/test hosts are<br>
+safe for destructive reboot/recovery operations unless the task explicitly says<br>
+otherwise.</p>
+<h3 id="farm-admission-preflight-mandatory-before-every-job">Farm admission preflight (mandatory before every job)</h3>
+<p>The governance lock is <code>AI_GOVERNANCE.md §10.0.3</code>. Every build, test, gate,<br>
+image build, export, and release derivative must have one admission record for<br>
+one immutable job identity and one reserved host/slot. The record binds:</p>
+<ul>
+<li>source revision and epoch;</li>
+<li>every input/base-image/signing/toolchain digest;</li>
+<li>the declared output size and build-layer/osbuild/qemu scratch allowance;</li>
+<li>the cache key and whether the cache was hit or invalidated;</li>
+<li>host, slot, reservation expiry, checkpoint state, artifact digest/size, and<br>
+  verifier result.</li>
+</ul>
+<p>The free-space check must happen before source sync and must include the final<br>
+qcow2/raw export, not merely the container build. For image work, leave enough<br>
+headroom for the complete output plus scratch and temporary conversion files;<br>
+the <code>.170</code> Browser failure demonstrated why a node with several gigabytes free<br>
+can still be inadmissible. A reservation is exclusive for the slot and expires<br>
+only after its checkpoint/evidence is written. A node that fails admission is<br>
+reassigned to another qualifying lane; it is not forced to build and it does<br>
+not cause a second copy of an already-running job.</p>
+<p>Build, export, and verification are resumable phases. Preserve verified build<br>
+checkpoints and quarantine partial exports. Retry the same immutable job only<br>
+after classifying the failure as infrastructure or source/test failure; do not<br>
+rebuild merely because an export or verifier phase failed. Cleanup is limited<br>
+to the failed job's disposable output and slot directories. Never remove a<br>
+shared checkout, warm cache, or another job's workspace. Run the slot GC after<br>
+releasing a job and before admitting a cold image build:</p>
+<pre><code class="language-bash">install-helpers/farm-topology.sh table
+MCNF_FARM_KEY=/root/.ssh/mackes_mesh_ed25519 install-helpers/farm-slot-gc.sh --remote
+df -h /home
+</code></pre>
+<p>The scheduler must report capacity as <code>active/capacity</code> for all five nodes and<br>
+ten heavy slots, including why any idle lane was not assigned work. An ENOSPC<br>
+after admission is a capacity incident and a preflight defect, not a normal<br>
+retry condition.</p>
+<p><strong>Browser/runtime note (learned 2026-07-14):</strong> the live build-VM addresses are<br>
+the <code>172.20.0.x</code> farm lanes above; inherited <code>10.0.0.x</code> pins are stale and time<br>
+out. For direct live probes outside <code>xcp-build.sh</code>, ssh as the build user with<br>
+the mesh key (<code>ssh -i ~/.ssh/mackes_mesh_ed25519 mm@172.20.0.x</code>). CEF runtime<br>
+probes currently have a warm bundle on <code>.50</code> at <code>$HOME/mde-cef-active</code>; do not<br>
+assume <code>/opt/mde/cef</code> exists on generic farm VMs unless a packaging/install step<br>
+has staged it.</p>
+<p><strong>RPM target-Fedora note (learned 2026-07-15):</strong> all five farm build VMs<br>
+currently report <strong>Fedora 42</strong>. A native cut explicitly targeted at Fedora 42<br>
+therefore produces an F42-linked RPM; those builders cannot cut a native F44<br>
+artifact. Do not install a native farm RPM on an F44 Workstation seat unless<br>
+<code>rpm -Uvh --test</code> passes; media and ICU sonames can differ (<code>mpv-libs</code>, FFmpeg,<br>
+ICU, Python). The native<br>
+<code>xcp-build.sh rpm</code> path requires <code>MCNF_RPM_TARGET_FEDORA</code> and rejects an omitted<br>
+or mismatched release before source sync or compilation. Intentional F42 native<br>
+builds remain valid with <code>MCNF_RPM_TARGET_FEDORA=42</code>. The physical Workstation<br>
+fleet is Fedora 44: its standard release path is the dedicated native F44 BigBoy<br>
+builder documented in <code>docs/F44-BUILDER-AND-SEAT-DEPLOY.md</code>, with<br>
+<code>MCNF_RPM_TARGET_FEDORA=44</code>. The Fedora 44 container lane is compatibility proof,<br>
+not the current physical-seat release cut. A F42 RPM's FFmpeg requirements must<br>
+never be filtered or overridden: they are produced from the shell binary's ELF<br>
+dependencies and would fail at runtime even if a transaction were forced.<br>
+For any retained split Browser artifact, copy and install the base and Browser<br>
+RPMs together and always run the transaction test first:<br>
+<code>rpm -Uvh --test --replacepkgs --force --nosignature magic-mesh-*.rpm magic-mesh-browser-*.rpm</code>.<br>
+The historical <code>.15</code> proof on 2026-07-15 used the container lane and produced F44 RPMs<br>
+at 70.0 MiB (<code>magic-mesh</code>) and 39.1 MiB (<code>magic-mesh-browser</code>), both under the<br>
+90 MiB channel guard.</p>
+<p><strong>Host Browser retirement lock (current):</strong> <code>mde-web-cef</code>,<br>
+<code>mde-web-cef-renderer</code>, <code>mde-web-preview</code>, and the split<br>
+<code>magic-mesh-browser</code> package are retired from the active host/RPM architecture.<br>
+Chromium now belongs inside the dedicated <code>browser-vm</code> and reaches Construct<br>
+through the typed VDI session path. The July CEF/Servo inspection, SELinux,<br>
+cgroup, split-package, and nested-workspace notes below are retained only as<br>
+historical diagnostics for old artifacts; they are not current build or<br>
+deployment instructions and must not be used to reintroduce host Browser code.</p>
+<p><strong>F44 locked-resolve note (learned 2026-07-17):</strong> if<br>
+<code>install-helpers/build-rpm-fedora43.sh 44</code> exits before compile with<br>
+<code>cannot update the lock file /src/Cargo.lock because --locked was passed</code>, treat<br>
+that as a release-lane hygiene blocker. Do not edit <code>MDE_RPM_LOCKED</code> to bypass<br>
+the failure for a live seat deploy. Reconcile the committed <code>Cargo.lock</code> in a<br>
+separate build/release change, then rerun the Fedora 44 container RPM lane and<br>
+the split-package <code>rpm -Uvh --test</code> proof. The 2026-07-17 instance was a missing<br>
+<code>mde-shell-egui</code> -&gt; <code>tokio</code> lockfile edge, fixed by commit <code>955cacf9</code>; the<br>
+follow-up BigBoy F44 lane produced the base and Browser RPMs under the size<br>
+guard.</p>
+<p><strong>RPM deploy verification note (learned 2026-07-15):</strong> run <code>rpm -Uvh --test</code><br>
+and the real <code>rpm -Uvh</code> as separate commands in an interactive sudo/TTY session.<br>
+Do not paste a dry-run and real install as one buffered block: the dry-run can<br>
+consume queued stdin and leave the old payload installed. After every Browser<br>
+deploy, prove the exact helper payload before trusting a runtime failure:<br>
+compare key <code>sha256sum</code> output against <code>rpm -q --dump magic-mesh-browser</code>, run<br>
+<code>rpm -V magic-mesh-browser</code>, then run the installed<br>
+<code>/usr/libexec/mackesd/browser-verify-engines</code>. For Browser click-through<br>
+regressions where a page updates the location field but does not commit the<br>
+clicked page, add<br>
+<code>/usr/libexec/mackesd/browser-verify-engines --engine cef --link-navigation</code><br>
+before doing manual Google/News smoke on <code>.15</code>; it exercises the same helper<br>
+wire with a deterministic clicked-link navigation target.</p>
+<p><strong>DRM shell live-restart note (updated 2026-07-30):</strong><br>
+<code>mde-shell-egui.service</code> conflicts with <code>getty@tty1.service</code>, but console<br>
+recovery is now <code>OnFailure=getty@tty1.service</code>, not an unconditional<br>
+<code>ExecStopPost</code>. That avoids a Ctrl-C/SIGTERM restart racing getty for tty1 and<br>
+leaving the relaunched lock curtain without input. For live <code>.15</code> deploys over<br>
+SSH, still check <code>systemctl is-active mde-shell-egui.service</code>, <code>MainPID</code>,<br>
+<code>ExecMainStartTimestamp</code>, <code>NRestarts=0</code>, and the installed<br>
+<code>/usr/bin/mde-shell-egui</code> hash after any restart. This is service orchestration,<br>
+not a Browser helper/runtime failure.</p>
+<p><strong>CEF sandbox live-inspection note (learned 2026-07-15):</strong> when proving CEF OS<br>
+confinement on a live seat, do not use the <code>/usr/bin/mde-web-cef</code> launcher PID<br>
+or the immediate renderer fork supervisor as the security evidence. Hold a real<br>
+<code>/usr/bin/mde-web-cef tab</code> open, then inspect the sandboxed<br>
+<code>mde-web-cef-renderer</code> browser child and its Chromium <code>--type=zygote</code> /<br>
+<code>--type=utility</code> descendants. The expected proof is <code>NoNewPrivs: 1</code>,<br>
+<code>Seccomp: 2</code>, zero <code>CapPrm</code>/<code>CapEff</code>/<code>CapBnd</code>, absent <code>/home</code>, <code>/root</code>,<br>
+<code>/etc/nebula</code>, <code>/etc/mackesd</code>, <code>/mnt/mesh-storage</code>, and host D-Bus sockets under<br>
+<code>/proc/&lt;pid&gt;/root</code>, while <code>/opt/mde/cef</code> and the private<br>
+<code>/tmp/mde-web-cef/{home,cache}</code> tree are visible. Kill the held probe by its<br>
+process group afterward and verify no CEF/verifier processes remain.</p>
+<p><strong>Browser cgroup-cap note (learned 2026-07-15):</strong> cgroup v2 domain controllers<br>
+cannot be enabled under a cgroup that still contains processes. Therefore<br>
+<code>Delegate=yes</code> alone is insufficient for <code>mde-shell-egui.service</code>: the shell<br>
+process must run in a stable child subgroup (<code>DelegateSubgroup=shell</code>), and the<br>
+unit must export <code>MDE_WEB_SANDBOX_DELEGATE_SUBGROUP=shell</code> so CEF and Servo<br>
+sandbox helpers can place capped <code>mde-web-*</code> leaves under the delegated service<br>
+root, not under the busy shell subgroup. The expected proof is a live<br>
+systemd-delegated run with no <code>cgroup limits not applied</code> warning and with<br>
+<code>memory.max</code>/<code>cpu.max</code> populated on the helper leaf. Ad-hoc SSH/user-session<br>
+launches are not systemd-delegated and may still log the degraded-cgroup warning;<br>
+that does not prove or disprove the production DRM-shell path.<br>
+The live <code>.15</code> closure used this contract: the shell PID was under<br>
+<code>/system.slice/mde-shell-egui.service/shell</code>, the service root <code>cgroup.procs</code> was<br>
+empty, CEF proved <code>memory.max=2147483648</code> / <code>cpu.max=200000 100000</code>, and Servo<br>
+proved <code>memory.max=1073741824</code> / <code>cpu.max=80000 100000</code>.</p>
+<p><strong>Browser SELinux loader/Enforcing note (learned 2026-07-15):</strong> do not claim a<br>
+Browser SELinux domain until the installed binaries are labelled<br>
+<code>mde_web_cef_exec_t</code> / <code>mde_web_preview_exec_t</code> and <code>semodule -l</code> shows<br>
+<code>mde_web_cef</code> / <code>mde_web_preview</code>. The policy source filenames are hyphenated<br>
+(<code>mde-web-cef.te</code>, <code>mde-web-preview.te</code>), but the module names declared by<br>
+<code>policy_module()</code> use underscores; the loader scripts must stage the sources as<br>
+<code>mde_web_cef.te</code> / <code>mde_web_preview.te</code> before calling<br>
+<code>/usr/share/selinux/devel/Makefile</code>. The Browser RPM can start the CEF and Servo<br>
+SELinux setup units concurrently from <code>%post</code>; serialize <code>semodule -i</code> with the<br>
+shared <code>/run/lock/mde-browser-selinux.lock</code> lock or one loader can lose the<br>
+global SELinux module-store race and falsely report the policy unloaded. On a<br>
+live split Browser RPM install,<br>
+enabling the setup units is insufficient because the boot-time units may already<br>
+have skipped; the Browser <code>%post</code> must queue<br>
+<code>systemctl start --no-block $BROWSER_UNITS</code>. For F44 Enforcing workstation<br>
+proofs, verify <code>getenforce</code>, labels, loaded modules, run the installed<br>
+<code>/usr/libexec/mackesd/browser-verify-engines</code> from per-run sandbox roots (it wraps<br>
+<code>MDE_BROWSER_VERIFY_INPUT=1 /usr/libexec/mackesd/cef-verify</code> for both<br>
+<code>/usr/bin/mde-web-cef</code> and <code>/usr/bin/mde-web-preview</code> and checks helper cleanup),<br>
+then confirm <code>ausearch -m AVC,USER_AVC</code> has no matches for each final verifier<br>
+window and no helper processes remain. Normal helper exits should not add new<br>
+per-run <code>/tmp/.mde-web-*-root-&lt;pid&gt;-&lt;run&gt;</code> directories; only hard-kill/crash<br>
+residue should remain, and per-run naming keeps that residue from poisoning the<br>
+next launch.</p>
+<p><strong>Servo/browser test note (learned 2026-07-15):</strong> cold Servo test builds can<br>
+exhaust a 4-vCPU farm VM's disk through Rust incremental/query-cache output even<br>
+when the source is fine. Put Servo tests/checks on BigBoy (<code>172.20.0.130</code>) when<br>
+they are the long pole, and set <code>CARGO_INCREMENTAL=0</code> if a previous run hit<br>
+ENOSPC. Treat <code>.50</code>/<code>.90</code>/<code>.170</code> ENOSPC during rsync or <code>target/</code> writes as a<br>
+slot-capacity problem: remove only disposable <code>~/magic-mesh-farm-*</code> slots you<br>
+created, then rerun the heavy job on BigBoy. Do not keep duplicate cold<br>
+small-node filters running after an equivalent warmed BigBoy slot has already<br>
+covered the assertion; cancel or clean the duplicate slot so the farm stays<br>
+usable for the next gate.<br>
+<code>xcp-build.sh</code> now refuses before rsync when remote <code>/home</code> has less than<br>
+8 GiB free. <code>MCNF_BUILD_MIN_SYNC_FREE_KIB</code> may raise that bound for a known<br>
+large job; lowering it makes the caller explicitly own the resulting capacity<br>
+risk. The refusal never deletes a slot automatically.<br>
+As of the 2026-07-15 Browser tab-polish pass, <code>.90</code> and <code>.170</code> both reported<br>
+<code>/home</code> at 100% before compilation during fresh-slot rsync, largely due to the<br>
+shared <code>~/magic-mesh-farm</code> plus stale heavy slots. Check <code>df -h /home</code> before<br>
+using those lanes for new Browser/shell fanout; if they are full, clean only<br>
+your disposable failed slot and route the shell test to a warmed BigBoy slot.</p>
+<p><strong>BigBoy slot hygiene note (learned 2026-07-15):</strong> BigBoy's build VM currently<br>
+has a 79G <code>/home</code>; it is the right long-pole target, but several cold heavy<br>
+slots can still fill it. Reuse a warm BigBoy slot for follow-up tests when it<br>
+already contains the needed dependency graph, and remove only your finished or<br>
+failed disposable <code>~/magic-mesh-farm-*</code> slots promptly before starting another<br>
+cold heavy crate there. A cold F44 container RPM build that includes Servo can<br>
+also exhaust stale shared output under <code>~/magic-mesh-farm/target</code>; if BigBoy is<br>
+near full, check <code>df -h /home</code> and <code>du -sh ~/magic-mesh-farm/target
+~/magic-mesh-farm-*</code>, then remove only disposable slots or stale shared build<br>
+output before retrying the long-pole package build. If direct reuse is needed<br>
+after an <code>xcp-build.sh</code> sync, SSH to the same slot and run the focused cargo<br>
+command there with <code>CARGO_INCREMENTAL=0</code>.</p>
+<p><strong>Env-gated live smoke note (learned 2026-07-15):</strong> <code>xcp-build.sh cargo ...</code><br>
+accepts only Cargo arguments after the <code>cargo</code> subcommand and does not forward<br>
+arbitrary local <code>MDE_*</code> smoke variables into the remote command. For Browser<br>
+live UI probes such as <code>MDE_CEF_LIVE_UI_SMOKE=1</code> or<br>
+<code>MDE_SERVO_LIVE_UI_SMOKE=1</code>, first sync/build the slot with <code>xcp-build.sh cargo
+test ...</code>, then SSH into the synced <code>~/magic-mesh-farm-&lt;slot&gt;</code> directory and run<br>
+the env-prefixed <code>cargo test</code> directly on that farm host. Do the same direct-SSH<br>
+step for non-Cargo shell probes/checks; <code>xcp-build.sh</code> subcommands are the<br>
+documented <code>sync</code>, <code>cargo</code>, <code>gates</code>, <code>rpm</code>, <code>pull</code>, <code>shell</code>, and route helpers,<br>
+not arbitrary remote command names.</p>
+<p><strong>Farm command quoting note (learned 2026-07-15):</strong> <code>xcp-build.sh cargo ...</code><br>
+runs the requested cargo command through the remote shell. Avoid unescaped shell<br>
+metacharacters in test filters (<code>|</code>, <code>&amp;&amp;</code>, <code>;</code>, redirects) unless you intend the<br>
+remote shell to interpret them. Prefer one simple Cargo test filter per farm job<br>
+or a direct SSH command from inside the synced slot when a complex expression is<br>
+really needed.</p>
+<p><strong>Parallel slot reuse note (learned 2026-07-15):</strong> do not start two<br>
+<code>xcp-build.sh</code> sync/cargo jobs against the same <code>MCNF_BUILD_SLOT</code> concurrently;<br>
+their rsync phases can collide on transient files and fail with code 23. Use<br>
+distinct slots for parallel fanout, or wait for the first sync/build to finish<br>
+and then SSH into that warmed slot for follow-up env-gated probes.</p>
+<p><strong>Nested CEF workspace note (learned 2026-07-15):</strong> <code>crates/desktop/mde-web-cef</code><br>
+is a standalone nested Cargo workspace, not a package in the repo-root workspace.<br>
+Farm cargo gates for it must use <code>--manifest-path crates/desktop/mde-web-cef/Cargo.toml</code><br>
+instead of <code>-p mde-web-cef</code>; <code>-p mde-web-cef</code> from the repo root will fail before<br>
+compiling.</p>
+<p><strong>Browser optional setup retryability note (learned 2026-07-15):</strong> Browser<br>
+asset setup units that use <code>SuccessExitStatus=78</code> for intentionally unconfigured<br>
+operator manifests must not also use <code>RemainAfterExit=yes</code>. Exit 78 means "not<br>
+configured yet", not "provisioning complete"; keeping those units inactive after<br>
+the clean gate lets <code>systemctl start mde-widevine-cdm-setup.service</code> and the<br>
+TTS/STT/translation model setup units retry normally after an operator fills the<br>
+licensed URL/SHA or approved model manifest.<br>
+Upgrade caveat from the <code>.15</code> split-RPM deploy: a host that previously loaded<br>
+the old <code>RemainAfterExit=yes</code> units can keep a legacy <code>active (exited)</code> state<br>
+even after new unit files are installed and <code>daemon-reload</code> runs. Browser RPM<br>
+post-install must clear that stale retryable state before queueing the setup<br>
+units: if <code>systemctl show "$unit" -p ExecMainStatus --value</code> is <code>78</code>, stop the<br>
+unit once, then start the setup group. After that one-time state clear, the<br>
+corrected units settle to <code>inactive/dead</code> with <code>ExecMainStatus=78</code> and remain<br>
+retryable.</p>
+<p><strong>Bench-test directive (operator 2026-07-07):</strong> exclude <strong>Eagle</strong> from bench<br>
+testing. Use the other two available bench seats for bench verification. Those<br>
+seats have encrypted disks and require a key at boot, so do not reboot them<br>
+unless a reboot is genuinely required for the test or recovery path.</p>
+<p><strong>Direct-DRM validation seat (onboarded 2026-07-30, current-mesh enrollment<br>
+corrected 2026-08-03):</strong> T480 at <code>172.20.146.68</code> (DHCP address observed<br>
+2026-08-04) is an enrolled Fedora 44<br>
+Workstation with <code>/dev/dri/card1</code>, the Construct DRM shell, and Nebula overlay<br>
+<code>10.42.0.8</code>. It is an optional non-gating direct-render inspection seat, not a<br>
+farm worker: do not add it to<br>
+<code>install-helpers/farm.sh</code>, and do not use it for heavy build/test gates.</p>
+<p><strong>Active Workstation deployment inventory (operator 2026-08-03; test cap<br>
+2026-08-10):</strong> the enrolled fleet remains five seats for separately bounded<br>
+deployment waves: T480<br>
+<code>172.20.146.68</code> (<code>10.42.0.8</code>), T470S Eagle <code>172.20.146.88</code> (<code>10.42.0.6</code>),<br>
+Basement seat 15 <code>172.20.0.15</code> (<code>10.42.0.5</code>), Dell <code>172.20.146.225</code><br>
+(<code>10.42.0.4</code>), and Microsoft Surface Pro 6 <code>172.20.146.79</code> (<code>10.42.0.7</code>).<br>
+Surface is a seat, not seat 15 and not a farm worker. The historical Eagle<br>
+address <code>172.20.146.13</code> is not a current deployment target. No validation,<br>
+capture, chaos, recovery, acceptance, or rollout-proof activity may require or<br>
+exercise more than three physical test seats. The required release test<br>
+baseline is exactly Dell, seat 15, and Surface; Eagle and T480 are optional<br>
+non-gating inspections or later deployment-wave targets.</p>
+<hr>
+<h2 id="1-quick-start-build-right-now">1. Quick start — build right now</h2>
+<p><strong>Everything heavy goes to the farm</strong> (the only real build path; gcc 15 + mold,<br>
+no linker caveat):</p>
+<pre><code class="language-sh">install-helpers/xcp-build.sh cargo build -p &lt;crate&gt;   # rsync tree → farm → build
+install-helpers/xcp-build.sh gates                    # fmt + clippy + test
+MCNF_BUILD_HOST=172.20.0.130 \
+  install-helpers/xcp-build.sh cargo build --workspace   # long pole → BigBoy (.130)
+install-helpers/farm-topology.sh table                # all 5 nodes: verified util table
+</code></pre>
+<p>The five build VMs are not the production six-node topology. Validate a<br>
+schema-versioned six-node evidence bundle with<br>
+<code>install-helpers/verify-six-node-topology.py</code>; use <code>--require-live</code> for the<br>
+production gate. The helper fails closed when any lighthouse/workstation,<br>
+join/steady-state/loss/failover/re-enrollment/corrected-forward observation,<br>
+fresh timestamp, command, artifact digest, or live source is missing. A node<br>
+marked <code>source: live</code> must additionally carry an artifact-bound<br>
+<code>live_attestation</code> record naming the node and <code>ssh</code>/<code>console</code> capture<br>
+transport; the source label alone is never live proof. A passing farm self-test<br>
+proves only the validator and its negative paths, never live hardware:</p>
+<pre><code class="language-sh">MCNF_BUILD_HOST=172.20.0.90 MCNF_BUILD_SLOT=&lt;free-slot&gt; \
+  install-helpers/xcp-build.sh sync
+ssh mm@172.20.0.90 \
+  'cd ~/magic-mesh-farm-&lt;free-slot&gt; &amp;&amp; \
+   python3 install-helpers/verify-six-node-topology.py --self-test'
+</code></pre>
+<p>Heavy local <code>cargo</code> (<code>build</code>/<code>test</code>/<code>check</code>/<code>clippy</code>/<code>run</code>) is <strong>guard-disabled</strong><br>
+on this dev host (<code>cargo-farm-guard.sh</code>, see the intro): those commands exit 97<br>
+and point you at <code>xcp-build.sh</code>. Only <code>fmt</code> + metadata run locally —<br>
+<code>rustup run 1.94.0 rustfmt</code> (or <code>cargo +1.94.0 fmt</code>) for token/format changes.</p>
+<blockquote>
+<p>A <strong>fresh, unguarded</strong> EL9 box can still build the workspace locally; its<br>
+gcc 11.5 rejects <code>-fuse-ld=mold</code> (needs gcc ≥ 12 / clang; the committed<br>
+<code>.cargo/config.toml</code> selects mold), so override to the gold linker<br>
+(<code>RUSTFLAGS="-C link-arg=-fuse-ld=gold" cargo build --workspace</code>) — see §5.<br>
+<code>mde-shell-egui</code> (the heaviest egui crate) links in ~30 s that way.</p>
+</blockquote>
+<hr>
+<h2 id="2-the-toolchain">2. The toolchain</h2>
+<table>
+<thead>
+<tr>
+<th>Component</th>
+<th>Value</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Rust</strong></td>
+<td>pinned <strong>1.94.0</strong> (<code>rust-toolchain.toml</code>); MSRV floor <strong>1.85</strong></td>
+<td>1.94 is the ceiling — softbuffer 0.4.8 breaks on 1.95. <code>rustup</code> needed (not on stock hosts).</td>
+</tr>
+<tr>
+<td><strong>Linker</strong></td>
+<td><code>mold</code> (set in <code>.cargo/config.toml</code>)</td>
+<td><strong>gcc ≥ 12 only.</strong> EL9/gcc 11.5 dev host → <code>RUSTFLAGS="-C link-arg=-fuse-ld=gold"</code>.</td>
+</tr>
+<tr>
+<td><strong>C/C++</strong></td>
+<td>gcc + gcc-c++ + cmake</td>
+<td>the audio chain (<code>audiopus_sys</code>) vendors Opus → needs a C++ compiler + cmake.</td>
+</tr>
+<tr>
+<td><strong>CMake policy</strong></td>
+<td><code>CMAKE_POLICY_VERSION_MINIMUM=3.5</code> (<code>.cargo/config.toml</code>)</td>
+<td>vendored Opus' CMakeLists predates CMake 4.</td>
+</tr>
+<tr>
+<td><strong>Packaging</strong></td>
+<td><code>cargo-generate-rpm</code> 0.21.0</td>
+<td>one signed <code>magic-mesh</code> RPM; cut via <code>/release</code>.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="system-dev-libraries-what-the-workspace-links">System dev libraries (what the workspace links)</h3>
+<p>The set differs by distro because the <strong>dev host is EL9 (Rocky), not Fedora</strong>:</p>
+<p><strong>Fedora</strong> (the target platform + the farm VMs):</p>
+<pre><code class="language-sh">sudo dnf install -y gcc gcc-c++ cmake mold git rsync pkgconf-pkg-config \
+  genisoimage cloud-utils protobuf-compiler openssl-devel \
+  alsa-lib-devel opus-devel gtk3-devel libxkbcommon-devel
+</code></pre>
+<p><strong>EL9 / Rocky 9 (the dev host)</strong> — same, <strong>except <code>opus-devel</code> is in CRB</strong>, not the<br>
+default repos (this is the single most-rediscovered prereq):</p>
+<pre><code class="language-sh">sudo dnf install -y gcc gcc-c++ cmake gtk3-devel alsa-lib-devel libxkbcommon-devel
+sudo dnf --enablerepo=crb install -y opus-devel        # &lt;-- CRB, EL9-specific
+# mold is present but UNUSED here (gcc 11.5) — build with the gold override.
+</code></pre>
+<p>Why these: libxkbcommon (+ the wgpu/DRM stack) = the egui GUI; alsa-lib + opus =<br>
+the audio chain; protobuf = etcd-client; openssl-devel only for the build (the<br>
+product is rustls-only, openssl is cargo-deny-banned at link). <em>(<code>gtk3-devel</code> is a<br>
+legacy cosmic/iced leftover in the install line — no longer needed; the tree has<br>
+zero gtk deps in <code>Cargo.lock</code>.)</em></p>
+<hr>
+<h2 id="3-the-hardware-fleet">3. The hardware / fleet</h2>
+<p>Full operator authorization on all five dom0s (root, incl. destructive ops).<br>
+Private LAN <code>172.20.0.0/16</code>. Management is the <strong>mesh SSH key</strong><br>
+<code>~/.ssh/mackes_mesh_ed25519</code> (authorized on every dom0 + the build VMs' <code>mm</code><br>
+user). Secrets are <strong>off-repo</strong> — see "Credentials" below.</p>
+<p>Build-VM <strong>root disk</strong> is listed because disk, not CPU, is the binding<br>
+constraint on this farm (§4A.4). The dom0 SR column is what limits how far a<br>
+node can grow: a VDI must not be grown past its SR or the storage overcommits.</p>
+<table>
+<thead>
+<tr>
+<th>Host</th>
+<th>IP</th>
+<th>OS</th>
+<th>Cores / RAM</th>
+<th>dom0 SR</th>
+<th>Role</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>rocky9-kvm2</code> (dev)</td>
+<td><code>172.20.145.192</code></td>
+<td>Rocky 9.8</td>
+<td>—</td>
+<td>—</td>
+<td>Orchestration only; farm dispatch via <code>xcp-build.sh</code>; builds and Podman workloads run on farm VMs; this is where the agent + <code>/root/magic-mesh</code> live</td>
+</tr>
+<tr>
+<td><code>XEN-HOME-SERVICES</code></td>
+<td><code>172.20.0.9</code></td>
+<td>XCP-ng 8.3 dom0</td>
+<td>4c / 24 GiB</td>
+<td>192 GiB <code>ext</code></td>
+<td>hypervisor — build VM <code>mcnf-build-home-services</code> (172.20.0.50, 4 vCPU/12 GiB, <strong>105 GiB root</strong>)</td>
+</tr>
+<tr>
+<td><code>KVM-XCP1</code></td>
+<td><code>172.20.145.193</code></td>
+<td>XCP-ng 8.3 dom0</td>
+<td>4c / 23 GiB</td>
+<td>192 GiB <code>ext</code></td>
+<td>hypervisor — build VM <code>mcnf-build-kvm-xcp1</code> (172.20.0.90, 4 vCPU/12 GiB, <strong>130 GiB root</strong>)</td>
+</tr>
+<tr>
+<td><code>XEN-BIGBOY</code></td>
+<td><code>172.20.145.165</code></td>
+<td>XCP-ng 8.3 dom0</td>
+<td><strong>12c / 32 GiB</strong></td>
+<td><strong>398 GiB</strong> <code>ext</code></td>
+<td>hypervisor — build VM <code>mcnf-build-52</code> (172.20.0.130, <strong>12 vCPU/20 GiB, 180 GiB root</strong>); the high-capacity node and the only one sized for three concurrent heavy slots</td>
+</tr>
+<tr>
+<td><code>XEN-194</code></td>
+<td><code>172.20.145.194</code></td>
+<td>XCP-ng 8.3 dom0</td>
+<td>4c / —</td>
+<td><strong>75 GiB</strong> — cannot grow</td>
+<td>hypervisor — build VM <code>mcnf-build-xen-194</code> (172.20.0.170, 4 vCPU/11 GiB, 64 GiB root); the <strong>4th dom0</strong> (added after the 3-dom0 table was first written; confirmed live 2026-07-01)</td>
+</tr>
+<tr>
+<td><code>XEN-196</code></td>
+<td><code>172.20.145.196</code></td>
+<td>XCP-ng 8.3 dom0</td>
+<td>4c / 24 GiB</td>
+<td><strong>75 GiB</strong> — cannot grow</td>
+<td>hypervisor — build VM <code>mcnf-build-xen-196</code> (172.20.0.196, 4 vCPU/7 GiB, 60 GiB root); cap 1 preserves headroom for the unchanged <code>mcnf-control</code>, <code>testvm-lin</code>, and <code>testvm-win</code> guests</td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p><strong>Growing a build VM's disk</strong> (2026-08-21: BigBoy 80→180 GiB, <code>.90</code> 80→130 GiB,<br>
+<code>.50</code> 80→105 GiB). Reserve the node's dispatcher slots with <code>flock</code> so nothing<br>
+lands mid-window, confirm <code>pgrep -c cargo</code> is 0, then<br>
+<code>xe vm-shutdown</code> → <code>xe vdi-resize uuid=&lt;root-vdi&gt; disk-size=&lt;bytes&gt;</code> →<br>
+<code>xe vm-start</code>. On boot cloud-init's growpart already extends <code>xvda4</code> (so<br>
+<code>growpart</code> reports <code>NOCHANGE</code>); finish with <code>sudo btrfs filesystem resize max
+/home</code>. <strong><code>.170</code> and <code>.196</code> are pinned by 75 GiB SRs</strong> whose VDIs already<br>
+nearly fill them — growing those would overcommit the SR and trade a guest<br>
+ENOSPC for a storage-level one. They stay <code>light-only</code> by design.</p>
+<p>⚠️ <strong>Build-VM IPs follow a per-dom0 lane</strong> (<code>infra/tofu/xen-xapi/build-vms.tf</code>): XEN-HOME-SERVICES → <code>.50–.80</code>, KVM-XCP1 → <code>.90–.120</code>, XEN-BIGBOY → <code>.130–.160</code>, <strong>XEN-194 → <code>.170+</code></strong>. XEN-196 is a fixed adopt-only node at <code>.196</code>, not an elastic lane, because that pool has no golden template and carries control/test guests. The real farm is <strong>5 build VMs: .50 / .90 / .130 / .170 / .196</strong>. The non-BigBoy build hostnames are descriptive; BigBoy intentionally keeps <code>mcnf-build-52</code>. <strong>Full heavy-slot capacity is 2+2+3+2+1 = 10</strong>.</p>
+<p>Stale <code>10.0.0.x</code> build-host pins are invalid on this farm and should be<br>
+treated as doc/agent drift. Run <code>install-helpers/farm.sh status</code> or<br>
+<code>install-helpers/farm-topology.sh table</code>, then use the verified <code>172.20.0.x</code><br>
+address explicitly.</p>
+<p><strong>Standing rule (operator 2026-06-30): BigBoy takes the longest / most-complex build.</strong> The single heaviest job always routes to <strong>XEN-BIGBOY</strong> (<code>172.20.0.130</code>, 12 vCPU / ~20 GiB — the high-capacity node): a full <code>cargo --workspace</code> build/test/clippy, the biggest egui crate (<code>mde-shell-egui</code>), a cold egui/eframe/wgpu compile, or the RPM release build (<code>MCNF_BUILD_SHAPE=big</code> / an explicit <code>MCNF_BUILD_HOST=172.20.0.130</code>). The 4-vCPU nodes (<code>.50</code>/<code>.90</code>/<code>.170</code>) take the shorter/simpler jobs. This composes with the per-node concurrency cap: spread the <em>count</em> to honor caps, but the <em>long pole</em> goes to BigBoy first — never leave the workspace/heavy-GUI build on a small node while BigBoy runs a trivial one.</p>
+</blockquote>
+<h3 id="credentials-locations-only-never-in-repo">Credentials (locations only — never in-repo)</h3>
+<ul>
+<li><strong>Mesh SSH key:</strong> <code>~/.ssh/mackes_mesh_ed25519</code> (+ <code>.pub</code>) — dom0s + build-VM <code>mm</code>.</li>
+<li><strong>dom0 root password:</strong> operator-held / in the agent's memory; needed only for a<br>
+<em>first</em> dom0 provision (<code>$XCP_PASS</code> / <code>--xcp-pass</code>) before the key is installed.</li>
+<li><strong>XO admin creds:</strong> <code>/root/.mcnf-xo-admin</code> (0600).</li>
+<li><strong>XO API token (OpenTofu):</strong> <code>/root/.mcnf-xo-token</code> (0600), minted by<br>
+<code>install-helpers/xo-mint-token.sh</code>.</li>
+</ul>
+<hr>
+<h2 id="4-the-build-farm-iac-managed">4. The build farm (IaC-managed)</h2>
+<p>The five build VMs are <strong>declared in the XAPI-native OpenTofu root</strong>.<br>
+XEN-196's checksum-verified cloud-image VM is represented as an adopt-only XAPI<br>
+resource until that pool has a golden template. The legacy Xen Orchestra root is<br>
+deprecated; the <code>install-helpers/*xcp*</code> / <code>farm.sh</code> scripts remain the working<br>
+provisioning stopgap.</p>
+<pre><code>golden template (XCP-2) ──tofu (clone via XO)──▶ cloud-init NM-fix ──ansible──▶ toolchain
+</code></pre>
+<table>
+<thead>
+<tr>
+<th>Layer</th>
+<th>Where</th>
+<th>Day-2</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>VM lifecycle</td>
+<td><code>infra/tofu/</code> (<code>vatesfr/xenorchestra</code> provider)</td>
+<td><code>source infra/tofu/env.sh; tofu plan</code> / <code>tofu apply</code></td>
+</tr>
+<tr>
+<td>Toolchain/config</td>
+<td><code>infra/ansible/</code></td>
+<td><code>ansible-playbook infra/ansible/build-vm-toolchain.yml</code></td>
+</tr>
+<tr>
+<td>Golden template</td>
+<td><code>install-helpers/setup-xcp-golden-template.sh</code> → <code>MDE-VM-golden</code> (UEFI, both pools)</td>
+<td>one-time per pool</td>
+</tr>
+<tr>
+<td>Mgmt + console + API</td>
+<td><strong>Xen Orchestra</strong> (<code>http://172.20.145.192:8080</code>, podman)</td>
+<td>UI / REST</td>
+</tr>
+<tr>
+<td>Drive builds</td>
+<td><code>install-helpers/xcp-build.sh</code> (rsync + cargo on a farm node; route with <code>MCNF_BUILD_HOST</code>)</td>
+<td><code>xcp-build.sh cargo …</code></td>
+</tr>
+</tbody>
+</table>
+<p><code>tofu</code> state is <strong>local + gitignored</strong>; the XO token is off-repo (<code>env.sh</code> sources<br>
+it from <code>/root/.mcnf-xo-token</code>). Farm internals + the recovery playbook live in<br>
+<a href="farm.md"><code>docs/farm.md</code></a>.</p>
+<h2 id="4a-using-the-farm-the-operating-guide">4A. Using the farm — the operating guide</h2>
+<p>This section is the <strong>canonical how-to for running work on the farm</strong>, written so<br>
+any AI agent or IDE can drive it without rediscovering the toolchain. Read §4A.1<br>
+first to pick a lane; everything after it is reference. The mandatory admission<br>
+rules live in <a href="#farm-admission-preflight-mandatory-before-every-job">§ Farm admission preflight</a><br>
+and <code>AI_GOVERNANCE.md §10</code>, which outrank this section if they ever disagree.</p>
+<p><strong>Never run heavy cargo on the dev host.</strong> <code>build</code>/<code>test</code>/<code>clippy</code> go to the farm;<br>
+only <code>fmt</code> and tiny syntax probes are local (<code>AI_GOVERNANCE.md §10</code>).<br>
+<code>install-helpers/cargo-farm-guard.sh</code> enforces this. If you genuinely need a local<br>
+link, use <code>RUSTFLAGS="-C link-arg=-fuse-ld=gold"</code>.</p>
+<h3 id="4a1-pick-a-lane">4A.1 Pick a lane</h3>
+<table>
+<thead>
+<tr>
+<th>Your goal</th>
+<th>Use this</th>
+<th>Why</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A gate that belongs to a worklist epic</td>
+<td><code>@farm:{&lt;cmd&gt;}</code> marker (§4A.2)</td>
+<td>Declarative, no AI, auto-retried by the reconciler timer. <strong>Default choice.</strong></td>
+</tr>
+<tr>
+<td>Build/test <em>right now</em> from your working tree</td>
+<td><code>install-helpers/xcp-build.sh cargo &lt;args&gt;</code></td>
+<td>Syncs dirty tree, no commit needed, shape-routed to a matching node</td>
+</tr>
+<tr>
+<td>Full ship gates (fmt + clippy + test)</td>
+<td><code>xcp-build.sh gates</code></td>
+<td>The release gate set in one call</td>
+</tr>
+<tr>
+<td>Coverage floor</td>
+<td><code>xcp-build.sh coverage</code></td>
+<td>Canonical 80% <code>llvm-cov</code> floor</td>
+</tr>
+<tr>
+<td>RPM / release cut</td>
+<td><code>xcp-build.sh rpm</code></td>
+<td>Needs <code>MCNF_RPM_TARGET_FEDORA</code>; uses an immutable git-archive source path</td>
+</tr>
+<tr>
+<td>Dispatch one known job id programmatically</td>
+<td><code>automation/lib/farm-dispatch.sh run &lt;jobid&gt; "&lt;cmd&gt;"</code></td>
+<td>The slot-reserving core the reconciler itself calls</td>
+</tr>
+<tr>
+<td>Interactive poke at a node</td>
+<td><code>xcp-build.sh shell</code>, or <code>ssh -i ~/.ssh/mackes_mesh_ed25519 mm@172.20.0.&lt;n&gt;</code></td>
+<td>Diagnosis only</td>
+</tr>
+</tbody>
+</table>
+<p>Two different things are both called "slot", so keep them apart:</p>
+<ul>
+<li><strong><code>MCNF_BUILD_SLOT</code></strong> (<code>xcp-build.sh</code>) — <em>you</em> pick an isolated workspace<br>
+  suffix by hand to run concurrent jobs on one host: slot <code>2</code> → <code>~/magic-mesh-farm-2</code>.</li>
+<li><strong>A dispatcher slot</strong> (<code>farm-dispatch.sh</code>) — <em>reserved automatically</em> from the<br>
+  roster's per-node cap, with its own lock and workspace <code>~/magic-mesh-farm-d&lt;N&gt;</code>.</li>
+</ul>
+<h3 id="4a2-the-farm-convention-canonical-declarative-lane">4A.2 The <code>@farm</code> convention (canonical declarative lane)</h3>
+<p>The default way to get something built is <strong>declarative, no AI, no manual dispatch</strong>:<br>
+tag a worklist task with <code>@farm:{&lt;command&gt;}</code> and the <strong>reconciler</strong><br>
+(<code>mcnf-farm-reconcile.service</code>, FARM-AUTO-4) runs it on the fleet. Two<br>
+triggers start the same oneshot: the 15-minute timer<br>
+(<code>mcnf-farm-reconcile.timer</code>) and the HEAD path unit<br>
+(<code>mcnf-farm-reconcile.path</code>, <code>PathModified</code> on <code>.git/logs/HEAD</code> and <code>.git/HEAD</code>).<br>
+It is idempotent (it skips a job whose result already matches a clean HEAD).</p>
+<pre><code class="language-text">- [&gt;] **SOME-TASK: …**  @farm:{cargo test -p mde-bus}  @farm:{cargo clippy -p mackesd}
+</code></pre>
+<p>Jobs are parsed by <code>automation/lib/farm-jobs.sh</code> (only open/in-progress tasks are<br>
+active) and dispatched by <code>automation/lib/farm-dispatch.sh</code>. The reconciler is the<br>
+<em>canonical</em> lane; the other FARM-AUTO capabilities (Forgejo on push, etcd<br>
+pull-agents, the mackesd worker) are alternates over the same substrate. The<br>
+intended BUILD-PLATFORM-1 path is to build with shared sccache once WL-BUILD-002<br>
+is complete — verify that contract with <code>install-helpers/farm-sccache-proof.sh
+status</code> before claiming cross-node cache behavior.</p>
+<p>Drive a cycle by hand when you don't want to wait for the timer. After a<br>
+commit, prefer the shared no-block kick (every agent runtime uses this):</p>
+<pre><code class="language-bash">automation/lib/farm-jobs.sh active                  # what the worklist is asking for
+automation/reconciler/farm-reconcile.sh --dry-run   # what would dispatch, no farm contact
+automation/reconciler/tick-fill.sh                  # start the oneshot; do not wait
+# equivalent: systemctl start --no-block mcnf-farm-reconcile.service
+automation/reconciler/farm-reconcile.sh             # dispatch + wait + summarize (foreground)
+</code></pre>
+<p>A job with <strong>no <code>@farm:{…}</code> marker never reaches the farm.</strong> If <code>Remaining</code> epics<br>
+exist but <code>farm-jobs.sh active</code> prints nothing, the markers are missing — that is<br>
+the defect to fix, not a reason to build locally.</p>
+<h3 id="4a3-the-slot-model-why-the-farm-fills">4A.3 The slot model — why the farm fills</h3>
+<p>The dispatcher reserves one <strong>slot</strong>, not a whole node, so the fleet runs to the<br>
+roster's declared capacity — all ten slots (<code>.50</code>=2 <code>.90</code>=2 <code>.130</code>=3 <code>.170</code>=2<br>
+<code>.196</code>=1), not one job per node. The earlier one-lock-per-node model capped the<br>
+whole fleet at five concurrent jobs and left queues stalled behind idle capacity.</p>
+<p>Each slot is isolated by <strong>both</strong> a lock and its own remote workspace:</p>
+<table>
+<thead>
+<tr>
+<th>Per slot</th>
+<th>Path</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Reservation lock</td>
+<td><code>automation/.state/locks/&lt;node&gt;-slot&lt;N&gt;.lock</code></td>
+</tr>
+<tr>
+<td>Remote workspace</td>
+<td><code>mm@&lt;node&gt;:~/magic-mesh-farm-d&lt;N&gt;</code> (own <code>target/</code>)</td>
+</tr>
+</tbody>
+</table>
+<p>The separate workspace is what makes concurrency safe: jobs sharing one remote<br>
+directory would <code>rsync --delete</code> over each other and contend on a single<br>
+<code>target/</code>. It also keeps slots garbage-collectable, because<br>
+<code>install-helpers/farm-slot-gc.sh</code> reclaims exactly <code>~/magic-mesh-farm-*</code>.</p>
+<p>Placement <strong>spreads before it packs</strong> — slot 1 across all nodes (big iron first),<br>
+then slot 2, then slot 3 — so concurrent jobs land on distinct nodes until the<br>
+farm is genuinely full.</p>
+<blockquote>
+<p><code>/.git</code> is <strong>not</strong> synced to slots (1.1G per slot that no cargo gate needs), so<br>
+a build stamps <code>MDE_BUILD_GIT_HASH</code> as a <code>non-promotable-*</code> marker. That is<br>
+correct for gates. <strong>Promotable release cuts must use <code>xcp-build.sh rpm</code></strong>,<br>
+which syncs an immutable git archive.</p>
+</blockquote>
+<h3 id="4a4-admission-is-disk-shaped">4A.4 Admission is disk-shaped</h3>
+<p>Disk, not CPU, is this farm's real limit: a cold whole-workspace <code>target/</code><br>
+measured <strong>54G</strong>, so a 79G node cannot host three of them whatever its CPU cap<br>
+says. Before syncing, a slot's node must clear a headroom envelope:</p>
+<table>
+<thead>
+<tr>
+<th>Job shape</th>
+<th>Detected by</th>
+<th>Headroom</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>HEAVY</td>
+<td><code>--workspace</code>, <code>--release</code>, <code>rpm</code>, <code>generate-rpm</code></td>
+<td>40 GiB (<code>MCNF_DISPATCH_HEAVY_FREE_KIB</code>)</td>
+</tr>
+<tr>
+<td>LIGHT</td>
+<td>anything else, e.g. <code>cargo test -p &lt;crate&gt;</code></td>
+<td>8 GiB (<code>MCNF_DISPATCH_MIN_FREE_KIB</code>)</td>
+</tr>
+</tbody>
+</table>
+<p>plus <strong>one LIGHT unit for every slot already reserved on that node</strong>, so<br>
+concurrent slots cannot jointly overcommit <code>/home</code>.</p>
+<p>This is a <em>disk</em> classifier and deliberately differs from <code>xcp-build.sh</code>'s<br>
+placement rule: <code>cargo test --workspace</code> is placement-<em>small</em> but compiles<br>
+everything, so for admission it is HEAVY.</p>
+<p>A node short of headroom is offered one <strong>bounded reclaim</strong> of provably idle<br>
+rebuildable trees, then re-probed once, and skipped if still short. Reclaim only<br>
+ever removes <code>target/</code> — never a source tree, never a reserved slot's workspace,<br>
+and never the shared legacy tree while a legacy job holds the node. So a node<br>
+that cannot host the job is skipped rather than forced to build, and no second<br>
+copy of a running job is created.</p>
+<h3 id="4a5-nothing-runs-twice">4A.5 Nothing runs twice</h3>
+<p>Two guards, both automatic:</p>
+<ul>
+<li><strong>Per job id.</strong> Two supervisor trees reconciling the same worklist resolve the<br>
+  same job ids. A duplicate waits for the in-flight owner (holding no slot) and<br>
+  adopts its result.</li>
+<li><strong>Per command.</strong> Distinct epics tag the same gate, so different job ids can<br>
+  carry a byte-identical command — four copies of <code>cargo test -p mde-collab-egui</code><br>
+  once occupied four slots at one commit. Identical commands serialize on one lock<br>
+  and the waiter republishes the finished run under its own job id.</li>
+</ul>
+<p>Reuse requires the <strong>same command at the same recorded commit, and a clean tree</strong><br>
+(the same rule as <code>farm-reconcile.sh</code>'s <code>is_fresh</code>). On a dirty tree nothing is<br>
+reused, because two runs cannot be proven equal against uncommitted edits. A<br>
+failed result is reused as readily as a passing one — a red gate is still an answer.</p>
+<h3 id="4a6-command-reference">4A.6 Command reference</h3>
+<pre><code class="language-bash"># --- inspect ---------------------------------------------------------------
+install-helpers/farm-topology.sh table         # canonical roster: nodes, names, caps
+automation/lib/farm-dispatch.sh nodes          # reach/toolchain/free-disk/free-slots + state
+automation/lib/farm-dispatch.sh slots          # per-slot reservations; TOTAL_FREE=
+install-helpers/drain-coordinator.sh plan 7    # preflight + free slots + next N + leftovers
+automation/drain/leftover-units.sh runnable    # live-seat/source after cargo is fresh
+
+# --- run ------------------------------------------------------------------
+install-helpers/xcp-build.sh cargo test -p mde-bus     # one-off, from the dirty tree
+install-helpers/xcp-build.sh route cargo test -p x     # dry: which host + why
+automation/lib/farm-dispatch.sh run &lt;jobid&gt; &quot;cargo test -p x&quot;
+automation/reconciler/tick-fill.sh                     # start oneshot after commit (shared)
+systemctl start --no-block mcnf-farm-reconcile.service # same as tick-fill.sh
+automation/reconciler/farm-reconcile.sh                # the whole worklist cycle (foreground)
+systemctl status mcnf-farm-reconcile.{service,timer,path}
+
+# --- results --------------------------------------------------------------
+automation/lib/farm-dispatch.sh result &lt;jobid&gt;         # the result JSON
+cat automation/.state/logs/&lt;jobid&gt;.log                 # full build output
+
+# --- offline self-tests (no farm contact; run these after editing) --------
+automation/lib/farm-dispatch.sh --self-test
+automation/reconciler/farm-reconcile.sh --self-test
+automation/reconciler/reconciler-up.sh --self-test
+automation/reconciler/tick-fill.sh --self-test
+automation/drain/leftover-units.sh --self-test
+automation/lib/farm-jobs.sh --self-test
+install-helpers/xcp-build.sh --route-test
+
+# --- housekeeping ---------------------------------------------------------
+MCNF_FARM_KEY=/root/.ssh/mackes_mesh_ed25519 install-helpers/farm-slot-gc.sh --remote
+install-helpers/disk-watchdog.sh 8             # dev-host headroom (NOT the farm VMs)
+</code></pre>
+<p><strong>Exit codes are signals, not tooling faults.</strong> <code>farm-topology.sh table</code> prints<br>
+the roster and then exits <strong>non-zero when any canonical node is unreachable</strong> —<br>
+that is a health verdict about the fleet, so read its output rather than treating<br>
+the status as a broken command. Likewise <code>farm-dispatch.sh run</code> returns <code>75</code> when<br>
+the farm is simply full (§4A.8).</p>
+<p><code>farm-dispatch.sh nodes</code> reports a <code>STATE</code> per node — read it before concluding<br>
+the farm is broken:</p>
+<table>
+<thead>
+<tr>
+<th>STATE</th>
+<th>Meaning</th>
+<th>Action</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>ready</code></td>
+<td>Admits heavy or light work</td>
+<td>none</td>
+</tr>
+<tr>
+<td><code>light-only</code></td>
+<td>Enough for a per-crate job, not a workspace build</td>
+<td>none; heavy jobs route elsewhere</td>
+</tr>
+<tr>
+<td><code>saturated</code></td>
+<td>Every declared slot is reserved</td>
+<td>none — this is a full farm working</td>
+</tr>
+<tr>
+<td><code>FULL(disk)</code></td>
+<td>Below even the light floor</td>
+<td>GC / reclaim (§4A.7)</td>
+</tr>
+<tr>
+<td><code>unavailable</code></td>
+<td>Unreachable, or no cargo/g++</td>
+<td>node repair</td>
+</tr>
+<tr>
+<td><code>…,legacy-job</code></td>
+<td>A pre-slot whole-node job still holds it</td>
+<td>wait for it to drain</td>
+</tr>
+</tbody>
+</table>
+<h3 id="4a7-diagnosing-a-farm-that-is-not-filling">4A.7 Diagnosing a farm that is not filling</h3>
+<p>Work these in order; each step is cheap and rules out a whole class.</p>
+<ol>
+<li><strong>Is there anything to dispatch?</strong> <code>automation/lib/farm-jobs.sh active</code>. Empty<br>
+   means missing <code>@farm:{…}</code> markers, not a farm fault.</li>
+<li><strong>Is the farm actually full?</strong> <code>farm-dispatch.sh slots</code>. <code>TOTAL_FREE=0</code> with<br>
+   builds running is the healthy saturated state; queued jobs log<br>
+<code>no admissible free slot … retry later</code> and back off. That message is <strong>not</strong><br>
+   an error.</li>
+<li><strong>Is capacity lost to disk?</strong> <code>farm-dispatch.sh nodes</code>. Any <code>FULL(disk)</code> or<br>
+   widespread <code>light-only</code> means reclaim: run <code>farm-slot-gc.sh --remote</code>, and if<br>
+   that frees nothing the pressure is outside the slot dirs — check<br>
+<code>ssh mm@&lt;node&gt; 'du -x -d1 -h $HOME'</code> for stray trees, and confirm nothing is<br>
+   building there before removing anything.</li>
+<li><strong>Are jobs duplicated?</strong> Compare distinct job ids against running dispatchers:<br>
+<code>ps -eo args | grep -o 'farm-dispatch.sh run [a-f0-9]*' | sort | uniq -c</code>. A<br>
+   count above 1 for one id means the idempotence guard is bypassed.</li>
+<li><strong>Are there orphaned remote builds?</strong> Reservations should match live cargo:<br>
+<code>farm-dispatch.sh slots</code> versus<br>
+<code>ssh mm@172.20.0.&lt;n&gt; 'pgrep -c cargo'</code>. Remote cargo with no reservation is an<br>
+   orphan from a dead dispatcher — it holds disk and CPU while producing nothing.<br>
+   Confirm its job already published a result, then kill it by exact name<br>
+   (<code>pkill -x cargo</code>; <strong>never</strong> <code>pkill -f "cargo test"</code>, whose pattern matches the<br>
+   killing command's own line and terminates your SSH session).</li>
+<li><strong>Did a supervisor die?</strong> <code>pgrep -af ship-coordinator</code>. Locks are released<br>
+   automatically on process death, so a dead dispatcher leaks no reservation.</li>
+<li><strong>Is a node wedged rather than down?</strong> A wedged guest answers <code>ping</code>, accepts<br>
+   TCP on 22, then stalls with <code>Connection timed out during banner exchange</code> —<br>
+   sshd is alive but cannot complete a login, which disk pressure causes. It also<br>
+   makes the toolchain probe fail, so the node reports <code>TOOLCH bare</code> even though<br>
+   cargo and g++ are installed; do not "fix" a toolchain on that evidence alone.<br>
+   Repair from the node's dom0 (<code>install-helpers/farm-topology.sh</code> holds the<br>
+   dom0 map), reserving its slots first so nothing lands mid-window:</li>
+</ol>
+<pre><code class="language-bash"># hold the node's slots, then from its dom0:
+V=$(xe vm-list name-label=&lt;build-vm&gt; --minimal)
+xe vm-shutdown uuid=$V            # add force=true when the clean path hangs
+xe vm-start   uuid=$V
+</code></pre>
+<p>Reboot clears the symptom; it does <strong>not</strong> clear the cause. Follow it by<br>
+   reclaiming disk, or the node wedges again.</p>
+<ol start="8">
+<li><strong>Did the fill timer die before dispatch?</strong> <code>systemctl status
+   mcnf-farm-reconcile.service</code> and the autoscale twin. <code>status=200/CHDIR</code> means<br>
+<code>WorkingDirectory</code> points at a path that no longer exists — almost always a<br>
+   leftover <code>.claude/worktrees/*</code> checkout. Units must use the live control-host<br>
+   tree (<code>/root/magic-mesh</code> on <code>rocky9-kvm2</code>) or the dedicated <code>/opt/mcnf</code> slot,<br>
+   never a worktree. <code>automation/reconciler/reconciler-up.sh</code> refuses worktree<br>
+   slots. A missing <code>/opt/mcnf</code> is not a reason to invent one; pass<br>
+<code>--repo /root/magic-mesh</code>.</li>
+<li><strong>Did dispatch record a same-second fail at HEAD?</strong> A systemd oneshot cannot<br>
+<code>rsync -e ssh</code> (<code>Failed to exec ssh: Permission denied</code> / IPC 14). Direct<br>
+<code>ssh</code> from the same unit works; <code>farm-dispatch.sh</code> syncs with tar-over-ssh<br>
+   and must treat a sync miss as <code>EX_TEMPFAIL</code> (75) with <strong>no</strong> result JSON. A<br>
+<code>fail</code> JSON at the current clean HEAD makes the next timer skip the job and<br>
+   the farm stays idle until the next commit.</li>
+<li><strong>Did HEAD move while the 15-min timer was waiting?</strong> <code>is_fresh</code> skips a<br>
+   job whose result <code>commit</code> equals a clean <code>HEAD</code>. After a commit those<br>
+   results are stale, but <code>OnUnitActiveSec=15min</code> may not have fired yet —<br>
+<code>farm-jobs.sh active</code> is non-zero, <code>TOTAL_FREE=10</code>, and the last log says<br>
+<code>skip … (fresh @ &lt;old SHA&gt;)</code> / <code>nothing to do — farm converged @ &lt;old SHA&gt;</code>.<br>
+   That is a waiting timer, not a broken farm.    <code>mcnf-farm-reconcile.path</code><br>
+   starts the existing oneshot on <code>.git/logs/HEAD</code> write. Agents must<br>
+<code>automation/reconciler/tick-fill.sh</code> (or <code>systemctl start --no-block
+   mcnf-farm-reconcile.service</code>) after commit/push and must not hand-fan<br>
+<code>xcp-build.sh</code> of a command the reconciler already owns (§4A.5). A fresh<br>
+   skip at the <em>current</em> clean HEAD means cargo is converged; if Remaining<br>
+   leftovers are dest/live/seat work, fan implementation agents — do not<br>
+   grind <code>cargo test --workspace</code> as filler (unless that command is the<br>
+   epic's official unit). Do not run a live <code>reconciler-up.sh</code> install on<br>
+<code>rocky9-kvm2</code> just to fill slots (default <code>--repo</code> is <code>/opt/mcnf</code> and<br>
+   autoscale stays plan-only).</li>
+</ol>
+<p><strong>Never edit a farm script in place while it is executing.</strong> Bash reads scripts<br>
+incrementally, so rewriting one under a running dispatcher makes it resume at a<br>
+stale offset and die on a syntax error in code that did not exist when it<br>
+started. Write to a temp file and <code>mv</code> it over (atomic rename leaves running<br>
+processes on the old inode).</p>
+<h3 id="4a8-result-records">4A.8 Result records</h3>
+<p>Every dispatch writes <code>automation/.state/results/&lt;jobid&gt;.json</code>; the log is<br>
+<code>automation/.state/logs/&lt;jobid&gt;.log</code>. Fields:</p>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>outcome</code> / <code>exit</code></td>
+<td><code>pass</code>|<code>fail</code>, and the command's exit code</td>
+</tr>
+<tr>
+<td><code>node</code> / <code>slot</code></td>
+<td>Which node and which slot ran it</td>
+</tr>
+<tr>
+<td><code>workspace</code></td>
+<td>Remote directory used (<code>magic-mesh-farm-d&lt;N&gt;</code>)</td>
+</tr>
+<tr>
+<td><code>shape</code></td>
+<td><code>heavy</code>|<code>light</code> — the admission class</td>
+</tr>
+<tr>
+<td><code>commit</code></td>
+<td>Source rev, suffixed <code>-dirty</code> if the tree had edits</td>
+</tr>
+<tr>
+<td><code>reused_from</code></td>
+<td>Present only when the run was adopted from an identical command</td>
+</tr>
+</tbody>
+</table>
+<p><code>commit</code> is the freshness key: the reconciler re-runs a job whose recorded commit<br>
+does not equal a clean <code>HEAD</code>, and a <code>-dirty</code> result is never treated as fresh.</p>
+<p>Exit codes from <code>farm-dispatch.sh run</code>: <code>0</code> pass · <code>1</code> fail · <code>2</code> usage ·<br>
+<code>75</code> EX_TEMPFAIL (no admissible slot right now — retry, which the reconciler does<br>
+with backoff).</p>
+<p>Design + rationale: <a href="design/build-platform.md"><code>docs/design/build-platform.md</code></a>.</p>
+<hr>
+<h2 id="5-reproduce-the-build-environment-from-scratch">5. Reproduce the build environment from scratch</h2>
+<p>Another AI/operator can rebuild the whole thing from this repo:</p>
+<p><strong>A. A local dev host that builds the workspace</strong> (any EL9/Fedora box with root):<br>
+1. Install the dev libs for the distro (§2; EL9 → <code>opus-devel</code> from CRB).<br>
+2. <code>curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.94.0</code> → <code>rustup</code> picks up <code>rust-toolchain.toml</code>.<br>
+3. Build: EL9 → <code>RUSTFLAGS="-C link-arg=-fuse-ld=gold" cargo build --workspace</code>; gcc ≥ 12 → plain <code>cargo build --workspace</code>.</p>
+<p><strong>B. The build farm</strong> (given XCP-ng dom0s + XO):<br>
+1. Bring up XO (<code>install-helpers/xo-up.sh</code>) + add the pools; mint the tofu token<br>
+   (<code>install-helpers/xo-mint-token.sh</code> → <code>/root/.mcnf-xo-token</code>).<br>
+2. Build the golden template on each pool:<br>
+<code>install-helpers/setup-xcp-golden-template.sh --xcp-host &lt;dom0&gt; --name MDE-VM-golden</code>.<br>
+3. <code>cd infra/tofu &amp;&amp; source env.sh &amp;&amp; tofu init &amp;&amp; tofu apply</code> → the build VMs.<br>
+4. <code>cd infra/ansible &amp;&amp; ansible-playbook build-vm-toolchain.yml</code> → the toolchain.<br>
+5. <code>install-helpers/farm.sh status</code> → all five nodes <code>ready</code>; smoke with<br>
+<code>install-helpers/xcp-build.sh cargo build -p mde-bus</code>.</p>
+<p><strong>C. First-time dom0 onboarding</strong> (key + overlay): <code>install-helpers/onboard-xcp-host.sh</code><br>
+(installs the mesh key + static-nebula; needs <code>$XCP_PASS</code> once).</p>
+<hr>
+<h2 id="6-gotchas-index-each-already-fixed-here-so-its-never-re-hit">6. Gotchas index (each already fixed — here so it's never re-hit)</h2>
+<table>
+<thead>
+<tr>
+<th>Symptom</th>
+<th>Cause → fix</th>
+<th>Lives in</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>farm runs one job per node while the roster declares ten slots</td>
+<td>dispatcher took one lock per <em>node</em>; jobs also shared one remote tree so they could not safely run side by side</td>
+<td>reserve per <em>slot</em>, each with its own workspace <code>~/magic-mesh-farm-d&lt;N&gt;</code> (§4A.3)</td>
+</tr>
+<tr>
+<td><code>farm-slot-gc.sh</code> reports 0G reclaimed while nodes sit at 100%</td>
+<td>the pressure was the shared <code>~/magic-mesh/target</code>, which the GC never globbed</td>
+<td>dispatch into <code>~/magic-mesh-farm-d&lt;N&gt;</code>, which the GC does reclaim (§4A.3)</td>
+</tr>
+<tr>
+<td>ENOSPC <em>after</em> admission passed an 8G check</td>
+<td>a cold whole-workspace <code>target/</code> is ~54G; one flat floor admitted jobs that could never fit</td>
+<td>shape-aware headroom, heavy vs light, plus a unit per reserved slot (§4A.4)</td>
+</tr>
+<tr>
+<td>the same gate builds on several slots at once</td>
+<td>distinct epics tag identical commands, so job ids differ while the work is the same</td>
+<td>per-jobid <strong>and</strong> per-command locks; the waiter adopts the finished result (§4A.5)</td>
+</tr>
+<tr>
+<td>a node answers ping, accepts TCP on 22, then "Connection timed out during banner exchange"</td>
+<td>the guest is wedged (disk pressure / thrashing): sshd is alive but cannot complete a login</td>
+<td>force-reboot the build VM from its dom0, then fix the disk — the reboot alone only defers it (§4A.7)</td>
+</tr>
+<tr>
+<td>a node reports <code>TOOLCH bare</code> although cargo and g++ are installed</td>
+<td>a <strong>false negative</strong> from that same wedged SSH: the probe could not run, which is indistinguishable from a missing toolchain unless the probe is bounded</td>
+<td>probes are <code>timeout</code>-wrapped (<code>MCNF_DISPATCH_PROBE_TIMEOUT</code>); confirm by hand before reinstalling anything (§4A.7)</td>
+</tr>
+<tr>
+<td>a running farm script dies on a syntax error in code you just wrote</td>
+<td>bash reads scripts incrementally, so an in-place rewrite resumes at a stale offset</td>
+<td>edit to a temp file and <code>mv</code> over it (atomic rename) (§4A.7)</td>
+</tr>
+<tr>
+<td><code>pkill -f "cargo test"</code> kills your own SSH session</td>
+<td><code>-f</code> matches full command lines, including the wrapper carrying that very pattern</td>
+<td><code>pkill -x cargo</code> (§4A.7)</td>
+</tr>
+<tr>
+<td><code>mcnf-farm-reconcile.service</code> exits <code>200/CHDIR</code> every interval</td>
+<td><code>WorkingDirectory</code> is a deleted <code>.claude/worktrees/*</code> path</td>
+<td>retarget the unit at <code>/root/magic-mesh</code> or <code>/opt/mcnf</code>; do not reinstall from a worktree (§4A.7)</td>
+</tr>
+<tr>
+<td>dispatch result JSON is <code>fail</code> with <code>started == ended</code> and the log ends <code>cd: magic-mesh-farm-dN: No such file</code></td>
+<td>systemd blocked <code>rsync</code> from execing <code>ssh</code>; the old dispatcher recorded that as a fresh HEAD fail</td>
+<td>current dispatcher uses tar-over-ssh and returns 75 with no result; delete the poisoned JSON if it is still at HEAD (§4A.7)</td>
+</tr>
+<tr>
+<td><code>cannot find -fuse-ld=mold</code> / link fails on the dev host</td>
+<td>gcc 11.5 (EL9) rejects mold</td>
+<td><code>RUSTFLAGS="…gold"</code> (§1)</td>
+</tr>
+<tr>
+<td><code>-lopus</code> not found on EL9</td>
+<td><code>opus-devel</code> is in <strong>CRB</strong>, not default repos</td>
+<td><code>dnf --enablerepo=crb install opus-devel</code></td>
+</tr>
+<tr>
+<td>vendored Opus cmake configure fails</td>
+<td>CMake 4 dropped policy &lt; 3.5</td>
+<td><code>CMAKE_POLICY_VERSION_MINIMUM=3.5</code> (<code>.cargo/config.toml</code>)</td>
+</tr>
+<tr>
+<td>Rust 1.95 won't compile softbuffer</td>
+<td>softbuffer 0.4.8 <code>make_dispatch!</code></td>
+<td>pin <code>1.94.0</code> (<code>rust-toolchain.toml</code>)</td>
+</tr>
+<tr>
+<td>fresh build VM "running" but <strong>never on its IP</strong></td>
+<td>cloud-init parses netplan-v2 but renders <strong>no NM keyfile</strong> on Fedora+Xen → NIC DHCPs on a DHCP-less LAN</td>
+<td>write the NM keyfile directly via <code>write_files</code> (<code>infra/tofu/cloud-init/…</code>, <code>setup-xcp-build-vm.sh</code>)</td>
+</tr>
+<tr>
+<td>tofu clone boots <strong>BIOS</strong> from a UEFI template</td>
+<td>provider defaults firmware to BIOS</td>
+<td><code>hvm_boot_firmware = "uefi"</code></td>
+</tr>
+<tr>
+<td>tofu "expected a single VM … found 2"</td>
+<td>provider matches VMs by name across <strong>all</strong> pools</td>
+<td><strong>unique</strong> <code>name_label</code> per node</td>
+</tr>
+<tr>
+<td>tofu clone hostname = <code>localhost</code></td>
+<td>provider meta-data leaves the cloud default</td>
+<td><code>hostnamectl</code> in <code>runcmd</code></td>
+</tr>
+<tr>
+<td><code>xe</code> over ssh mangles spaced values</td>
+<td>ssh re-splits the remote command</td>
+<td>quote each arg with <code>printf %q</code> (the <code>xe()</code> wrapper)</td>
+</tr>
+<tr>
+<td>local SR not found as "Local storage"</td>
+<td>it's type <code>ext</code> on some hosts</td>
+<td>resolve by name <strong>then</strong> type</td>
+</tr>
+<tr>
+<td><code>cloud-localds</code> missing on EL9</td>
+<td>not packaged</td>
+<td>build the seed with <code>genisoimage</code></td>
+</tr>
+<tr>
+<td>can't mount a VM's <code>/etc</code> from dom0</td>
+<td>btrfs <strong>top-level</strong> ≠ root; real <code>/etc</code> is under the <code>root/</code> subvol; RO mount can't replay a dirty journal</td>
+<td>mount <code>root/</code> subvol <strong>RW</strong> (<code>docs/farm.md</code> disk-surgery)</td>
+</tr>
+<tr>
+<td>new VM halts after a host reboot</td>
+<td>XCP gates auto-start on VM <strong>and</strong> pool flags</td>
+<td><code>other-config:auto_poweron=true</code> on both</td>
+</tr>
+<tr>
+<td>farm ssh with the default key/user fails</td>
+<td>direct probes need the mesh key and the build user</td>
+<td><code>ssh -i ~/.ssh/mackes_mesh_ed25519 mm@172.20.0.x</code></td>
+</tr>
+<tr>
+<td><code>xcp-build.sh bash ...</code> prints the usage banner</td>
+<td><code>xcp-build.sh</code> is not an arbitrary remote-shell wrapper; use <code>xcp-build.sh cargo ...</code> or <code>sync</code>, then SSH into <code>~/magic-mesh-farm-&lt;slot&gt;</code> with the farm key for live/runtime probes</td>
+<td>intro "Env-gated live smoke note"</td>
+</tr>
+<tr>
+<td>farm job hangs on <code>10.0.0.x</code></td>
+<td>inherited build-host pin from stale docs/agent memory</td>
+<td>verify with <code>install-helpers/farm.sh status</code>; use <code>.50</code> / <code>.90</code> / <code>.130</code> / <code>.170</code></td>
+</tr>
+<tr>
+<td>CEF live probe says <code>/opt/mde/cef</code> is missing on a farm VM</td>
+<td>farm build VMs do not all have the packaged runtime staged under <code>/opt</code>; <code>.50</code> currently has the warm live bundle in <code>$HOME/mde-cef-active</code></td>
+<td>set <code>MDE_CEF_ROOT=$HOME/mde-cef-active</code> for <code>.50</code> probes, or run the packaging installer before using <code>/opt/mde/cef</code></td>
+</tr>
+<tr>
+<td><code>cargo test -p mde-web-cef</code> says the package does not match any packages</td>
+<td><code>mde-web-cef</code> is a nested standalone workspace outside the repo-root workspace package set</td>
+<td>run through the farm with <code>cargo test --manifest-path crates/desktop/mde-web-cef/Cargo.toml ...</code></td>
+</tr>
+<tr>
+<td>rsync code 23 while renaming a transient provider file in a farm slot</td>
+<td>two <code>xcp-build.sh</code> jobs reused the same <code>MCNF_BUILD_SLOT</code> concurrently</td>
+<td>use distinct slots for parallel jobs, or serialize the <code>xcp-build.sh</code> sync/build and direct-SSH into the warmed slot afterward</td>
+</tr>
+<tr>
+<td>native farm RPM cut refuses an omitted or mismatched Fedora target</td>
+<td>native RPM dependencies inherit the builder's Fedora sonames, so an implicit or cross-release cut is not promotable</td>
+<td>set <code>MCNF_RPM_TARGET_FEDORA</code> to the builder's numeric release and select a matching builder; use <code>container-rpm 44</code> only when the versioned container lane is intended, then prove the result with <code>rpm -Uvh --test</code> before install</td>
+</tr>
+<tr>
+<td>Browser verifier still shows the old failure after an RPM install</td>
+<td>an interactive dry-run/install paste may have let <code>rpm -Uvh --test</code> consume the queued real install, or only part of the split payload was replaced</td>
+<td>run dry-run and install as separate commands; verify helper hashes with <code>sha256sum</code> plus <code>rpm -q --dump magic-mesh-browser</code>, then run <code>rpm -V magic-mesh-browser</code> before debugging runtime behavior</td>
+</tr>
+<tr>
+<td>Browser verifier passes but leaves new <code>/tmp/.mde-web-*-root-&lt;pid&gt;-&lt;run&gt;</code> directories after ordinary exit</td>
+<td>the child cleaned its private <code>/oldroot</code> mount but not the host-visible old-root mountpoint before detaching it</td>
+<td>normal exits should remove the old-root mountpoint before <code>umount2(\"/oldroot\", MNT_DETACH)</code>; compare <code>find /tmp -name '.mde-web-*-root-[0-9]*-[0-9]*'</code> before/after a verifier run and expect no new entries</td>
+</tr>
+<tr>
+<td><code>.170</code> returns ENOSPC despite a warm default checkout</td>
+<td>stale per-slot <code>~/magic-mesh-farm-*</code> / <code>cef-*</code> directories can consume the VM disk</td>
+<td>remove only stale disposable slot dirs; keep the shared warm <code>~/magic-mesh-farm</code> unless intentionally resetting cache</td>
+</tr>
+<tr>
+<td>focused <code>mde-shell-egui</code> tests ENOSPC on a fresh <code>.90</code> slot</td>
+<td>the shell crate can still compile a broad desktop dependency fanout before reaching a narrow test filter</td>
+<td>put the long shell/browser compile on BigBoy <code>.130</code> or reuse a warmed slot; clean the failed disposable slot before retrying</td>
+</tr>
+<tr>
+<td>Browser helper labels remain <code>bin_t</code> after installing <code>magic-mesh-browser</code></td>
+<td>SELinux setup units were enabled but never started on the already-booted seat, or the policy loader failed before relabeling</td>
+<td>start the Browser setup units non-blocking from <code>%post</code>; verify <code>semodule -l</code> and <code>ls -Z /usr/bin/mde-web-cef /usr/bin/mde-web-preview /usr/libexec/mackesd/mde-web-cef-renderer</code></td>
+</tr>
+<tr>
+<td>Browser SELinux loader reports no toolchain despite policy packages being installed</td>
+<td>the module build can fail when the output stem is hyphenated but <code>policy_module()</code> declares an underscore module name</td>
+<td>stage <code>mde-web-cef.te</code> as <code>mde_web_cef.te</code> and <code>mde-web-preview.te</code> as <code>mde_web_preview.te</code> before the SELinux devel Makefile</td>
+</tr>
+<tr>
+<td>One Browser SELinux setup unit reports <code>semodule -i failed</code> while the other succeeds during Browser RPM <code>%post</code></td>
+<td>CEF and Servo setup units can run concurrently, and <code>semodule</code> writes share one global SELinux module store</td>
+<td>serialize policy loads with <code>/run/lock/mde-browser-selinux.lock</code>; a serial rerun should load both <code>mde_web_cef</code> and <code>mde_web_preview</code> and relabel the helpers</td>
+</tr>
+<tr>
+<td>Browser reopens enough restored tabs to freeze the seat</td>
+<td>stale <code>browser-session-sync</code> snapshots or queued send-tab replay can enqueue many live helper spawns before the UI is usable</td>
+<td>stop <code>mde-shell-egui.service</code>, kill Browser helpers, quarantine <code>/root/.local/share/mde/browser-session-sync</code>, <code>/mnt/mesh-storage/browser-session-sync/&lt;host&gt;</code>, <code>/mnt/mesh-storage/browser-send-tab/node/&lt;host&gt;</code>, and <code>/run/mde-bus/action/browser/session-sync</code>, then restart the shell; the shell startup path should cap eager opens so a poisoned snapshot or inbox cannot spawn an unbounded helper storm</td>
+</tr>
+<tr>
+<td>Enforcing Browser verifier fails in sandbox rootfs setup</td>
+<td>the policy is missing a specific mount/remount/tmpfs permission, or the helper did not derive a per-run <code>/tmp/.mde-web-*-root-&lt;pid&gt;-&lt;run&gt;</code> mountpoint</td>
+<td>do not accept manual deletion as the durable fix; confirm the installed helper is new enough to use per-run rootfs mountpoints, rerun <code>/usr/libexec/mackesd/browser-verify-engines</code>, and tune from <code>ausearch -m AVC,USER_AVC</code> for that exact window; final proof requires a fresh per-run root pass and no AVCs</td>
+</tr>
+<tr>
+<td>Browser sandbox logs <code>cgroup limits not applied ... Permission denied</code> under the DRM shell</td>
+<td><code>Delegate=yes</code> delegated the service cgroup, but the shell process lived in the service root, so cgroup v2 refused <code>+memory +cpu</code> with <code>EBUSY</code></td>
+<td>run the shell in <code>DelegateSubgroup=shell</code>, export <code>MDE_WEB_SANDBOX_DELEGATE_SUBGROUP=shell</code>, and have helpers create capped leaves under the delegated parent service cgroup</td>
+</tr>
+<tr>
+<td>BigBoy F44 RPM build hits ENOSPC during cold Servo/helper compilation</td>
+<td>stale heavy slots or shared <code>~/magic-mesh-farm/target</code> can consume most of the 79G <code>/home</code> even on the high-capacity build VM</td>
+<td>clean only disposable slots/stale build output you own, verify free space, then rerun the F44 container RPM build on BigBoy</td>
+</tr>
+<tr>
+<td>F44 container RPM fails immediately with <code>cannot update the lock file /src/Cargo.lock because --locked was passed</code></td>
+<td>the full dependency resolve inside the Fedora container wants to refresh the committed lockfile, so the release <code>--locked</code> gate is doing its job</td>
+<td>do not disable <code>MDE_RPM_LOCKED</code>; reconcile and commit the lockfile under WL-BUILD-003, then prove <code>build-rpm-fedora43.sh 44</code> and the split-package transaction test</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="7-fedora-target-matrix-the-glibc-compatibility-contract">7. Fedora target matrix &amp; the glibc compatibility contract</h2>
+<blockquote>
+<p><strong>Why this section exists (build-deploy-4).</strong> Different parts of the build/<br>
+deploy chain pin <strong>different Fedora releases</strong> (42 / 43 / 44), and RPMs are<br>
+<strong>glibc-forward-compatible only</strong> — so "which build feeds which target" is a<br>
+real correctness constraint, not a cosmetic detail. It used to live only in<br>
+operator memory + scattered one-line comments; this table is the single source<br>
+of truth. Every version below is quoted from its file at the line cited — do<br>
+not restate a Fedora number here without updating the cited file too.</p>
+</blockquote>
+<h3 id="71-the-contract-read-this-first">7.1 The contract (read this first)</h3>
+<p>A magic-mesh RPM carries an <strong>auto-generated <code>Requires: libc.so.6(GLIBC_x.y)</code></strong><br>
+whose version is the <strong>highest glibc symbol version actually referenced by any<br>
+ELF it ships</strong> (not simply the build host's glibc). <code>dnf install</code> then <strong>refuses<br>
+on any Fedora whose glibc is older than that ceiling</strong>. There is no backward<br>
+shim: an RPM built where a shipped binary pulls in a newer symbol will not<br>
+install on an older release.</p>
+<ul>
+<li>Proven in-repo: an RPM built on the <strong>Fedora 44</strong> toolchain auto-required<br>
+<strong><code>GLIBC_2.43</code></strong> and would not <code>dnf install</code> on Fedora 43; rebuilding inside a<br>
+<code>fedora:43</code> container dropped the requirement to unversioned <code>libc.so.6</code><br>
+  (<code>install-helpers/build-rpm-fedora43.sh:4-9</code>; <code>docs/platform/WORKLIST.md:476</code>, ONBOARD-7).</li>
+<li>Corollary (<strong>the invariant</strong>): <strong>every <code>fedora-N</code> channel directory must be<br>
+  fed an RPM built on a glibc no newer than Fedora N's.</strong> The channel baseurl is<br>
+<code>fedora-$releasever-$basearch</code> (<code>packaging/repo/magic-mesh.repo</code>), so each<br>
+  fleet node pulls the RPM under its own <code>$releasever</code> — and that RPM must have<br>
+  been built on ≤ that node's Fedora.</li>
+<li>The risk is <strong>latent, not deterministic</strong>: whether a too-new RPM actually<br>
+  fails depends on which glibc symbols the shipped binaries happen to reference,<br>
+  so a native cut can install today and brick after a dependency/OS bump pulls in<br>
+  a newer symbol. Do not rely on "it installed last time."</li>
+</ul>
+<p><strong>glibc numbers:</strong> only <strong>F44 → provides <code>GLIBC_2.43</code></strong> is pinned in-repo (the<br>
+ONBOARD-7 evidence above). The exact glibc minor for <strong>F43</strong> and <strong>F42</strong> is <em>not</em><br>
+recorded in this repo and was not pinned offline — treat them as "the glibc that<br>
+ships with Fedora 43 / 42" (both older than 2.43), and confirm the exact number<br>
+against the distro before relying on it.</p>
+<h3 id="72-the-matrix-component-fedora-why-constraint">7.2 The matrix (component → Fedora → why → constraint)</h3>
+<table>
+<thead>
+<tr>
+<th>Component</th>
+<th>Fedora</th>
+<th>Source (file:line)</th>
+<th>Why that version</th>
+<th>glibc / install constraint</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>bootc immutable image base</strong></td>
+<td><strong>42</strong></td>
+<td><code>packaging/bootc/Containerfile:53</code> (<code>ARG BOOTC_BASE=quay.io/fedora/fedora-bootc:42</code>)</td>
+<td>"matches the fleet's RPM channel … mesh-service container is FROM fedora:42 too" (<code>Containerfile:50-52</code>); <code>--build-arg BOOTC_BASE=…</code> for an F43+ rebase (<code>:52</code>)</td>
+<td>The <strong>oldest</strong> live target → the effective glibc <strong>floor</strong>. Anything installed <em>into</em> this image (RPM + layered dnf pkgs) must not require a glibc newer than F42's.</td>
+</tr>
+<tr>
+<td><strong>Canonical container RPM cut</strong></td>
+<td><strong>43</strong> (default)</td>
+<td><code>install-helpers/build-rpm-fedora43.sh:43</code> (<code>FEDORA="${1:-43}"</code>)</td>
+<td>Builds the RPM inside a <code>fedora:43</code> container so its glibc <code>Requires</code> match F43 and it installs on F43 lighthouses / older cloud images (<code>:4-9</code>)</td>
+<td>Produces an RPM installable on <strong>F43 and newer</strong> (forward-compat). Positional arg overrides the version.</td>
+</tr>
+<tr>
+<td><strong>Farm native RPM cut</strong> (<code>xcp-build.sh rpm</code>)</td>
+<td>explicitly named builder Fedora (<code>MCNF_RPM_TARGET_FEDORA</code>; farm VMs are <strong>42</strong> current)</td>
+<td><code>xcp-build.sh</code> probes <code>rpm -E %fedora</code> before source sync; verify live inventory with <code>install-helpers/farm.sh status</code></td>
+<td>Native release build/gates run on the farm VMs (§4)</td>
+<td>Omitted and cross-release targets fail before compilation. An intentional F42 cut sets <code>MCNF_RPM_TARGET_FEDORA=42</code>; an F44 Workstation cut selects an F44 builder and sets <code>MCNF_RPM_TARGET_FEDORA=44</code>.</td>
+</tr>
+<tr>
+<td><strong>CI fedora-native job</strong></td>
+<td><strong>44</strong></td>
+<td><code>.github/workflows/ci.yml:312</code> (<code>container: fedora:44</code>)</td>
+<td>Advisory build+test on the real target platform</td>
+<td><code>continue-on-error: true</code> — <strong>not</strong> a release artifact; never fed to a channel dir.</td>
+</tr>
+<tr>
+<td><strong>Sovereign mesh dnf channel dirs</strong></td>
+<td><strong>43 + 44</strong></td>
+<td><code>automation/forgejo/dnf-channel-up.sh:30</code> (<code>FEDORAS="${MCNF_FEDORA_VERSIONS:-43 44}"</code>)</td>
+<td>Serves <code>fedora-43</code> + <code>fedora-44</code> dirs mirroring gh-pages</td>
+<td>Each dir needs an RPM built on ≤ its Fedora. <strong>No <code>fedora-42</code> dir is produced</strong> by default (see 7.3).</td>
+</tr>
+<tr>
+<td><strong>gh-pages channel (client repo)</strong></td>
+<td><code>$releasever</code> (43, 44 live)</td>
+<td><code>packaging/repo/magic-mesh.repo</code> (<code>baseurl=…/fedora-$releasever-$basearch/</code>)</td>
+<td>Client dnf resolves its own <code>$releasever</code> dir</td>
+<td>Node pulls the RPM under its own Fedora; published for <code>fedora-43</code>/<code>fedora-44</code> (<code>docs/platform/WORKLIST.md:1132</code>).</td>
+</tr>
+<tr>
+<td><strong>DO lighthouse droplet</strong></td>
+<td><strong>43</strong></td>
+<td><code>infra/tofu/zone1-do/variables.tf:16</code> (<code>default = "fedora-43-x64"</code>)</td>
+<td>Lighthouse cloud image; "must have a live dnf channel for its releasever — fedora-42 has none" (<code>install-helpers/do-lighthouse-up.sh:19-20</code>)</td>
+<td>Needs the F43-container RPM (<code>build-rpm-fedora43.sh</code>) or a channel <code>fedora-43</code> dir.</td>
+</tr>
+<tr>
+<td><strong>Local dev host</strong></td>
+<td><strong>EL9 / Rocky 9.8</strong> (not Fedora)</td>
+<td><code>docs/BUILD-ENVIRONMENT.md:12,67</code></td>
+<td>Orchestration + tight local build loops; gcc 11.5 (gold linker)</td>
+<td>Builds workspace binaries, <strong>not</strong> release RPMs (its glibc is EL9's, unrelated to the Fedora channel).</td>
+</tr>
+</tbody>
+</table>
+<h3 id="73-known-inconsistencies-flagged-not-changed-needs-owner-confirmation">7.3 Known inconsistencies — flagged, NOT changed (needs-owner-confirmation)</h3>
+<p>Per the change discipline (a bootc base bump is load-bearing), <strong>no version<br>
+default was altered</strong> while documenting this. The following divergences are real;<br>
+each is left in place and flagged for the owner rather than "aligned" blindly:</p>
+<ol>
+<li>
+<p><strong>F42 image/farm vs F43 canonical RPM vs F44 CI/workstations — no enforced baseline.</strong><br>
+   The glibc-forward rule (7.1) says the canonical RPM should be built on the<br>
+<strong>oldest</strong> live target (today <strong>F42</strong>, the bootc base), yet the canonical<br>
+   script defaults to <strong>F43</strong>, native farm cuts currently run on <strong>F42</strong>, and CI<br>
+   plus the live Workstation seat can be <strong>F44</strong>. Glibc compatibility is only<br>
+   one part of this: media/ICU/Python sonames also vary by Fedora release, as<br>
+   the 2026-07-15 <code>.15</code> deploy proved when a native F42 farm RPM failed the F44<br>
+   dependency check and the Fedora 44 container-cut RPM passed. Whether this<br>
+   spread is deliberate (F43 chosen as the lighthouse floor, F42 image/farm<br>
+   retained as the oldest baseline, F44 served as a Workstation channel) or drift<br>
+   is <strong>not determinable from the code</strong> — it is maintained by operator memory.<br>
+<strong>Owner call needed:</strong> pick one canonical build baseline per target channel<br>
+   and enforce it. This is exactly the P1 finding<br>
+<code>build-deploy-4</code> in <code>docs/review/PLATFORM-REVIEW-2026-07-10.md</code> (§719-725),<br>
+   whose recommendation — a committed <code>FLEET-BASELINE</code> file driving the RPM<br>
+   version + a <code>verify-rpm.sh</code> gate asserting <code>rpm -qpR | grep GLIBC ≤ baseline</code><br>
+   — is <strong>not yet implemented</strong>. Do not bump the bootc base or the script default<br>
+   to "fix" this without that owner decision.</p>
+</li>
+<li>
+<p><strong>No <code>fedora-42</code> channel directory, but the bootc <code>repo</code> lane targets it.</strong><br>
+   The F42 bootc image's default-adjacent <code>repo</code> lane (<code>dnf -y install magic-mesh</code>,<br>
+<code>Containerfile:86</code>) resolves <code>$releasever=42</code> against a channel that only<br>
+   builds <code>fedora-43</code>/<code>fedora-44</code> dirs, so it <strong>404s</strong> (<code>No match for argument:
+   magic-mesh</code>). This is <em>known and currently handled</em>, not silently broken:<br>
+   production bootc builds use the <strong><code>local</code> lane</strong> (stage a farm-built RPM into<br>
+<code>packaging/bootc/rpms/</code>), and the channel lane is gated on the operator<br>
+<code>/release</code> publish (<code>packaging/bootc/README.md:175-181</code>;<br>
+<code>install-helpers/do-lighthouse-up.sh:19-20</code>). <strong>Caveat that keeps this on the<br>
+   list:</strong> the local lane stages whichever RPM the operator/farm produced into<br>
+   an <strong>F42</strong> image. Today the native farm cut is also F42, but container-cut<br>
+   RPMs can target F43/F44 explicitly, and nothing enforces that the staged RPM<br>
+   matches the image/channel before bootc build time.</p>
+</li>
+<li>
+<p><strong><code>build-rpm-fedora43.sh:4</code> calls the dev host "The F44 dev host".</strong> The<br>
+   canonical dev host is <strong>Rocky 9.8 / EL9</strong> (<code>docs/BUILD-ENVIRONMENT.md:12</code>), not<br>
+   F44. The script's mechanism is still useful: it lets the farm cut an RPM<br>
+   inside a Fedora container whose tag is chosen explicitly, instead of inheriting<br>
+   the host's Fedora release and dependency sonames. The "F44 dev host" wording is<br>
+   stale. Minor; flagged so a reader does not trust it as the current dev-host<br>
+   fact.</p>
+</li>
+<li>
+<p><strong>The farm VM Fedora version is load-bearing.</strong> This doc now records the<br>
+   live 2026-07-15 farm state as Fedora 42, but the native RPM cut still inherits<br>
+   whatever release the farm image actually runs. Keep this doc, the farm image<br>
+   template, and channel policy synchronized whenever the farm OS changes; do not<br>
+   treat a native RPM as channel-neutral without an explicit dependency test.</p>
+</li>
+</ol>
+<blockquote>
+<p><strong>Reviewer line-number note:</strong> <code>docs/review/PLATFORM-REVIEW-2026-07-10.md:720</code><br>
+cites <code>dnf-channel-up.sh:31</code> for the <code>FEDORAS='43 44'</code> default; in the current<br>
+tree that assignment is on <strong>line 30</strong>. The value is unchanged.</p>
+</blockquote>
+<hr>
+<h2 id="see-also">See also</h2>
+<ul>
+<li><strong><a href="#4a-using-the-farm--the-operating-guide">§4A — Using the farm (operating guide)</a></strong><br>
+  — start here to actually run work: lane selection, <code>@farm</code> markers, slots and<br>
+  admission, command reference, triage playbook, result records.</li>
+<li><a href="../AI_GOVERNANCE.md"><code>AI_GOVERNANCE.md §10</code></a> — the directive pointing here.</li>
+<li><a href="../CONTRIBUTING.md"><code>CONTRIBUTING.md</code></a> — build prereqs, test rules, commit gates.</li>
+<li><a href="farm.md"><code>docs/farm.md</code></a> — farm architecture + dom0 recovery playbook.</li>
+<li><a href="../infra/tofu/README.md"><code>infra/tofu/README.md</code></a> · <a href="../infra/ansible/README.md"><code>infra/ansible/README.md</code></a> — the IaC.</li>
+</ul>

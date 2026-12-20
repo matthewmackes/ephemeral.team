@@ -1,0 +1,60 @@
+<h1 id="troubleshooting">Troubleshooting</h1>
+<p>Start every investigation the same way:</p>
+<pre><code class="language-bash">meshctl doctor              # binaries, the mackesd service, the overlay link
+meshctl logs --since 1h     # the mesh daemon's journal
+</code></pre>
+<p><code>meshctl doctor</code> exits non-zero on a critical failure (missing nebula, dead<br>
+service, no overlay IP) and prints exactly which check failed.</p>
+<h2 id="the-node-wont-come-up">The node won't come up</h2>
+<p><strong><code>doctor</code> says <code>service: mackesd</code> inactive.</strong></p>
+<pre><code class="language-bash">systemctl status mackesd
+sudo systemctl restart mackesd
+meshctl logs --since 10m
+</code></pre>
+<p>If it refuses to start, the role may be unpinned — <code>meshctl install --role &lt;r&gt;</code>.</p>
+<p><strong><code>doctor</code> says <code>overlay: nebula1</code> has no IP.</strong><br>
+The node isn't enrolled, or nebula isn't running. Re-check enrollment:</p>
+<pre><code class="language-bash">meshctl status
+systemctl status nebula        # on a lighthouse: nebula-lighthouse.service
+</code></pre>
+<p>If unenrolled, get a fresh token from a lighthouse and <code>meshctl join --token &lt;t&gt;</code>.</p>
+<h2 id="cant-reach-other-peers">Can't reach other peers</h2>
+<pre><code class="language-bash">meshctl test connectivity   # fleet-wide overlay reachability verdict
+meshctl test firewall       # nebula1 must be in the `trusted` zone (PLANES-16)
+</code></pre>
+<ul>
+<li>A failed connectivity verdict names the unreachable directed edges — check those<br>
+  peers' <code>meshctl doctor</code>.</li>
+<li>If <code>test firewall</code> reports nebula1 in a zone other than <code>trusted</code>, the firewall<br>
+  preset hasn't applied; restart <code>mackesd</code> (it reapplies on the next tick) and<br>
+  confirm <code>firewall-cmd</code> is installed.</li>
+</ul>
+<h2 id="names-dont-resolve-hostmesh">Names don't resolve (<code>&lt;host&gt;.mesh</code>)</h2>
+<pre><code class="language-bash">meshctl test dns
+</code></pre>
+<p>The mesh-dns worker writes a managed <code>/etc/hosts</code> block and wires the <code>.mesh</code><br>
+domain into systemd-resolved. If neither is present, restart <code>mackesd</code>; on a box<br>
+without <code>resolvectl</code> the <code>/etc/hosts</code> block is the always-applied fallback.</p>
+<h2 id="a-peer-was-removed-but-still-connects">A peer was removed but still connects</h2>
+<p>Revocation is immediate and fleet-wide via the Nebula blocklist, not the firewall:</p>
+<pre><code class="language-bash">mackesd decommission peer:&lt;name&gt;               # or: meshctl decommission peer:&lt;name&gt;
+</code></pre>
+<p>Every node folds the revocation into its Nebula <code>pki.blocklist</code> on the next config<br>
+refresh and drops the tunnel.</p>
+<h2 id="config-fleet-drift">Config / fleet drift</h2>
+<pre><code class="language-bash">meshctl repair              # reconcile this node to the elected fleet baseline
+</code></pre>
+<p><code>meshctl repair</code> reconciles this node to the elected fleet baseline; detected<br>
+drift and the matched remediation are recorded on the audit timeline<br>
+(<code>mackesd audit-log</code>) and surfaced in the shell's Workbench.</p>
+<h2 id="upgrades">Upgrades</h2>
+<p>Upgrade transitions surface as desktop alerts (ready / failed / complete). If a<br>
+node is stuck <code>ready_failed</code>, its <code>dnf</code> repo is likely broken — fix the repo and<br>
+the next tick re-attempts; the fleet barrier waits on quorum, not on one broken<br>
+peer.</p>
+<h2 id="losing-a-lighthouse">Losing a lighthouse</h2>
+<p>That's the one case with a dedicated runbook — see <code>mesh-recovery.md</code>.</p>
+<h2 id="when-you-file-an-issue">When you file an issue</h2>
+<p>Attach the output of <code>meshctl doctor</code> and <code>meshctl logs --since 1h</code>. Note your<br>
+node's role and how many infrastructure nodes are in the mesh (the envelope is<br>
+up to 12 nodes: 3 lighthouses plus 9 peers).</p>

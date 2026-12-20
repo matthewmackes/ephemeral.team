@@ -1,0 +1,534 @@
+<h1 id="browser-dd-9-re-scope-media-mesh-conferencing-webrtc">BROWSER-DD-9 re-scope — media + mesh conferencing (WebRTC)</h1>
+<p><strong>Status:</strong> DESIGN — options + recommendation, 2026-07-10. Written because a<br>
+reconciliation pass found BROWSER-DD-9 sitting in <code>docs/WORKLIST.md</code> as a single<br>
+unexpanded acceptance line with <strong>zero code evidence anywhere in the repo</strong>: no<br>
+worker, no doc-comment, no test, no struct — nothing under any spelling of<br>
+<code>webrtc</code>/<code>rtcpeerconnection</code>/<code>getusermedia</code>/<code>conferenc</code> in <code>crates/</code> traces back to<br>
+this item. That is unusual among its BROWSER-DD-<em> siblings (DD-1 CEF engine,<br>
+DD-2 tabs/omnibox, DD-3 ad-blocking, DD-5/6/7/8/11/12 all have farm-evidence<br>
+sub-bullets this session) and matches this session's other "big unscoped area"<br>
+precedent, <code>docs/design/e12-9-10-libvirt-rescope.md</code>, which this doc mirrors in<br>
+format. </em><em>Not implemented here — design/options only.</em><em><br>
+</em><em>Companions:</em>* <code>docs/design/browser-daily-driver.md</code> (the 100-Q survey that<br>
+locked "full WebRTC" + "a full built-in MESH CONFERENCING app" as part of the<br>
+Q33–36/46/60/69 media-and-real-time theme, and already flagged the TURN/signaling<br>
+risk in its own Risks section — this doc makes that risk concrete), <code>docs/design/
+mesh-chat-icq.md</code> (the closest shipped precedent for a real-time, peer-addressed<br>
+mesh feature riding the Bus), the shipped VOIP-GW epic (the mesh's existing,<br>
+unrelated-protocol calling stack — see §"Two deliverables hiding under one line"<br>
+below).</p>
+<p><strong>Update 2026-07-10 (later same day):</strong> the open verification question this<br>
+doc flags below — whether <code>--disable-webrtc</code> is functionally real — has been<br>
+resolved, independent of DD-9 itself. It is confirmed <strong>not real</strong> (verified<br>
+against the live Chromium source, not just the community switches reference<br>
+this doc cites — see <code>docs/THREAT_MODEL.md</code> §8 and the doc comment on<br>
+<code>chromium_privacy_switches()</code> in <code>cef_init.rs</code> for the full evidence trail)<br>
+and has been fixed: the dead switch is removed, <code>--force-webrtc-ip-handling-
+policy</code> is confirmed-real and kept, and a renderer-level JS shim<br>
+(<code>cef_browser::webrtc_block_script</code>) initially removed the WebRTC surface<br>
+pending native permission work. This paragraph is historical; the 2026-07-14<br>
+update below supersedes the temporary CEF-WebRTC-off posture after the native<br>
+permission and sandbox prerequisites landed.</p>
+<p><strong>Update 2026-07-14:</strong> the browser-page CEF WebRTC prerequisite work has moved<br>
+from design into code. <code>on_request_media_access_permission</code> is wired to the<br>
+Browser's session-only camera/microphone prompt, the shared sandbox exposes<br>
+only <code>/dev/snd</code> and <code>/dev/videoN</code> capture devices when present, and CEF no<br>
+longer deletes <code>RTCPeerConnection</code>/<code>getUserMedia</code> by default. The old JS<br>
+remover remains available only as <code>MDE_CEF_WEBRTC_BLOCKED=1</code>. This advances<br>
+the browser-page compatibility half of DD-9; it does <strong>not</strong> implement the mesh<br>
+call/conferencing app, screen share, PiP, or multi-party design.</p>
+<h2 id="what-dd-9-actually-asks-for">What DD-9 actually asks for</h2>
+<p>The full, unexpanded WORKLIST line (<code>docs/WORKLIST.md</code>, BROWSER-DD-9):</p>
+<blockquote>
+<p>media + mesh conferencing. <strong>Acceptance:</strong> full codecs (incl. H.264/H.265) +<br>
+full WebRTC + PiP + background audio + media keys + GPU/HW video decode;<br>
+block-all autoplay; a built-in MULTI-PARTY mesh conferencing app over WebRTC<br>
+on the Nebula overlay (screen-share, peer-directory participants, phone ties).</p>
+</blockquote>
+<p>The richer source is <code>browser-daily-driver.md</code>'s Q33–36/46/60/69 theme block,<br>
+which adds: WebGL + WebGPU, HW video decode named explicitly as VA-API, and this<br>
+line already in the epic's own Risks section — "Mesh conferencing — WebRTC needs<br>
+signaling + (often) a TURN relay; doing it purely over Nebula (overlay = the<br>
+relay) needs care for multi-party." That sentence turns out to be the single<br>
+most load-bearing intuition in the whole item, and §"Mesh-native signaling"<br>
+below confirms it's directionally right — with more nuance once checked against<br>
+the code that actually exists.</p>
+<p>This is nine distinct capabilities bundled into one WORKLIST line (codecs, WebRTC,<br>
+PiP, background audio, media keys, HW decode, autoplay blocking, and a bespoke<br>
+multi-party conferencing app). This doc does not try to size all nine — it<br>
+focuses on the two hardest, most architecturally consequential ones (real<br>
+WebRTC, and what "on the Nebula overlay" should actually mean), because<br>
+everything else is either a smaller, more conventional browser feature (media<br>
+keys, autoplay blocking, background audio — normal Chromium/Servo preference<br>
+flags) or depends entirely on the WebRTC answer (PiP, screen-share, the<br>
+conferencing app).</p>
+<h2 id="current-architecture-what-this-would-build-on">Current architecture (what this would build on)</h2>
+<p>Per <code>browser-daily-driver.md</code>'s locked dual-engine decision, the browser has two<br>
+engines behind one shm/texture bridge into <code>mde-shell-egui</code>'s <code>Surface::Browser</code>:</p>
+<ul>
+<li><strong><code>mde-web-cef</code></strong> — a prebuilt-CEF (Chromium) offscreen-render helper.</li>
+<li><strong><code>mde-web-preview</code></strong> / <strong><code>mde-web-preview-client</code></strong> — a sandboxed Servo<br>
+  offscreen-render helper, the older of the two engines (BOOKMARKS-5/6).</li>
+</ul>
+<p>Both speak the same shm-frame/IPC seam (<code>wire.rs</code>) so the shell is engine-agnostic<br>
+per tab; the engine choice is a per-tab user selection (DD-1, shipped). Neither<br>
+engine has any WebRTC-related code today beyond the two hardening switches found<br>
+below — this is a from-scratch feature on either path, not a partial one.</p>
+<h2 id="engine-choice-verified-against-the-actual-pinned-sources">Engine choice: verified against the actual pinned sources</h2>
+<p>Following the same discipline the DD-2 Servo cancel-load investigation used<br>
+(read the real pinned source, don't assume from general Chromium/Servo<br>
+reputation) — both engines turn out to have <strong>more going on than a flat "yes" or<br>
+"no,"</strong> and the two findings are asymmetric in an important way: one engine's<br>
+gap is a one-line policy reversal, the other's is a dependency-graph change plus<br>
+a still-incomplete upstream feature.</p>
+<h3 id="cef-chromium-the-switch-is-the-whole-story-and-it-may-not-even-be-real">CEF / Chromium — the switch is the whole story, and it may not even be real</h3>
+<p><code>mde-web-cef/src/cef_init.rs</code>'s <code>chromium_privacy_switches()</code> (used by every CEF<br>
+launch) includes, among a broader privacy/telemetry-hardening bundle:</p>
+<pre><code class="language-rust">// crates/desktop/mde-web-cef/src/cef_init.rs (existing, unmodified)
+&quot;--disable-background-networking&quot;,
+&quot;--disable-breakpad&quot;,
+&quot;--disable-client-side-phishing-detection&quot;,
+&quot;--disable-component-update&quot;,
+&quot;--disable-default-apps&quot;,
+&quot;--disable-device-discovery-notifications&quot;,
+&quot;--disable-domain-reliability&quot;,
+&quot;--disable-metrics&quot;,
+&quot;--disable-metrics-reporting&quot;,
+&quot;--disable-notifications&quot;,
+&quot;--disable-speech-api&quot;,
+&quot;--disable-sync&quot;,
+&quot;--disable-webrtc&quot;,
+&quot;--force-webrtc-ip-handling-policy=disable_non_proxied_udp&quot;,
+&quot;--disable-features=AutofillServerCommunication,DevicePosture,InterestCohort,
+   MediaRouter,PaymentRequest,PrivacySandboxAdsAPIs,Translate,WebBluetooth,
+   WebGPU,WebUSB&quot;,
+</code></pre>
+<p>A unit test in the same file pins <code>--disable-webrtc</code> and the IP-handling-policy<br>
+switch as present in the launch argv. Two things follow from this, and they cut<br>
+in different directions:</p>
+<ol>
+<li><strong>The intent is unambiguous and easy to reverse.</strong> This is one string in one<br>
+<code>Vec</code> literal plus its test assertion — not a capability that needs building.<br>
+   Also confirmed real and worth <em>keeping</em>: <code>--force-webrtc-ip-handling-policy=
+   disable_non_proxied_udp</code> is a documented, genuine Chromium enterprise-policy<br>
+   switch that restricts ICE gathering to proxied/relayed candidates (no direct<br>
+   local-IP-revealing UDP) — the <em>correct</em> mechanism for WebRTC privacy, better<br>
+   than an outright kill switch, and worth carrying forward once WebRTC is<br>
+   re-enabled (§"Mesh-native signaling" below argues the mesh case wants<br>
+   something even more specific than this stock policy value).</li>
+<li><strong>Whether <code>--disable-webrtc</code> is functionally real is unverified, and the<br>
+   evidence leans toward "maybe not."</strong> Checked a comprehensive, community-<br>
+   maintained scrape of real Chromium command-line switches (peter.sh's<br>
+   Chromium switches list) for anything named exactly <code>disable-webrtc</code> (not<br>
+<code>-hw-decoding</code>/<code>-hw-encoding</code>/<code>-encryption</code>, which <em>are</em> real, narrower<br>
+   switches) — not found. Also found a Google Chrome Enterprise support-forum<br>
+   thread from an administrator specifically reporting <code>--disable-webrtc</code><br>
+   appearing to be ignored. Chromium is well-documented to silently no-op any<br>
+<code>--</code> switch it doesn't recognize — it does not error. <strong>This means it is a<br>
+   real open question, independent of DD-9, whether this "hardening" line is<br>
+   doing anything at all today</strong>, which cuts two ways: either WebRTC needs a<br>
+   real removal of a working block (the switch is honored), or CEF's WebRTC may<br>
+   already be reachable today despite this codebase's stated intent (the switch<br>
+   is decorative) — itself a privacy-posture gap worth a runtime check<br>
+   (<code>chrome://webrtc-internals</code> or a live <code>getUserMedia</code> probe against a built<br>
+   CEF helper) regardless of whether DD-9 proceeds. This doc doesn't resolve<br>
+   which is true — it flags it as the first verification step of any real<br>
+   slice, the same "verify, don't assume" instinct DD-2 applied to Servo.</li>
+</ol>
+<p>The pinned CEF itself (<code>packaging/browser/cef-linux64-minimal.env</code>) is<br>
+<code>149.0.6+g0d0eeb6+chromium-149.0.7827.201</code>, selected 2026-06-27 as "the newest<br>
+stable Linux64 branch" — a fully current, production Chromium. Its WebRTC stack<br>
+is the same mature, standards-complete implementation every modern Chrome/Edge/<br>
+Brave ships (full codec negotiation incl. H.264 hardware paths, VP8/VP9/AV1,<br>
+Opus, real ICE/DTLS-SRTP, <code>getDisplayMedia</code> for screen-share). Nothing about the<br>
+<em>engine</em> is a gap here — only this codebase's own launch-time policy is.</p>
+<p>CEF also runs with <code>windowless_no_sandbox()</code> (<code>cef_init.rs</code>) — Chromium's own<br>
+internal multi-process sandbox is explicitly <strong>off</strong>, and there is no CEF<br>
+equivalent of Servo's custom namespace/seccomp module (<code>mde-web-preview/src/
+sandbox.rs</code> — see below). This is a pre-existing, orthogonal security posture,<br>
+not something DD-9 creates, but it means camera/mic access for CEF is presently<br>
+an OS-device-permission question (whatever launches the helper process today),<br>
+not a "punch one new hole in an already-tight sandbox" question the way it is<br>
+for Servo.</p>
+<h3 id="servo-real-dom-code-off-by-default-missing-its-own-media-backend-here">Servo — real DOM code, off by default, missing its own media backend here</h3>
+<p>Checked the actual pinned <code>servo</code> 0.3.0 release (published 2026-07-01 per<br>
+docs.rs — nine days before this doc) by fetching the real source, the same way<br>
+DD-2 did for the cancel-load finding:</p>
+<ul>
+<li><code>components/script/dom/webrtc/</code> (Servo's <code>main</code> branch, which the recently-cut<br>
+  0.3.0 release tracks) has real, substantial implementations: <code>rtcpeerconnection
+  .rs</code> (30,534 bytes), <code>rtcdatachannel.rs</code> (14,833 bytes), plus<br>
+<code>rtcicecandidate.rs</code>, <code>rtcsessiondescription.rs</code>, <code>rtctrackevent.rs</code>,<br>
+<code>rtcrtptransceiver.rs</code>, <code>rtcrtpsender.rs</code>, <code>rtcerror(event).rs</code> — this is not a<br>
+  stub surface.</li>
+<li><code>components/script/dom/media/mediadevices.rs</code> has a real <code>GetUserMedia</code><br>
+  implementation — it calls <code>ServoMedia::get().create_audioinput_stream(...)</code> /<br>
+<code>create_videoinput_stream(...)</code> and resolves a real <code>MediaStream</code> with<br>
+  whatever tracks the backend actually produced.</li>
+<li><strong>But it's off by default.</strong> <code>servo-config</code> 0.3.0's <code>prefs.rs</code>:<br>
+<code>rust
+  // feature: WebRTC | #41396 | Web/API/WebRTC_API
+  pub dom_webrtc_enabled: bool,          // default: false
+  // feature: WebRTC Transceiver | #41396 | Web/API/RTCRtpTransceiver
+  pub dom_webrtc_transceiver_enabled: bool,  // default: false</code><br>
+  Upstream tracking issue <strong>servo/servo#41396, "Enable WebRTC by default,"<br>
+  is still OPEN</strong> (created 2025-12-19, zero comments as of this research), body:<br>
+  "Known missing pieces: #26860 …to be continued." Issue <strong>#26860</strong><br>
+  ("Implement <code>RTCPeerConnection.addTransceiver</code> and <code>RTCRtpTransceiver</code>") has<br>
+  been open since <strong>2020</strong> — six years — and is cited there as needed by<br>
+  real-world SDKs (<code>mediasoup-client</code>). <code>addTransceiver</code>/Unified Plan<br>
+  negotiation is close to load-bearing for how essentially every modern WebRTC<br>
+  stack negotiates media, so this isn't a cosmetic gap.</li>
+<li><strong>The production media backend isn't in this workspace's dependency<br>
+  resolution at all.</strong> <code>RTCPeerConnection</code>'s real work (ICE, DTLS, SRTP, codec<br>
+  I/O) is delegated to the <code>servo-media</code> crate family via <code>ServoMedia</code>. Two<br>
+  backends exist upstream: <code>servo-media-dummy</code> (no-op) and<br>
+<code>servo-media-gstreamer</code> (real — depends on <code>gstreamer-webrtc 0.25</code>,<br>
+<code>gstreamer-sdp</code>, <code>gstreamer-app</code>, <code>gstreamer-audio</code>/<code>-video</code>, genuine<br>
+  ICE/DTLS/SRTP-capable GStreamer <code>webrtcbin</code> machinery). Checked<br>
+<code>crates/desktop/mde-web-preview/Cargo.lock</code>: it resolves <strong><code>servo-media-dummy</code><br>
+  0.3.0</strong>, not <code>servo-media-gstreamer</code>. So even flipping <code>dom_webrtc_enabled</code> to<br>
+<code>true</code> today would expose the JS API surface wired to a backend that does<br>
+  nothing — calls would not carry real audio/video. Getting real Servo WebRTC<br>
+  needs (a) re-pointing the Cargo feature/dependency selection to<br>
+<code>servo-media-gstreamer</code>, a real dependency-graph change, plus (b) a new native<br>
+  system dependency on every node running the Servo engine: a GStreamer runtime<br>
+  with its webrtc/sdp/app/audio/video plugins present — a smaller-in-degree but<br>
+  same-<em>kind</em> of vendoring cost this codebase already treats seriously for CEF<br>
+  (see [[rpm-cut-needs-servo-build]] for how much weight "a second heavy<br>
+  excluded engine's asset story" already carries here).</li>
+<li><strong>This codebase already deliberately disables the flag anyway.</strong><br>
+<code>mde-web-preview/src/engine.rs</code>:<br>
+<code>rust
+  //! ... the security defaults (a generic UA, no persistent storage APIs, no HTTP
+  //! disk cache, no WebRTC/WebGPU, denied permission prompts) are applied ...
+  pub fn secure_preferences() -&gt; Preferences {
+      Preferences {
+          dom_webrtc_enabled: false, // no local-IP leak
+          ...</code><br>
+  with a dedicated regression test asserting <code>!prefs.dom_webrtc_enabled</code> with<br>
+  the message "WebRTC local-IP leaks are disabled." Enabling Servo WebRTC means<br>
+  reversing a decision this codebase already made on purpose, not just flipping<br>
+  an upstream default.</li>
+</ul>
+<p><strong>This is a real, meaningfully different finding from the DD-2 cancel-load<br>
+investigation, and the difference matters.</strong> DD-2 found Servo has <em>zero</em><br>
+cancel-load surface at <em>every</em> reachable layer — a flat wall. Here, Servo has<br>
+substantial, real, spec-shaped DOM code — the wall is upstream completeness<br>
+(a 6-year-old core-negotiation gap, an off-by-default flag with an open,<br>
+stalled tracking issue) plus this workspace's own dependency and policy<br>
+choices, not an absent API. Worth stating precisely rather than reaching for<br>
+the DD-2 framing by pattern-matching alone.</p>
+<p>Servo's sandbox (<code>mde-web-preview/src/sandbox.rs</code> — thorough: user/mount/IPC/<br>
+UTS/cgroup/PID namespaces, a read-only tmpfs rootfs, seccomp-bpf) currently<br>
+bind-mounts only <code>/dev/{null,zero,full,random,urandom}</code> plus <code>/dev/dri</code> (GPU).<br>
+No <code>/dev/video*</code> or audio device path is in <code>readonly_binds()</code>/<code>dev_binds()</code><br>
+today — camera/mic access needs an explicit, reviewed addition there, same as<br>
+it would for CEF's (currently nonexistent) equivalent.</p>
+<h3 id="recommendation-cef-not-servo-for-webrtc">Recommendation: CEF, not Servo, for WebRTC</h3>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>CEF</th>
+<th>Servo</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>DOM/API completeness</td>
+<td>Full production Chromium WebRTC</td>
+<td>Real but incomplete; 6-yr-old core-negotiation gap upstream</td>
+</tr>
+<tr>
+<td>What's blocking it here</td>
+<td>One switch string + its test (<code>--disable-webrtc</code>)</td>
+<td>An off-by-default pref <strong>and</strong> the wrong media backend resolved <strong>and</strong> this codebase's own deliberate disable</td>
+</tr>
+<tr>
+<td>New native dependency</td>
+<td>None (already vendored)</td>
+<td>GStreamer + webrtc/sdp/app/audio/video plugins, new to every Servo-running node</td>
+</tr>
+<tr>
+<td>Codec/HW-decode story</td>
+<td>Already the same engine DD-9 wants for H.264/H.265/VA-API generally</td>
+<td>Would need its own, separate verification</td>
+</tr>
+<tr>
+<td>Camera/mic sandbox work</td>
+<td>New (CEF has no dedicated sandbox module at all today)</td>
+<td>New (existing sandbox's allowlist needs video/audio device paths added)</td>
+</tr>
+</tbody>
+</table>
+<p>CEF is the dramatically smaller lift — a policy reversal plus a runtime<br>
+verification step, versus a dependency-graph change plus riding an upstream<br>
+feature its own maintainers call incomplete. This also fits the daily-driver<br>
+epic's existing engine split cleanly: CEF is already "the compat path," Servo<br>
+"the light/private option" (browser-daily-driver.md's pivotal decision) — WebRTC<br>
+is a compat-tier feature (real sites like Meet/Discord-web need it to work at<br>
+all), so it belongs on the compat engine. <strong>Recommendation: land WebRTC CEF-only,<br>
+leave Servo explicitly gated pending upstream (<code>dom_webrtc_enabled</code>/<br>
+<code>addTransceiver</code>) and a backend decision, exactly the shape DD-2's Stop-button<br>
+work already used for a different Servo gap</strong> (CEF got the real feature; Servo<br>
+kept the honest not-yet-implemented path, distinguished from genuine upstream<br>
+absence in its own match arm).</p>
+<h2 id="mesh-native-signaling-does-nebula-simplify-or-complicate-the-icestunturn-story">Mesh-native signaling: does Nebula simplify or complicate the ICE/STUN/TURN story?</h2>
+<p><code>browser-daily-driver.md</code>'s own Risks section already flagged this as the crux<br>
+risk: "WebRTC needs signaling + (often) a TURN relay; doing it purely over<br>
+Nebula (overlay = the relay) needs care for multi-party." Checked what the mesh<br>
+already has built for exactly this class of problem, and the honest answer is:<br>
+<strong>it simplifies the connectivity half substantially, but does not remove the<br>
+protocol's own mandatory pieces, and multi-party is still hard regardless.</strong></p>
+<h3 id="what-the-mesh-already-has">What the mesh already has</h3>
+<ul>
+<li><strong>A real STUN client</strong>, RFC 5389/5780/8489, already shipped:<br>
+<code>crates/mesh/mackesd/src/stun.rs</code> (<code>encode_binding_request</code>/<br>
+<code>parse_binding_response</code>/<code>gather_endpoint</code>, fully unit-tested including<br>
+  XOR-MAPPED-ADDRESS round-trips for IPv4 and IPv6-decode). It exists to seed<br>
+<strong>Nebula's own</strong> endpoint advertisement (Phase 12.17, "so symmetric-NAT edges<br>
+  hole-punch before falling through to the lighthouse relay") — not for WebRTC —<br>
+  but it's the same wire protocol WebRTC's own ICE gathering would use, already<br>
+  proven against this fleet's NAT conditions.</li>
+<li><strong>A real multi-transport router that already does ICE's job for the mesh's<br>
+  own traffic</strong>: <code>crates/mesh/mackes-transport/src/peer_path.rs</code>'s <code>PeerPath</code>/<br>
+<code>TransportKind</code> tracks, per peer, a primary transport (<code>NebulaDirect</code>), a<br>
+  fallback, health-scored automatic switching, and — critically — an<br>
+<code>HttpsFallbackState</code> machine that activates an HTTPS-tunnel transport<br>
+  (<code>NebulaHttps443</code>) when direct and relay UDP both fail three cycles running.<br>
+  That is a direct-then-relay-then-last-resort-tunnel cascade — architecturally<br>
+  the same shape as ICE-then-TURN, already built, already tested, already<br>
+  running in production for the mesh's own KDC/Nebula traffic.</li>
+<li><strong>Every paired node already has a stable, routable Nebula overlay IP</strong>,<br>
+  assigned once at mesh-join via Nebula certs. Nebula's own lighthouse-mediated<br>
+  NAT traversal (direct hole-punch, falling back to lighthouse relay) already<br>
+  solves "can peer A reach peer B" <em>underneath</em> that IP — a WebRTC stack running<br>
+  on top never has to know or care whether the packets are going direct or<br>
+  relayed through a lighthouse.</li>
+</ul>
+<h3 id="what-this-means-for-webrtcs-own-ice-story">What this means for WebRTC's own ICE story</h3>
+<p>Because that Nebula IP is already reachable to every other paired node (with<br>
+NAT traversal and relay fallback already solved one layer down), <strong>a<br>
+mesh-scoped call does not need to run the standard public-internet WebRTC<br>
+playbook at all.</strong> The straightforward design: scope ICE candidate gathering to<br>
+the local Nebula tun interface only — offer a single host candidate at the<br>
+Nebula IP, no STUN server round-trip, no TURN relay candidate. No externally<br>
+operated STUN/TURN infrastructure (e.g. a self-hosted coturn, which is what most<br>
+WebRTC deployments have to stand up and pay for) needs to exist anywhere on this<br>
+mesh. This is a genuine simplification, not just an assumption — it follows<br>
+directly from Nebula already being a full mesh-wide L3 overlay with its own<br>
+NAT-traversal-and-relay story solved beneath the IP layer.</p>
+<p>It also has a nice second-order effect: it <strong>sidesteps the exact privacy concern<br>
+that led to today's hardening</strong> (<code>disable_non_proxied_udp</code>, <code>dom_webrtc_enabled:
+false // no local-IP leak</code>). The usual WebRTC local-IP-leak risk is that ICE<br>
+host candidates expose a machine's real LAN/public IP to a remote web page. If<br>
+ICE is scoped to <em>only</em> the Nebula interface, the one address ever offered is<br>
+the mesh-private Nebula IP — information every other paired mesh node already<br>
+has by virtue of mesh membership itself, not a new leak. This should be an<br>
+explicit design constraint of the first slice (see below), not an incidental<br>
+detail: it changes the privacy calculus enough that it's worth stating as a<br>
+reason the mesh case is different from the generic web-facing case the current<br>
+hardening switches were written against.</p>
+<p><strong>Signaling transport</strong> (exchanging the SDP offer/answer and — if any real ICE<br>
+negotiation is kept — candidates) has a direct, precedented home: the mesh Bus's<br>
+existing pub/sub topic pattern, exactly as <code>mesh-chat-icq.md</code>'s shipped<br>
+architecture already uses it (a worker on every node draining <code>action/chat/*</code>,<br>
+publishing <code>event/chat/message</code>, presence gossip, peer-directory-addressed, no<br>
+external server). A new <code>action/webrtc/signal</code>-shaped topic (or folded into the<br>
+existing chat/notify transport, since a call invite is conceptually similar to<br>
+<code>Message::CallAction</code>, already a variant in <code>mde-chat</code>'s message-kind enum per<br>
+that doc) is the natural fit — no separate signaling server (normally a<br>
+required piece of WebRTC infrastructure, e.g. a websocket service) needs<br>
+building.</p>
+<h3 id="what-does-not-get-simplified-away">What does NOT get simplified away</h3>
+<ul>
+<li><strong>DTLS-SRTP is mandatory by spec regardless of transport trust.</strong> WebRTC<br>
+  requires a DTLS handshake and SRTP media encryption even when the underlying<br>
+  transport (here, the Nebula tunnel) is already encrypted — this can't be<br>
+  skipped just because Nebula already secures the link. The real DTLS/SRTP<br>
+  work still has to happen inside whichever engine's stack is used.</li>
+<li><strong>Multi-party is not solved by any of the above.</strong> Nebula's transport-layer<br>
+  relay-on-demand answers "can two peers reach each other," not "how do N<br>
+  peers' media get mixed or forwarded." Grepped the mesh's existing real-time<br>
+  media code (<code>mde-voice-hud</code>'s <code>sip.rs</code>/<code>media.rs</code>, <code>mde-voice-config</code>) for any<br>
+  conference/mixer/SFU/B2BUA capability — none exists anywhere in this<br>
+  codebase today. A full mesh (every peer connects to every peer) scales<br>
+  quadratically in bandwidth/CPU and is the traditional pain point past<br>
+  roughly 4–6 participants; a real SFU (selective forwarding) or a mixing<br>
+  bridge is a substantial, separate piece of work either way. DD-9's acceptance<br>
+  text says MULTI-PARTY explicitly — this doc does not have a sized answer for<br>
+  that beyond "defer it past the first slice," and flags it as the single<br>
+  biggest open scope item in the whole feature.</li>
+<li><strong>Interop with non-mesh WebRTC peers is an unresolved, unstated product<br>
+  question.</strong> If the built-in conferencing app should ever let a mesh member<br>
+  join a call with someone outside the mesh (or the browser's generic WebRTC<br>
+  support needs to work with real external sites like Meet/Discord-web — which<br>
+  the daily-driver epic's Q2 compatibility-target lock clearly wants for the<br>
+<em>browser</em> case), then real ICE/STUN/TURN and standard signaling can't be<br>
+  skipped for that path — the Nebula-only shortcut above only applies to the<br>
+  mesh-internal conferencing app, not to generic web-page WebRTC. <strong>This is a<br>
+  fork this doc surfaces rather than resolves</strong>: "full WebRTC" (browser compat,<br>
+  needs the real thing, CEF already has it once unblocked) and "mesh<br>
+  conferencing app" (mesh-internal, can use the Nebula shortcut) are different<br>
+  enough in their connectivity requirements that treating them as one<br>
+  deliverable risks under-scoping the browser-compat half or over-building the<br>
+  mesh-app half. See next section.</li>
+</ul>
+<h2 id="two-deliverables-hiding-under-one-worklist-line">Two deliverables hiding under one WORKLIST line</h2>
+<p>Netting out what already exists elsewhere in this codebase changes DD-9's<br>
+<em>incremental</em> scope more than the raw acceptance text suggests:</p>
+<ol>
+<li><strong>"Full WebRTC" as a browser-compat feature</strong> (real websites — Meet, Discord<br>
+   web, Jitsi, etc. — should just work) is purely a CEF-engine capability<br>
+   question, answered above: reverse the disable switch, verify it was doing<br>
+   anything, ship it. This has nothing to do with the mesh.</li>
+<li><strong>"A built-in MULTI-PARTY mesh conferencing app... phone ties"</strong> overlaps<br>
+   substantially with an <strong>already-shipped, mature, different-protocol</strong> calling<br>
+   system: the <strong>VOIP-GW epic (7/7 closed)</strong> — <code>mde-voice-hud</code> (a real pure-Rust<br>
+   SIP stack: REGISTER/INVITE/ACK/BYE, RTP/G.711 media, TLS-preferred with an<br>
+   honest UDP-downgrade signal) plus <code>mde-voice-egui</code>, already doing P2P<br>
+   intra-mesh calls over Nebula <strong>and</strong> real PSTN phone bridging via a<br>
+   commercial SIP trunk (Vitelity) with a per-node inbound DID. That is,<br>
+   functionally, already-shipped "phone ties" and 1:1 peer-directory calling —<br>
+   just over SIP/RTP, not WebRTC. It has no conference/mixer/multi-party<br>
+   capability today (verified: no hits for <code>conference</code>/<code>mixer</code>/<code>b2bua</code>/<code>SFU</code><br>
+   in <code>mde-voice-config</code>, <code>sip.rs</code>, or <code>media.rs</code>), so multi-party is still a<br>
+   real gap — but the more natural home for it may well be <strong>extending this<br>
+   existing, mature SIP/RTP stack with a conference-bridge module</strong> (kamailio<br>
+   has real conferencing/mixer modules; rtpengine already does N-way RTP relay)<br>
+   rather than building a parallel WebRTC SFU from nothing. That's a genuine,<br>
+   non-obvious fork worth an explicit call before committing to "conferencing<br>
+   app == new WebRTC app": it could instead become "conferencing app == a<br>
+   multi-party UI over the calling system that already exists," with WebRTC<br>
+   staying scoped to the browser-compat half only.</li>
+</ol>
+<p>This doc does not resolve which path the "conferencing app" should take — it's<br>
+a real product decision (reuse the mature SIP/RTP stack vs. build a new WebRTC<br>
+one, or some hybrid) — but flags it because building a from-scratch WebRTC SFU<br>
+without first weighing the already-shipped SIP conferencing option would be<br>
+easy to do by just following DD-9's literal "over WebRTC" phrasing, and would<br>
+be substantially more work than necessary if the SIP path turns out to satisfy<br>
+the same acceptance bullet.</p>
+<h2 id="whats-already-real-and-reusable-beyond-the-siprtp-stack-above">What's already real and reusable (beyond the SIP/RTP stack above)</h2>
+<ul>
+<li><strong><code>mde-seat/src/mixer.rs</code>'s <code>StripOrigin::MeshRemote(String)</code>, keyed off the<br>
+  PipeWire property <code>mde.mesh.peer</code>, already exists, is fully classified and<br>
+  tested — and has zero producer anywhere in the codebase</strong> (grep-verified,<br>
+  same shape as the <code>mde.vm.name</code> gap <code>e12-9-10-libvirt-rescope.md</code> found for VM<br>
+  audio in this same mixer file). A WebRTC (or SIP) call's received remote<br>
+  audio, once decoded and played out through a PipeWire stream tagged<br>
+<code>mde.mesh.peer=&lt;remote-peer-id&gt;</code>, slots directly into the existing DAW-style<br>
+  mixer UI with <strong>zero mixer-side changes</strong> — the consumer is done, only the<br>
+  producer is missing, exactly the E12-16/E12-9-audio pattern.</li>
+<li><strong><code>mde-media-core</code></strong> (the mpv-backed player, freshly landed real decode via<br>
+  BUG-VIDEO-1) is <strong>not</strong> directly reusable for WebRTC's live bidirectional<br>
+  encode/decode path — it's explicitly a playback/decode engine for files and<br>
+  streams ("wraps mpv, never reimplements decode"; mpv has no live<br>
+  camera-capture-to-RTP-encode pipeline). Its architectural <em>pattern</em> is worth<br>
+  copying though: an injectable engine trait, a <code>Fake</code> backend for headless<br>
+  testing, a feature-gated real backend so the default build stays airgap-safe<br>
+  (<code>mde-media-core</code>'s <code>mpv</code> feature is exactly this shape) — a good template for<br>
+  whatever WebRTC media-engine seam gets designed.</li>
+<li><strong><code>mde-media-core/src/capture.rs</code> (MEDIA-13)</strong> already enumerates and opens<br>
+  v4l2 webcam devices (<code>v4l2-ctl --list-devices</code> behind an injectable<br>
+<code>CaptureEnumerator</code>, <code>av://v4l2:/dev/videoN</code> play URL) — reusable for camera<br>
+<em>enumeration</em> and a local self-preview view, not for the actual<br>
+  encode/RTP-packetize pipeline a call needs.</li>
+<li><strong>No screen-share infrastructure exists at all</strong> — grepped for<br>
+<code>wlr-screencopy</code>/<code>xdg-desktop-portal</code>/PipeWire-screencast, zero hits. This<br>
+  matters more here than on a typical desktop: this shell is <strong>DRM-native with<br>
+  no Wayland compositor</strong> (<code>mde-shell-egui</code> owns DRM directly — no compositor<br>
+  exposes a standard screen-capture portal to hook into). The usual mechanism<br>
+  most WebRTC screen-share implementations rely on (a compositor-mediated<br>
+<code>getDisplayMedia</code> backend) doesn't architecturally exist here; a DRM<br>
+  framebuffer-level capture path would need to be built from scratch. Real,<br>
+  new, shell-specific work — not a WebRTC-library gap.</li>
+<li><strong>PiP has zero existing infrastructure.</strong> <code>mde-shell-egui/src/dock.rs</code>'s<br>
+<code>Surface</code> enum (<code>Workbench</code>, <code>MeshView</code>, <code>Desktop</code>, ..., <code>Browser</code>, ...,<br>
+<code>Chat</code>, ...) is a single-active-surface model — one panel visible at a time,<br>
+  switched via the dock. Grepped <code>web.rs</code>/<code>dock.rs</code>/<code>main.rs</code> for any<br>
+  floating/always-on-top/overlay-window concept — none exists. Real PiP (a<br>
+  video that stays visible while the user switches to, say, Chat) needs a new<br>
+  compositing capability this shell doesn't have today: something rendered on<br>
+  top of whichever <code>Surface</code> is active, not gated by the dock's single-panel<br>
+  switch. A materially smaller substitute — a floating video confined to<br>
+<em>within</em> the Browser surface's own UI only, disappearing when you leave<br>
+  Browser entirely — is much closer to what already exists architecturally and<br>
+  is a reasonable first-cut scope reduction, explicitly short of "real" OS-level<br>
+  PiP.</li>
+</ul>
+<h2 id="recommended-first-slice">Recommended first slice</h2>
+<p>Matching the task framing this doc was scoped against: <strong>one-to-one audio+video<br>
+call over the mesh between two paired nodes</strong>, nothing past it.</p>
+<ol>
+<li><strong>CEF only.</strong> No Servo WebRTC work in this slice (leave it honestly gated,<br>
+<code>dom_webrtc_enabled: false</code>, pointing at this doc + servo/servo#41396).</li>
+<li><strong>Historical / landed:</strong> the inert <code>--disable-webrtc</code> switch has been<br>
+   verified false and removed; <code>--force-webrtc-ip-handling-policy</code> remains.</li>
+<li><strong>Historical / landed prerequisite:</strong> CEF camera/microphone permission and<br>
+   sandbox capture-device visibility now exist for browser-page WebRTC.</li>
+<li><strong>Signaling over the existing Bus</strong>, peer-directory-addressed, new<br>
+<code>action/webrtc/*</code>-shaped topic (or folded into <code>mde-chat</code>'s existing<br>
+<code>CallAction</code> message kind) — no external signaling server.</li>
+<li><strong>ICE scoped to the Nebula tun interface only</strong> — one host candidate, no<br>
+   STUN round-trip, no TURN relay candidate, no externally operated STUN/TURN<br>
+   infrastructure. Real DTLS-SRTP still happens (spec-mandatory, not skippable).</li>
+<li><strong>A minimal call UI</strong> — a "Call" action against one named peer chosen from<br>
+   the existing peer-directory (reusing <code>peer_probe.rs</code>'s existing<br>
+   connectivity/roster concepts where it makes sense for a call-quality<br>
+   readout), <code>getUserMedia</code> for local mic+camera, one <code>RTCPeerConnection</code> to<br>
+   exactly that peer. Explicitly <strong>1:1 only</strong>.</li>
+<li><strong>Received remote audio tagged <code>mde.mesh.peer=&lt;id&gt;</code></strong> on its PipeWire output<br>
+   so it appears for free in the already-shipped DAW mixer — zero mixer changes.</li>
+</ol>
+<p><strong>Explicitly deferred past this slice</strong> (each is independently large, per the<br>
+findings above): multi-party/SFU-or-conference-bridge, screen-share (needs new<br>
+DRM-capture code), real PiP (needs new shell compositing), background audio +<br>
+media keys, block-all autoplay, GPU/HW-decode tuning, and the "conferencing<br>
+app == extend VOIP-GW's SIP stack vs. new WebRTC" product decision.</p>
+<h2 id="rollup-what-changes-about-how-bigrisky-this-really-is">Rollup: what changes about how big/risky this really is</h2>
+<ul>
+<li><strong>The engine question has a clear, cheap answer.</strong> CEF's gap is a policy<br>
+  string (of uncertain real effect) to reverse; Servo's is a dependency-graph<br>
+  change plus riding a feature its own maintainers still call incomplete<br>
+  (a 6-year-open core-negotiation issue). This isn't close — CEF is the path.</li>
+<li><strong>The mesh materially simplifies WebRTC's usual hardest infrastructure<br>
+  problem.</strong> No STUN/TURN server needs to be stood up anywhere; Nebula's<br>
+  already-shipped, already-tested direct-then-relay-then-tunnel cascade<br>
+  (<code>PeerPath</code>/<code>TransportKind</code>, the STUN client that already exists to seed it)<br>
+  does that job one layer down, and the mesh Bus already has the exact<br>
+  peer-addressed pub/sub shape a signaling channel needs. This is the one place<br>
+  this doc found the item is <em>smaller</em> than the raw acceptance text implies.</li>
+<li><strong>Multi-party is the one place it's clearly <em>not</em> smaller.</strong> No conference/<br>
+  mixer/SFU capability exists anywhere in this codebase today, on either the<br>
+  WebRTC or the SIP/RTP side. DD-9's acceptance text asks for MULTI-PARTY<br>
+  explicitly and in capitals; this doc has no sized first-slice answer for it<br>
+  beyond "defer it," which is the single biggest gap between what DD-9 asks for<br>
+  and what a reasonable first slice delivers.</li>
+<li><strong>DD-9 is really two deliverables wearing one WORKLIST line</strong> — browser-page<br>
+  WebRTC compat (CEF-engine, mesh-independent) and a mesh conferencing app<br>
+  (which may not need WebRTC at all, given the already-shipped SIP/RTP calling<br>
+  stack). Conflating them risks either under-scoping browser compat or<br>
+  over-building a parallel calling system next to one that already works.</li>
+<li><strong>Screen-share and PiP both need genuinely new, shell-specific capabilities</strong><br>
+  (DRM-level capture with no compositor portal to lean on; a compositing model<br>
+  that can show something over an inactive <code>Surface</code>) that have nothing to do<br>
+  with WebRTC itself and would still be required even if WebRTC were free.</li>
+<li><strong>Historical:</strong> the <code>--disable-webrtc</code> local-IP-leak question has since been<br>
+  resolved; it was inert. CEF now relies on the real IP-handling policy and<br>
+  native media permission prompts.</li>
+</ul>
+<h2 id="out-of-scope-this-doc">Out of scope (this doc)</h2>
+<ul>
+<li>Implementing any of the above in workspace crates (design/options only).</li>
+<li>Sizing or designing the multi-party mechanism (SFU vs. SIP conference bridge<br>
+  vs. something else) — flagged as the biggest open item, not solved here.</li>
+<li>Resolving "should the mesh conferencing app be SIP/RTP (extend VOIP-GW) or<br>
+  WebRTC" — a product call, not an engineering one.</li>
+<li>Screen-share's DRM-capture design, PiP's shell-compositing design, media-keys/<br>
+  background-audio/autoplay-blocking (conventional, smaller, engine-preference-flag<br>
+  work not investigated in depth here).</li>
+<li>Verifying whether <code>--disable-webrtc</code> is functionally real in the pinned CEF<br>
+  149 build — historical; completed 2026-07-10 and confirmed inert.</li>
+</ul>

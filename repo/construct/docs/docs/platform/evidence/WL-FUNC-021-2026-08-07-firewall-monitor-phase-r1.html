@@ -1,0 +1,32 @@
+<h1 id="wl-func-021-firewall-monitor-startup-phase-audit-2026-08-07">WL-FUNC-021 — firewall monitor startup-phase audit (2026-08-07)</h1>
+<h2 id="finding">Finding</h2>
+<p><code>firewall_monitor</code> already doubled quiet/failed passes up to a bounded<br>
+60-second interval, but its first pass still followed the same five-second<br>
+sleep on every seat. That pass synchronously runs <code>journalctl</code>, reads/writes<br>
+the journal cursor, and may perform retention I/O, leaving a common-mode<br>
+startup burst before idle backoff can help.</p>
+<h2 id="change">Change</h2>
+<p><code>FirewallMonitorWorker::run</code> now derives a stable FNV-1a phase from the local<br>
+firewall log owner (the hostname supplied by the spawn path), capped at 1.5<br>
+seconds. It waits for <code>tick - phase</code> before the first pass, so the first probe<br>
+remains within the existing five-second freshness deadline while different<br>
+seat identities avoid launching the synchronous work together. The delay is<br>
+shutdown-aware; the existing activity reset and bounded idle backoff are<br>
+unchanged.</p>
+<h2 id="farm-verification">Farm verification</h2>
+<p>Command, routed to Fedora farm VM <code>.90</code> (<code>172.20.0.90</code>):</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.90 MCNF_BUILD_SLOT=firewall-monitor-phase-r1 \
+  install-helpers/xcp-build.sh cargo test -p mackesd firewall_monitor \
+  --features async-services --locked -- --nocapture
+</code></pre>
+<p>Result: <strong>21 passed, 0 failed, 0 ignored; 4,391 filtered out</strong>.</p>
+<p>The regression covers stable identity mapping, distinct seat phases, the<br>
+1.5-second bound, the preserved first-pass deadline, and the empty-identity<br>
+fallback. Existing parser, filter, retention, threshold, and idle-backoff<br>
+tests also passed.</p>
+<h2 id="scope-and-remaining-proof">Scope and remaining proof</h2>
+<p>Changed files for this audit are this evidence record and<br>
+<code>crates/mesh/mackesd/src/workers/firewall_monitor.rs</code>; <code>docs/platform/WORKLIST.md</code><br>
+was not edited. Live multi-seat CPU acceptance still requires reachable Dell<br>
+seats and an installed package containing the current source; this farm gate<br>
+does not claim that runtime proof.</p>

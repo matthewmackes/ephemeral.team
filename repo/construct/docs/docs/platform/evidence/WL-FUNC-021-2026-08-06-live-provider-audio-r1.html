@@ -1,0 +1,48 @@
+<h1 id="wl-func-021-live-provideraudio-probe-2026-08-06">WL-FUNC-021 live provider/audio probe — 2026-08-06</h1>
+<p>This is a bounded non-production live probe on Basement seat 15<br>
+(<code>172.20.0.15</code>). It uses the installed review payload and does not install,<br>
+reboot, or mutate provider data.</p>
+<h2 id="provider-and-playback-result">Provider and playback result</h2>
+<ul>
+<li>The operator-owned Airsonic credential file exists with mode <code>0600</code>; its<br>
+  contents were never printed.</li>
+<li><code>mde-musicd ping --retry 0</code> reached the real provider at API version<br>
+<code>1.15.0</code> and returned success.</li>
+<li>Authenticated read-only catalog requests returned album <code>1701</code>, “The Speed<br>
+  of Metal”, with 10 songs. A follow-up album read returned song <code>23427</code>,<br>
+  “Blood Moon Prelude”, <code>66</code> seconds, <code>flac</code>.</li>
+<li>A bounded <code>timeout 15s mde-musicd play 23427</code> run emitted<br>
+<code>mde-musicd: playing 1 track(s)</code> with no decode or HTTP error. While it was<br>
+  running, PipeWire reported active 2-channel 44.1 kHz sink inputs and<br>
+<code>pw-cli</code> exposed <code>alsa_playback.mde-musicd</code> stream nodes. The CLI process then<br>
+  ended after the intentional bounded probe window.</li>
+<li>The installed <code>mde-musicd.service</code> remained active with <code>NRestarts=0</code>.</li>
+<li>The canonical Bus root <code>/run/mde-bus</code> returned <code>get-state</code> with<br>
+<code>audio_available:true</code>, <code>needs_airsonic:false</code>, and a parseable idle state;<br>
+<code>list-albums</code> returned the same live album roster. A deliberately unsigned<br>
+<code>action/music/enqueue</code> request was answered with<br>
+<code>authorization refused: no armed token supplied</code>, and the queue remained<br>
+  empty, proving the mutation boundary is active rather than silently bypassed.</li>
+</ul>
+<p>This proves a real provider catalog read, stream fetch/decode startup, and<br>
+PipeWire routing on the enrolled workstation. It does not claim a complete<br>
+66-second audible capture, nonblank DRM frame, network-loss resume, or target<br>
+handoff.</p>
+<h2 id="authorization-blocker">Authorization blocker</h2>
+<p>The live daemon journal reports <code>music mutation authorization unavailable</code>.<br>
+The user unit has no <code>LoadCredential*</code> entry. A read-only systemd user-manager<br>
+smoke test attempting to load the existing root-owned encrypted<br>
+<code>cloud-arm-key</code> returned <code>243/CREDENTIALS</code>. The gate therefore remains<br>
+fail-closed; no credential workaround or provider mutation was attempted.<br>
+The correct remaining work is a governed per-seat Music authorization delivery<br>
+path that does not expose the root cloud-arm mint key to an untrusted user<br>
+process.</p>
+<h2 id="commands">Commands</h2>
+<pre><code class="language-text">ssh mm@172.20.0.15 'mde-musicd ping --retry 0'
+ssh mm@172.20.0.15 'mde-musicd play 23427'  # bounded with timeout 15s
+ssh mm@172.20.0.15 'pactl list sink-inputs short; pw-cli ls Node'
+ssh mm@172.20.0.15 'mde-bus request action/music/get-state --bus-root /run/mde-bus --json'
+ssh mm@172.20.0.15 'mde-bus request action/music/list-albums --bus-root /run/mde-bus --json'
+ssh mm@172.20.0.15 'systemd-run --user --wait --pipe \
+  -p LoadCredentialEncrypted=cloud-arm-key:/etc/credstore.encrypted/cloud-arm-key ...'
+</code></pre>

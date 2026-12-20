@@ -1,0 +1,80 @@
+<h1 id="browser-vm-production-control-hooks">Browser VM production control hooks</h1>
+<p>This standalone crate supplies the two trusted executables required by<br>
+<code>collect-browser-vm-live-audio.sh</code> and the guest controller they depend on:</p>
+<ul>
+<li><code>browser-vm-guest-audio-probe-hook</code> drives Chromium exclusively through the<br>
+  public <code>mde-vdi-rdp</code> connection, framebuffer, and input APIs. It performs two<br>
+  real RDP clicks per measured operation: one to arm WebAudio/getUserMedia and<br>
+  one, after the collector's start signal, to start the measured operation. A<br>
+  live collection keeps one authenticated RDP transport for the phase's<br>
+  playback and capture jobs, replaces the current tab through Chromium's<br>
+  proven omnibox shortcut for each job, and pumps the bounded controller<br>
+  handoff rather than racing a second xrdp attachment.</li>
+<li><code>browser-vm-reconnect-hook</code> gracefully closes a real RDP transport, creates a<br>
+  new TLS/CredSSP transport to the same endpoint, and requires both at least<br>
+  700 per mille unique inbound repaint coverage and 850 per mille visual<br>
+  identity before writing the collector receipt.</li>
+<li><code>browser-vm-guest-audio-probe-controller</code> serves a one-shot page on the guest<br>
+  loopback origin. Only that Chromium page can upload capture PCM. The service<br>
+  has no oscillator, sample generator, receipt writer, process launcher, or<br>
+  guest-session impersonation path. Chromium transport re-fetches are admitted<br>
+  only while the job remains <code>registered</code>; the first <code>page_loaded</code> event closes<br>
+  the page endpoint so speculative fetches cannot weaken the job state machine.</li>
+</ul>
+<p>The host/controller API is restricted to one configured hypervisor IP and uses<br>
+HMAC-SHA256 over method, path, timestamp, nonce, and body. Nonces are replay<br>
+protected. Browser endpoints additionally require a loopback peer, exact<br>
+loopback Host/Origin or Referrer, same-origin Fetch Metadata, a Chromium user<br>
+agent, and the one-time 256-bit job id.</p>
+<h2 id="build">Build</h2>
+<p>Build and test this nested crate on the build farm:</p>
+<pre><code class="language-text">cargo test --locked --manifest-path install-helpers/browser-vm-production-control/Cargo.toml
+cargo build --release --locked --manifest-path install-helpers/browser-vm-production-control/Cargo.toml
+</code></pre>
+<p>No repo-root workspace edit is required. The nested <code>Cargo.lock</code> is its release<br>
+resolution.</p>
+<h2 id="host-deployment">Host deployment</h2>
+<p>Install the two host binaries as root-owned, non-symlink executables (mode<br>
+<code>0755</code>), for example under <code>/usr/libexec/mackesd/</code>. Install<br>
+<code>host-config.example.json</code> as<br>
+<code>/etc/mcnf/browser-vm-production-control.json</code>, replacing addresses and paths.<br>
+The config must be root-owned and not group/world writable. Its password and<br>
+controller-secret files must be root-owned mode <code>0600</code>; the secret is exactly<br>
+32 random bytes encoded as 64 hexadecimal characters. The RDP and controller<br>
+addresses must name the same guest.</p>
+<p>Pass the installed binaries directly to the collector:</p>
+<pre><code class="language-text">--guest-probe-hook /usr/libexec/mackesd/browser-vm-guest-audio-probe-hook
+--reconnect-hook /usr/libexec/mackesd/browser-vm-reconnect-hook
+</code></pre>
+<p>The hook deliberately suppresses the optional RDPSND client probe and requires<br>
+the typed <code>NoHostPlaybackSink</code> result. This keeps measured playback/capture on<br>
+the exact QEMU virtio-audio streams that the collector binds by QEMU PID.</p>
+<h2 id="guest-deployment">Guest deployment</h2>
+<p>Install the controller binary at<br>
+<code>/usr/libexec/mcnf/browser-vm-guest-audio-probe-controller</code>, install<br>
+<code>controller-config.example.json</code> at<br>
+<code>/etc/mcnf/browser-vm-guest-audio-probe-controller.json</code>, and install/enable the<br>
+provided service unit. Use a dedicated unprivileged <code>mcnf-browser-probe</code><br>
+account. Its config and 64-hex-character secret file must be owned by that<br>
+account and not group/world writable. The secret must match the host copy.</p>
+<p>Permit TCP port <code>38443</code> only from the configured hypervisor-side address. The<br>
+service independently rejects every other non-loopback peer.</p>
+<p>Chromium must be managed to pre-authorize microphone access only for<br>
+<code>http://127.0.0.1:38443/*</code>. This removes permission-dialog automation; it does<br>
+not remove the page's two mandatory trusted user activations. The guest must<br>
+provide a live stereo 48 kHz capture endpoint. A mono endpoint fails closed.</p>
+<h2 id="explicit-boundaries">Explicit boundaries</h2>
+<ul>
+<li>The production control channel implemented here is RDP. It rejects a<br>
+<code>sunshine</code> transport rather than mislabeling it <code>rdp-webaudio</code>.</li>
+<li>The guest HTTP service handles at most eight connections concurrently. Idle<br>
+  speculative Chromium sockets expire without an HTTP response, so they cannot<br>
+  block or become a false 400 response for the next one-shot navigation.</li>
+<li>QGA remains outside browser control. The collector may still use QGA for its<br>
+  existing ping and immutable provenance reads.</li>
+<li>The hook validates digital PCM only. It does not claim physical speaker<br>
+  audibility; the collector validator retains the operator-confirmation gate.</li>
+<li>The immutable Browser image builds the guest-only package, installs the<br>
+  service and loopback-only Chromium policy, and deliberately leaves the<br>
+  matching controller secret to runtime provisioning.</li>
+</ul>

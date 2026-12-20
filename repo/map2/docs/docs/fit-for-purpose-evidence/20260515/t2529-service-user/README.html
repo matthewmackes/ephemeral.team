@@ -1,0 +1,103 @@
+<h1 id="t2529-v1-t2529-v2-service-user-migration-evidence">T2529-V1 + T2529-V2 — Service-user migration evidence</h1>
+<p><strong>Date:</strong> 2026-05-15<br>
+<strong>Epic:</strong> T2529 — Untie MAP2 from the operator account<br>
+<strong>Owner:</strong> Platform Audio team</p>
+<hr>
+<h2 id="what-this-directory-holds">What this directory holds</h2>
+<p>This is the canonical evidence trail for the T2529 service-user migration.<br>
+Per the Q5 lock (2026-05-15), every cycle that lands a behavior change<br>
+must produce verifiable artefacts in this directory.</p>
+<pre><code>20260515/t2529-service-user/
+├── README.md                              ← this file
+├── MANIFEST.md                            ← canonical artefact list
+├── verification-runbook.md                ← manual verification procedure
+├── ci-install-matrix/                     ← T2529-E3 + T2529-E4 outputs
+│   ├── fedora-41-rpmlint.txt              ← rpmlint output against the spec
+│   ├── fedora-41-install.log              ← dnf install + verification log
+│   ├── fedora-41-systemd-analyze.txt      ← per-unit security score
+│   ├── fedora-41-self-test-full.log       ← map2-self-test --full output
+│   ├── ubuntu-2404-alien.log              ← rpm → deb conversion log
+│   ├── ubuntu-2404-lintian.txt            ← lintian output against the .deb
+│   └── ubuntu-2404-summary.md             ← cross-distro qualifier summary
+├── non-mm-operator-dev-host/              ← V1 task: a non-mm user installs + runs
+│   ├── install-log.txt                    ← dnf install + scriptlet output
+│   ├── getent-passwd-map2.txt             ← post-install user state
+│   ├── getent-group-map2.txt              ← post-install group state
+│   ├── id-map2.txt                        ← supplementary groups
+│   ├── stat-fhs-dirs.txt                  ← mode + ownership of FHS dirs
+│   ├── systemctl-status.txt               ← unit status post-start
+│   ├── self-test-full.log                 ← `map2-self-test --full` output
+│   └── operator-account.txt               ← which non-mm operator was used + their UID
+├── pytest-gate-suite/                     ← The 11-suite pytest gate output
+│   └── t2529-tests.txt                    ← 704 tests green
+└── rt-audio-gates/                        ← T2529-V2 outputs
+    ├── jack-direct-verify.txt             ← MAP2_AUDIO_PREFER_JACK=1 verification
+    ├── pw-metadata.txt                    ← rate=48000 + quantum=64 lock-in
+    ├── ps-rt-threads.txt                  ← SCHED_FIFO threads enumerated
+    ├── getpcaps-map2-backend.txt          ← live capability set per process
+    ├── getpcaps-map2-controller-host.txt
+    ├── getpcaps-map2-sonobus-transport.txt
+    ├── soak-30min-output.txt              ← juce-random-effects-soak summary
+    └── peak-jitter-report.csv             ← per-block jitter measurements
+</code></pre>
+<h2 id="whats-in-each-subtree">What's in each subtree</h2>
+<h3 id="ci-install-matrix"><code>ci-install-matrix/</code></h3>
+<p>The output of the GitHub Actions workflow at<br>
+<code>.github/workflows/t2529-install-matrix.yml</code>. Populated by the workflow<br>
+itself — every workflow run uploads its log artefacts here on a release tag.</p>
+<p>The two jobs the workflow runs:</p>
+<ul>
+<li>
+<p><strong>fedora-41</strong>: builds the RPM, runs rpmlint with <code>0 errors + 0 warnings</code>,<br>
+  installs the package, verifies user/groups/dirs/units, runs<br>
+<code>map2-self-test --full</code>, captures <code>systemd-analyze security</code> per unit,<br>
+  then uninstalls and verifies the Q4 user-preservation contract.</p>
+</li>
+<li>
+<p><strong>ubuntu-2404</strong>: rebuilds the RPM under Ubuntu, alien-converts to<br>
+<code>.deb</code>, runs lintian with <code>--fail-on warning</code> against the <code>.deb</code>,<br>
+  expects <code>0 errors + 0 warnings</code> with the project overrides applied.</p>
+</li>
+</ul>
+<h3 id="non-mm-operator-dev-host"><code>non-mm-operator-dev-host/</code></h3>
+<p>A manual verification run on the development host using an operator<br>
+account <strong>other than</strong> the existing <code>mm</code> (UID 1000) user. This catches<br>
+the silent-failure mode T2529 was filed to fix: a fresh install on a<br>
+host where the first interactive user is not UID 1000.</p>
+<p>Procedure: see <code>verification-runbook.md</code> § 3.</p>
+<h3 id="pytest-gate-suite"><code>pytest-gate-suite/</code></h3>
+<p>The output of <code>python3 -m pytest tests/test_t2529_*.py -q</code>. 704 tests<br>
+across 14 test files (cycles 2-18). Captured at HEAD on 2026-05-15.</p>
+<h3 id="rt-audio-gates"><code>rt-audio-gates/</code></h3>
+<p>The T2529-V2 deliverables — proof that capability sandboxing + seccomp<br>
+filters didn't blow up RT audio. Targets:</p>
+<ul>
+<li>JUCE audio callback thread: <code>SCHED_FIFO/80</code> (verified via <code>ps -eLo</code>)</li>
+<li>libremidi I/O thread: <code>SCHED_FIFO/70</code></li>
+<li>AOO send/receive thread: <code>SCHED_FIFO/40</code> (when daemon ships in T2521-4)</li>
+<li><code>getpcaps</code> per process: matches the unit's <code>AmbientCapabilities=</code></li>
+<li>30-min soak: peak block jitter &lt; 0.35 ms, zero xruns</li>
+</ul>
+<h2 id="how-to-populate-this-directory">How to populate this directory</h2>
+<p>Most artefacts are produced automatically:</p>
+<ul>
+<li>CI install-matrix: every workflow run uploads<br>
+<code>.github/workflows/t2529-install-matrix.yml</code> job logs as GitHub Actions<br>
+  artefacts. On a release tag, the publish-repo job copies them here.</li>
+<li>Pytest gate suite: <code>python3 -m pytest tests/test_t2529_*.py -q &gt; pytest-gate-suite/t2529-tests.txt</code></li>
+</ul>
+<p>For the manual deliverables:</p>
+<ul>
+<li>Non-mm operator dev-host: see <code>verification-runbook.md</code> § 3.</li>
+<li>RT audio gates: see <code>verification-runbook.md</code> § 4.</li>
+</ul>
+<h2 id="cross-references">Cross-references</h2>
+<ul>
+<li>T2529 epic + locked decisions: <code>docs/PROJECT_WORKLIST.md</code> § T2529</li>
+<li>Service-user model: <a href="../../../install/SERVICE_USER.md"><code>docs/install/SERVICE_USER.md</code></a></li>
+<li>FHS install layout: <a href="../../../install/FHS_LAYOUT.md"><code>docs/install/FHS_LAYOUT.md</code></a></li>
+<li>Security model: <a href="../../../install/SECURITY_MODEL.md"><code>docs/install/SECURITY_MODEL.md</code></a></li>
+<li>Pytest gate suite: <code>tests/test_t2529_*.py</code></li>
+<li>CI install-matrix workflow: <code>.github/workflows/t2529-install-matrix.yml</code></li>
+<li>Memory record: <code>/home/mm/.claude/projects/-home-mm-map2-audio/memory/project_t2529_service_user.md</code></li>
+</ul>

@@ -1,0 +1,86 @@
+<h1 id="farm-auto-2-dar-2026-forgejo-ci-on-the-control-vm">FARM-AUTO-2 / DAR-20..26 — Forgejo CI on the control VM</h1>
+<p>Self-hosted Forgejo (the platform's chosen CI; GitHub stays canonical, Forgejo<br>
+pull-mirrors) as the <strong>trigger/UX</strong> for farm builds — push / schedule / manual,<br>
+with logs, matrix, retries. The work runs on the fleet via the shared substrate<br>
+(<code>automation/lib</code> + the reconciler), so this layer is thin glue over proven machinery.</p>
+<p><strong>v2 (DAR-20..26):</strong> Forgejo + the runner live on the <strong>control VM</strong>, bound to its<br>
+<strong>overlay IP</strong> (not LAN / <code>0.0.0.0</code>); all durable secrets come from / persist to the<br>
+<strong>mesh secret store</strong> (<code>/mcnf/secret/forgejo-*</code>), so a control-VM rebuild<br>
+reconstitutes CI with no re-pasting and no host-local plaintext.</p>
+<h2 id="bring-it-up-one-shot-on-the-control-vm">Bring it up (one-shot, on the control VM)</h2>
+<pre><code class="language-sh">automation/forgejo/forgejo-deploy.sh          # DAR-26: the whole subsystem, ordered + idempotent
+# or step-by-step:
+automation/forgejo/forgejo-up.sh              # server + admin + runner token (overlay bind, store-backed)
+automation/forgejo/forgejo-runner-up.sh       # HOST-NATIVE act_runner (systemd, label farm)
+automation/forgejo/forgejo-seed.sh            # repo: GitHub pull-mirror | on-disk air-gap seed
+automation/forgejo/dnf-channel-up.sh          # sovereign dnf channel (gh-pages shape, HOLD area)
+</code></pre>
+<p>The host overlay IP is auto-detected (nebula/mde-neb) or <code>--host &lt;overlay-ip&gt;</code>.</p>
+<h2 id="data-model-storage">Data model + storage</h2>
+<table>
+<thead>
+<tr>
+<th>Component</th>
+<th>Storage</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Forgejo app DB</td>
+<td>sqlite at <code>$MCNF_FORGEJO_DATA/gitea/forgejo.db</code> (default <code>/var/lib/mcnf-forgejo</code>)</td>
+<td>control-VM-local app state; covered by DR (DAR-38/43), NOT co-mingled with tofu state</td>
+</tr>
+<tr>
+<td><code>SECRET_KEY</code></td>
+<td><code>/mcnf/secret/forgejo-secret-key</code></td>
+<td>minted+stored on first stand-up; reused on rebuild</td>
+</tr>
+<tr>
+<td>admin password</td>
+<td><code>/mcnf/secret/forgejo-admin-pass</code></td>
+<td>minted+stored if absent; admin = <code>mcnfadmin</code></td>
+</tr>
+<tr>
+<td>runner registration token</td>
+<td><code>/mcnf/secret/forgejo-runner-token</code></td>
+<td>re-minted each <code>forgejo-up.sh</code>, persisted to the store</td>
+</tr>
+<tr>
+<td>runner identity (<code>.runner</code>)</td>
+<td><code>$MCNF_RUNNER_WORKDIR</code> (<code>/var/lib/mcnf-forgejo-runner</code>)</td>
+<td>host-native; recreated by re-register</td>
+</tr>
+<tr>
+<td>sovereign dnf channel</td>
+<td><code>$MCNF_DNF_ROOT</code> (<code>/var/lib/mcnf-dnf-channel</code>)</td>
+<td><code>fedora-N-x86_64/repodata</code> + <code>HOLD/</code> (unsigned CI) + <code>ROLLED-BACK/</code> (WL-BUILD-003 rollback quarantine) + the GPG key</td>
+</tr>
+</tbody>
+</table>
+<p>The <strong>only durable Forgejo state</strong> is the sqlite DB + the three <code>/mcnf/secret/forgejo-*</code><br>
+values. Everything else (runner identity, channel metadata) is regenerated from those.</p>
+<h2 id="ci-forgejoworkflows">CI — <code>.forgejo/workflows/</code></h2>
+<ul>
+<li><code>farm-gate.yml</code> — on push/schedule/manual: converge the worklist's active <code>@farm</code><br>
+  jobs onto the fleet (<code>farm-reconcile.sh</code>).</li>
+<li><code>rpm-publish.yml</code> (DAR-24) — on master push / dispatch: build the <strong>full + server</strong><br>
+  RPMs via <code>build-rpm-fedora43.sh</code> on <code>runs-on: farm</code>, then <code>createrepo_c</code> them into<br>
+  the sovereign channel's <strong>HOLD</strong> area. <strong>UNSIGNED</strong> — the workflow NEVER calls the<br>
+  GPG sign step; signing stays operator-gated (<code>sign-release.sh</code> / <code>/release</code>), which<br>
+  promotes an artifact out of HOLD.</li>
+</ul>
+<h2 id="sovereign-dnf-channel-air-gap-path">Sovereign dnf channel (air-gap path)</h2>
+<p><code>dnf-channel-up.sh</code> serves a gh-pages-shaped channel over the overlay<br>
+(<code>http://&lt;overlay&gt;:8480/fedora-N-x86_64/...</code> + <code>RPM-GPG-KEY-magic-mesh</code>). Point<br>
+<code>do-lighthouse-cloudinit.sh REPO_BASEURL</code> at it and a fresh peer dnf-installs from<br>
+the mesh with no GitHub (<code>gpgcheck=1</code> stays on).</p>
+<h2 id="notes-hard-won">Notes (hard-won)</h2>
+<ul>
+<li>The Forgejo container needs <code>:Z</code> on the data bind-mount (SELinux on EL9) and the<br>
+  sqlite path under the work dir (<code>/data/gitea/forgejo.db</code>). Headless install via<br>
+<code>INSTALL_LOCK=true</code> + the <code>SECRET_KEY</code> from the store.</li>
+<li>The runner is <strong>host-native on purpose</strong> — a containerised runner can't reach the<br>
+  build VMs / etcd / the overlay, but a host runner inherits the mesh key + the<br>
+  substrate, so <code>runs-on: farm</code> steps dispatch to the fleet.</li>
+</ul>

@@ -1,0 +1,70 @@
+<h1 id="xen-xapi-native-tofu-the-build-farm-iac-datacenter-1">Xen XAPI-native Tofu — the build-farm IaC (DATACENTER-1)</h1>
+<p>The no-fixed-center replacement for the XO-backed Xen IaC: the <code>xenserver</code><br>
+provider talks <strong>XAPI directly</strong> to a pool master, so there is no central Xen<br>
+Orchestra to lose. The farm spans <strong>5 standalone pools</strong>, so this uses <strong>5 aliased<br>
+providers</strong> (one per dom0). <strong>This supersedes the <code>xenorchestra</code> config in <code>../</code></strong><br>
+(now deprecated — do not <code>apply</code> it; both managing the same VMs would conflict).</p>
+<p><strong>CUTOVER DONE (2026-06-22; roster extended 2026-08-08):</strong> the live declared<br>
+build VMs are <code>.50</code> <code>mcnf-build-home-services</code>, <code>.90</code> <code>mcnf-build-kvm-xcp1</code>,<br>
+<code>.130</code> <code>mcnf-build-52</code> (BigBoy), <code>.170</code> <code>mcnf-build-xen-194</code>, and <code>.196</code><br>
+<code>mcnf-build-xen-196</code>. <code>.196</code> is declared adopt-only and awaits the documented<br>
+<code>tofu import</code>; the backend was not initialized during provisioning, so no state<br>
+mutation was attempted. The farm is XAPI-managed, no XO.</p>
+<h2 id="status">Status</h2>
+<p><strong>Read + write PROVEN end-to-end (2026-06-22), no XO.</strong> Against the<br>
+<code>172.20.145.193</code> (KVM-XCP1) dom0, over pure XAPI:<br>
+- <strong>Read:</strong> authenticated + listed the live pool — 1 host (2 resident VMs), 4 SRs.<br>
+- <strong>Write:</strong> <code>tofu apply</code> cloned <code>MDE-VM-golden</code> into a throwaway VM<br>
+  (uuid <code>57c7d644-…</code>); <code>tofu destroy</code> tore it down cleanly; the host returned to its<br>
+  original 2 VMs.</p>
+<p>The XAPI-native provider can drive the full VM lifecycle on XCP-ng 8.3 with no Xen<br>
+Orchestra in the path — the no-fixed-center hypothesis for the Xen IaC holds.</p>
+<h2 id="risk-findings-for-the-cutover-decision">Risk findings (for the cutover decision)</h2>
+<ul>
+<li>The only XAPI-native provider, <code>xenserver/xenserver</code>, is <strong>early-stage (0.2.2)</strong><br>
+  — far less mature than <code>vatesfr/xenorchestra</code>. It exposes the resources the farm<br>
+  needs (<code>xenserver_vm</code>, <code>xenserver_sr{,_nfs,_smb}</code>, <code>xenserver_vdi</code>,<br>
+<code>xenserver_network_vlan</code>, <code>xenserver_snapshot</code>, <code>xenserver_pool</code>) but its long-term<br>
+  stability is unproven here.</li>
+<li><strong>Import parity</strong> remains required for <code>.196</code> before its declaration is applied;<br>
+  provisioning intentionally stopped at a validated configuration and documented<br>
+  import command because the HTTP backend was not initialized.</li>
+</ul>
+<h2 id="use">Use</h2>
+<pre><code class="language-bash">cp env.sh.example env.sh          # reads /root/.mcnf-xapi-cred (0600, off-repo)
+source ./env.sh
+tofu plan                         # read-only: lists hosts + SRs
+</code></pre>
+<p><code>env.sh</code>/state/<code>.terraform/</code> are gitignored. The XAPI password is <strong>never</strong> in the<br>
+repo — only <code>TF_VAR_xapi_password</code> from the off-repo <code>0600</code> file.</p>
+<h2 id="import-parity-proven-2026-06-22-the-cutover-gate">Import-parity (PROVEN 2026-06-22 — the cutover gate)</h2>
+<p>Imported the live KVM-XCP1 build VM (then <code>mcnf-build-51</code>, now<br>
+<code>mcnf-build-kvm-xcp1</code>) into a throwaway<br>
+<code>xenserver_vm</code> and planned: <strong><code>0 to add, 0 to destroy</code></strong> — no recreate, no disk/<br>
+CPU/memory/boot/network change. The only residual is two metadata fields the 0.2.x<br>
+provider can't round-trip (<code>check_ip_timeout</code>, computed <code>default_ip</code>); an apply is a<br>
+<strong>no-op on the actual VM</strong>. (Probe was <code>state rm</code>'d after; the live VM stayed<br>
+<code>running</code>, untouched.) <strong>→ the cutover is safe.</strong></p>
+<p>The recipe for an adopted (already-provisioned) build VM to plan clean:</p>
+<pre><code class="language-hcl">resource &quot;xenserver_vm&quot; &quot;build&quot; {
+  name_label        = &quot;mcnf-build-NN&quot;
+  template_name     = &quot;MDE-VM-golden&quot;
+  static_mem_max    = &lt;bytes&gt;
+  vcpus             = &lt;n&gt;
+  network_interface = [{ device = &quot;0&quot;, network_uuid = &quot;&lt;pool-network-uuid&gt;&quot; }]
+  lifecycle {
+    ignore_changes = [
+      hard_drive, template_name, boot_mode, boot_order, cores_per_socket,
+      dynamic_mem_max, dynamic_mem_min, static_mem_min, name_description, cdrom,
+    ]
+  }
+}
+# then: tofu import xenserver_vm.build &lt;vm-uuid&gt;
+</code></pre>
+<h2 id="next-steps-datacenter-1">Next steps (DATACENTER-1)</h2>
+<ol>
+<li>~~Resource path (create/destroy).~~ <strong>DONE.</strong>  2. ~~Import-parity clean plan.~~ <strong>DONE.</strong></li>
+<li><strong>Full cutover hygiene</strong> (remaining): import <code>.196</code>, keep all five adopted<br>
+   build VMs at 0-destroy parity, then retire the deprecated <code>../</code><br>
+<code>xenorchestra</code> root once its state is removed.</li>
+</ol>

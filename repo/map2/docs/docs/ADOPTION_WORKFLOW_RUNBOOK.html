@@ -1,0 +1,271 @@
+<h1 id="map2-adoption-workflow-runbook">MAP2 Adoption Workflow Runbook</h1>
+<h2 id="purpose">Purpose</h2>
+<p>This runbook is the canonical operator and engineering guide for bringing an unmanaged MAP2 node onto an existing platform using the shipped adoption workflow.</p>
+<p>Use it when:</p>
+<ul>
+<li>a second MAP2 node appears on the management network but is not yet part of the cluster</li>
+<li>an operator needs to claim a node with a pairing code or a signed bootstrap token</li>
+<li>a newly adopted node must stay in standby until readiness checks pass</li>
+<li>a matching node should inherit safe runtime, deployment, clock, or AVB defaults from another managed node</li>
+</ul>
+<h2 id="core-lifecycle">Core Lifecycle</h2>
+<p>Every feature should treat node state as:</p>
+<p><code>candidate -&gt; claimable -&gt; adopted -&gt; ready -&gt; active</code></p>
+<p>The important rule is:</p>
+<ul>
+<li>discovery is not trust</li>
+<li>trust is not readiness</li>
+<li>readiness is not activation</li>
+</ul>
+<p>Operator surfaces and feature gates should interpret those states as follows:</p>
+<ul>
+<li><code>candidate</code>: discovered on the management network, not trusted yet</li>
+<li><code>claimable</code>: trust bootstrap succeeded; the node can be adopted</li>
+<li><code>adopted</code>: stable node identity and registry membership exist, but the node is still in standby</li>
+<li><code>ready</code>: readiness checks passed and the node may be promoted</li>
+<li><code>active</code>: explicitly promoted and safe for cluster and AVB participation</li>
+</ul>
+<h2 id="where-it-lives">Where It Lives</h2>
+<p>Backend and API:</p>
+<ul>
+<li><a href="/home/mm/map2-audio/app/services/cluster/adoption.py">app/services/cluster/adoption.py</a></li>
+<li><a href="/home/mm/map2-audio/app/routes/adoption.py">app/routes/adoption.py</a></li>
+<li><a href="/home/mm/map2-audio/app/services/cluster/adoption_bootstrap.py">app/services/cluster/adoption_bootstrap.py</a></li>
+<li><a href="/home/mm/map2-audio/app/routes/bootstrap.py">app/routes/bootstrap.py</a></li>
+</ul>
+<p>Operator UI:</p>
+<ul>
+<li><a href="/home/mm/map2-audio/web/src/app/pages/HomePage.tsx">web/src/app/pages/HomePage.tsx</a></li>
+<li><a href="/home/mm/map2-audio/web/src/app/pages/HomePage.css">web/src/app/pages/HomePage.css</a></li>
+</ul>
+<p>Visibility overlays:</p>
+<ul>
+<li><a href="/home/mm/map2-audio/app/services/cluster/node_visibility.py">app/services/cluster/node_visibility.py</a></li>
+<li><a href="/home/mm/map2-audio/app/routes/peer_discovery.py">app/routes/peer_discovery.py</a></li>
+<li><a href="/home/mm/map2-audio/app/routes/cluster_health.py">app/routes/cluster_health.py</a></li>
+</ul>
+<h2 id="operator-prerequisites">Operator Prerequisites</h2>
+<p>Before adoption, confirm:</p>
+<ul>
+<li>the unmanaged node is reachable on the management network</li>
+<li>the node is running matching MAP2 software or at least a compatible version</li>
+<li>the node exposes its backend API on the expected port</li>
+<li>the local platform can see the node in discovery</li>
+<li>the operator understands whether the node should be interactive-paired or token-claimed</li>
+</ul>
+<h2 id="standard-operator-flows">Standard Operator Flows</h2>
+<h3 id="1-interactive-claim-with-pairing-code">1. Interactive Claim With Pairing Code</h3>
+<p>Use this when a human can access the new node directly.</p>
+<ol>
+<li>Open the Home page adoption queue.</li>
+<li>Wait for the new node to appear as a <code>candidate</code>.</li>
+<li>Obtain the one-time pairing code from the remote node bootstrap surface.</li>
+<li>Enter the code and press <code>Claim</code>.</li>
+<li>Confirm the node moves to <code>claimable</code>.</li>
+<li>Press <code>Adopt to standby</code>.</li>
+<li>Review readiness.</li>
+<li>Press <code>Promote to active</code> only after readiness is no longer blocked.</li>
+</ol>
+<h3 id="2-unattended-claim-with-signed-bootstrap-token">2. Unattended Claim With Signed Bootstrap Token</h3>
+<p>Use this for repeated installs or field deployment when a live pairing-code exchange is unnecessary.</p>
+<ol>
+<li>Open the Home page adoption queue.</li>
+<li>Find the target node in <code>candidate</code>.</li>
+<li>Press <code>Claim with token</code>.</li>
+<li>The controller node issues a short-lived signed bootstrap token.</li>
+<li>The remote node verifies that token through the issuer callback before accepting the claim.</li>
+<li>The candidate moves to <code>claimable</code>.</li>
+<li>Continue with <code>Adopt to standby</code> and later promotion.</li>
+</ol>
+<h3 id="3-selective-profile-clone-before-promotion">3. Selective Profile Clone Before Promotion</h3>
+<p>Use this when the adopted node should inherit safe defaults from an existing managed node.</p>
+<ol>
+<li>Adopt the target node to <code>standby</code>.</li>
+<li>In the same adoption card, review the available clone sources.</li>
+<li>Select the source node.</li>
+<li>Review the clone preview groups.</li>
+<li>Enable only the groups you want.</li>
+<li>Press <code>Apply selected clone</code>.</li>
+<li>Re-check readiness.</li>
+<li>Promote the node only after the cloned settings settle cleanly.</li>
+</ol>
+<h2 id="clone-group-boundaries">Clone Group Boundaries</h2>
+<p>The shipped clone workflow is intentionally selective. It copies safe defaults only.</p>
+<p>Currently supported groups:</p>
+<ul>
+<li><code>role_profile</code></li>
+<li>deployment mode</li>
+<li>requested cluster role</li>
+<li><code>runtime_profile</code></li>
+<li>current runtime profile from <code>/api/runtime-profiles/status</code></li>
+<li><code>clock_sync</code></li>
+<li>selected clock profile</li>
+<li>profile version</li>
+<li>clock master</li>
+<li>engine rate</li>
+<li>AVB stream rate</li>
+<li>S/PDIF rate</li>
+<li>buffer size</li>
+<li>bit depth</li>
+<li>allowed rates</li>
+<li>hard-lock and resampler policy</li>
+<li><code>avb_defaults</code></li>
+<li>AVB enabled</li>
+<li>AVB interface</li>
+<li>AVB auto-connect</li>
+<li>AVB PTP domain</li>
+<li>AVB max streams</li>
+</ul>
+<p>The clone flow does not copy:</p>
+<ul>
+<li>node identity</li>
+<li>trust material</li>
+<li>claim tokens</li>
+<li>hostnames</li>
+<li>registry primary keys</li>
+<li>operator ownership metadata</li>
+</ul>
+<h2 id="api-surface">API Surface</h2>
+<p>Operator-facing adoption APIs:</p>
+<ul>
+<li><code>GET /api/adoption/candidates</code></li>
+<li><code>GET /api/adoption/candidates/{candidate_id}</code></li>
+<li><code>GET /api/adoption/candidates/{candidate_id}/readiness</code></li>
+<li><code>POST /api/adoption/candidates/{candidate_id}/claim</code></li>
+<li><code>POST /api/adoption/candidates/{candidate_id}/adopt</code></li>
+<li><code>POST /api/adoption/nodes/{node_id}/promote</code></li>
+<li><code>GET /api/adoption/nodes/{node_id}/clone/sources</code></li>
+<li><code>GET /api/adoption/nodes/{node_id}/clone/preview?source_node_id=...</code></li>
+<li><code>POST /api/adoption/nodes/{node_id}/clone</code></li>
+</ul>
+<p>Remote bootstrap APIs:</p>
+<ul>
+<li><code>GET /api/bootstrap/status</code></li>
+<li><code>POST /api/bootstrap/claim</code></li>
+<li><code>POST /api/bootstrap/finalize</code></li>
+<li><code>POST /api/bootstrap/tokens/issue</code></li>
+<li><code>POST /api/bootstrap/tokens/verify</code></li>
+</ul>
+<h2 id="readiness-interpretation">Readiness Interpretation</h2>
+<p>Promotion should stop when readiness is <code>blocked</code>.</p>
+<p>Typical blocking causes:</p>
+<ul>
+<li>version mismatch</li>
+<li>hostname conflict</li>
+<li>missing management API URL</li>
+<li>AVB explicitly disabled when AVB capability is expected</li>
+<li>PTP reporting a failure state</li>
+</ul>
+<p>Typical warning-only causes:</p>
+<ul>
+<li>PTP not locked yet</li>
+<li>runtime role not recorded yet</li>
+<li>API known but node not currently visible</li>
+</ul>
+<h2 id="troubleshooting">Troubleshooting</h2>
+<h3 id="candidate-never-appears">Candidate Never Appears</h3>
+<p>Check:</p>
+<ul>
+<li><code>/api/peers</code></li>
+<li><code>/api/cluster/discovered</code></li>
+<li><code>/api/adoption/candidates</code></li>
+</ul>
+<p>Likely causes:</p>
+<ul>
+<li>mDNS visibility failure</li>
+<li>management IP reachability failure</li>
+<li>remote backend not running</li>
+</ul>
+<h3 id="claim-fails">Claim Fails</h3>
+<p>Pairing-code path:</p>
+<ul>
+<li>the code expired</li>
+<li>the code was already consumed</li>
+<li>the wrong code was entered</li>
+</ul>
+<p>Token path:</p>
+<ul>
+<li>the bootstrap token expired</li>
+<li>the issuer callback was unreachable</li>
+<li>the token target did not match the remote node identity</li>
+</ul>
+<p>Check:</p>
+<ul>
+<li><code>/api/bootstrap/status</code></li>
+<li><code>/api/bootstrap/tokens/verify</code></li>
+<li>backend logs for <code>Remote bootstrap claim failed</code> or token verification failures</li>
+</ul>
+<h3 id="adopt-fails">Adopt Fails</h3>
+<p>Likely causes:</p>
+<ul>
+<li>remote claim finalization failed</li>
+<li>registry write failed</li>
+<li>the candidate is still <code>candidate</code> instead of <code>claimable</code></li>
+</ul>
+<p>Check:</p>
+<ul>
+<li><code>/api/adoption/candidates/{candidate_id}</code></li>
+<li><code>/api/adoption/candidates/{candidate_id}/readiness</code></li>
+</ul>
+<h3 id="promotion-fails">Promotion Fails</h3>
+<p>Likely causes:</p>
+<ul>
+<li>readiness is still <code>blocked</code></li>
+<li>cloned settings introduced a new mismatch</li>
+<li>AVB/PTP prerequisites are not actually satisfied</li>
+</ul>
+<p>Check:</p>
+<ul>
+<li><code>/api/adoption/candidates/{candidate_id}/readiness</code></li>
+<li><code>/api/audio/source-of-truth</code></li>
+<li><code>/api/avb/status</code></li>
+</ul>
+<h3 id="clone-preview-or-apply-fails">Clone Preview Or Apply Fails</h3>
+<p>Likely causes:</p>
+<ul>
+<li>the clone source has no usable API URL</li>
+<li>the target node is not yet adopted</li>
+<li>the source or target remote API request failed</li>
+<li>the selected clone group contains no valid values</li>
+</ul>
+<p>Check:</p>
+<ul>
+<li><code>GET /api/adoption/nodes/{node_id}/clone/sources</code></li>
+<li><code>GET /api/adoption/nodes/{node_id}/clone/preview?source_node_id=...</code></li>
+<li><code>/api/deployment/mode</code></li>
+<li><code>/api/runtime-profiles/status</code></li>
+<li><code>/api/audio/source-of-truth</code></li>
+<li><code>/api/avb/status</code></li>
+</ul>
+<h2 id="engineering-rules">Engineering Rules</h2>
+<ul>
+<li>Never let features infer trust from discovery alone.</li>
+<li>Never use hostname as the durable primary identity.</li>
+<li>Keep cloneable settings explicitly bounded to non-identity data.</li>
+<li>Keep new nodes in standby until readiness is re-evaluated after every material configuration change.</li>
+<li>If a future subsystem wants to participate in node adoption, it should hook into the shared lifecycle instead of creating its own onboarding state machine.</li>
+</ul>
+<h2 id="focused-validation">Focused Validation</h2>
+<p>Current focused validation commands for this workflow:</p>
+<pre><code class="language-bash">python3 -m py_compile \
+  app/services/cluster/adoption.py \
+  app/routes/adoption.py \
+  app/services/cluster/adoption_bootstrap.py \
+  app/routes/bootstrap.py
+
+pytest -q \
+  tests/test_bootstrap_routes.py \
+  tests/test_adoption_routes.py \
+  tests/test_peer_discovery_routes.py \
+  tests/test_cluster_visibility_routes.py \
+  tests/test_avb_router_map2.py
+
+npm --prefix web run typecheck
+
+npm --prefix web test -- --runInBand \
+  web/src/app/pages/HomePage.test.tsx \
+  web/src/app/contexts/ClusterContext.test.tsx
+</code></pre>
+<h2 id="summary-rule">Summary Rule</h2>
+<p>If an operator asks, "The node is visible. Why is it not usable yet?", the answer is usually:</p>
+<p>The node has been discovered, but it has not yet completed trust bootstrap, adoption, readiness validation, and explicit activation.</p>

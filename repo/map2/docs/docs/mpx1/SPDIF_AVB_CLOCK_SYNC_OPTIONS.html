@@ -1,0 +1,67 @@
+<h1 id="mpx1-spdif-avb-clockbitrate-sync-options">MPX1 S/PDIF + AVB Clock/Bitrate Sync Options</h1>
+<p>Last updated: 2026-03-01</p>
+<h2 id="design-review-current-map2-baseline">Design Review (Current MAP2 Baseline)</h2>
+<p>The platform already had strong low-latency defaults, but sample-rate authority was spread across multiple places:</p>
+<ol>
+<li><code>~/.map2/config.json</code> (<code>audio.sample_rate</code>, AVB keys)</li>
+<li>PipeWire user fragment (<code>~/.config/pipewire/pipewire.conf.d/99-map2-audio-latency.conf</code>)</li>
+<li><code>map2-backend.service</code> <code>ExecStartPre</code> (<code>clock.force-rate</code>, <code>clock.force-quantum</code>)</li>
+<li>AVB runtime defaults (<code>avb.*</code> + readiness/router behavior)</li>
+</ol>
+<p>This is reliable for fixed <code>48k/64</code>, but it is easy to drift when introducing MPX1 S/PDIF + AVB mixed transport routing. The new profile system makes one profile the source of truth and writes synchronized mappings everywhere.</p>
+<h2 id="canonical-profile-catalog-5-options">Canonical Profile Catalog (5 Options)</h2>
+<p>Canonical config file:</p>
+<ul>
+<li><code>config/audio-clock-sync-profiles.yaml</code></li>
+</ul>
+<p>Available profile IDs:</p>
+<ol>
+<li><code>spdif_master_48k</code></li>
+<li><code>spdif_master_44k1</code></li>
+<li><code>avb_master_48k</code></li>
+<li><code>dual_locked_48k</code></li>
+<li><code>hybrid_adaptive_44k1_48k</code></li>
+</ol>
+<p>Each profile carries explicit remarks, lock/SRC policy, and full rate/bit-depth mapping.</p>
+<h2 id="easy-operator-process">Easy Operator Process</h2>
+<p>Single command flow (AVB setup + profile apply):</p>
+<pre><code class="language-bash">sudo bash scripts/setup_mpx1_spdif_avb.sh --interface enp11s0 --profile dual_locked_48k --yes
+</code></pre>
+<p>Profile-only flow (no AVB reprovision):</p>
+<pre><code class="language-bash">python3 scripts/apply_clock_sync_profile.py --list-profiles
+sudo python3 scripts/apply_clock_sync_profile.py --profile avb_master_48k --avb-interface enp11s0 --restart-backend
+</code></pre>
+<p>Dry run:</p>
+<pre><code class="language-bash">python3 scripts/apply_clock_sync_profile.py --profile hybrid_adaptive_44k1_48k --dry-run
+</code></pre>
+<h2 id="what-gets-synchronized">What Gets Synchronized</h2>
+<p>When a profile is applied, MAP2 now updates all of the following in one pass:</p>
+<ol>
+<li><code>~/.map2/config.json</code></li>
+<li><code>~/.config/pipewire/pipewire.conf.d/99-map2-audio-latency.conf</code></li>
+<li><code>/etc/systemd/system/map2-backend.service.d/20-clock-sync-profile.conf</code> (unless <code>--no-systemd</code>)</li>
+</ol>
+<h2 id="future-ai-continuation-notes">Future AI Continuation Notes</h2>
+<p>Canonical implementation files:</p>
+<ol>
+<li><code>scripts/apply_clock_sync_profile.py</code></li>
+<li><code>scripts/setup_mpx1_spdif_avb.sh</code></li>
+<li><code>config/audio-clock-sync-profiles.yaml</code></li>
+</ol>
+<p>Required continuation method:</p>
+<ol>
+<li>Add/modify profiles in <code>config/audio-clock-sync-profiles.yaml</code> first.</li>
+<li>Keep <code>remarks</code> fields updated (these are intentional AI handoff notes).</li>
+<li>Apply via script; do not hand-edit generated target files in normal workflows.</li>
+<li>If route/API behavior changes, keep <code>app/routes/avb.py</code> and <code>app/routes/pipewire.py</code> synchronized with profile-derived values.</li>
+</ol>
+<h2 id="verification-checklist">Verification Checklist</h2>
+<ol>
+<li><code>python3 scripts/apply_clock_sync_profile.py --profile &lt;id&gt; --dry-run</code></li>
+<li>Verify generated summary JSON shows expected rates.</li>
+<li>If applied with restart: <code>systemctl status map2-backend --no-pager</code></li>
+<li><code>curl -s http://localhost:8080/api/avb/status | jq '.config'</code></li>
+<li><code>curl -s http://localhost:8080/api/pipewire/settings | jq</code></li>
+<li><code>curl -s http://localhost:8080/api/audio/source-of-truth | jq</code></li>
+<li>Open GUI <code>/engine</code> and confirm the <strong>Single Source Of Truth</strong> panel reports expected profile/rate/buffer/bit-depth with no mismatch issues.</li>
+</ol>

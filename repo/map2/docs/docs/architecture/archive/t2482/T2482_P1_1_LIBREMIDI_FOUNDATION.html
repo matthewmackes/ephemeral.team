@@ -1,0 +1,307 @@
+<h1 id="t2482-p11-libremidi-io-foundation-spsc-shm-event-ring">T2482-P1.1 — libremidi I/O foundation + SPSC shm event ring</h1>
+<p><strong>Status:</strong> Design (iter 38, 2026-04-30) — implementation deferred to dedicated work cycle.<br>
+<strong>Owns:</strong> T2459-H1 (subsumed under T2482 epic; see Project Worklist).<br>
+<strong>Related:</strong> <a href="MIDI_SERVICES.md"><code>MIDI_SERVICES.md</code></a>, <a href="MIDI_BACKEND.md"><code>MIDI_BACKEND.md</code></a>, <a href="FIRST_CLASS_SERVICES.md"><code>FIRST_CLASS_SERVICES.md</code></a>.</p>
+<hr>
+<h2 id="1-why-this-exists">1. Why this exists</h2>
+<p>The platform currently uses <strong>python-rtmidi</strong> for every inbound and outbound MIDI surface. T2459-H1 / T2482-P1.1 retires that dependency in favor of <strong>libremidi</strong> (modern C++17 cross-platform MIDI library) running inside the controller-host daemon, with events delivered to the JUCE audio engine through a single-producer/single-consumer (SPSC) shared-memory ring buffer.</p>
+<p>The four reasons:</p>
+<ol>
+<li><strong>RT path latency.</strong> python-rtmidi runs in Python; every callback crosses the GIL and goes through asyncio. An end-to-end input→engine path of &lt; 100 µs (p99) is incompatible with that. libremidi runs in the controller-host (C++ process) and writes directly to the shm ring; the JUCE engine reads it from inside the audio callback.</li>
+<li><strong>Single MIDI authority.</strong> Today rtmidi is opened by <strong>5 separate services</strong> (see §2). Each one fights the OS for ALSA sequencer ports, each one has its own port-naming convention, each one ships its own discovery loop. libremidi-in-the-host gives us <strong>one process that owns every MIDI device</strong> and dispatches downstream over a typed shm ring — matching the four-services discipline the T2482 epic established.</li>
+<li><strong>Cluster MIDI.</strong> T2459-H6/H7 wants host-to-host MIDI streaming. That's a non-starter in Python (asyncio + ALSA sequencer + serialization). In libremidi/C++ the SPSC ring becomes the natural transport: shm locally, RDMA/UDP unicast across nodes — same wire format.</li>
+<li><strong>Device-pack JS evaluation.</strong> The controller-host already runs JS (QuickJS) for device-pack scripts (T2459-G). Putting MIDI I/O in the same process means the dispatcher can call <code>MPX1.handle_sysex(bytes)</code> directly without IPC — exactly the SysEx-cutover work iters 35-37 just landed in JS form.</li>
+</ol>
+<hr>
+<h2 id="2-audit-who-currently-uses-python-rtmidi">2. Audit: who currently uses python-rtmidi</h2>
+<pre><code>app/services/midi_engine.py                       30 references  ← top-level engine, MidiHub spinup
+app/services/sysex_device_bridge.py               20 references  ← legacy SysEx I/O
+app/services/midi_hub/ports.py                    20 references  ← canonical port wrapper
+app/services/ground_control_pro/midi_transport.py 13 references  ← GCP service transport
+app/services/maschine/maschine_mk1_daemon.py       9 references  ← Maschine MK1 surface
+app/services/intelfx_service.py                   (uses sysex_device_bridge)
+app/services/mpx1_service.py                      (uses sysex_device_bridge)
+app/services/midi_sysex_bridge_base.py            (shared base — uses rtmidi)
+app/services/enriched_midi_physical_surfaces.py   (uses midi_hub)
+app/services/midi_host_client.py                  (planned successor — already exists as scaffold)
+</code></pre>
+<p><code>requirements-backend-runtime.txt</code> line 48: <code>python-rtmidi&gt;=1.5.8,&lt;2.0.0</code> — single dependency line, but reaches 5 service modules + 3 device services + the package_manager.</p>
+<p>The <code>midi_host_client.py</code> already exists as the planned successor: it's the Python-side client of the controller-host daemon. Today it's a scaffold; under P1.1 it becomes the <strong>only</strong> way Python touches MIDI.</p>
+<hr>
+<h2 id="3-target-architecture">3. Target architecture</h2>
+<pre><code>┌─────────────────────────────────────────────────────────────────────┐
+│                         Python FastAPI                              │
+│                                                                     │
+│   ┌─────────────────────────────────────────────────────────┐       │
+│   │   midi_host_client (the only MIDI surface in Python)    │       │
+│   └────────────────────────────┬────────────────────────────┘       │
+│                                │ UDS control plane (JSON)           │
+└────────────────────────────────┼────────────────────────────────────┘
+                                 │
+┌────────────────────────────────▼────────────────────────────────────┐
+│                     controller-host daemon (C++)                    │
+│                                                                     │
+│   ┌─────────────────┐    ┌──────────────────┐   ┌────────────────┐  │
+│   │   libremidi I/O │    │  Device-pack JS  │   │  ClusterGateway │ │
+│   │   (in/out per   │───▶│  dispatcher      │──▶│  (T2459-H6/H7)  │ │
+│   │    physical     │    │  (QuickJS +      │   │                 │ │
+│   │    port)        │    │   handle_sysex)  │   │                 │ │
+│   └────────┬────────┘    └─────────┬────────┘   └────────┬────────┘ │
+│            │                       │                     │          │
+│            └───────────────┬───────┴─────────────────────┘          │
+│                            │                                        │
+│                            ▼                                        │
+│            ┌───────────────────────────────┐                        │
+│            │   SPSC shm event ring         │                        │
+│            │   (host PRODUCER side)        │                        │
+│            └───────────────┬───────────────┘                        │
+└────────────────────────────┼────────────────────────────────────────┘
+                             │ shm (POSIX shm_open + mmap)
+┌────────────────────────────▼────────────────────────────────────────┐
+│                     JUCE audio engine                               │
+│                                                                     │
+│   ┌────────────────────────────────────┐                            │
+│   │ SPSC shm event ring (CONSUMER)     │  read inside audio cb,     │
+│   │                                    │  no locks, no allocations  │
+│   └────────────────────┬───────────────┘                            │
+│                        │                                            │
+│                        ▼                                            │
+│   ┌────────────────────────────────────┐                            │
+│   │  MidiBindingApplier                │  consumes events,          │
+│   │  (consumes events, applies         │  routes via MidiBinding    │
+│   │   binding actions to engine state) │  table dispatch            │
+│   └────────────────────────────────────┘                            │
+└─────────────────────────────────────────────────────────────────────┘
+</code></pre>
+<h3 id="event-ring-layout-shm">Event-ring layout (shm)</h3>
+<p>A header followed by a power-of-two ring of fixed-size <code>MidiEvent</code> slots.</p>
+<pre><code>Header (cache-line aligned, 64 bytes):
+    uint64_t  ring_size_log2     (e.g., 12 → 4096 slots)
+    uint64_t  slot_size           (= sizeof(MidiEvent), e.g., 64)
+    uint64_t  protocol_version    (= 1)
+    atomic_uint64_t  write_seq    (producer-only; relaxed store + release on commit)
+    atomic_uint64_t  read_seq     (consumer-only; relaxed store + release on commit)
+    char[40]  reserved
+
+MidiEvent (cache-line aligned, 64 bytes):
+    uint64_t  timestamp_ns        (monotonic clock from libremidi)
+    uint16_t  port_id             (canonical port enum from device-pack registry)
+    uint8_t   event_type          (1=CC, 2=Note, 3=PC, 4=PitchBend, 5=SysEx-start,
+                                   6=SysEx-cont, 7=SysEx-end, 8=Aftertouch, 9=Clock,
+                                   10=Realtime, 11=PortGone, 12=PortAppeared)
+    uint8_t   channel             (0..15)
+    uint8_t   data[40]            (CC: [num, val]; SysEx: chunk; etc.)
+    uint8_t   data_len            (bytes used in data[])
+    uint8_t   flags               (bit0=SysEx-truncated; bit1=overflow-mark)
+    uint16_t  sequence_id         (per-port, wraps; gap detection)
+    uint8_t   reserved[6]
+</code></pre>
+<p><strong>Why fixed 64-byte slots:</strong> matches typical x86_64 cache line; one event = one cache-line load on the consumer side. SysEx larger than 40 bytes is split into start + cont + end events, the consumer reassembles. The platform's largest live SysEx (GCP bulk dump, 16567 bytes) hits <strong>415 events</strong>. At 64-byte slots, the ring fits 4096 events = 256 KB — a full bulk dump consumes 10% of the ring momentarily. That's tolerable; the dispatcher can also bypass the ring for &gt;1KB SysEx and use a separate sideband shm region (deferred decision; P1.1 ships ring-only).</p>
+<p><strong>Why SPSC, not MPSC:</strong> the controller-host has one MIDI thread (pinned to a non-RT core) feeding the ring. The JUCE engine has one audio thread reading it. SPSC gives us a lock-free + wait-free implementation in ~30 lines; MPSC would force CAS loops and is unjustified for this topology.</p>
+<p><strong>Backpressure semantics:</strong> if the engine consumer falls behind by more than <code>ring_size / 2</code> events, the producer sets the <code>overflow-mark</code> flag on the next event written and increments a counter exported via the host's <code>/midi/health</code> UDS endpoint. The engine sees the flag, drops to a "panic" mode that issues all-notes-off on every channel and resumes from the latest event — equivalent to the existing rtmidi panic recovery. This is rare; the steady-state rate is bounded by physical MIDI cable bandwidth (~3125 bytes/s = ~50 events/s).</p>
+<hr>
+<h2 id="4-why-libremidi-specifically">4. Why libremidi specifically</h2>
+<table>
+<thead>
+<tr>
+<th>Library</th>
+<th>License</th>
+<th>C++ version</th>
+<th>ALSA seq</th>
+<th>JACK</th>
+<th>RTMIDI compat</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>libremidi</strong></td>
+<td>BSD-2-Clause</td>
+<td>C++17</td>
+<td>yes</td>
+<td>yes</td>
+<td>rtmidi-compat shim</td>
+<td>actively maintained (v4.5 2026); the rtmidi successor; first-class JACK + ALSA seq + RtMidi-compat APIs</td>
+</tr>
+<tr>
+<td>RtMidi (upstream)</td>
+<td>MIT</td>
+<td>C++03</td>
+<td>yes</td>
+<td>yes</td>
+<td>(this is rtmidi)</td>
+<td>upstream of python-rtmidi; the unmaintained option, 1-2 commits/yr</td>
+</tr>
+<tr>
+<td>JUCE MidiInput</td>
+<td>ISC</td>
+<td>(JUCE)</td>
+<td>yes</td>
+<td>no</td>
+<td>n/a</td>
+<td>already linked, but JUCE's MIDI I/O isn't first-class on Linux (no JACK MIDI) and is GUI-thread oriented</td>
+</tr>
+<tr>
+<td>ALSA seqlib direct</td>
+<td>LGPL</td>
+<td>C</td>
+<td>yes</td>
+<td>no (ALSA-only)</td>
+<td>n/a</td>
+<td>lowest level; we'd reinvent device discovery + JACK bridge</td>
+</tr>
+</tbody>
+</table>
+<p>libremidi wins on three axes:<br>
+1. Modern C++17 API (callbacks, RAII, no manual init/cleanup).<br>
+2. JACK + ALSA seq + WinMM + CoreMIDI in one binary — when the cluster grows beyond Linux nodes (T2459-H7), no second port is needed.<br>
+3. Permissive BSD-2-Clause license, compatible with our build's mix of MIT/BSD/ISC dependencies.</p>
+<hr>
+<h2 id="5-migration-plan-5-phases-under-p11">5. Migration plan (5 phases under P1.1)</h2>
+<p>The sequence avoids any flag day. Each phase ships independently.</p>
+<h3 id="p11a-vendor-libremidi-write-the-c-shim-1-week">P1.1.a — vendor libremidi + write the C++ shim (1 week)</h3>
+<ul>
+<li>Add <code>juce-engine/external/libremidi</code> via <code>FetchContent</code> in CMake (header-only mostly; one .cpp for the JACK adapter).</li>
+<li>Build flag <code>USE_LIBREMIDI=ON</code> (default ON when libremidi headers present, fallback to rtmidi otherwise during the migration window).</li>
+<li>Create <code>juce-engine/Source/ControllerHost/MidiHostBackend.{h,cpp}</code> — wraps libremidi with the controller-host's port-id naming.</li>
+<li>Smoke test: enumerate all ALSA seq + JACK ports, log them, exit. Compare against <code>aconnect -l</code> + <code>jack_lsp</code> output.</li>
+</ul>
+<h3 id="p11b-implement-the-spsc-shm-event-ring-1-week">P1.1.b — implement the SPSC shm event ring (1 week)</h3>
+<ul>
+<li><code>juce-engine/Source/ControllerHost/MidiEventRing.{h,cpp}</code> — header-only template, instantiated for the canonical <code>MidiEvent</code> slot.</li>
+<li>Producer side mounted in <code>MidiHostBackend</code>; consumer side mounted in <code>juce-engine/Source/Map2AudioEngine.cpp</code> next to the existing meter ring.</li>
+<li>Unit tests under <code>juce-engine/Tests/MidiEventRingTests.cpp</code>: producer-only, consumer-only, full-cycle, overflow, sequence-gap detection.</li>
+<li>Soak test (1 hr): synthetic 5000 evt/s producer, audio-callback consumer, assert zero data loss + zero overflow when ring is sized 4096.</li>
+</ul>
+<h3 id="p11c-write-midi_host_clientpy-the-only-python-midi-client-1-week">P1.1.c — write <code>midi_host_client.py</code> (the only Python MIDI client) (1 week)</h3>
+<ul>
+<li>Existing scaffold <code>app/services/midi_host_client.py</code> becomes the actual client.</li>
+<li>UDS protocol: <code>LIST_PORTS</code>, <code>OPEN_PORT(port_id)</code>, <code>CLOSE_PORT(port_id)</code>, <code>SEND_BYTES(port_id, bytes)</code>, <code>SUBSCRIBE_EVENTS(callback)</code>. JSON envelopes; binary payloads framed as <code>{op:..., len:N}\n&lt;N bytes&gt;</code>.</li>
+<li>Implements the full <code>MidiHubPort</code> interface so <code>app/services/midi_hub/ports.py</code> can swap rtmidi → midi_host_client behind a feature flag.</li>
+<li>pytest coverage: mock the UDS server, assert every op round-trips correctly.</li>
+</ul>
+<h3 id="p11d-flag-flip-the-5-rtmidi-consumers-one-at-a-time-2-weeks">P1.1.d — flag-flip the 5 rtmidi consumers, one at a time (2 weeks)</h3>
+<p>The order is by blast radius (smallest first). Each step is a single commit + dual-push.</p>
+<table>
+<thead>
+<tr>
+<th>Order</th>
+<th>Service</th>
+<th>Why first/last</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td><code>ground_control_pro/midi_transport.py</code></td>
+<td>Single device, single transport file, well-tested in isolation. Lowest blast radius.</td>
+</tr>
+<tr>
+<td>2</td>
+<td><code>maschine/maschine_mk1_daemon.py</code></td>
+<td>Standalone daemon, single virtual MIDI port (output only).</td>
+</tr>
+<tr>
+<td>3</td>
+<td><code>sysex_device_bridge.py</code></td>
+<td>Used by intelfx + mpx1 — verify both devices live.</td>
+</tr>
+<tr>
+<td>4</td>
+<td><code>midi_hub/ports.py</code></td>
+<td>Canonical port wrapper — once flipped, every downstream consumer comes along automatically.</td>
+</tr>
+<tr>
+<td>5</td>
+<td><code>midi_engine.py</code></td>
+<td>The top-level coordinator. Ship this last and the rtmidi import line in requirements is the only thing left to delete.</td>
+</tr>
+</tbody>
+</table>
+<p>For each flip:<br>
+1. Add <code>MAP2_USE_MIDI_HOST=1</code> env var support in the file (default off → rtmidi).<br>
+2. Run the device-specific pytest suite under both modes (<code>MAP2_USE_MIDI_HOST=0</code> and <code>=1</code>).<br>
+3. Restart the systemd service and verify the device reconnects + sends/receives.<br>
+4. Commit the flip with the env-var default flipped to <code>1</code>.<br>
+5. After all 5 are flipped, a final commit removes the rtmidi code paths + the env-var checks.</p>
+<h3 id="p11e-drop-python-rtmidi-from-requirements-retire-dead-code-2-days">P1.1.e — drop python-rtmidi from requirements + retire dead code (2 days)</h3>
+<ul>
+<li>Remove <code>python-rtmidi</code> from <code>requirements-backend-runtime.txt</code>.</li>
+<li>Remove all <code>import rtmidi</code> blocks (now dead).</li>
+<li>Update <code>app/services/package_manager.py</code> and <code>app/services/backup/recovery.py</code> references.</li>
+<li>Verify <code>pip install -r requirements-backend-runtime.txt</code> clean install.</li>
+<li>Update <code>MIDI_BACKEND.md</code> and <code>MIDI_SERVICES.md</code> to reflect the new topology.</li>
+</ul>
+<hr>
+<h2 id="6-definition-of-done">6. Definition of Done</h2>
+<p>P1.1 is <code>[✓] Done</code> when <strong>every</strong> gate passes:</p>
+<ol>
+<li><strong>No <code>import rtmidi</code> in <code>app/</code></strong> — <code>grep -rn "import rtmidi" app/</code> returns 0 lines.</li>
+<li><strong><code>python-rtmidi</code> not in any <code>requirements*.txt</code></strong>.</li>
+<li><strong>All 5 services flipped + their test suites green</strong> — pytest greens for the GCP, Maschine, IntelFX, MPX-1, midi_hub, and midi_engine suites.</li>
+<li><strong>Live device verification</strong> — at least one physical MIDI device (Edirol UA-1000 USB MIDI port) sends + receives correctly via the new path. Logged in <code>docs/fit-for-purpose-evidence/&lt;YYYYMMDD&gt;/</code>.</li>
+<li><strong>Latency floor measured</strong> — synthetic injector measures input→engine p99 &lt; 100 µs. Logged in fit-for-purpose evidence.</li>
+<li><strong>No xrun regression</strong> — soak test (1 hr, 5000 evt/s) under the new path matches or beats baseline xrun count.</li>
+<li><strong>Docs updated</strong> — this doc moved from <code>Status: Design</code> to <code>Status: Shipped</code>, <code>MIDI_SERVICES.md</code> cross-references the shm ring topology, <code>MIDI_BACKEND.md</code> retired or marked superseded.</li>
+<li><strong>Dual-pushed</strong> — every flip commit on origin + gitlab.</li>
+</ol>
+<hr>
+<h2 id="7-risks-mitigations">7. Risks + mitigations</h2>
+<table>
+<thead>
+<tr>
+<th>Risk</th>
+<th>Likelihood</th>
+<th>Mitigation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>libremidi JACK adapter has bugs we don't catch in pytest</td>
+<td>medium</td>
+<td>P1.1.a smoke test compares against <code>aconnect -l</code> + <code>jack_lsp</code>. P1.1.d step 3 hits real hardware per service.</td>
+</tr>
+<tr>
+<td>SPSC ring overflow under SysEx burst (e.g., GCP bulk dump = 415 events)</td>
+<td>medium</td>
+<td>Ring size 4096 = 10x burst headroom. Sideband shm path queued for P1.2 if measurements show this is real.</td>
+</tr>
+<tr>
+<td>midi_host_client UDS adds Python-side latency that masks the C++ improvement</td>
+<td>low</td>
+<td>midi_host_client is for the <strong>outbound + control plane</strong> only; inbound goes shm-direct to the engine, never through Python.</td>
+</tr>
+<tr>
+<td>Maschine MK1 virtual MIDI output behaves differently under libremidi</td>
+<td>low</td>
+<td>P1.1.d step 2 keeps the rtmidi fallback live until the new path is verified on real hardware.</td>
+</tr>
+<tr>
+<td>Migration commits land in the middle of a SysEx parser cutover (T2482-P1.5) and break the iter 38-40 work</td>
+<td>low</td>
+<td>This doc is design only; implementation is queued post-iter-40 SHIP roll-up. SysEx cutover finishes first.</td>
+</tr>
+<tr>
+<td>Cluster MIDI (T2459-H6/H7) wire format diverges from local shm format</td>
+<td>medium</td>
+<td>The <code>MidiEvent</code> slot layout in §3 is intentionally cluster-portable — fixed-size, network byte order considered, sequence_id for gap detection. T2459-H6 will reuse this struct verbatim with an additional <code>node_id</code> field in the wrapper envelope, not the slot itself.</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="8-open-questions-to-resolve-before-p11a-starts">8. Open questions (to resolve before P1.1.a starts)</h2>
+<ol>
+<li><strong>MIDI 2.0 / UMP support.</strong> libremidi v4 has experimental UMP support. Skip for P1.1 (slot layout above is MIDI 1.0 + SysEx); reopen when MIDI 2.0 hardware lands on the platform.</li>
+<li><strong>shm region naming + permissions.</strong> Proposed: <code>/dev/shm/map2_midi_event_ring_v1</code>, mode 0660, group <code>audio</code>. Confirms with the existing <code>/dev/shm/map2_meter_ring_*</code> pattern.</li>
+<li><strong>RT priority for the libremidi MIDI thread inside the controller-host.</strong> Proposed SCHED_FIFO/70 (between the audio callback at 80 and data-loop at 55). Lock down post-implementation when measured.</li>
+<li><strong>PortGone / PortAppeared semantics.</strong> Today rtmidi services poll for hot-plug. libremidi has callbacks. The shm ring carries <code>PortGone</code> / <code>PortAppeared</code> events so the JUCE engine side can re-resolve bindings without polling — confirm the MidiBindingApplier handles this correctly (it should; the table dispatch is by canonical port_id, not by ALSA-seq id).</li>
+</ol>
+<hr>
+<h2 id="9-cross-references">9. Cross-references</h2>
+<ul>
+<li>T2482 epic (Worklist line 34339): the parent four-services unification epic.</li>
+<li>T2482-P1.2 (Worklist line 34373): controller-host dispatcher integration. Consumes this foundation.</li>
+<li>T2482-P1.5 (iters 35-37): SysEx parser ports to JS. The dispatcher in P1.2 calls those ported parsers via the QuickJS hook in the host process.</li>
+<li>T2459-H6/H7: cluster MIDI host-to-host streaming. Reuses the <code>MidiEvent</code> slot layout from §3.</li>
+<li><code>juce-engine/Source/ControllerHost/Hub/ClusterGateway.{h,cpp}</code> (Worklist line 1374): C++ scaffold for the cluster master/slave gateway. Will host the cluster-MIDI sender/receiver.</li>
+</ul>

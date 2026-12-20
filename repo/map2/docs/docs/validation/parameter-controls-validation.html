@@ -1,0 +1,112 @@
+<h1 id="parameter-controls-validation">Parameter Controls Validation</h1>
+<p>Updated: 2026-03-27 16:44 EDT<br>
+Status: Completed for <code>T459</code></p>
+<h2 id="scope">Scope</h2>
+<p>Validation target: the migrated parameter-control pilot surfaces and the shared metadata/runtime path introduced under <code>T456</code> through <code>T459</code>.</p>
+<p>Included in this pass:<br>
+- <code>DrumsPage</code> transport swing<br>
+- <code>EQCard</code> frequency controls<br>
+- <code>PassionFXCard</code> phaser stages<br>
+- <code>MIDICommanderSetup</code> deadzone fields<br>
+- runtime-derived descriptor resolution in <code>LV2PluginParameterEditor</code> and <code>JuceGridParameterEditor</code><br>
+- shared formatting, clamping, and commit-suppression helpers under <code>web/src/app/components/ParameterControl</code></p>
+<p>Out of scope for this validation slice:<br>
+- <code>T454-subN</code> Audio Table mutation-harness coverage<br>
+- live-host/manual feel checks beyond the current frontend regression suite</p>
+<h2 id="consistency-criteria">Consistency Criteria</h2>
+<ul>
+<li>Descriptor-driven controls must resolve scale, precision, large-step, and commit-strategy metadata from one shared runtime path instead of per-surface ad hoc logic.</li>
+<li>Performance-sensitive musical controls may keep their existing live update path only when the migration preserves the pre-existing mutation contract.</li>
+<li>Calibration/setup controls must defer commits until blur or another explicit commit boundary so repeated draft changes do not spam backend mutations.</li>
+<li>Formatting and parsing must clamp to descriptor bounds, preserve sign/unit conventions, and avoid duplicate commit callbacks when a draft snaps back to the committed value.</li>
+</ul>
+<h2 id="validation-matrix">Validation Matrix</h2>
+<table>
+<thead>
+<tr>
+<th>Surface</th>
+<th>Variant</th>
+<th>Core contract</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>DrumsPage</code> swing</td>
+<td>Slider</td>
+<td>Live mutation path preserved, <code>0..100</code> percent contract preserved</td>
+<td><code>web/src/app/pages/DrumsPage.test.tsx</code></td>
+</tr>
+<tr>
+<td><code>EQCard</code> frequency</td>
+<td>Knob / log</td>
+<td>Shared descriptor uses log metadata, selected-band and expanded-band editors both route through the shared control</td>
+<td><code>web/src/app/components/EQ/EQCard.test.tsx</code></td>
+</tr>
+<tr>
+<td><code>PassionFXCard</code> stages</td>
+<td>Knob / stepped</td>
+<td>Shared descriptor snaps to even values with explicit large-step metadata</td>
+<td><code>web/src/app/components/PluginCards/Custom/JUCE/PassionFXCard.test.tsx</code>, <code>web/src/app/components/ParameterControl/ParameterControl.test.tsx</code></td>
+</tr>
+<tr>
+<td><code>MIDICommanderSetup</code> deadzones</td>
+<td>Numeric / blur-commit</td>
+<td>Live edits stay local until blur, high/low pair remains clamped</td>
+<td><code>web/src/app/components/MIDICommanderSetup.test.tsx</code></td>
+</tr>
+<tr>
+<td>Runtime-derived editors</td>
+<td>Numeric</td>
+<td>Canonical descriptors can override runtime fallback metadata by <code>pluginId</code> / <code>paramKey</code></td>
+<td><code>web/src/app/data/parameterSchema.test.ts</code>, <code>web/src/app/components/LV2PluginParameterEditor.test.tsx</code>, <code>web/src/app/pages/JuceGridParameterAudit.test.tsx</code></td>
+</tr>
+<tr>
+<td>Shared formatting helpers</td>
+<td>Runtime utility</td>
+<td>Frequency/dB formatting and editable parsing clamp consistently across migrated controls</td>
+<td><code>web/src/app/components/ParameterControl/format.test.ts</code></td>
+</tr>
+<tr>
+<td>Shared commit dedupe</td>
+<td>Runtime utility</td>
+<td>Blur-commit controls do not emit duplicate commit callbacks when the draft returns to the committed value</td>
+<td><code>web/src/app/components/ParameterControl/ParameterControl.test.tsx</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="current-evidence">Current Evidence</h2>
+<ul>
+<li>Canonical pilot descriptors are seeded in <code>web/src/app/data/parameterSchema.ts</code>.</li>
+<li>Shared wrappers can now resolve descriptor identity via <code>pluginId</code> and <code>paramKey</code>.</li>
+<li><code>LV2PluginParameterEditor</code> and <code>JuceGridParameterEditor</code> now pass runtime plugin identity into the shared metadata path.</li>
+<li>Shared control tests cover blur-commit separation, log presentation selection, stepped large-step keyboard behavior, duplicate commit suppression, and shared formatting/clamping behavior.</li>
+</ul>
+<h2 id="performance-and-audio-safety-evidence">Performance And Audio-Safety Evidence</h2>
+<ul>
+<li>No backend DSP or JUCE audio-thread code changed in this slice; the work is limited to frontend runtime metadata, shared control state, and surface wiring.</li>
+<li><code>DrumsPage</code> swing remains on the original live mutation path, so the migration preserved the existing musical-control behavior instead of adding new deferred commits.</li>
+<li><code>MIDICommanderSetup</code> deadzones now use blur commit semantics, which reduces backend calibration mutation traffic during draft edits and is therefore safer than the previous eager path for setup-style controls.</li>
+<li>The shared runtime suppresses no-op commit callbacks when a draft resolves back to the committed value, preventing redundant mutation fanout on blur.</li>
+</ul>
+<h2 id="command-log">Command Log</h2>
+<p>Latest passing validation commands in this cycle:</p>
+<pre><code class="language-bash">npm --prefix web test -- --runInBand \
+  web/src/app/components/ParameterControl/format.test.ts \
+  web/src/app/components/ParameterControl/ParameterControl.test.tsx \
+  web/src/app/components/NumericInput/NumericInput.test.tsx \
+  web/src/app/components/MIDICommanderSetup.test.tsx \
+  web/src/app/data/parameterSchema.test.ts \
+  web/src/app/pages/DrumsPage.test.tsx \
+  web/src/app/components/EQ/EQCard.test.tsx \
+  web/src/app/components/PluginCards/Custom/JUCE/PassionFXCard.test.tsx \
+  web/src/app/components/LV2PluginParameterEditor.test.tsx \
+  web/src/app/pages/JuceGridParameterAudit.test.tsx
+
+npm --prefix web run typecheck
+npm --prefix web run build
+</code></pre>
+<h2 id="residual-follow-up">Residual Follow-Up</h2>
+<ul>
+<li><code>T454-subN</code> remains open for a separate Audio Table mutation-harness path; it is not a blocker for the completed parameter-control validation slice.</li>
+</ul>

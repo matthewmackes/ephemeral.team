@@ -1,0 +1,56 @@
+<h1 id="wl-func-017-wl-arch-009-earthquake-overlay-bus-recovery-r61">WL-FUNC-017 / WL-ARCH-009 — Earthquake Overlay Bus recovery (r61)</h1>
+<p>Date: 2026-08-09</p>
+<p>Farm: BigBoy <code>172.20.0.130</code>, slot <code>earthquake-overlay-bus-r61</code></p>
+<h2 id="production-semantics">Production semantics</h2>
+<ul>
+<li>The worker no longer freezes <code>default_bus_root()</code> during construction or uses best-effort publication. Every projection transaction resolves an explicit override, then the current user/environment root, then canonical <code>mde_bus::SYSTEM_BUS_ROOT</code>; it opens a fresh <code>Persist</code> and requires the state-topic write to succeed.</li>
+<li>A late Bus therefore requires no worker restart. Fresh-open publication also follows an atomically replaced <code>index.sqlite</code> on the next transaction while preserving the retained latest-wins <code>state/overlay/usgs-earthquakes/&lt;node&gt;</code> contract.</li>
+<li>Modified snapshots, conditional-304 refresh timestamps, and degraded last-good gaps are cloned before publication. <code>last_good</code> changes only after the required Bus row succeeds; open/serialize/write failure is effect-free for that private authority.</li>
+<li>Poll results distinguish fresh success, successfully published degradation, and deferred publication. Deferred publication sleeps at the current bounded retry delay but does not increase/reset retry cadence; successful fresh publication resets retry and normal polling resumes.</li>
+<li>Conditional HTTP validators are cleared whenever a fresh response transaction does not commit. The next request asks for a complete body, preventing an ETag/Last-Modified 304 from stranding a response that never reached the Bus.</li>
+<li>The Earthquake worker has no separate retained Bus context/read lane. Feed fetch, bounded-body, and decode errors cannot masquerade as an empty successful snapshot: with last-good state, an honest gap is committed only after publication; without last-good state, no projection/private snapshot effect occurs.</li>
+</ul>
+<h2 id="focused-hostile-coverage">Focused hostile coverage</h2>
+<ul>
+<li><code>same_worker_recovers_late_and_replaced_bus_with_latest_wins_state</code>: begins with an unopenable Bus path and verifies no last-good commit, publishes after that path becomes available, atomically replaces <code>index.sqlite</code>, and verifies the same worker's next 304 transaction publishes into the replacement index. It also checks canonical system fallback.</li>
+<li><code>failed_publication_corrects_forward_without_state_or_cadence_advance</code>: injects failures for an initial modified publication and a later 304 refresh, verifies last-good/timestamp and retry cadence remain unchanged, then verifies both transactions correct forward and only successful rows are retained.</li>
+</ul>
+<h2 id="verification">Verification</h2>
+<p>The farm helper explicitly selected BigBoy and the requested slot:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.130 \
+MCNF_BUILD_SLOT=earthquake-overlay-bus-r61 \
+install-helpers/xcp-build.sh cargo test -p mackesd --lib \
+  --features async-services \
+  workers::earthquake_overlay::tests::same_worker_recovers_late_and_replaced_bus_with_latest_wins_state \
+  -- --exact --nocapture
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4535 filtered out
+</code></pre>
+<p>Final-source warmed-slot checks:</p>
+<pre><code class="language-text">rustfmt --edition 2021 --config skip_children=true --check \
+  crates/mesh/mackesd/src/workers/earthquake_overlay.rs
+# exit 0 on BigBoy
+
+cargo test -p mackesd --lib --features async-services \
+  workers::earthquake_overlay::tests::same_worker_recovers_late_and_replaced_bus_with_latest_wins_state \
+  -- --exact --nocapture
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4535 filtered out
+
+cargo test -p mackesd --lib --features async-services \
+  workers::earthquake_overlay::tests::failed_publication_corrects_forward_without_state_or_cadence_advance \
+  -- --exact --nocapture
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4535 filtered out
+
+git diff --check -- crates/mesh/mackesd/src/workers/earthquake_overlay.rs
+# exit 0
+</code></pre>
+<h2 id="residual-caveats">Residual caveats</h2>
+<ul>
+<li>The HTTP response and Bus row are not one atomic operation. On a failed Bus publication, the worker deliberately discards conditional validators and refetches a complete feed; this may consume extra bandwidth but prevents false 304 convergence and private-state advancement.</li>
+<li>The first farm compile was blocked outside this ownership by a concurrent <code>firms_overlay.rs</code> test expecting a tuple after that worker changed to <code>ApplyOutcome</code>. The disposable r61 remote slot overlaid only the unrelated FIRMS file from <code>HEAD</code> for isolated Earthquake verification; no local concurrent file was edited or reverted.</li>
+<li>Existing crate-wide warnings were emitted by unrelated modules; neither focused test produced a scoped warning or failure.</li>
+</ul>
+<h2 id="hash">Hash</h2>
+<pre><code class="language-text">3d6b8fa115812dd7d3fdf24522de5a803df3e1a24f7007890c1594bc0bc69daf  crates/mesh/mackesd/src/workers/earthquake_overlay.rs
+</code></pre>
+<p>No WORKLIST edit, commit, or push was performed.</p>

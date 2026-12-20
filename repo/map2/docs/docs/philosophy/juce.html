@@ -1,0 +1,184 @@
+<h1 id="philosophy-juce">Philosophy — JUCE</h1>
+<blockquote>
+<p><strong>Audience:</strong> Engineers working in <code>juce-engine/</code> or extending the C++↔Python boundary.<br>
+<strong>Scope:</strong> Why MAP2 is built on JUCE 8, the engine's lifecycle and signal chain, the Python bridge, and the RT patterns that make the framework safe to use in production audio.</p>
+</blockquote>
+<h2 id="1-the-thesis">1. The thesis</h2>
+<p>JUCE is the right framework because it solves the four problems that any cross-platform audio engine has to solve, and it solves them with code that other commercial audio products use. Building any of these from scratch is a multi-quarter project that does not differentiate MAP2:</p>
+<ol>
+<li><strong>Cross-platform device I/O.</strong> ALSA / JACK / CoreAudio / WASAPI behind one <code>AudioDeviceManager</code>.</li>
+<li><strong>Plugin hosting.</strong> LV2, LADSPA, VST3 (host-side), AU — all behind <code>AudioPluginInstance</code>.</li>
+<li><strong>Graph orchestration.</strong> <code>AudioProcessorGraph</code> with built-in plugin delay compensation, sidechains, and topology mutations safe at audio-thread boundaries.</li>
+<li><strong>RT-safe building blocks.</strong> <code>SmoothedValue</code>, lock-free FIFOs, pre-allocated <code>AudioBuffer</code>, JUCE's standard <code>prepareToPlay</code>/<code>processBlock</code>/<code>releaseResources</code> lifecycle.</li>
+</ol>
+<p>What MAP2 adds on top is the snapshot model, the device-pack catalogue, AVB transport, the RT monitor, and the controller-host process. The plumbing under those layers is JUCE.</p>
+<h2 id="2-the-shape-of-juce-enginesource">2. The shape of <code>juce-engine/Source/</code></h2>
+<p>About fifty files, organised around four responsibilities:</p>
+<table>
+<thead>
+<tr>
+<th>Area</th>
+<th>Files</th>
+<th>Role</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Core engine</strong></td>
+<td><code>Map2AudioEngine.{h,cpp}</code>, <code>Common.h</code></td>
+<td>Top-level orchestrator. Lifecycle, signal-chain order, AVB integration, snapshot bridge.</td>
+</tr>
+<tr>
+<td><strong>I/O</strong></td>
+<td><code>JuceAudioIO.{h,cpp}</code>, <code>AvbAudioIODevice.{h,cpp}</code>, <code>AvbAudioIODeviceType.{h,cpp}</code></td>
+<td>Device opening, callback contract, AVB device type registration.</td>
+</tr>
+<tr>
+<td><strong>Graph &amp; hosting</strong></td>
+<td><code>JuceAudioGraph.{h,cpp}</code>, <code>JucePluginHost.{h,cpp}</code></td>
+<td>The mutable plugin graph, LV2/LADSPA discovery, plugin instantiation, parameter management.</td>
+</tr>
+<tr>
+<td><strong>DSP processors</strong></td>
+<td>30+ files: <code>NAMProcessor</code>, <code>ConvolutionProcessor</code>, <code>DynamicsProcessor</code>, <code>ChorusProcessor</code>, …, <code>LufsMeter</code>, <code>SpectrumAnalyzer</code>, <code>CPUMonitor</code></td>
+<td>Native real-time-safe DSP and metering.</td>
+</tr>
+<tr>
+<td><strong>Bindings</strong></td>
+<td><code>PythonBindings.cpp</code></td>
+<td>The pybind11 surface exposed to Python.</td>
+</tr>
+<tr>
+<td><strong>Controller host</strong></td>
+<td><code>Controllers/</code>, <code>ControllerHost/QuickJSEngine.{h,cpp}</code>, <code>ControllerHost/EngineApiBindings.{h,cpp}</code></td>
+<td>The separate-process controller runtime.</td>
+</tr>
+</tbody>
+</table>
+<p><code>Common.h</code> carries the constants that bind the engine to the rest of the platform: <code>DEFAULT_BUFFER_SIZE = 64</code>, <code>MAX_AUDIO_BUFFER_SIZE = 8192</code>, the sidechain connection struct, and the RT priority targets.</p>
+<h2 id="3-the-audio-thread">3. The audio thread</h2>
+<p><code>JuceAudioIO::audioDeviceIOCallbackWithContext()</code> is the single audio callback. It is created by JUCE's <code>AudioDeviceManager</code> when <code>startAudio()</code> succeeds. The thread:</p>
+<ul>
+<li>Runs at SCHED_FIFO 80 (cooperates with PipeWire at 83–88).</li>
+<li>Is pinned to isolated cores 4–5 by <code>pthread_setaffinity_np</code> once the thread is spawned.</li>
+<li>Has a 1.33 ms budget per callback (64 samples @ 48 kHz).</li>
+</ul>
+<p>Inside the callback:</p>
+<ol>
+<li>Measure inter-callback interval; flag an xrun if it exceeds 2× expected (<code>XRUN_JITTER_THRESHOLD</code>).</li>
+<li>Load the active <code>ProcessCallback</code> with <code>memory_order_acquire</code>.</li>
+<li>Run the plugin chain through <code>JuceAudioGraph::process()</code>.</li>
+<li>Smooth the duration with an exponential moving average (<code>DURATION_SMOOTHING = 0.1</code>).</li>
+<li>Flag a budget overrun if processing time exceeded the period.</li>
+<li>Update stats with <code>try_lock</code>. Drop the update if contended.</li>
+</ol>
+<p>The signal chain inside the graph is:</p>
+<pre><code>Audio Input
+  → CPU monitor start
+  → Linear plugin chain (PDC handled by AudioProcessorGraph)
+  → Optional parallel mixer groups
+  → Sidechain feeds
+  → NAM
+  → Modulation (chorus, flanger, phaser, tremolo, vibrato, ...)
+  → Cabinet IR
+  → EQ
+  → Gate → Compressor → Limiter
+  → Reverb IR
+  → Output
+  → Metering push (lock-free SPSC ring)
+  → CPU monitor end
+</code></pre>
+<p>Order matters. The limiter sits at the master output as a hardware-equivalent safety net (see <em>Audio Artifact Management</em>); reverb is post-limiter only because the reverb's own ceiling is sub-unity.</p>
+<h2 id="4-the-graph-and-pdc">4. The graph and PDC</h2>
+<p><code>JuceAudioGraph</code> wraps <code>juce::AudioProcessorGraph</code>. JUCE handles plugin delay compensation natively — every node's <code>getTailLengthSeconds()</code> is queried and the graph compensates so summed branches stay phase-aligned. Custom processors (the convolution engines especially) override the tail estimate so the graph compensates for their internal latency rather than dropping samples.</p>
+<p>Topology mutation — adding a plugin, replacing a chain — is gated by <code>chainMutex_</code>. The pattern:</p>
+<ol>
+<li>Build the new node <em>off-graph</em>. Call <code>prepareToPlay()</code> so it is warm.</li>
+<li>Acquire the mutex.</li>
+<li>Connect / disconnect at a block boundary using JUCE's API.</li>
+<li>Release the mutex.</li>
+<li>Old nodes are released on the next collection.</li>
+</ol>
+<p>The audio thread sees one block on the old topology, one block on the new — never half of each.</p>
+<h2 id="5-the-python-bridge-pybind11-not-ipc">5. The Python bridge: pybind11, not IPC</h2>
+<p>This is the design choice that makes Python feel like a thin orchestrator rather than a separate service. <code>juce-engine/CMakeLists.txt</code> pulls pybind11 v2.11.1 and produces a single shared object: <code>map2_audio_engine.cpython-314-x86_64-linux-gnu.so</code>. Python imports it directly:</p>
+<pre><code class="language-python"># app/services/juce_engine_service.py
+import map2_audio_engine
+</code></pre>
+<p>There is <strong>no</strong> RPC, no socket, no JSON-over-pipe. Python calls C++ in-process. The <code>JuceEngineService</code> class composes mixins (<code>JucePluginHostMixin</code>, <code>JuceAudioIOMixin</code>, <code>JuceProcessMixin</code>, <code>JuceSnapshotBridgeMixin</code>) over a singleton.</p>
+<p><code>PythonBindings.cpp</code> exposes the C++ types as Python dictionaries and lists: <code>PluginInfo</code>, <code>AudioStats</code>, <code>LufsLevels</code>, <code>CPUMetrics</code>, <code>SpectrumData</code>. The boundary is type-converting at call time — no serialisation, no schema, no protocol.</p>
+<p>The exception is the controller host. <em>That</em> runs in a separate process (<code>map2-controller-host</code>) over a Unix-domain socket, because controller scripts can be untrusted (Mixxx imports, vendor JS) and must not be able to take down the audio engine. See <em>Philosophy — MIDI Design</em>.</p>
+<h2 id="6-cmake-and-build-flags">6. CMake and build flags</h2>
+<p><code>juce-engine/CMakeLists.txt</code> is opinionated:</p>
+<ul>
+<li>JUCE 8.0.0 via <code>FetchContent</code>, shallow clone, pinned tag.</li>
+<li><code>CMAKE_BUILD_TYPE = Release</code> is forced. There is no Debug build of the audio engine — <code>-O0</code> would mean RT failure.</li>
+<li><code>-O3 -march=native</code>. <code>-ffast-math</code> is <strong>off</strong> by default; the trade-off (denormals, NaN handling) is too risky for a production audio engine.</li>
+<li>LTO is <strong>off</strong>. Link times above five minutes hurt iteration more than LTO helps.</li>
+<li>LV2 host on, LADSPA host on, VST3 host off, AU host off. The platform does not host VST3 binary plugins on the user's machine; LV2 is the production surface for third-party DSP.</li>
+</ul>
+<p>Optional flags: <code>USE_AVB=ON</code> (default), <code>USE_AVDECC=ON</code> (requires libpcap), each guarded by feature detection so a build without the AVB stack still produces a working engine.</p>
+<h2 id="7-rt-patterns-specific-to-this-codebase">7. RT patterns specific to this codebase</h2>
+<p>JUCE provides the framework; MAP2 picks specific patterns and forbids others:</p>
+<table>
+<thead>
+<tr>
+<th>Pattern</th>
+<th>Use</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>prepareToPlay()</code></td>
+<td>Allocate buffers, warm up filters, resize internal state.</td>
+</tr>
+<tr>
+<td><code>releaseResources()</code></td>
+<td>Free buffers when the engine stops.</td>
+</tr>
+<tr>
+<td><code>SmoothedValue</code></td>
+<td>Every parameter that affects DSP.</td>
+</tr>
+<tr>
+<td>Atomic flags for bypass</td>
+<td>Per-processor <code>std::atomic&lt;bool&gt; bypass_</code>.</td>
+</tr>
+<tr>
+<td><code>try_lock</code> for stats</td>
+<td>Audio thread never blocks waiting for observability.</td>
+</tr>
+<tr>
+<td>Lock-free FIFOs</td>
+<td>Metering and parameter updates between threads.</td>
+</tr>
+</tbody>
+</table>
+<p>Forbidden on the audio thread:</p>
+<ul>
+<li><code>new</code>, <code>malloc</code>, anything that hits the system allocator.</li>
+<li><code>std::mutex::lock</code> (only <code>try_lock</code> allowed).</li>
+<li>Logging (<code>logger.info</code> and friends).</li>
+<li>Any STL container that allocates on insert (<code>std::vector::push_back</code> past capacity, <code>std::map</code>).</li>
+<li>Plugin scanning, file I/O, network calls.</li>
+</ul>
+<h2 id="8-plugin-formats">8. Plugin formats</h2>
+<p>LV2 is the production surface. Search paths: <code>/usr/lib64/lv2:/usr/lib/lv2:/usr/local/lib/lv2</code>. Plugin metadata is cached at <code>/tmp/map2_plugin_cache.xml</code> to avoid re-scanning on every restart.</p>
+<p>Native processors live alongside hosted plugins under engine-internal URIs: <code>map2://juce/nam</code>, <code>map2://juce/convolution/cabinet</code>, <code>map2://juce/convolution/reverb</code>, <code>map2://juce/sequencer</code>, <code>map2://juce/drums</code>, <code>map2://juce/synthforge</code>. From the graph's perspective they are just <code>AudioProcessor</code> subclasses; from the snapshot's perspective they are nodes with plugin URIs. The dual identity keeps native and third-party plugins interchangeable in the graph. (Per T_RENAME 2026-05-02 the URI formerly known as <code>map2://juce/brain</code> was hard-cut to <code>map2://juce/sequencer</code>; existing snapshots referencing the legacy URI lose their plugin slot and the operator re-adds.)</p>
+<h2 id="9-why-juce-was-chosen-over-alternatives">9. Why JUCE was chosen over alternatives</h2>
+<ul>
+<li><strong>Raw ALSA</strong>: Linux-only. Future-portability matters; JUCE supports CoreAudio and WASAPI without code changes.</li>
+<li><strong>Custom DSP framework</strong>: Reimplementing <code>AudioProcessorGraph</code>, PDC, <code>SmoothedValue</code>, plugin discovery, and parameter management is a year of work that does not differentiate the platform.</li>
+<li><strong>Tracktion Engine / DAW-style framework</strong>: Too opinionated about timeline/transport. MAP2 is a live processor, not a DAW.</li>
+<li><strong>Open-source live audio frameworks</strong>: None match JUCE's maturity for plugin hosting and graph mutation safety.</li>
+</ul>
+<p>The cost is binding to a specific framework and version. The mitigation is keeping JUCE-specific code inside <code>juce-engine/Source/</code> and presenting Python a stable API surface that does not leak JUCE types.</p>
+<h2 id="10-where-to-read-next">10. Where to read next</h2>
+<ul>
+<li><code>juce-engine/CMakeLists.txt</code> — build configuration.</li>
+<li><code>juce-engine/Source/JuceAudioIO.cpp</code> — the callback contract.</li>
+<li><code>juce-engine/Source/JuceAudioGraph.cpp</code> — graph mutation and PDC.</li>
+<li><code>juce-engine/Source/PythonBindings.cpp</code> — the pybind11 surface.</li>
+<li><code>app/services/juce_engine_service.py</code> — the Python facade.</li>
+<li><code>docs/design/CARBON_CONFORMANCE_STANDARD.md</code> §10 — operator-state discipline (T2474). The JUCE engine surfaces in the React UI (<code>AudioEnginePage</code>, <code>JuceSourceTruthGraph</code>, <code>AudioEngineWorkspaceGraph</code>, <code>ClusterEngineGrid</code>, the per-plugin cards under <code>web/src/app/components/PluginCards/</code>) consume the canonical <code>--map2-latency-*</code> (good / caution / critical), <code>--map2-health-*</code>, and <code>--map2-state-*</code> semantic tokens. Per-plugin cards that <em>deliberately reproduce physical hardware</em> (MPX1Panel, IntelFXPanel, signal-path canvases) are preserved as device-graphics under §10.5's hardware-skin exception.</li>
+</ul>

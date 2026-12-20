@@ -1,0 +1,55 @@
+<h1 id="wl-func-019-transactional-manual-desktop-sources-r20">WL-FUNC-019 — transactional manual desktop sources (r20)</h1>
+<p>Date: 2026-08-09</p>
+<p>Working-tree base revision: <code>6d8475730fe38ce868d99b80c8bb47f3abd76fe5</code></p>
+<p>Final production source SHA-256:<br>
+<code>53152832aaf3170e4cbdc3753d4c104fca62ef02adcf004c97888587b72c96ea</code></p>
+<p>Scoped source-diff SHA-256:<br>
+<code>0023d7914497e992d5d29b373f9df66db56604f39b1122048ec61b03d013e057</code></p>
+<p>Farm lane: machine 9 (<code>172.20.0.50</code>), slot<br>
+<code>desktop-source-transaction-r20</code></p>
+<h2 id="correction">Correction</h2>
+<p>Manual RDP/VNC source mutations now clone a bounded candidate, persist that<br>
+candidate through a create-new temp file plus atomic rename, and only then<br>
+replace the worker's in-memory roster. A failed temp write or pre-rename error<br>
+therefore returns <code>changed=false</code>, keeps the last-good projection, and cannot<br>
+publish a source addition or removal that disappears after restart. Duplicate<br>
+adds and absent removals remain honest no-ops.</p>
+<p>The persistence path rejects serialized stores above the existing 1 MiB read<br>
+bound, syncs the temp file and parent directory, and performs one bounded temp<br>
+cleanup attempt on failure without recursively removing a hostile object.</p>
+<p>A post-rename directory-sync error is handled separately: the worker strictly<br>
+re-reads the bounded final file and commits memory only when the decoded value<br>
+exactly equals the candidate. This strict read does not use the public<br>
+corrupt-to-empty fallback, so a corrupt file cannot masquerade as a successful<br>
+removal-to-empty.</p>
+<p>Authorization and action-cursor behavior are unchanged.</p>
+<h2 id="focused-verification">Focused verification</h2>
+<p>Exact-file formatting passed:</p>
+<pre><code class="language-text">rustfmt --edition 2021 --check crates/mesh/mackesd/src/workers/desktop_sources.rs
+exit 0
+</code></pre>
+<p>The exact hostile tests passed:</p>
+<pre><code class="language-text">cargo test -p mackesd --features async-services \
+  workers::desktop_sources::tests::add_persistence_failure_keeps_last_good_then_corrects_forward \
+  -- --exact --nocapture
+1 passed; 0 failed; 4405 filtered out
+
+cargo test -p mackesd --features async-services --lib \
+  workers::desktop_sources::tests::remove_persistence_failure_keeps_last_good_then_corrects_forward \
+  -- --exact --nocapture
+1 passed; 0 failed; 4406 filtered out
+
+cargo test -p mackesd --features async-services --lib \
+  workers::desktop_sources::tests::post_rename_error_reconciles_exact_visible_removal \
+  -- --exact --nocapture
+1 passed; 0 failed; 4406 filtered out
+</code></pre>
+<p>The add fixture occupies the temp path with a hostile directory, proves memory<br>
+and strict reload retain the empty last-good roster, repairs the path, and then<br>
+adds successfully. The remove fixture injects a pre-rename failure, proves the<br>
+source remains in memory and on reload, then removes successfully. The final<br>
+fixture performs the rename and injects the subsequent error, proving the exact<br>
+visible empty candidate is reconciled into memory and reload without ambiguity.</p>
+<p>An attempted package-wide <code>cargo fmt -p mackesd -- --check</code> was not counted: it<br>
+reported unrelated pre-existing formatting drift in concurrent files. No broad<br>
+suite or live-seat test was run for this bounded persistence invariant.</p>

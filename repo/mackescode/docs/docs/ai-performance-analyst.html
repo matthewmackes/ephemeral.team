@@ -1,0 +1,36 @@
+<h1 id="ai-performance-analyst">AI Performance Analyst</h1>
+<p>The AI Performance Analyst is a V2 operational loop for proxy and model health.<br>
+It combines local telemetry, model scorecards, provider health, DigitalOcean<br>
+status/Monitoring context, and a bounded public research sweep into one<br>
+persistent assessment.</p>
+<h2 id="behavior">Behavior</h2>
+<ul>
+<li>API: <code>GET /v2/analyst</code>, <code>POST /v2/analyst/run</code>, and<br>
+<code>POST /v2/analyst/findings/{id}/ack</code>.</li>
+<li>UI: Advanced &gt; Models shows the analyst pulse, proxy grade, per-model grades,<br>
+  finding lifecycle actions, and a compact high-finding trend.</li>
+<li>Worker: <code>backend/v2/app.py</code> starts a daemon loop unless<br>
+<code>MATTS_ANALYST_WORKER_ENABLED=0</code>.</li>
+<li>Model policy: choose the cheapest route-enabled grade-A text model; fall back<br>
+  to grade B/C/unmeasured only when no A model is available.</li>
+<li>Cost cap: <code>MATTS_ANALYST_DAILY_CAP_USD</code> defaults to <code>0.25</code>. When exceeded,<br>
+  the analyst records a deterministic paused run instead of spending a model<br>
+  call.</li>
+<li>Cache: unchanged operational telemetry fingerprints skip a new run. The<br>
+  fingerprint excludes the analyst's own history so persisted runs do not cause<br>
+  self-triggered churn.</li>
+<li>Fallback: if the public sweep or LLM call fails, deterministic SRE-style<br>
+  findings are still produced from local telemetry.</li>
+</ul>
+<h2 id="persistence">Persistence</h2>
+<p>Analyst runs and findings live in the operational SQLite store:</p>
+<pre><code class="language-text">~/.cache/matts-value-set/studio/operational.sqlite3
+</code></pre>
+<p>Findings keep lifecycle state across runs: <code>new</code>, <code>ongoing</code>, <code>resolved</code>, and<br>
+acknowledged metadata. High-severity findings emit an automation event so<br>
+external notification bridges can push operator alerts.</p>
+<h2 id="security">Security</h2>
+<p>The analyst prompt is built from redacted telemetry and must not include raw<br>
+prompts, responses, provider secrets, or token values. Viewing requires<br>
+<code>view_console</code>; forcing a run requires <code>model_use</code>; acknowledging a finding<br>
+requires <code>view_console</code>.</p>

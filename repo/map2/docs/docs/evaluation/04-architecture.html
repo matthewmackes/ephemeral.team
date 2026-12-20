@@ -1,0 +1,240 @@
+<h1 id="map2-architecture-and-design-concepts-evaluation">MAP2 Architecture and Design Concepts Evaluation</h1>
+<p>Date: 2026-03-10<br>
+Worklist task: <code>T081-subD</code></p>
+<h2 id="executive-assessment">Executive assessment</h2>
+<p>MAP2 has an architecture, but it does not yet have a disciplined product architecture.</p>
+<p>The codebase clearly contains intended layers:</p>
+<ul>
+<li>JUCE/C++ real-time engine</li>
+<li>Python service/control plane</li>
+<li>FastAPI routes</li>
+<li>React web shell and pages</li>
+<li>deployment/runtime/configuration wrappers</li>
+</ul>
+<p>The problem is that these layers are too often bypassed or fused together in practice. The result is a platform that can move quickly, but where each new subsystem increases global coupling faster than local cohesion.</p>
+<p>The most important architecture judgment from this pass is:</p>
+<p><strong>MAP2 is over-centralized at the boundaries.</strong></p>
+<p>Routes know too much. The web shell knows too much. The Python-to-C++ bridge is a direct dependency for too many surfaces. State truth is split across too many places. That is workable in a fast-moving prototype platform, but it is expensive for a product trying to become reliable and comprehensible.</p>
+<h2 id="high-level-dependency-shape">High-level dependency shape</h2>
+<h3 id="current-shape">Current shape</h3>
+<pre><code class="language-text">React pages/components
+    -&gt; AppShell + page-local hooks/apis
+    -&gt; FastAPI routes
+    -&gt; Python services / singleton managers
+    -&gt; juce_engine_service
+    -&gt; C++ JUCE engine
+</code></pre>
+<p>Alongside that main path, MAP2 also has parallel control planes:</p>
+<pre><code class="language-text">systemd / shell installers / env vars
+    -&gt; deployment policy
+    -&gt; runtime behavior
+
+database / in-memory singleton services / websocket event streams
+    -&gt; overlapping state views
+</code></pre>
+<p>The architecture is therefore not one clean stack. It is several partially overlapping stacks.</p>
+<h2 id="what-the-dependency-hotspots-say">What the dependency hotspots say</h2>
+<h3 id="1-route-modules-are-not-consistently-thin">1. Route modules are not consistently thin</h3>
+<p>Dependency hotspot scan from this pass:</p>
+<ul>
+<li><code>app/routes/avb.py</code> imports <code>48</code> service symbols</li>
+<li><code>app/routes/cluster_admin.py</code> imports <code>18</code></li>
+<li><code>app/routes/plugins.py</code> imports <code>16</code></li>
+<li><code>app/routes/pipewire.py</code> imports <code>12</code></li>
+<li><code>app/routes/midi_hub.py</code> imports <code>12</code></li>
+</ul>
+<p>This is the clearest sign that the API layer is carrying orchestration complexity that should live in narrower application services.</p>
+<p>When a route module imports double-digit services, one of two things is happening:</p>
+<ol>
+<li>the route is functioning as an application coordinator rather than a transport boundary</li>
+<li>the subsystem underneath it has not been collapsed into coherent service seams</li>
+</ol>
+<p>MAP2 shows both patterns.</p>
+<h3 id="2-juce_engine_service-is-the-de-facto-center-of-gravity">2. <code>juce_engine_service</code> is the de facto center of gravity</h3>
+<p>From the same hotspot scan:</p>
+<ul>
+<li><code>juce_engine_service</code> is imported by <code>50</code> route modules</li>
+<li>it is also imported by <code>14</code> services</li>
+</ul>
+<p>That is a strong architectural smell.</p>
+<p>The Python-to-C++ bridge is supposed to be an integration boundary. In MAP2 it is also a shared dependency hub. That means:</p>
+<ul>
+<li>engine concepts leak outward into many route surfaces</li>
+<li>many subsystems are coupled to engine availability and engine semantics</li>
+<li>changing the bridge shape becomes expensive across the entire backend</li>
+</ul>
+<p>This does not mean the bridge is badly written. It means the system depends on it too directly and too widely.</p>
+<h3 id="3-frontend-shell-complexity-is-becoming-product-architecture-complexity">3. Frontend shell complexity is becoming product-architecture complexity</h3>
+<p><code>web/src/app/layout/AppShell.tsx</code> currently owns or coordinates all of the following at once:</p>
+<ul>
+<li>top navigation</li>
+<li>advanced menu grouping</li>
+<li>hardware submenu behavior</li>
+<li>MPX-1 mega-menu behavior</li>
+<li>special-settings-driven route promotion</li>
+<li>websocket connection banner state</li>
+<li>password/special-settings dialogs</li>
+<li>mobile navigation state</li>
+<li>some live MPX-1 state integration</li>
+</ul>
+<p>That is too much responsibility for a shell component.</p>
+<p>The result is not just a large file. The result is that product taxonomy, navigation policy, feature promotion, live system state, and responsive shell behavior are all fused into one UI boundary.</p>
+<p>That is a classic path toward brittle UX changes.</p>
+<h2 id="sources-of-truth-are-split">Sources of truth are split</h2>
+<p>MAP2 does not have one runtime truth model. It has several.</p>
+<h3 id="current-truth-holders">Current truth holders</h3>
+<ol>
+<li><code>app/config.py</code> and direct environment-variable reads</li>
+<li><code>~/.map2/deployment.json</code> via <code>app/deployment/deployment.py</code></li>
+<li>database-backed state and history</li>
+<li>singleton Python service state in memory</li>
+<li>JUCE engine runtime state in C++</li>
+<li>websocket event streams and frontend React Query caches</li>
+<li>user-facing special settings in the web layer</li>
+</ol>
+<p>This split is not automatically wrong. It is wrong when the boundaries between these truths are unclear.</p>
+<p>In MAP2, several boundaries are still blurry:</p>
+<ul>
+<li>deployment mode is persisted in JSON, but actual runtime behavior is also shaped by env vars and systemd</li>
+<li>engine running state is partly inferred in Python wrappers rather than always sourced from one canonical engine status contract</li>
+<li>frontend navigation and feature promotion are partly user-configured at the UI layer rather than derived from a unified capabilities model</li>
+</ul>
+<p>Architectural consequence:</p>
+<ul>
+<li>debugging becomes a question of "which truth lost" instead of "what changed"</li>
+<li>feature gating gets duplicated</li>
+<li>state drift becomes easier to create than to detect</li>
+</ul>
+<h2 id="layering-judgment">Layering judgment</h2>
+<h3 id="what-is-good">What is good</h3>
+<ul>
+<li>There is a real service layer rather than routes calling the database or engine directly in every case.</li>
+<li>The JUCE engine boundary is explicit and named.</li>
+<li>Deployment policy is at least recognized as a first-class concern.</li>
+<li>WebSocket and REST are both intentionally used rather than bolted on randomly.</li>
+</ul>
+<h3 id="what-is-weak">What is weak</h3>
+<ul>
+<li>API routes still know too much about concrete services.</li>
+<li>Service namespaces are broad but not always cohesive.</li>
+<li>The frontend shell owns both navigation and product capability logic.</li>
+<li>Deployment policy, runtime health, and actual service activation are not clearly unified under one authority.</li>
+</ul>
+<h2 id="websocket-rest-boundary">WebSocket / REST boundary</h2>
+<p>The MAP2 split between REST and WebSocket is understandable, but not yet clean.</p>
+<h3 id="current-pattern">Current pattern</h3>
+<ul>
+<li>REST handles configuration, control, and many status reads.</li>
+<li>WebSocket handles metering, MIDI activity, and live status updates.</li>
+<li>Some operator workflows still rely on repeated REST polling even when they are effectively live-state problems.</li>
+<li>Some live-state features depend on shell-level websocket status while deeper page semantics remain page-local.</li>
+</ul>
+<p>Architectural issue:</p>
+<p>The split is based more on historical implementation convenience than on a crisp contract such as:</p>
+<ul>
+<li>REST = commands and snapshots</li>
+<li>WebSocket = subscriptions and deltas</li>
+</ul>
+<p>MAP2 is trending in that direction, but it is not yet fully there.</p>
+<h2 id="extensibility-judgment">Extensibility judgment</h2>
+<h3 id="easy-to-add">Easy to add</h3>
+<ul>
+<li>a new route file</li>
+<li>a new service module</li>
+<li>a new page/component</li>
+<li>a new advanced menu entry</li>
+<li>a new runbook or qualification document</li>
+</ul>
+<h3 id="expensive-to-add-well">Expensive to add well</h3>
+<ul>
+<li>a new device type that needs backend, UI, runtime policy, docs, and qualification coherence</li>
+<li>a new DSP feature that crosses JUCE, Python bindings, backend services, routes, and UI</li>
+<li>a new production-ready subsystem with clear maturity, deployment, and support boundaries</li>
+</ul>
+<p>This is the core architecture problem.</p>
+<p>MAP2 is easy to expand horizontally. It is harder to close loops vertically.</p>
+<h2 id="specific-design-reversals-i-would-make">Specific design reversals I would make</h2>
+<h3 id="1-introduce-domain-facades-between-routes-and-concrete-services">1. Introduce domain facades between routes and concrete services</h3>
+<p>Current issue:</p>
+<ul>
+<li>routes import too many service symbols directly</li>
+</ul>
+<p>Reversal:</p>
+<ul>
+<li>create explicit domain facades such as <code>avb_app_service</code>, <code>cluster_app_service</code>, <code>plugin_app_service</code>, <code>runtime_app_service</code></li>
+<li>make routes thin transport adapters again</li>
+</ul>
+<p>Why:</p>
+<ul>
+<li>reduces import fanout</li>
+<li>reduces transport-layer orchestration</li>
+<li>creates fewer stable integration points for tests and future API versioning</li>
+</ul>
+<h3 id="2-split-appshell-into-product-shell-navigation-policy-and-live-status-slices">2. Split <code>AppShell</code> into product shell, navigation policy, and live-status slices</h3>
+<p>Current issue:</p>
+<ul>
+<li>shell owns navigation, product taxonomy, promotion, dialogs, and live system state</li>
+</ul>
+<p>Reversal:</p>
+<ul>
+<li>move promoted-route policy and maturity/capability rules into a dedicated navigation model</li>
+<li>keep <code>AppShell</code> focused on shell layout and interaction chrome</li>
+<li>isolate live MPX-1 / websocket banners into dedicated shell-status components</li>
+</ul>
+<p>Why:</p>
+<ul>
+<li>navigation becomes declarative instead of shell-entangled</li>
+<li>product-scope changes stop requiring edits across shell logic</li>
+<li>maturity labeling becomes implementable without more shell sprawl</li>
+</ul>
+<h3 id="3-define-one-authoritative-runtime-capabilities-model">3. Define one authoritative runtime capabilities model</h3>
+<p>Current issue:</p>
+<ul>
+<li>deployment mode, env flags, user-promoted routes, and subsystem readiness are split across multiple layers</li>
+</ul>
+<p>Reversal:</p>
+<ul>
+<li>define one capability/maturity model returned by the backend</li>
+<li>let the frontend and docs consume that model instead of inventing their own partial rules</li>
+</ul>
+<p>Why:</p>
+<ul>
+<li>one product truth</li>
+<li>easier feature gating</li>
+<li>easier supportability and release communication</li>
+</ul>
+<h3 id="4-narrow-the-python-to-c-public-surface">4. Narrow the Python-to-C++ public surface</h3>
+<p>Current issue:</p>
+<ul>
+<li><code>juce_engine_service</code> is imported almost everywhere</li>
+</ul>
+<p>Reversal:</p>
+<ul>
+<li>wrap the bridge behind smaller domain-specific interfaces for plugin ops, metering, transport, MIDI, and synth/control</li>
+</ul>
+<p>Why:</p>
+<ul>
+<li>engine churn stops cascading into unrelated surfaces</li>
+<li>non-audio/control-node modes become easier to reason about</li>
+<li>tests can target domain contracts instead of one giant engine service</li>
+</ul>
+<h2 id="architecture-verdict-by-area">Architecture verdict by area</h2>
+<ul>
+<li>Backend route layering: <code>Over-coupled</code></li>
+<li>Service namespace organization: <code>Broad but only partly cohesive</code></li>
+<li>Python-to-C++ boundary: <code>Explicit but too widely depended upon</code></li>
+<li>Frontend shell/navigation: <code>Functionally rich, architecturally overloaded</code></li>
+<li>State model: <code>Multiple competing truths</code></li>
+<li>Extensibility: <code>Easy to extend, expensive to finish correctly</code></li>
+</ul>
+<h2 id="final-verdict">Final verdict</h2>
+<p>MAP2's architecture is good enough to build rapidly, but not yet good enough to scale calmly.</p>
+<p>The system has grown by adding surfaces faster than by tightening boundaries. That is why so many features exist and so many of them still feel only partially complete: the architecture makes breadth easy and closure expensive.</p>
+<p>The design direction I would push is not "add more abstraction." It is:</p>
+<ul>
+<li>fewer direct route-to-service dependencies</li>
+<li>fewer shell responsibilities</li>
+<li>fewer sources of truth</li>
+<li>a smaller and stricter public surface around the JUCE bridge</li>
+</ul>
+<p>That is how MAP2 becomes cheaper to evolve without getting harder to trust.</p>

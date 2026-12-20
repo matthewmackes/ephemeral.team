@@ -1,0 +1,49 @@
+<h1 id="wl-func-019-wl-arch-009-desktop-bus-startup-recovery-r21">WL-FUNC-019 / WL-ARCH-009 — desktop Bus startup recovery (r21)</h1>
+<p>Date: 2026-08-09</p>
+<p>Base commit: <code>f14d3a0c08c8a05b17c04dc00d639f9e84d0b4e6</code></p>
+<p>Production source: <code>crates/mesh/mackesd/src/workers/desktop_sources.rs</code><br>
+Source SHA-256: <code>2cf89e9d8571a110d395703abf56178f0ce8dc65427581a3b1b96988c70ac7cd</code></p>
+<h2 id="correction">Correction</h2>
+<p><code>DesktopSourcesWorker</code> no longer returns permanently when <code>Persist::open</code> fails<br>
+during a boot-order/storage race. A service context without a configured or<br>
+user data root selects the documented shared <code>/run/mde-bus</code> spool; an<br>
+unavailable spool is retried at the worker cadence clamped to 10 ms–2 s, with<br>
+every wait interrupted by shutdown. No desktop state, manual-store projection,<br>
+cursor state, or mDNS browse is materialized before Bus opens. After the first<br>
+successful open, the existing manual-store load, three action-tail cursor<br>
+primes, mDNS startup, and immediate first roster publication execute once; Bus<br>
+resolution/opening is not re-entered during the normal worker loop.</p>
+<p>The test-only resolve/open seam drives root absence, an explicit open failure,<br>
+and later availability in one still-running worker. Hostile startup action<br>
+history is skipped by the one-time cursor prime, and a corrected-forward<br>
+<code>state/desktops/sources</code> roster is then published without process restart.</p>
+<h2 id="focused-farm-proof">Focused farm proof</h2>
+<p>Host: machine 9 (<code>172.20.0.50</code>)</p>
+<p>Slot: <code>desktop-bus-recovery-r21</code></p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.50 MCNF_BUILD_SLOT=desktop-bus-recovery-r21 \
+install-helpers/xcp-build.sh cargo test -p mackesd --features async-services --lib \
+workers::desktop_sources::tests::bus_absence_wait_is_alive_and_shutdown_prompt \
+-- --exact --nocapture
+</code></pre>
+<p>Result: <code>1 passed; 0 failed; 4,408 filtered out</code>.</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.50 MCNF_BUILD_SLOT=desktop-bus-recovery-r21 \
+install-helpers/xcp-build.sh cargo test -p mackesd --features async-services --lib \
+workers::desktop_sources::tests::bus_open_retry_recovers_forward_without_worker_restart \
+-- --exact --nocapture
+</code></pre>
+<p>Result: <code>1 passed; 0 failed; 4,408 filtered out</code>.</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.50 MCNF_BUILD_SLOT=desktop-bus-recovery-r21 \
+install-helpers/xcp-build.sh cargo test -p mackesd --features async-services --lib \
+workers::desktop_sources::tests::desktop_bus_root_preserves_override_and_has_system_fallback \
+-- --exact --nocapture
+</code></pre>
+<p>Result: <code>1 passed; 0 failed; 4,413 filtered out</code>.</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.50 MCNF_BUILD_SLOT=desktop-bus-recovery-r21 \
+install-helpers/xcp-build.sh sync
+ssh -i /root/.ssh/mackes_mesh_ed25519 mm@172.20.0.50 \
+'source $HOME/.cargo/env 2&gt;/dev/null; \
+cd magic-mesh-farm-desktop-bus-recovery-r21 &amp;&amp; \
+rustfmt --edition 2021 --check crates/mesh/mackesd/src/workers/desktop_sources.rs'
+</code></pre>
+<p>Result: passed with no formatting diff. Scoped <code>git diff --check</code> also passed.<br>
+No broad suite, package build, installed-seat proof, or unrelated test was run.</p>

@@ -1,0 +1,272 @@
+<h1 id="file-manager-fully-functional-automatic-sshfs-mesh-access-filemgr-112">File manager — fully functional + automatic sshfs mesh access (FILEMGR-1..12)</h1>
+<blockquote>
+<p><strong>Status: LOCKED 2026-07-02</strong> — 25-question operator survey (3 rounds: core ops /<br>
+sshfs mesh / UX-integration). Make the <code>Surface::Files</code> file manager fully<br>
+functional (the full POSIX operation set) and give it <strong>automatic access over<br>
+sshfs to every mesh node</strong>. Today <code>mde-files-egui</code> + <code>mde-files</code> do navigation +<br>
+Send-To with a <code>demo_data.rs</code> mockup and one real op (<code>copy_ask</code>); this epic<br>
+builds the real thing.</p>
+</blockquote>
+<h2 id="the-locks">The locks</h2>
+<h3 id="round-1-core-operations">Round 1 — core operations</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Fork</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Op scope</td>
+<td><strong>Full POSIX + archives</strong> — copy/move/rename/delete/mkdir/new-file/symlink + chmod/chown/timestamps, properties, recursive search (name+content), archive create/extract, duplicate/hardlink.</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Execution</td>
+<td><strong>Real ops in the <code>mde-files</code> backend behind an injectable <code>FileOps</code> trait</strong> (std::fs + nix); the egui surface stays render+request; tests use a fake FS; <strong><code>demo_data.rs</code> deleted</strong> (§7 no mockups); §9 typed API, no raw shell.</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Delete</td>
+<td><strong>Permanent delete + a confirm dialog</strong> (NO trash). The confirm is the safeguard.</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Conflicts</td>
+<td><strong>Per-item Overwrite / Skip / Keep-both(auto-rename) + apply-to-all</strong>; directories <strong>merge recursively</strong> (children re-run the conflict logic).</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Progress</td>
+<td><strong>Async op on a worker thread + a background queue</strong> — live progress (files/bytes/ETA), pause/resume (transfers), cancel; UI never blocks; a cancel reports what actually completed (no half-files claimed done).</td>
+</tr>
+<tr>
+<td>6</td>
+<td>Undo</td>
+<td><strong>No undo.</strong> Operations are final; the confirm dialogs are the safeguard (consistent with permanent-delete).</td>
+</tr>
+<tr>
+<td>7</td>
+<td>Selection</td>
+<td><strong>Full desktop selection</strong> — click / Ctrl-click / Shift-range / Ctrl-A / rubber-band; every op applies to the whole set as one queued op; keyboard-navigable.</td>
+</tr>
+<tr>
+<td>8</td>
+<td>Permissions</td>
+<td><strong>Properties dialog</strong> — owner/group/other × rwx grid + live octal + direct octal entry + owner/group fields; chmod as the user; <strong>chown offered only when actually permitted</strong> (root/CAP_CHOWN), honestly disabled otherwise (§7); recursive-apply for dirs.</td>
+</tr>
+<tr>
+<td>9</td>
+<td>Search</td>
+<td><strong>Recursive name + full-text content search</strong>, async streaming results (cancellable), filters (type/size/mtime); results are a normal file view; works on local + mounted mesh paths (honest "remote is slower").</td>
+</tr>
+<tr>
+<td>10</td>
+<td>Archives</td>
+<td><strong>Create + extract zip / tar(.gz/.xz/.zst)</strong> via Rust crates (zip/tar/flate2/xz2/zstd — no shell-out, §9); double-click browses an archive in-place (extract-here / extract-to); progress via the async queue. Password-zip out of scope v1.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="round-2-sshfs-mesh-access">Round 2 — sshfs mesh access</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Fork</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>11</td>
+<td>Mount model</td>
+<td><strong>On-demand auto-mount per peer at a stable path</strong> (<code>/run/user/&lt;uid&gt;/mde-mesh/&lt;host&gt;</code>); a "Mesh" sidebar root lists peers; navigating in lazily mounts over the Nebula overlay; <strong>idle mounts auto-unmount</strong>.</td>
+</tr>
+<tr>
+<td>12</td>
+<td>Node source</td>
+<td><strong>The live mesh roster</strong> (<code>mackes_mesh_types::peers</code> / the Mesh-DNS <code>&lt;host&gt;.&lt;mesh&gt;</code> zone) — every enrolled peer with online/reachable pips; offline peers list greyed (honest, can't mount); self skipped; resolves by <code>&lt;host&gt;.&lt;mesh&gt;</code> over the overlay.</td>
+</tr>
+<tr>
+<td>13</td>
+<td>Auth</td>
+<td><strong>A shared mesh SSH keypair, node-sealed</strong> in the secret store; sshfs uses it over the overlay. (Accepted blast-radius tradeoff vs CA-certs; revoke = re-key.)</td>
+</tr>
+<tr>
+<td>14</td>
+<td>Remote root</td>
+<td><strong>Home by default</strong> (mount the mesh user's <code>~</code>); <strong>an explicit GUI action escalates to full-filesystem</strong> (<code>/</code>) access. Least-privilege default + full-node reach on demand.</td>
+</tr>
+<tr>
+<td>15</td>
+<td>Offline/drops</td>
+<td><strong>Honest unreachable state + auto-reconnect with backoff</strong>; a bounded connect timeout (never a frozen UI); <strong>frozen/stale sshfs mounts detected + recovered</strong> ("connection lost — reconnecting"); in-flight ops on a dropped mount fail cleanly + typed.</td>
+</tr>
+<tr>
+<td>16</td>
+<td>Cross-node copy</td>
+<td><strong>Direct peer-to-peer transfer</strong> for A→B (reuse Send-To / a peer-side helper — no double-hop through the browsing node); local↔node is a straight sshfs read/write; <strong>sshfs-relay fallback</strong> if no direct path; one queued transfer with real progress.</td>
+</tr>
+<tr>
+<td>17</td>
+<td>Mount owner</td>
+<td><strong>A <code>mackesd</code> mesh-mount worker</strong> owns the lifecycle (holds the sealed key + roster; mounts on <code>action/mesh-mount/&lt;host&gt;</code>; publishes <code>state/mesh-mount/*</code>; idle-unmount + reconnect + frozen-mount recovery). The Files surface requests a mount + browses the returned path. §6-clean. <em>(operator did not answer — took the §6-clean recommended default.)</em></td>
+</tr>
+<tr>
+<td>18</td>
+<td>Perf</td>
+<td><strong>Tuned sshfs</strong> (attr/dir cache, <code>kernel_cache</code>, <code>big_writes</code>/large <code>max_read</code>, compression for WAN) + <strong>async listings</strong> (per-pane spinner, never blocks) + lazy on-demand thumbnails/previews for remote paths + a "remote" badge; manual refresh busts the cache.</td>
+</tr>
+<tr>
+<td>19</td>
+<td>Remote safety</td>
+<td><strong>Extra typed-arming for destructive ops on a REMOTE mount AND any op under an escalated full-fs/root mount</strong> — the confirm names the target node + path (type the hostname). Mirrors the storage-plane arming discipline.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="round-3-ux-integration">Round 3 — UX + integration</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Fork</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>20</td>
+<td>Views</td>
+<td><strong>List + Icons/Grid(thumbnails) + Details(columns)</strong>, click-header sort by name/size/type/mtime asc/desc, dirs-first toggle, show-hidden (Ctrl+H); view+sort <strong>persist per-folder</strong>.</td>
+</tr>
+<tr>
+<td>21</td>
+<td>Navigation</td>
+<td><strong>Breadcrumbs + editable path box + back/forward/up history + TABS + DUAL-PANE + a sidebar</strong> (Places + pinnable bookmarks + the Mesh node tree). Dual-pane makes cross-node work fluid.</td>
+</tr>
+<tr>
+<td>22</td>
+<td>Preview</td>
+<td><strong>Thumbnails for images/video</strong> (lazy off-thread, cached, size-capped, freedesktop spec) + a <strong>preview pane</strong> (image render, text/code highlighting, media metadata); spacebar quick-look; remote previews lazy/on-demand.</td>
+</tr>
+<tr>
+<td>23</td>
+<td>Open</td>
+<td><strong>Built-in shell viewers only</strong> (image/text/media) — no external app spawn (fits the bare-DRM self-contained shell); unknown types → honest "no handler".</td>
+</tr>
+<tr>
+<td>24</td>
+<td>Drag-drop</td>
+<td><strong>Full DnD</strong> — move (default) / copy (Ctrl) within a pane, between dual-panes (incl. local↔node, node→node via the Q16 direct path), and <strong>onto sidebar bookmarks / Mesh nodes</strong> (= transfer there); drop feedback shows target + action.</td>
+</tr>
+<tr>
+<td>25</td>
+<td>Integration</td>
+<td><strong>Stays <code>Surface::Files</code></strong> (mde-files-egui over mde-files, no separate window); right-click <strong>Send-To</strong> a peer (reuse), <strong>Send in Chat</strong> (reuse the NOTIFY-CHAT file message-kind), and <strong>cut/copy/paste share the shell clipboard</strong> (paths, cross-surface).</td>
+</tr>
+</tbody>
+</table>
+<h2 id="architecture">Architecture</h2>
+<pre><code>Surface::Files (mde-files-egui)                       mackesd (mesh tier)
+┌───────────────────────────────────────┐            ┌──────────────────────────────┐
+│ sidebar: Places · Bookmarks · Mesh▾    │ action/    │ mesh_mount worker            │
+│   Mesh: &lt;host&gt;.&lt;mesh&gt; + presence pip   │ mesh-mount │  · sealed shared SSH key     │
+│ tabs · dual-pane · breadcrumbs         │──────────▶ │  · roster-driven peer list   │
+│ views: list/grid/details · DnD · sel   │◀────────── │  · sshfs mount (home|/, tuned)│
+│ op queue panel (progress/pause/cancel) │ state/     │  · idle-unmount · reconnect  │
+│ dialogs: conflict · properties · arm   │ mesh-mount │  · frozen-mount recovery     │
+│ preview pane + thumbnails (built-in)   │            │  publishes mounted-path      │
+└──────────────┬────────────────────────┘            └──────────────────────────────┘
+               │ FileOps trait (injectable)
+   mde-files backend (lib)
+   · POSIX ops (std::fs + nix): copy/move/rename/delete/mkdir/symlink/chmod/chown
+   · conflict engine · async op queue (progress/cancel) · archives (zip/tar crates)
+   · recursive name+content search · direct A→B transfer (reuse send_to)
+   · demo_data.rs DELETED
+</code></pre>
+<ul>
+<li><strong><code>mde-files</code> (backend, lib)</strong> owns every operation behind the <code>FileOps</code> trait<br>
+  (real = std::fs+nix; fake for tests) — copy/move/rename/delete/mkdir/symlink/perms,<br>
+  the conflict engine, the async op queue, archives, search, the direct-transfer glue.<br>
+  Mounted mesh paths are just local paths to it (the worker did the mount).</li>
+<li><strong><code>mde-files-egui</code> (Surface::Files)</strong> is render + request: views, navigation, selection,<br>
+  DnD, the op-queue panel, the dialogs (conflict/properties/typed-arming), preview/thumbnails,<br>
+  the Mesh sidebar tree. §4 Construct tokens.</li>
+<li><strong><code>mackesd</code> mesh_mount worker</strong> owns the sshfs lifecycle over the overlay (sealed key,<br>
+  roster, mount/unmount/health/reconnect, home-vs-root escalation). §6: the mesh/overlay/key<br>
+  concerns stay mesh-side; the desktop surface only requests + browses.</li>
+<li><strong>Reuse</strong>: Send-To (cross-node transfer), the NOTIFY-CHAT file message-kind (Send in Chat),<br>
+  the roster + Mesh-DNS (peer list), the secret store (sealed key), the shell clipboard.</li>
+</ul>
+<h2 id="the-units-filemgr-112">The units (FILEMGR-1..12)</h2>
+<ul>
+<li><strong>FILEMGR-1 — the <code>FileOps</code> backend core.</strong> The injectable trait + real (std::fs+nix)<br>
+  impl: copy/move/rename/delete/mkdir/new-file/symlink/duplicate/hardlink/chmod/chown/<br>
+  timestamps; <strong>delete <code>demo_data.rs</code></strong>; fake-FS unit tests. §9 typed, no shell.</li>
+<li><strong>FILEMGR-2 — the async op queue + conflict engine.</strong> Worker-thread ops with live<br>
+  progress/pause/cancel + a queue; the per-item Overwrite/Skip/Keep-both conflict resolver<br>
+  with apply-to-all + recursive dir-merge; cancel reports true completion.</li>
+<li><strong>FILEMGR-3 — archives.</strong> zip / tar(.gz/.xz/.zst) create + extract + browse-in-place via<br>
+  Rust crates; queued progress.</li>
+<li><strong>FILEMGR-4 — recursive search.</strong> Async streaming name + full-text content search with<br>
+  filters; results as a file view; cancellable; works on mounted mesh paths.</li>
+<li><strong>FILEMGR-5 — the mackesd <code>mesh_mount</code> worker.</strong> sshfs lifecycle over the overlay:<br>
+  mount on <code>action/mesh-mount/&lt;host&gt;</code> (home default; escalate verb → <code>/</code>), tuned mount opts,<br>
+  publish <code>state/mesh-mount/*</code>, idle-unmount, reconnect+backoff, frozen-mount detection+recovery.</li>
+<li><strong>FILEMGR-6 — the shared mesh SSH key + sshd overlay bind.</strong> Provision/seal the shared<br>
+  keypair to each node (secret store), install it for the mesh user, ensure sshd accepts it<br>
+  over the overlay only; re-key path for revocation.</li>
+<li><strong>FILEMGR-7 — direct peer-to-peer transfer.</strong> A→B routed directly (reuse Send-To / a<br>
+  peer-side helper), sshfs-relay fallback, one queued transfer with progress; wired into<br>
+  copy/move + DnD-onto-node.</li>
+<li><strong>FILEMGR-8 — the Files surface shell.</strong> Views (list/grid/details + sort + per-folder<br>
+  memory), navigation (breadcrumbs/path-box/history/<strong>tabs</strong>/<strong>dual-pane</strong>/sidebar), selection<br>
+  (click/Ctrl/Shift/Ctrl-A/rubber-band), full DnD. §4 tokens.</li>
+<li><strong>FILEMGR-9 — the Mesh sidebar tree.</strong> Roster-driven peer list + presence/reachability pips;<br>
+  navigate-to-mount (request FILEMGR-5); the <strong>home↔full-fs escalation</strong> GUI action; honest<br>
+  offline/unreachable rows.</li>
+<li><strong>FILEMGR-10 — preview + thumbnails + built-in viewers.</strong> Lazy cached thumbnails<br>
+  (images/video, capped); the preview pane + spacebar quick-look; built-in image/text/media<br>
+  viewers (no external spawn); remote lazy/on-demand.</li>
+<li><strong>FILEMGR-11 — the operation dialogs.</strong> Confirm-delete, the conflict dialog, the<br>
+  Properties/permissions dialog (rwx grid + octal + owner/group, chown-gated), and the<br>
+<strong>typed-arming</strong> dialog for remote/escalated destructive ops (names the node+path).</li>
+<li><strong>FILEMGR-12 — mesh integration.</strong> Right-click Send-To a peer; <strong>Send in Chat</strong> (reuse the<br>
+  file message-kind); cut/copy/paste over the shared shell clipboard (cross-surface paths).</li>
+</ul>
+<p><strong>Serialization</strong>: FILEMGR-1 first (the FileOps core everything uses); 2/3/4 build on 1<br>
+(backend, parallelizable — distinct modules); 5→6→7 the mesh chain (worker → key → transfer);<br>
+8 the surface shell (needs 1's ops surfaced); 9 needs 5 (mount requests) + 8 (sidebar); 10/11/12<br>
+layer onto 8. The mackesd units (5/6) parallelize with the mde-files backend units (1/2/3/4);<br>
+the mde-files-egui units (8/9/10/11/12) serialize on the shared surface files (main/view).</p>
+<h2 id="acceptance-epic-level-runtime-observable">Acceptance (epic-level, runtime-observable)</h2>
+<ol>
+<li>Every locked operation works on a local path (copy/move/rename/delete-with-confirm/mkdir/<br>
+   symlink/chmod/properties/search/archive) with real progress + conflict handling; <code>demo_data</code><br>
+   is gone.</li>
+<li>The Mesh sidebar lists every enrolled peer with a live presence pip; navigating into an<br>
+   online peer mounts its home over sshfs and browses it like a local folder; offline peers are<br>
+   honestly greyed.</li>
+<li>The "access full filesystem" GUI action escalates a mount from home to <code>/</code>; a destructive op<br>
+   on a remote/escalated mount demands the typed-hostname arming.</li>
+<li>Copying a file from node A to node B transfers directly (not double-hopped through this node),<br>
+   shown as one queued transfer with progress.</li>
+<li>A dropped mount shows "reconnecting" and recovers when the node returns; a frozen mount never<br>
+   hangs the UI.</li>
+<li>Views/tabs/dual-pane/DnD/thumbnails/preview all work; Send-To + Send-in-Chat + shared<br>
+   cut/copy/paste integrate.</li>
+</ol>
+<h2 id="risks-out-of-scope">Risks / out of scope</h2>
+<ul>
+<li><strong>Risks</strong>: the shared-key blast radius (lock 13 — accepted; mitigate: node-sealed, overlay-only<br>
+  sshd bind, re-key path); sshfs freezes hanging a UI (lock 15 frozen-mount detection + bounded<br>
+  timeouts are the guard); permanent-delete + no-undo on a remote root (lock 19 typed-arming is<br>
+  the guard); sshfs WAN latency (lock 18 tuning + async).</li>
+<li><strong>Out of scope</strong>: a trash/undo store (lock 3/6); password-protected archives (lock 10);<br>
+  external app launching (lock 23); a standalone window (lock 25 — panel only); CA-signed SSH<br>
+  certs (lock 13 chose shared-key); write-caching/prefetch layer (lock 18 chose tuned-sshfs, not<br>
+  a local cache).</li>
+</ul>

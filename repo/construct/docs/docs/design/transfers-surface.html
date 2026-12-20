@@ -1,0 +1,179 @@
+<h1 id="transfers-the-universal-file-operations-surface-design">Transfers — the universal file-operations surface (design)</h1>
+<p><em>Operator survey 2026-07-05 (20-Q <code>/plan</code>, session 759c1f91). The one place every<br>
+byte that moves is born, tracked, and completed: sftp · rsync · wget/HTTP · browser<br>
+downloads + scrapes · node↔node · uploads/downloads to the mesh music library.</em></p>
+<h2 id="identity">Identity</h2>
+<p>A <strong>new "Transfers" tab inside the File Browser</strong> (<code>mde-files-egui</code>) fronted by a<br>
+daemon-owned queue. Execution lives in a <strong>mackesd <code>transfers</code> worker</strong> (§9 doctrine<br>
+— the GUI renders, the daemon owns lifecycle); jobs therefore survive shell restarts,<br>
+run on headless nodes, and any node can host them. This is the download manager, the<br>
+node-mover, and the sync engine folded into one honest ledger.</p>
+<h2 id="locks-the-20">Locks (the 20)</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Q1</td>
+<td>Placement</td>
+<td>A tab in the <strong>File Browser</strong> + the dock's Files cell shows an <strong>active-transfers badge</strong></td>
+</tr>
+<tr>
+<td>Q2</td>
+<td>Name</td>
+<td><strong>"Transfers"</strong> (display-tier title on the shared bar)</td>
+</tr>
+<tr>
+<td>Q3</td>
+<td>Execution home</td>
+<td><strong>mackesd <code>transfers</code> worker</strong> — daemon-side queue + lifecycle; GUI is a renderer</td>
+</tr>
+<tr>
+<td>Q4</td>
+<td>Job model</td>
+<td><strong>Per-protocol lanes</strong> (an sftp lane, rsync lane, http/wget lane, browser-download lane, node lane) — each keeps its tool's native semantics; a shared <code>TransferJob</code> envelope carries id/source/dest/method/policy/state</td>
+</tr>
+<tr>
+<td>Q5</td>
+<td>Endpoints</td>
+<td><strong>Mesh peers + any foreign sftp/rsync host + any wget URL</strong> — the universal reach</td>
+</tr>
+<tr>
+<td>Q6</td>
+<td>Node↔node transport</td>
+<td><strong>Stage via the Syncthing share</strong> (<code>/mnt/mesh-storage</code>) — a node→node move writes into the mesh-share and the substrate replicates; survives both peers rebooting. (Foreign-host moves go direct via Q7.)</td>
+</tr>
+<tr>
+<td>Q7</td>
+<td>Engines</td>
+<td><strong>System binaries, bounded</strong> — shell out to real <code>rsync</code>/<code>sftp</code>/<code>wget</code> via the bounded-proc path; authentic semantics (rsync deltas, wget resume); progress parsed from their output</td>
+</tr>
+<tr>
+<td>Q8</td>
+<td>Browser tie</td>
+<td><strong>One queue — the browser enqueues here.</strong> Transfers IS the download manager (BROWSER-DD-10's manager + DD-12's download/capture events fold in)</td>
+</tr>
+<tr>
+<td>Q9</td>
+<td>Music destination</td>
+<td>The <strong>mesh music library dir</strong> — auto-register the Navidrome library path (the <code>mcnf-mesh-media</code> rclone mount / the <code>/mnt/mesh-storage</code> music dir) as a standing <strong>"Music Library"</strong> destination; a track dropped there lands in the shared library + replicates</td>
+</tr>
+<tr>
+<td>Q10</td>
+<td>Destination registry</td>
+<td><strong>Auto only</strong> — peers from the roster, Music + mesh-share from node state; arbitrary sftp/URL targets are <strong>entered per-job, not saved as pins</strong></td>
+</tr>
+<tr>
+<td>Q11</td>
+<td>History + resume</td>
+<td><strong>Full persistent ledger + resume</strong> — every job persists in the worker's store; interrupted transfers resume where the tool allows (<code>rsync --partial</code>, <code>wget -c</code>); history survives reboots + is queryable</td>
+</tr>
+<tr>
+<td>Q12</td>
+<td>Throughput</td>
+<td><strong>Parallel + per-job throttle</strong> — N concurrent (configurable cap) with an optional per-job bandwidth limit (<code>rsync --bwlimit</code> / <code>wget --limit-rate</code>)</td>
+</tr>
+<tr>
+<td>Q13</td>
+<td>New-transfer entry</td>
+<td><strong>New Transfer dialog + drag-drop onto a destination + right-click "Send to →"</strong> in the Files browser — three entry points, one queue</td>
+</tr>
+<tr>
+<td>Q14</td>
+<td>Bus verb</td>
+<td><strong>One <code>transfer.submit(job)</code> + lifecycle</strong> (<code>transfer.cancel/pause/resume/list</code>) — a small typed verb set both GUI and CLI drive (§9 CLI parity); the worker routes the job to its lane</td>
+</tr>
+<tr>
+<td>Q15</td>
+<td>Integrity</td>
+<td><strong>Optional per-job</strong> — a "verify integrity" toggle (size + checksum on completion, visible verified✓/mismatch✗); off by default, a mismatch is a failure not silent</td>
+</tr>
+<tr>
+<td>Q16</td>
+<td>Menu spine</td>
+<td><strong>Shared with the Files bar</strong> — the Transfers tab reuses the File Browser's MenuBar with transfer items appended (not a separate spine); MENUBAR-SWEEP-aligned</td>
+</tr>
+<tr>
+<td>Q17</td>
+<td>Scrapes</td>
+<td><strong>Browser scrapes, hands files to Transfers</strong> — the Power-mode scraper crawls/extracts; each output file/export is submitted here for the destination + ledger. Transfers moves outputs, doesn't crawl</td>
+</tr>
+<tr>
+<td>Q18</td>
+<td>Notify</td>
+<td><strong>Completion/failure → the chat feed</strong> — a job finishing/failing emits a signed message on the <code>event/notify/*</code> lane the chat worker folds (CHAT-FIX-2); no new notification surface; the tab shows live progress</td>
+</tr>
+<tr>
+<td>Q19</td>
+<td>Scheduling</td>
+<td><strong>Recurring sync pairs IN v1</strong> — a saved (schedule + source/dest) rsync-mirror pair driven by a mackesd timer, alongside one-shot jobs</td>
+</tr>
+<tr>
+<td>Q20</td>
+<td>MVP slice</td>
+<td><strong>Whole surface in one epic</strong> — all lanes (sftp/rsync/wget/browser/node/music) land together; no partial Transfers tab ships</td>
+</tr>
+</tbody>
+</table>
+<h2 id="architecture">Architecture</h2>
+<pre><code>  mde-files-egui  ── Transfers tab (renderer)
+        │  transfer.submit / .cancel / .pause / .resume / .list  (typed Bus verbs, §9)
+        ▼
+  mackesd `transfers` worker  (rank per BUG-STORAGE-1 lesson)
+        │  TransferJob envelope → route by method to a lane
+        ├── http/wget lane      → wget -c --limit-rate           (+ browser-enqueued downloads/scrapes, Q8/Q17)
+        ├── sftp lane           → sftp/ssh to a foreign host
+        ├── rsync lane          → rsync --partial --bwlimit      (+ recurring sync pairs, Q19)
+        ├── node lane           → write into /mnt/mesh-storage → Syncthing replicates (Q6)
+        └── music lane          → the Navidrome library dir destination (Q9)
+        │  persistent ledger (queued/running/done/failed) + resume state (Q11)
+        │  completion/failure → event/notify/* (chat, Q18)
+        ▼
+  bounded-proc path (rsync/sftp/wget) — system binaries, progress parsed (Q7)
+</code></pre>
+<ul>
+<li><strong>Destinations</strong> are a live list: peers auto-fill from the roster, <strong>Music Library</strong></li>
+<li>mesh-share auto-register from node state (Q9/Q10); foreign hosts/URLs are typed<br>
+  per-job. Drag-drop + right-click "Send to →" target this list (Q13).</li>
+<li><strong>One <code>TransferJob</code> envelope, per-lane executors</strong> (Q4/Q14): the submit verb is<br>
+  singular; the method field routes to the lane; each lane keeps its tool's semantics.</li>
+<li><strong>CLI parity</strong> (§9): the same verbs drive a <code>mackesd transfer …</code> CLI.</li>
+</ul>
+<h2 id="acceptance-each-runtime-observable">Acceptance (each runtime-observable)</h2>
+<ul>
+<li>A wget/HTTP download, an sftp put/get to a foreign host, an rsync mirror, a<br>
+  node→node move (via the mesh-share), and a drop into the Music Library each complete<br>
+  end-to-end and appear in the ledger.</li>
+<li>Interrupting a running http/rsync job and resuming continues (not restarts).</li>
+<li>N jobs run concurrently up to the cap; a per-job bandwidth limit is honored.</li>
+<li>The browser hands a download AND a scrape output to the queue; both land at their<br>
+  destination with a ledger entry.</li>
+<li>A completed and a failed job each surface as a signed chat message.</li>
+<li>A recurring sync pair fires on its schedule and mirrors.</li>
+<li>The Transfers tab renders progress live; the dock Files cell badges active count.</li>
+</ul>
+<h2 id="risks">Risks</h2>
+<ul>
+<li><strong>Progress parsing</strong> off <code>rsync</code>/<code>wget</code> stdout is version-fragile — pin the parse to<br>
+  the shipped tool versions + fall back to a coarse running/done state, never a fake %.</li>
+<li><strong>Bounded-proc discipline</strong>: every shelled tool runs under the existing bounded path<br>
+  (no unbounded child procs), and credentials for foreign sftp/rsync never hit the<br>
+  journal (the Eagle sudo-in-journal hygiene lesson).</li>
+<li><strong>Music-dir writes</strong> must land in the replicated library path, not a per-instance<br>
+  local dir (the MEDIA-6 flat-file lesson) — verify the destination is the shared mount.</li>
+<li><strong>Q20 "one epic"</strong> means the surface is held <code>[&gt;]</code> until every lane works — a longer<br>
+  time-to-first-green than a vertical slice; mitigated by building lanes in parallel<br>
+  across the farm.</li>
+</ul>
+<h2 id="out-of-scope-v1">Out of scope (v1)</h2>
+<ul>
+<li>A generic cloud-storage browser (S3/Spaces beyond the Music bucket) — the Music<br>
+  destination is the only object-store target.</li>
+<li>Torrent / p2p-swarm transports.</li>
+<li>Per-service transfer ACLs (flat-trust mesh, §8).</li>
+</ul>

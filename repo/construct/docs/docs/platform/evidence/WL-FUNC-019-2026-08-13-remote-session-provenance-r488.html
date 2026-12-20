@@ -1,0 +1,44 @@
+<h1 id="wl-func-019-remote-session-provenance-and-replay-boundary-r488">WL-FUNC-019 — remote-session provenance and replay boundary (r488)</h1>
+<p>Date: 2026-08-13</p>
+<h2 id="executable-slice">Executable slice</h2>
+<p>The Remote Terminal client previously trusted records returned from a<br>
+<code>state/pty/&lt;id&gt;</code> Bus log without checking the record's embedded session ID,<br>
+peer, or worker sequence. A cross-session/cross-peer record could therefore<br>
+paint bytes or fold lifecycle state into the wrong pane, and a replayed sequence<br>
+could duplicate output or regress a live pane to a stale terminal state.</p>
+<p><code>crates/desktop/mde-term-egui/src/remote.rs</code> now:</p>
+<ul>
+<li>fails closed before rendering or lifecycle folding when a record's session ID<br>
+  or peer differs from the pane's bound resource;</li>
+<li>tracks the highest accepted worker sequence and ignores duplicate/regressive<br>
+  records before they can repaint bytes or cause a side effect;</li>
+<li>seeds that sequence from the validated pre-reattach log tail; and</li>
+<li>resets the sequence boundary when a bounded reconnect creates a new session.</li>
+</ul>
+<p>The test Bus now assigns realistic monotonic sequences by default while allowing<br>
+exact hostile records for provenance/replay fixtures.</p>
+<h2 id="farm-verification">Farm verification</h2>
+<ul>
+<li>Host <code>.130</code> (<code>172.20.0.130</code>), slot<br>
+<code>func019-remote-boundary-test-r488</code>:<br>
+<code>cargo test -p mde-term-egui 'remote::tests::poll_' -- --nocapture</code> passed<br>
+  3/3 (<code>poll_rejects_cross_session_or_peer_records_before_they_can_render</code>,<br>
+<code>poll_deduplicates_worker_sequences_before_output_or_lifecycle_fold</code>, and the<br>
+  existing output-to-grid fold), with 398 filtered out.</li>
+<li>Host <code>.130</code>, slot <code>func019-remote-boundary-clippy-r488</code>:<br>
+<code>cargo clippy -p mde-term-egui --all-targets -- -D warnings</code> passed.</li>
+<li>Host <code>.130</code>, synced workspace<br>
+<code>magic-mesh-farm-func019-remote-boundary-test-r488</code>:<br>
+<code>rustfmt --edition 2021 --check crates/desktop/mde-term-egui/src/remote.rs</code><br>
+  passed.</li>
+</ul>
+<p>An initial <code>.170</code> clippy route was rejected before synchronization because its<br>
+6.4 GiB free <code>/home</code> was below the farm helper's 8 GiB safety floor. The gate was<br>
+rerouted to <code>.130</code>; this was a capacity refusal, not a code failure.</p>
+<h2 id="acceptance-advanced-and-remaining">Acceptance advanced and remaining</h2>
+<p>This advances WL-FUNC-019 acceptance criteria 1–3 at the Remote Terminal<br>
+resource/session boundary: state is now identity/provenance-bound, replay cannot<br>
+fabricate output or lifecycle effects, and violations produce an observable<br>
+failure. Universal resource-kind coverage, the remaining typed action routes,<br>
+and deferred post-release live loss/rejoin/login proof remain owned by the<br>
+canonical epic.</p>

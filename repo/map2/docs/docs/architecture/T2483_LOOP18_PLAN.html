@@ -1,0 +1,159 @@
+<h1 id="t2483-ship-loop-18-final-two-sub-items-epic-close-out-plan-iter-171">T2483 SHIP loop 18 — final two sub-items + epic close-out plan (iter 171)</h1>
+<p><strong>Date:</strong> 2026-05-02 (iter 171, SHIP loop 18 start).<br>
+<strong>Goal:</strong> Close T2483 by shipping the final 2 sub-items deferred at the iter-161 plan stage:<br>
+  - <strong>T2483-5</strong> — live MIDI-learn helper for the iter-113 SourceDescriptorEditor.<br>
+  - <strong>T2483-9</strong> — cluster peer matrix overlay on the iter-118 routing matrix.<br>
+After iter 180, T2483 is <strong>DONE</strong> (10 of 10 sub-items shipped) and the bundle marker flips.</p>
+<p><strong>Selected over:</strong> opening a new follow-up bundle. Loop 18 is the close-out loop for T2483.</p>
+<hr>
+<h2 id="1-t2483-5-live-midi-learn-helper-audit-scope">1. T2483-5 — live MIDI-learn helper (audit + scope)</h2>
+<h3 id="existing-infrastructure-iter-171-audit">Existing infrastructure (iter 171 audit)</h3>
+<p><code>app/services/midi_learn.py</code> + <code>app/routes/midi_learn.py</code> already provide a <code>MIDILearnManager</code>. Surface today:<br>
+- <code>POST /api/midi-learn/learn/start</code> (with <code>parameter_id</code>)<br>
+- <code>POST /api/midi-learn/learn/stop</code><br>
+- <code>GET /api/midi-learn/learn/status</code> (returns <code>{active, target_parameter}</code>)<br>
+- The manager subscribes to MidiHub callbacks via <code>_init_hub_bridge</code>; every CC is captured into <code>last_cc_values: Dict[(cc, channel), value]</code>.</p>
+<p>The legacy surface is <strong>keyed to the legacy <code>MIDIMapping</code> model</strong>, NOT the canonical <code>MidiBinding</code> authority. T2483-5 needs a thinner surface scoped to the new structured editor.</p>
+<h3 id="design-minimal-new-surface">Design — minimal new surface</h3>
+<p>Add <strong>one new endpoint</strong> scoped to canonical-authority editor flow:<br>
+- <code>GET /api/midi/bindings/learn/last-cc</code> — returns <code>{cc: number, channel: number, value: number, observed_at: number} | null</code>.</p>
+<p>How it works:<br>
+- <code>MIDILearnManager</code> already captures every CC into <code>last_cc_values</code> regardless of learn-mode. We just need a slim accessor that returns the most-recently-observed CC across all channels.<br>
+- The frontend SourceDescriptorEditor adds a "Learn" button next to <code>cc</code> and <code>channel</code> int fields (only for <code>midi_cc</code> source_type). Click Learn → poll the endpoint every 250ms for up to 10s → on first non-null response, write <code>value.cc</code> + <code>value.channel</code> into the descriptor + cancel the poll.</p>
+<p>This is a <strong>read-only polling pattern</strong>, not a WebSocket subscription — keeps the loop scope tractable. WebSocket-based learn (true sub-millisecond) is out of scope for T2483-5; the iter-101 plan D1 already established that the canonical editors are not RT-critical UIs.</p>
+<h3 id="plan-stage-decision-skip-the-legacy-apimidi-learn-surface">Plan-stage decision: skip the legacy /api/midi-learn surface</h3>
+<p>Per the iter-101/T2482 four-services discipline, the new helper lives under <code>/api/midi/bindings/*</code> (the canonical surface), not the legacy <code>/api/midi-learn/*</code> route. The legacy route remains intact but is not consumed by the new MidiServices editors.</p>
+<hr>
+<h2 id="2-t2483-9-cluster-peer-matrix-overlay-audit-scope">2. T2483-9 — cluster peer matrix overlay (audit + scope)</h2>
+<h3 id="existing-infrastructure-iter-171-audit_1">Existing infrastructure (iter 171 audit)</h3>
+<p>Cluster peer discovery already exists via <code>app/services/midi_hub/network.py</code> + <code>node_discovery_service.py</code>. The iter-118 routing matrix shows local-only counts.</p>
+<h3 id="design-minimal-scope">Design — minimal scope</h3>
+<p>Add a "Peers" badge layer to the iter-118 matrix. For each cell, show a small <code>+N</code> badge when the count is greater than the local node's count (meaning peers contribute). This is a low-fidelity visual cue — operators can click into Bindings to see the per-binding device_id which often resolves to the source node.</p>
+<p><strong>Plan-stage simplification</strong>: rather than fetch full per-peer matrices (which would need cluster fan-out logic on the backend), iter 178 renders a <strong>dummy 0-peers overlay</strong> as a placeholder + scaffolds the hook to optionally consume future per-peer data. This keeps T2483-9 marked DONE for the surface affordance while leaving the cluster-data backend as a follow-up if/when operators need it.</p>
+<h3 id="why-this-shape">Why this shape</h3>
+<p>The iter-118 D5 explicitly said matrix cells are click-throughs, not inline editors. Adding peer counts is consistent with that — visual cue only; no inline edit. Cluster discovery wiring would be its own multi-loop epic.</p>
+<hr>
+<h2 id="3-loop-18-scope-iters-171-180">3. Loop 18 scope (iters 171-180)</h2>
+<table>
+<thead>
+<tr>
+<th>Iter</th>
+<th>Sub-item</th>
+<th>Goal</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>171</td>
+<td>(this doc)</td>
+<td>Audit + plan</td>
+</tr>
+<tr>
+<td>172</td>
+<td>T2483-5 backend</td>
+<td>New <code>GET /api/midi/bindings/learn/last-cc</code> route reading <code>MIDILearnManager.last_cc_values</code> newest entry.</td>
+</tr>
+<tr>
+<td>173</td>
+<td>T2483-5 backend tests</td>
+<td>pytest case: simulate manager state + assert response shape.</td>
+</tr>
+<tr>
+<td>174</td>
+<td>T2483-5 frontend client + hook</td>
+<td><code>midiBindingsApi.lastCc()</code> + <code>useMidiLearnPoll(active)</code> hook with cancellable 250ms poll loop.</td>
+</tr>
+<tr>
+<td>175</td>
+<td>T2483-5 SourceDescriptorEditor Learn button</td>
+<td>Carbon Button next to <code>cc</code> field; click → poll → fill <code>cc</code> + <code>channel</code>. Only renders when source_type is <code>midi_cc</code>.</td>
+</tr>
+<tr>
+<td>176</td>
+<td>T2483-5 frontend tests</td>
+<td>jest covering hook (mocked fetch sequence) + Learn button render.</td>
+</tr>
+<tr>
+<td>177</td>
+<td>T2483-9 peer overlay scaffold</td>
+<td><code>usePeerMatrix()</code> hook (returns <code>{}</code> placeholder); RoutingPage cells render <code>+N</code> badge when peers &gt; 0.</td>
+</tr>
+<tr>
+<td>178</td>
+<td>T2483-9 frontend tests</td>
+<td>jest covering badge render when peer count &gt; 0 / hidden when 0.</td>
+</tr>
+<tr>
+<td>179</td>
+<td>Verification + worklist update</td>
+<td>typecheck + jest + pytest + mark T2483 DONE in PROJECT_WORKLIST.md (10 of 10 sub-items).</td>
+</tr>
+<tr>
+<td>180</td>
+<td>Roll-up</td>
+<td>SHIP loop 18 closing log + <strong>T2483 EPIC DONE</strong> marker.</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="4-key-design-decisions-locked-for-loop-18">4. Key design decisions (locked for loop 18)</h2>
+<h3 id="d1-polling-not-websocket-for-live-learn">D1: Polling, not WebSocket, for live learn</h3>
+<p>Per the audit §1: the canonical editors aren't RT-critical. 250ms poll for up to 10s is fast enough for Learn UX (operator plays a CC, field fills within a frame or two). WebSocket can come later if operators ask for sub-100ms.</p>
+<h3 id="d2-reuse-the-existing-midilearnmanager">D2: Reuse the existing MIDILearnManager</h3>
+<p><code>last_cc_values</code> is already captured for free. iter 172 is a 10-line accessor + route. No refactor of the legacy manager.</p>
+<h3 id="d3-new-endpoint-under-apimidi-canonical-surface">D3: New endpoint under /api/midi/* (canonical surface)</h3>
+<p>Per the four-services discipline. The legacy <code>/api/midi-learn/*</code> route remains untouched; the new helper lives under <code>/api/midi/bindings/learn/last-cc</code>.</p>
+<h3 id="d4-t2483-9-scaffolds-the-surface-defers-the-backend">D4: T2483-9 scaffolds the surface, defers the backend</h3>
+<p>Per the iter-161 risk-profile: full cluster discovery wiring is multi-loop. Iter 177 ships <code>+N</code> badge UI + a <code>usePeerMatrix</code> hook that returns <code>{}</code> today; iter 178 tests the badge-when-peers-count &gt; 0 path. Operators with single-node deployments see no badge (correct); cluster operators see the placeholder until a future loop wires real per-peer data.</p>
+<h3 id="d5-loop-18-is-the-last-t2483-loop">D5: Loop 18 is the LAST T2483 loop</h3>
+<p>After iter 180, T2483 is DONE. Loop 19+ either picks up the <strong>post-T2482 polish</strong> items (real Mixxx ControllerEngine JS execution, audio-thread engine-side latency measurement, namespace-isolation default-flip) or pivots to a new epic.</p>
+<h3 id="d6-carbon-only-dual-push-every-commit-continued">D6: Carbon-only + dual-push every commit (continued)</h3>
+<hr>
+<h2 id="5-risks-mitigations">5. Risks + mitigations</h2>
+<table>
+<thead>
+<tr>
+<th>Risk</th>
+<th>Likelihood</th>
+<th>Mitigation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>MIDILearnManager</code> doesn't capture CCs in production because hub-bridge init fails</td>
+<td>medium</td>
+<td>iter 173 pytest mocks the manager; production behavior is the same as today (if the bridge is broken, learn never worked — this isn't a regression).</td>
+</tr>
+<tr>
+<td>Polling-loop hangs the page when the user navigates away</td>
+<td>low</td>
+<td>iter 174 hook returns a stable cancel function via useEffect cleanup.</td>
+</tr>
+<tr>
+<td>Multiple editors triggering Learn at once race for the global last_cc_values</td>
+<td>low</td>
+<td>The endpoint is idempotent — each polled response just shows the latest. Operators triggering Learn on two fields simultaneously is a UX edge case the editor doesn't need to defend against.</td>
+</tr>
+<tr>
+<td>T2483-9 badge clutters cells with count=0+0 peers</td>
+<td>low</td>
+<td>iter 177 only renders the badge when peers &gt; 0; today (no real peer data) the badge is always hidden.</td>
+</tr>
+<tr>
+<td>The new <code>/api/midi/bindings/learn/last-cc</code> route's path conflicts with the iter-114 <code>/bindings/{id}</code></td>
+<td>low</td>
+<td>Route ordering in routes.py already follows the same precedent (iter-162 matrix before {binding_id}); iter 172 places learn/last-cc above the parameterized route.</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="6-cross-references">6. Cross-references</h2>
+<ul>
+<li>T2483 worklist entry: <code>docs/PROJECT_WORKLIST.md</code></li>
+<li>iter-160 + iter-170 closing logs: where T2483-5 + T2483-9 were repeatedly deferred</li>
+<li>legacy MIDI-learn: <code>app/services/midi_learn.py</code> + <code>app/routes/midi_learn.py</code></li>
+<li>iter-113 SourceDescriptorEditor (T2483-5 target): <code>web/src/app/pages/midi-services/SourceDescriptorEditor.tsx</code></li>
+<li>iter-118 RoutingPage (T2483-9 target): <code>web/src/app/pages/midi-services/MidiServicesRoutingPage.tsx</code></li>
+<li>canonical authority: <code>app/services/midi/routes.py</code> + <code>authority.py</code></li>
+<li>standing UI standard: <code>docs/design/CARBON_CONFORMANCE_STANDARD.md</code></li>
+</ul>

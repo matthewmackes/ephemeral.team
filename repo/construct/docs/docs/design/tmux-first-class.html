@@ -1,0 +1,159 @@
+<h1 id="tmux-fc-first-class-tmux-control-chrome-in-the-platform-terminal">TMUX-FC — first-class tmux control chrome in the platform terminal</h1>
+<p>Operator-locked 2026-07-04 (16-Q survey). Make <strong>tmux a first-class citizen</strong> of the<br>
+platform terminal (<code>mde-term-egui</code>) via extensive control chrome — iTerm2-style<br>
+<strong>control mode</strong> where tmux's windows/panes become the terminal's own native tabs/splits,<br>
+driven bidirectionally by rich GUI chrome, mesh-aware, persistent.</p>
+<h2 id="locked-decisions-16">Locked decisions (16)</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Area</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Depth</td>
+<td><strong>Control mode (<code>tmux -CC</code>)</strong> — tmux windows→native tabs, panes→native splits; GUI ops issue tmux commands, tmux events update the GUI. The deepest integration.</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Mapping</td>
+<td><strong>Windows→tabs, panes→splits</strong> (the existing TERM-5 tabs + TERM-4 splits render tmux's layout natively).</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Coexistence</td>
+<td><strong>tmux-backed tabs coexist with native</strong> — a tab is either a native split-tree or a tmux-controlled session; both live in the one tab strip.</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Chrome</td>
+<td><strong>All of it</strong> — a session/window/pane <strong>sidebar tree</strong> + a <strong>native Construct status bar</strong> + a <strong>toolbar + command palette</strong> + <strong>context menus</strong> on tabs/panes.</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Sessions</td>
+<td>Full GUI ops: <strong>create / attach / detach · rename / kill · list-all-incl-detached · session templates</strong> ("projects").</td>
+</tr>
+<tr>
+<td>6</td>
+<td>Persistence</td>
+<td><strong>Auto-reattach on relaunch</strong> — the terminal remembers attached sessions + reattaches on restart; detached sessions keep running on the node.</td>
+</tr>
+<tr>
+<td>7</td>
+<td>Mesh</td>
+<td><strong>Attach to any node's tmux over the mesh</strong> — the picker lists tmux sessions on ALL mesh nodes (via the TERM remote/roster SSH-over-overlay); control a peer's tmux with the same chrome.</td>
+</tr>
+<tr>
+<td>8</td>
+<td>Status bar</td>
+<td><strong>Native Construct status</strong> (window tabs + session + clock), ignoring the user's tmux <code>status-*</code> config for a consistent look.</td>
+</tr>
+<tr>
+<td>9</td>
+<td>Pane ops</td>
+<td><strong>All</strong>: split/close/zoom · break/join/swap/move · <strong>drag-resize + drag-reorder</strong> (mapped to <code>resize-pane</code>/move) · rename window/pane titles.</td>
+</tr>
+<tr>
+<td>10</td>
+<td>Copy/scroll</td>
+<td><strong>Native GUI scrollback + selection + search</strong> (TERM's own), NOT tmux copy-mode; yank into tmux buffers + the mesh clipboard.</td>
+</tr>
+<tr>
+<td>11</td>
+<td>Layouts</td>
+<td><strong>5 custom mesh-styled layout presets</strong> (below), not the stock tmux five; mesh-synced.</td>
+</tr>
+<tr>
+<td>12</td>
+<td>Keys</td>
+<td><strong>Both</strong> — the tmux prefix (Ctrl-B/configured) still works inside panes AND native GUI chords (remappable).</td>
+</tr>
+<tr>
+<td>13</td>
+<td>Presets</td>
+<td><strong>Mesh Ops · Node Watch · Workloads · Dev/Build · AI-CLI (Claude + Codex)</strong> (see below).</td>
+</tr>
+<tr>
+<td>14</td>
+<td>Config</td>
+<td><strong>Platform-managed tmux config</strong> (a Construct default, mesh-synced; no per-user file hand-editing).</td>
+</tr>
+<tr>
+<td>15</td>
+<td>Palette</td>
+<td><strong>Curated common commands</strong> (~30 most-used tmux actions), fuzzy-searchable.</td>
+</tr>
+<tr>
+<td>16</td>
+<td>Default</td>
+<td><strong>Opt-in per tab</strong> — plain shells by default; "New tmux session" opens a tmux-backed tab.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="the-5-mesh-styled-layout-presets-1113">The 5 mesh-styled layout presets (#11/#13)</h2>
+<p>Each = a named tmux window/pane layout + seeded commands, in the Construct style:<br>
+1. <strong>Mesh Ops</strong> — <code>meshctl status</code> · peers roll-up · mesh log follow · a control shell.<br>
+2. <strong>Node Watch</strong> — <code>btop</code> · <code>journalctl -f</code> · disk/SMART · a shell (per-node health).<br>
+3. <strong>Workloads</strong> — typed VM lifecycle and placement operations · service logs · a shell.<br>
+4. <strong>Dev / Build</strong> — an editor pane · a build/test shell · a run/logs pane · git.<br>
+5. <strong>AI-CLI</strong> — the <strong>Claude CLI</strong> + <strong>Codex CLI</strong> side by side + a work shell (+ logs).</p>
+<h2 id="architecture-mde-term-egui">Architecture (mde-term-egui)</h2>
+<ul>
+<li><strong>Control-mode core</strong> (a new <code>tmux.rs</code>): spawn <code>tmux -CC</code> (attach/new), parse the<br>
+  control-mode protocol (<code>%output</code>, <code>%window-add/close/renamed</code>, <code>%layout-change</code>,<br>
+<code>%session-changed</code>, <code>%begin/%end</code>, etc.); maintain a live model of sessions→windows→panes.<br>
+  Map each tmux window to a <code>tabs::TabbedTerminal</code> tab and each pane to a <code>splits</code><br>
+  leaf, feeding pane output into the existing TERM-3 widget grid. GUI actions<br>
+  (split/close/rename/resize/select) emit the corresponding <code>tmux</code> command over the control<br>
+  channel; <code>%</code>-events reconcile the GUI. Reuse TERM-4 splits + TERM-5 tabs verbatim (§6 —<br>
+  glue, not a new multiplexer).</li>
+<li><strong>Chrome</strong> (<code>panel.rs</code>/new <code>tmux_ui.rs</code>): the sidebar tree, the native Construct status bar<br>
+  (replacing tmux's), a toolbar + the curated command palette (reuse the terminal's palette<br>
+  idiom), and context menus on tabs/panes — all issuing tmux commands.</li>
+<li><strong>Sessions + persistence</strong>: create/attach/detach/kill/rename + a session picker listing<br>
+  ALL sessions (attached + detached, local + mesh); auto-reattach remembered sessions on<br>
+  relaunch (persisted in the platform-managed config). Session templates seed a layout +<br>
+  commands.</li>
+<li><strong>Mesh</strong>: extend <code>remote.rs</code>/<code>roster.rs</code> (the SSH-over-overlay peer-session machinery<br>
+  TERM already has) to enumerate + attach <code>tmux -CC</code> on peer nodes — one chrome, any node.</li>
+<li><strong>Config</strong>: a platform-managed Construct <code>.tmux.conf</code> (mesh-synced with the other browser/<br>
+  shell settings), a GUI settings pane for the common knobs (prefix, mouse, history).</li>
+<li><strong>Keys</strong>: the tmux prefix passes through to panes; native GUI chords (remappable via the<br>
+  terminal keymap) drive the GUI ops.</li>
+</ul>
+<h2 id="acceptance-runtime-observable-per-task">Acceptance (runtime-observable; per task)</h2>
+<ul>
+<li>Opening a tmux-backed tab attaches <code>tmux -CC</code>; its windows appear as native tabs and panes<br>
+  as native splits; splitting/closing/renaming/resizing in the GUI issues the tmux command<br>
+  and the tmux <code>%</code>-event updates the chrome.</li>
+<li>The sidebar tree + native status bar + toolbar/palette + context menus all drive tmux;<br>
+  create/attach/detach/kill/rename/list work; detached sessions survive + auto-reattach.</li>
+<li>The session picker lists + attaches tmux on any mesh node; the same chrome controls it.</li>
+<li>The 5 mesh-styled presets open their layouts + seeded commands; native scrollback + yank<br>
+  work; the tmux prefix + GUI chords both work.</li>
+<li>All via TERM's native tabs/splits/widget + the Construct <code>Style</code> tokens (§4); no second<br>
+  multiplexer, no stubs.</li>
+</ul>
+<h2 id="risks">Risks</h2>
+<ul>
+<li><strong>Control-mode protocol</strong> — <code>tmux -CC</code> output parsing is fiddly (interleaved <code>%output</code>,<br>
+  layout strings, escaping); needs a robust incremental parser + tests against real tmux.</li>
+<li><strong>Reconciling GUI ↔ tmux</strong> — every GUI op must round-trip through tmux (never mutate the<br>
+  native tree directly for a tmux tab), or the two models diverge.</li>
+<li><strong>Mesh attach latency</strong> — control mode over SSH-over-overlay adds latency; keep the UI<br>
+  responsive (optimistic + reconcile).</li>
+<li><strong>Coexistence</strong> — native-split tabs and tmux tabs in one strip must not confuse the split<br>
+  machinery (a tmux tab's splits are tmux-owned, not directly user-resizable outside tmux).</li>
+</ul>
+<h2 id="out-of-scope-v1">Out of scope (v1)</h2>
+<ul>
+<li>Respecting arbitrary user <code>.tmux.conf</code> status themes (#8 = native Construct status).</li>
+<li>Non-tmux multiplexers (screen/zellij).</li>
+<li>A general tmux scripting IDE (the palette + templates cover the common set).</li>
+</ul>
+<h2 id="tasks-docsworklistmd-tmux-fc-18">Tasks → <code>docs/WORKLIST.md</code> TMUX-FC-1..8.</h2>

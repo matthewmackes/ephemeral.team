@@ -1,0 +1,44 @@
+<h1 id="tofu-state-backend-etcd-backed-datacenter-2-substrate-v2-devops-automation-rebuild">Tofu state backend — etcd-backed (DATACENTER-2 / SUBSTRATE-V2 / DEVOPS-AUTOMATION-REBUILD)</h1>
+<p>OpenTofu <code>http</code>-backend service that stores Tofu <strong>state + lock in etcd</strong> (the<br>
+SUBSTRATE-V2 store), so IaC state is mesh-replicated and locked rather than a<br>
+single host's local file. Any leader-eligible node can plan/apply against the same<br>
+state — no-fixed-center IaC.</p>
+<pre><code>state → etcd /tofu/state/&lt;name&gt;     lock → etcd /tofu/lock/&lt;name&gt; (atomic txn)
+</code></pre>
+<p>The <code>/tofu/state/*</code> + <code>/tofu/lock/*</code> prefixes are <strong>FROZEN</strong> (the live prefixes DR<br>
+already captures) — do not rename.</p>
+<h2 id="endpoints-bind-dar-1b-dar-6-dar-7">Endpoints + bind (DAR-1b / DAR-6 / DAR-7)</h2>
+<p>The etcd quorum is the <strong>live lighthouses</strong> (nyc3 / fra1 / sfo3 + Eagle), resolved<br>
+per node from <code>/etc/mackesd/etcd-endpoints</code> (written by <code>setup-etcd.sh</code>, parsed<br>
+like <code>substrate/etcd.rs::endpoints_from_file</code>). There is <strong>no <code>172.20.145.192:2379</code><br>
+default anymore</strong> — that LAN control node is dead. Resolution order (shared<br>
+<code>automation/lib/etcd-endpoints.sh</code>): explicit <code>MCNF_ETCD</code> env → the endpoints file<br>
+→ <strong>fail loud</strong>. The service tolerates losing any single quorum member (naive<br>
+try-next failover).</p>
+<p>The backend <strong>binds the overlay IP</strong> (<code>STATE_BACKEND_BIND</code>, default the detected<br>
+<code>nebula</code>/<code>mde-neb</code> address), never <code>0.0.0.0</code> — the overlay-only bind is the only<br>
+thing fronting plain-HTTP unauthenticated etcd.</p>
+<h2 id="run">Run</h2>
+<pre><code class="language-bash">./state-backend-up.sh          # podman container on &lt;overlay-ip&gt;:8390 (host net)
+</code></pre>
+<p>For the full ordered come-along (precheck → service → generate backends), use the<br>
+bootstrap hook:</p>
+<pre><code class="language-bash">./state-backend-bootstrap.sh --control-ip &lt;overlay-ip&gt;            # safe half
+./state-backend-bootstrap.sh --control-ip &lt;overlay-ip&gt; --init-roots   # also tofu init -migrate-state (LIVE)
+</code></pre>
+<p><code>tofu-state-etcd.py</code> is pure Python stdlib (runs on a stock python image). It is<br>
+stateless — all durable state is in etcd — so it can run on any node; restart-safe.</p>
+<h2 id="wire-a-workspace-dar-8-dar-9">Wire a workspace (DAR-8 / DAR-9)</h2>
+<p>OpenTofu backend blocks cannot interpolate variables, so the per-mesh <strong>address is<br>
+not committed</strong>. Each root's tracked <code>backend.tf</code> keeps only the lock/unlock<br>
+methods; the address comes from a generated, gitignored <code>&lt;root&gt;.backend.hcl</code>:</p>
+<pre><code class="language-bash">./gen-backend-config.sh --control-ip &lt;overlay-ip&gt;     # writes &lt;root&gt;.backend.hcl per root
+tofu -chdir=infra/tofu/&lt;root&gt; init -backend-config=&lt;root&gt;.backend.hcl -migrate-state
+</code></pre>
+<p><code>infra/tofu/backend.tf.tmpl</code> (<code>__CONTROL_IP__</code> / <code>__ROOT__</code>) is the single template<br>
+source for both the generated <code>.backend.hcl</code> and any literal-free skeleton.</p>
+<h2 id="roots">Roots</h2>
+<p><code>xen-xapi</code> (<code>/state/xen-xapi</code>), <code>zone1-do</code> (<code>/state/zone1-do</code>), and — once migrated<br>
+— <code>edgeos</code> (<code>/state/edgeos</code>, DAR-9b) and <code>control-vm</code> (<code>/state/control-vm</code>). edgeos<br>
+was LOCAL state; its one-time local→etcd migration is <strong>operator-run / live-gated</strong><br>
+via <code>migrate-edgeos-state.sh</code> (empty-target precheck + 0-add/0-destroy parity gate).</p>

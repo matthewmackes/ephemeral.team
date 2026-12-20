@@ -1,0 +1,32 @@
+<h1 id="ringing-clock-schedule-removal-checkpoint">Ringing Clock schedule removal checkpoint</h1>
+<p>Date: 2026-08-10<br>
+Epic: <code>WL-FUNC-022</code> S2/S3</p>
+<h2 id="defect-and-correction">Defect and correction</h2>
+<p>Removing a Clock schedule deleted its scheduler row without terminating a<br>
+currently ringing occurrence. The occurrence then had no schedule through which<br>
+it could be acknowledged or auto-silenced, and no durable Music Stop transition<br>
+was produced. Alert audio could consequently outlive both schedule removal and<br>
+daemon restart.</p>
+<p>Schedule removal now performs one staged Clock-state mutation that:</p>
+<ul>
+<li>converts every exact ringing occurrence to <code>Stopped</code> through the ordinary<br>
+  acknowledgement convergence path;</li>
+<li>derives a deterministic request/occurrence-bound acknowledgement ID;</li>
+<li>persists the terminal occurrence and corresponding durable Music Stop outbox;</li>
+<li>removes pending scheduled/snooze child occurrences; and</li>
+<li>deletes the schedule only after those transitions succeed.</li>
+</ul>
+<p>Unknown schedule removal remains idempotent. Peer-origin removal remains<br>
+non-authoritative and refused.</p>
+<h2 id="focused-farm-proof">Focused farm proof</h2>
+<p>Host <code>.90</code>, slot <code>func022-clock-remove-ringing-r1</code>:</p>
+<pre><code class="language-text">cargo test -p mackesd \
+  removing_a_ringing_schedule_atomically_stops_audio_and_persists_the_terminal_occurrence \
+  -- --nocapture
+
+1 passed; 0 failed; 4673 filtered out
+</code></pre>
+<p>The test advances a real fixture occurrence to Ringing, removes its schedule,<br>
+reloads the durable snapshot, and verifies the exact single Stop outbox record.<br>
+<code>git diff --check</code> passed. Physical audible output and restart/reboot acceptance<br>
+remain live boundaries.</p>

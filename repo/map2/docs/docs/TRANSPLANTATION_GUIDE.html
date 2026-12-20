@@ -1,0 +1,1086 @@
+<h1 id="map2-audio-platform-complete-transplantation-reinstallation-guide">MAP2 Audio Platform — Complete Transplantation / Reinstallation Guide</h1>
+<blockquote>
+<p><strong>Version:</strong> 3.0.0-FEB2026<br>
+<strong>Target OS:</strong> Fedora Server 42+ (primary), Debian/Ubuntu, Arch Linux<br>
+<strong>Target Latency:</strong> &lt; 3 ms round-trip (audio mode)<br>
+<strong>Last Updated:</strong> 2026-02-08  </p>
+</blockquote>
+<hr>
+<h2 id="table-of-contents">Table of Contents</h2>
+<ol>
+<li><a href="#1-inventory--external-system-packages">Inventory — External System Packages</a></li>
+<li><a href="#2-inventory--python-packages">Inventory — Python Packages</a></li>
+<li><a href="#3-inventory--nodejs--npm-packages">Inventory — Node.js / npm Packages</a></li>
+<li><a href="#4-inventory--juce-modules--c-dependencies">Inventory — JUCE Modules &amp; C++ Dependencies</a></li>
+<li><a href="#5-inventory--third-party-assets">Inventory — Third-Party Assets</a></li>
+<li><a href="#6-build--dependency-installation">Build &amp; Dependency Installation</a></li>
+<li><a href="#7-system-configuration--tuning">System Configuration &amp; Tuning</a></li>
+<li><a href="#8-directory-structure--file-placement">Directory Structure &amp; File Placement</a></li>
+<li><a href="#9-one-command-fresh-install-script">One-Command Fresh Install Script</a></li>
+<li><a href="#10-verification-checklist">Verification Checklist</a></li>
+</ol>
+<hr>
+<h2 id="1-inventory-external-system-packages">1. Inventory — External System Packages</h2>
+<h3 id="11-fedora-dnf-primary-target">1.1 Fedora (DNF) — Primary Target</h3>
+<pre><code># Build tools
+gcc gcc-c++ make cmake ninja-build git curl wget
+pkg-config autoconf automake libtool
+
+# Python
+python3 python3-devel python3-pip python3-wheel python3-venv
+
+# Audio subsystem (PipeWire + JACK compat + ALSA)
+pipewire pipewire-devel
+pipewire-jack-audio-connection-kit pipewire-jack-audio-connection-kit-devel
+pipewire-alsa pipewire-pulseaudio pipewire-utils
+jack-audio-connection-kit jack-audio-connection-kit-devel
+alsa-lib alsa-lib-devel alsa-utils alsa-plugins-jack
+rtkit
+
+# LV2 / plugin ecosystem
+lv2 lv2-devel
+lilv lilv-devel
+suil suil-devel
+sratom sratom-devel
+sord sord-devel
+serd serd-devel
+
+# DSP / multimedia libraries
+libsndfile libsndfile-devel
+fftw fftw-devel
+libsamplerate libsamplerate-devel
+portaudio portaudio-devel
+
+# System libraries
+sqlite sqlite-devel
+systemd-devel
+avahi avahi-devel avahi-tools
+dbus-devel
+libcurl-devel
+openssl-devel
+
+# X11/GUI libraries (required by JUCE even for headless)
+freetype freetype-devel
+libX11-devel libXext-devel libXrandr-devel libXinerama-devel libXcursor-devel
+mesa-libGL-devel
+libxkbcommon-devel
+gtk3-devel
+webkit2gtk4.1-devel  # optional, JUCE web browser module
+
+# Node.js
+nodejs npm
+
+# Utilities
+htop iotop lsof net-tools jq irqbalance tuned dialog
+</code></pre>
+<h3 id="12-debianubuntu-apt">1.2 Debian/Ubuntu (APT)</h3>
+<pre><code>build-essential cmake ninja-build git curl wget pkg-config
+python3 python3-dev python3-pip python3-venv
+libasound2-dev libjack-jackd2-dev
+pipewire pipewire-jack pipewire-alsa
+lv2-dev liblilv-dev libsuil-dev libserd-dev libsord-dev libsratom-dev
+libsndfile1-dev libfftw3-dev libsamplerate0-dev portaudio19-dev
+sqlite3 libsqlite3-dev libsystemd-dev
+avahi-daemon libavahi-client-dev
+libfreetype6-dev libx11-dev libxext-dev libxrandr-dev libxinerama-dev libxcursor-dev
+libgl1-mesa-dev libgtk-3-dev libwebkit2gtk-4.1-dev
+nodejs npm
+</code></pre>
+<h3 id="13-arch-linux-pacman">1.3 Arch Linux (Pacman)</h3>
+<pre><code>base-devel cmake ninja git curl wget pkg-config
+python python-pip python-virtualenv
+pipewire pipewire-jack pipewire-alsa
+jack2 alsa-lib alsa-utils
+lv2 lilv suil serd sord sratom
+libsndfile fftw libsamplerate portaudio
+sqlite systemd avahi
+freetype2 libx11 libxext libxrandr libxinerama libxcursor
+mesa gtk3 webkit2gtk
+htop lsof jq nodejs npm
+</code></pre>
+<hr>
+<h2 id="2-inventory-python-packages">2. Inventory — Python Packages</h2>
+<h3 id="21-core-runtime-required">2.1 Core Runtime (required)</h3>
+<table>
+<thead>
+<tr>
+<th>Package</th>
+<th>Min Version</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>fastapi</td>
+<td>≥ 0.104.0</td>
+<td>REST API framework</td>
+</tr>
+<tr>
+<td>uvicorn[standard]</td>
+<td>≥ 0.24.0</td>
+<td>ASGI server</td>
+</tr>
+<tr>
+<td>pydantic</td>
+<td>≥ 2.5.0</td>
+<td>Data validation</td>
+</tr>
+<tr>
+<td>sqlalchemy</td>
+<td>≥ 2.0.0</td>
+<td>Database ORM</td>
+</tr>
+<tr>
+<td>aiosqlite</td>
+<td>≥ 0.19.0</td>
+<td>Async SQLite driver</td>
+</tr>
+<tr>
+<td>python-multipart</td>
+<td>≥ 0.0.6</td>
+<td>File upload support</td>
+</tr>
+<tr>
+<td>httpx</td>
+<td>≥ 0.25.0</td>
+<td>Async HTTP client</td>
+</tr>
+<tr>
+<td>psutil</td>
+<td>≥ 5.9.0</td>
+<td>System monitoring</td>
+</tr>
+<tr>
+<td>numpy</td>
+<td>≥ 1.24.0</td>
+<td>Numerical computing</td>
+</tr>
+<tr>
+<td>scipy</td>
+<td>≥ 1.11.0</td>
+<td>Signal processing</td>
+</tr>
+<tr>
+<td>sounddevice</td>
+<td>≥ 0.4.6</td>
+<td>Audio I/O (Python fallback)</td>
+</tr>
+<tr>
+<td>mido</td>
+<td>≥ 1.3.0</td>
+<td>MIDI protocol</td>
+</tr>
+<tr>
+<td>textual</td>
+<td>≥ 0.46.0</td>
+<td>Terminal UI framework</td>
+</tr>
+<tr>
+<td>aiohttp</td>
+<td>≥ 3.9.0</td>
+<td>Async HTTP (cluster)</td>
+</tr>
+<tr>
+<td>aiofiles</td>
+<td>≥ 23.0</td>
+<td>Async file I/O</td>
+</tr>
+<tr>
+<td>websockets</td>
+<td>≥ 12.0</td>
+<td>WebSocket support</td>
+</tr>
+<tr>
+<td>zeroconf</td>
+<td>≥ 0.131.0</td>
+<td>mDNS peer discovery</td>
+</tr>
+<tr>
+<td>pybind11</td>
+<td>≥ 2.11.0</td>
+<td>C++ ↔ Python bindings</td>
+</tr>
+<tr>
+<td>pillow</td>
+<td>≥ 10.0.0</td>
+<td>Image processing</td>
+</tr>
+<tr>
+<td>rich</td>
+<td>≥ 13.0.0</td>
+<td>Terminal formatting</td>
+</tr>
+<tr>
+<td>python-jose</td>
+<td>≥ 3.3.0</td>
+<td>JWT tokens</td>
+</tr>
+<tr>
+<td>passlib</td>
+<td>≥ 1.7.4</td>
+<td>Password hashing</td>
+</tr>
+<tr>
+<td>bcrypt</td>
+<td>≥ 4.0.0</td>
+<td>Bcrypt hashing</td>
+</tr>
+</tbody>
+</table>
+<h3 id="22-developmenttesting-optional">2.2 Development/Testing (optional)</h3>
+<table>
+<thead>
+<tr>
+<th>Package</th>
+<th>Min Version</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>pytest</td>
+<td>≥ 7.0.0</td>
+<td>Test framework</td>
+</tr>
+<tr>
+<td>pytest-asyncio</td>
+<td>≥ 0.21.0</td>
+<td>Async test support</td>
+</tr>
+<tr>
+<td>black</td>
+<td>≥ 23.0.0</td>
+<td>Code formatter</td>
+</tr>
+<tr>
+<td>ruff</td>
+<td>≥ 0.1.0</td>
+<td>Linter</td>
+</tr>
+<tr>
+<td>isort</td>
+<td>≥ 5.12.0</td>
+<td>Import sorter</td>
+</tr>
+</tbody>
+</table>
+<h3 id="23-no-cargorust-dependencies">2.3 No Cargo/Rust dependencies</h3>
+<p>The project has <strong>zero</strong> Rust/Cargo dependencies.</p>
+<hr>
+<h2 id="3-inventory-nodejs-npm-packages">3. Inventory — Node.js / npm Packages</h2>
+<h3 id="31-web-frontend-webpackagejson">3.1 Web Frontend (<code>web/package.json</code>)</h3>
+<p><strong>Dependencies:</strong></p>
+<table>
+<thead>
+<tr>
+<th>Package</th>
+<th>Version</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>react</td>
+<td>^19.0.0</td>
+<td>UI framework</td>
+</tr>
+<tr>
+<td>react-dom</td>
+<td>^19.0.0</td>
+<td>React DOM renderer</td>
+</tr>
+<tr>
+<td>react-router-dom</td>
+<td>^6.28.0</td>
+<td>Client-side routing</td>
+</tr>
+<tr>
+<td>@tanstack/react-query</td>
+<td>^5.59.0</td>
+<td>Server state management</td>
+</tr>
+<tr>
+<td>@mui/material</td>
+<td>^6.5.0</td>
+<td>Material UI components</td>
+</tr>
+<tr>
+<td>@mui/icons-material</td>
+<td>^6.5.0</td>
+<td>Material icons</td>
+</tr>
+<tr>
+<td>@emotion/react</td>
+<td>^11.14.0</td>
+<td>CSS-in-JS</td>
+</tr>
+<tr>
+<td>@emotion/styled</td>
+<td>^11.14.1</td>
+<td>Styled components</td>
+</tr>
+<tr>
+<td>reactflow</td>
+<td>^11.11.4</td>
+<td>Node graph editor</td>
+</tr>
+<tr>
+<td>recharts</td>
+<td>^3.7.0</td>
+<td>Charts/visualization</td>
+</tr>
+<tr>
+<td>dagre</td>
+<td>^0.8.5</td>
+<td>Graph layout</td>
+</tr>
+<tr>
+<td>lucide-react</td>
+<td>^0.460.0</td>
+<td>Icons</td>
+</tr>
+<tr>
+<td>react-hook-form</td>
+<td>^7.53.0</td>
+<td>Form management</td>
+</tr>
+<tr>
+<td>react-window</td>
+<td>^1.8.11</td>
+<td>Virtualized lists</td>
+</tr>
+<tr>
+<td>react-markdown</td>
+<td>^10.1.0</td>
+<td>Markdown rendering</td>
+</tr>
+<tr>
+<td>class-variance-authority</td>
+<td>^0.7.0</td>
+<td>CSS utility</td>
+</tr>
+<tr>
+<td>clsx</td>
+<td>^2.1.1</td>
+<td>Class merging</td>
+</tr>
+<tr>
+<td>tss-react</td>
+<td>^4.9.15</td>
+<td>MUI styling</td>
+</tr>
+<tr>
+<td>@fontsource/roboto</td>
+<td>^5.1.1</td>
+<td>Roboto font</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Dev Dependencies:</strong></p>
+<table>
+<thead>
+<tr>
+<th>Package</th>
+<th>Version</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>vite</td>
+<td>^6.4.1</td>
+<td>Build tool</td>
+</tr>
+<tr>
+<td>@vitejs/plugin-react</td>
+<td>^4.3.4</td>
+<td>React plugin for Vite</td>
+</tr>
+<tr>
+<td>typescript</td>
+<td>~5.7.2</td>
+<td>TypeScript compiler</td>
+</tr>
+<tr>
+<td>eslint</td>
+<td>^9.19.0</td>
+<td>Linter</td>
+</tr>
+<tr>
+<td>vite-plugin-svgr</td>
+<td>^4.3.0</td>
+<td>SVG as React components</td>
+</tr>
+</tbody>
+</table>
+<h3 id="32-root-level-packagejson-testing-only">3.2 Root-level (<code>package.json</code>) — Testing only</h3>
+<p>jest ^30.2.0, @testing-library/react ^16.3.1, @babel/preset-* etc.</p>
+<hr>
+<h2 id="4-inventory-juce-modules-c-dependencies">4. Inventory — JUCE Modules &amp; C++ Dependencies</h2>
+<h3 id="41-juce-framework">4.1 JUCE Framework</h3>
+<ul>
+<li><strong>Version:</strong> 8.0.0</li>
+<li><strong>Source:</strong> Fetched via CMake <code>FetchContent</code> from <code>https://github.com/juce-framework/JUCE.git</code></li>
+<li><strong>Modules used:</strong></li>
+<li><code>juce_audio_basics</code></li>
+<li><code>juce_audio_devices</code></li>
+<li><code>juce_audio_formats</code></li>
+<li><code>juce_audio_processors</code></li>
+<li><code>juce_audio_utils</code></li>
+<li><code>juce_core</code></li>
+<li><code>juce_data_structures</code></li>
+<li><code>juce_dsp</code></li>
+<li><code>juce_events</code></li>
+</ul>
+<h3 id="42-neural-amp-modeler-core-nam">4.2 Neural Amp Modeler Core (NAM)</h3>
+<ul>
+<li><strong>Source:</strong> Git submodule at <code>juce-engine/Modules/NeuralAmpModelerCore</code></li>
+<li><strong>URL:</strong> <code>https://github.com/sdatkinson/NeuralAmpModelerCore.git</code></li>
+<li><strong>Branch:</strong> main</li>
+<li><strong>Dependencies shipped within NAM:</strong></li>
+<li>Eigen (header-only linear algebra)</li>
+<li>nlohmann/json (header-only JSON)</li>
+</ul>
+<h3 id="43-pybind11">4.3 pybind11</h3>
+<ul>
+<li><strong>Version:</strong> 2.11.1 (fallback via FetchContent)</li>
+<li><strong>Primary:</strong> Python pip package, CMake integration</li>
+</ul>
+<h3 id="44-c-build-flags-releaselow-latency">4.4 C++ Build Flags (Release/Low-Latency)</h3>
+<pre><code>-march=native          # SIMD: use best available CPU instructions
+-ffast-math            # Relaxed floating-point for DSP performance
+-O3 -DNDEBUG           # Full optimization
+CMAKE_BUILD_TYPE=Release (forced)
+</code></pre>
+<h3 id="45-custom-dsp-processors-37-source-files">4.5 Custom DSP Processors (37 source files)</h3>
+<p>The engine includes custom implementations of:<br>
+- Multi-effects processors (harmonizer, reverb/ambience)<br>
+- Peavey 5150 Block Letter amp sim<br>
+- Tweed Bassman 5F6-A amp sim<br>
+- PassionFX (Steve Vai Passion &amp; Warfare)<br>
+- Boss XS-1 Poly Shifter<br>
+- IntelliFX 8-Voice Chorus<br>
+- ShoeGaze multi-effect<br>
+- LexiLove reverb<br>
+- Circular Delay, Chorus, Phaser, Pitch Shifter<br>
+- Convolution, Dynamics, Filter processors<br>
+- Spectrum Analyzer, LUFS Meter, Phase Correlation<br>
+- NAM Processor (neural amp modeling)</p>
+<hr>
+<h2 id="5-inventory-third-party-assets">5. Inventory — Third-Party Assets</h2>
+<h3 id="51-nam-models">5.1 NAM Models</h3>
+<ul>
+<li><strong>User directory:</strong> <code>~/.local/share/map2/nam</code></li>
+<li><strong>System directory:</strong> <code>/var/lib/map2/nam</code></li>
+<li><strong>Extra scan paths:</strong> <code>~/NAM</code>, <code>~/NAM/models</code>, <code>~/nam</code>, <code>~/.local/share/NAM</code>, <code>/usr/share/map2/nam</code>, <code>~/Documents/NAM</code>, <code>~/Downloads/NAM</code></li>
+<li><strong>Format:</strong> <code>.nam</code> files (JSON + weights)</li>
+<li><strong>Not shipped with repo</strong> — user must provide their own models</li>
+</ul>
+<h3 id="52-impulse-responses-irs">5.2 Impulse Responses (IRs)</h3>
+<ul>
+<li><strong>User directory:</strong> <code>~/.local/share/map2/ir/cabinets</code>, <code>~/.local/share/map2/ir/reverbs</code>, <code>~/.local/share/map2/ir/user</code></li>
+<li><strong>System directory:</strong> <code>/var/lib/map2/ir</code>, <code>/var/lib/map2/ir/downloads</code></li>
+<li><strong>Extra scan paths:</strong> <code>~/Impulses</code>, <code>~/IRs</code>, <code>/usr/share/map2/ir</code>, <code>/usr/share/impulses</code></li>
+<li><strong>Format:</strong> <code>.wav</code> files</li>
+<li><strong>Not shipped with repo</strong> — user must provide their own IRs</li>
+</ul>
+<h3 id="53-soundfonts">5.3 SoundFonts</h3>
+<ul>
+<li><strong>User directory:</strong> <code>~/.local/share/map2/soundfonts</code></li>
+<li><strong>System directory:</strong> <code>/var/lib/map2/soundfonts</code></li>
+<li><strong>Format:</strong> <code>.sf2</code> files</li>
+</ul>
+<h3 id="54-lv2-plugins-external">5.4 LV2 Plugins (External)</h3>
+<ul>
+<li><strong>ToobAmp</strong> (optional, 26 plugins): built from source via <code>scripts/build-toobamp.sh</code></li>
+<li>Standard LV2 paths: <code>/usr/lib64/lv2</code>, <code>/usr/lib/lv2</code>, <code>~/.lv2</code></li>
+</ul>
+<h3 id="55-branding-assets">5.5 Branding Assets</h3>
+<ul>
+<li><code>MACKESAUDIOPLATFORM.png</code> — platform logo (shipped in repo)</li>
+<li><code>branding/</code> — Plymouth boot splash theme</li>
+</ul>
+<hr>
+<h2 id="6-build-dependency-installation">6. Build &amp; Dependency Installation</h2>
+<h3 id="61-complete-build-commands-fedora-42">6.1 Complete Build Commands (Fedora 42)</h3>
+<pre><code class="language-bash"># Step 1: System packages
+sudo dnf update -y
+sudo dnf groupinstall -y &quot;Development Tools&quot;
+sudo dnf install -y gcc gcc-c++ make cmake ninja-build git curl wget \
+    pkg-config python3 python3-devel python3-pip python3-venv \
+    pipewire pipewire-devel pipewire-jack-audio-connection-kit \
+    pipewire-jack-audio-connection-kit-devel pipewire-alsa pipewire-utils \
+    jack-audio-connection-kit jack-audio-connection-kit-devel \
+    alsa-lib alsa-lib-devel alsa-utils rtkit \
+    lv2 lv2-devel lilv lilv-devel suil suil-devel \
+    sratom sratom-devel sord sord-devel serd serd-devel \
+    libsndfile libsndfile-devel fftw fftw-devel \
+    libsamplerate libsamplerate-devel portaudio portaudio-devel \
+    sqlite sqlite-devel systemd-devel avahi avahi-devel avahi-tools \
+    freetype freetype-devel libX11-devel libXext-devel libXrandr-devel \
+    libXinerama-devel libXcursor-devel mesa-libGL-devel \
+    libxkbcommon-devel gtk3-devel nodejs npm irqbalance jq htop
+
+# Step 2: Clone repository
+git clone --recursive https://github.com/matthewmackes/map2-audio.git ~/map2-audio
+cd ~/map2-audio
+
+# Step 3: Python virtual environment
+python3 -m venv .venv
+source .venv/bin/activate
+pip install --upgrade pip setuptools wheel
+pip install fastapi &quot;uvicorn[standard]&quot; pydantic sqlalchemy aiosqlite \
+    python-multipart httpx psutil numpy scipy sounddevice mido \
+    textual aiohttp aiofiles websockets zeroconf pybind11 pillow rich \
+    python-jose passlib bcrypt
+
+# Step 4: Web frontend
+cd web
+npm ci
+npm run build
+cd ..
+
+# Step 5: JUCE engine (C++)
+cd juce-engine/build
+cmake .. \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DENABLE_NATIVE_OPTIMIZATIONS=ON \
+    -DENABLE_FAST_MATH=ON \
+    -DUSE_JUCE_AUDIO=ON \
+    -DUSE_NAM=ON \
+    -DJUCE_PLUGINHOST_LV2=ON \
+    -DJUCE_PLUGINHOST_LADSPA=ON \
+    -DPython3_EXECUTABLE=&quot;$(which python3)&quot; \
+    -DCMAKE_PREFIX_PATH=&quot;$(python3 -c 'import pybind11; print(pybind11.get_cmake_dir())')&quot; \
+    -G Ninja
+cmake --build . --config Release -- -j$(nproc)
+cd ../..
+
+# Step 6: Verify
+python3 -c &quot;import fastapi, uvicorn, sqlalchemy, numpy, textual; print('OK')&quot;
+ls juce-engine/build/map2_audio_engine*.so
+</code></pre>
+<h3 id="62-no-dkms-modules-or-custom-kernels-required">6.2 No DKMS Modules or Custom Kernels Required</h3>
+<p>The platform uses the stock kernel with command-line parameters only. No custom kernel builds or DKMS modules are needed.</p>
+<hr>
+<h2 id="7-system-configuration-tuning">7. System Configuration &amp; Tuning</h2>
+<h3 id="71-etcsecuritylimitsd99-map2-audio-realtimeconf">7.1 <code>/etc/security/limits.d/99-map2-audio-realtime.conf</code></h3>
+<pre><code>@audio   -  rtprio     95
+@audio   -  nice       -19
+@audio   -  memlock    unlimited
+</code></pre>
+<h3 id="72-etcsysctld91-map2-audio-rtconf-rt-scheduling-budget">7.2 <code>/etc/sysctl.d/91-map2-audio-rt.conf</code> — RT Scheduling Budget</h3>
+<pre><code>kernel.sched_rt_runtime_us = 2950000
+kernel.sched_rt_period_us = 3000000
+kernel.sched_deadline_period_us = 3000000
+kernel.sched_deadline_runtime_us = 2950000
+kernel.sched_autogroup_enabled = 0
+</code></pre>
+<h3 id="73-etcsysctld92-map2-audio-thpconf-transparent-huge-pages">7.3 <code>/etc/sysctl.d/92-map2-audio-thp.conf</code> — Transparent Huge Pages</h3>
+<pre><code>vm.transparent_hugepage = never
+mm.transparent_hugepage.enabled = never
+mm.transparent_hugepage.defrag = never
+mm.transparent_hugepage.khugepaged.enabled = 0
+vm.page-cluster = 0
+vm.overcommit_ratio = 50
+vm.max_map_count = 262144
+kernel.sched_migration_cost_ns = 500000
+</code></pre>
+<h3 id="74-etcsysctld93-map2-audio-swappinessconf-swap-disabled">7.4 <code>/etc/sysctl.d/93-map2-audio-swappiness.conf</code> — Swap Disabled</h3>
+<pre><code>vm.swappiness = 0
+vm.oom_kill_allocating_task = 1
+vm.oom_dump_tasks = 0
+vm.panic_on_oom = 0
+vm.dirty_ratio = 20
+vm.dirty_background_ratio = 10
+vm.dirty_expire_centisecs = 3000
+vm.zone_reclaim_mode = 0
+vm.compact_memory = 0
+vm.compaction_proactiveness = 0
+</code></pre>
+<h3 id="75-etcsysctld94-map2-audio-watchdogconf-watchdog-disabled">7.5 <code>/etc/sysctl.d/94-map2-audio-watchdog.conf</code> — Watchdog Disabled</h3>
+<pre><code>kernel.nmi_watchdog = 0
+kernel.softlockup_panic = 0
+kernel.softlockup_panic_all_cpu = 0
+kernel.hung_task_timeout_secs = 0
+kernel.hung_task_panic = 0
+kernel.panic_on_oops = 0
+kernel.panic_on_unrecovered_nmi = 0
+kernel.printk_ratelimit = 0
+kernel.printk_ratelimit_burst = 1
+</code></pre>
+<h3 id="76-etcdefaultgrubd20-map2-audio-latencycfg-grub-kernel-parameters">7.6 <code>/etc/default/grub.d/20-map2-audio-latency.cfg</code> — GRUB Kernel Parameters</h3>
+<pre><code>GRUB_CMDLINE_LINUX_DEFAULT=&quot;isolcpus=4,5 nohz_full=4,5 rcu_nocbs=4,5 threadirqs skew_tick=1 nmi_watchdog=0 audit=0 idle=nomwait pci=nomsi&quot;
+</code></pre>
+<blockquote>
+<p>⚠️ <strong>REQUIRES REBOOT</strong> after <code>grub2-mkconfig -o /boot/grub2/grub.cfg</code></p>
+</blockquote>
+<h3 id="77-etcdefaultirqbalance-irq-balance">7.7 <code>/etc/default/irqbalance</code> — IRQ Balance</h3>
+<pre><code>IRQBALANCE_BANNED_CPUS=0x30
+IRQBALANCE_POLLING_INTERVAL=10
+</code></pre>
+<h3 id="78-etcmodprobedmap2-audio-usbconf-usb-audio">7.8 <code>/etc/modprobe.d/map2-audio-usb.conf</code> — USB Audio</h3>
+<pre><code>options usbcore autosuspend=-1
+options snd_usb_audio nrpacks=1
+</code></pre>
+<h3 id="79-etcudevrulesd60-map2-ioschedulersrules-io-scheduler">7.9 <code>/etc/udev/rules.d/60-map2-ioschedulers.rules</code> — I/O Scheduler</h3>
+<pre><code>ACTION==&quot;add|change&quot;, KERNEL==&quot;sd[a-z]&quot;, ATTR{queue/scheduler}=&quot;deadline&quot;
+ACTION==&quot;add|change&quot;, KERNEL==&quot;nvme[0-9]n[0-9]&quot;, ATTR{queue/scheduler}=&quot;mq-deadline&quot;
+</code></pre>
+<h3 id="710-pipewire-configuration">7.10 PipeWire Configuration</h3>
+<p><strong>File:</strong> <code>~/.config/pipewire/pipewire.conf.d/99-map2-audio-latency.conf</code></p>
+<pre><code>context.properties = {
+    default.clock.rate = 48000
+    default.clock.allowed-rates = [ 48000 ]
+    default.clock.min-quantum = 64
+    default.clock.quantum = 64
+}
+</code></pre>
+<h3 id="711-etcguitarfx-modeconf-operating-mode">7.11 <code>/etc/guitarfx-mode.conf</code> — Operating Mode</h3>
+<pre><code>MODE=audio
+</code></pre>
+<h3 id="712-etcmap2environment">7.12 <code>/etc/map2/environment</code></h3>
+<pre><code>MAP2_DEPLOYMENT_MODE=AUDIO-NODE
+</code></pre>
+<h3 id="713-systemd-services-created">7.13 systemd Services Created</h3>
+<table>
+<thead>
+<tr>
+<th>Service File</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>map2-backend.service</code></td>
+<td>Main FastAPI backend (uvicorn on port 8080)</td>
+</tr>
+<tr>
+<td><code>map2-boot-manager.service</code></td>
+<td>Boot-time initialization (oneshot)</td>
+</tr>
+<tr>
+<td><code>map2-system-check.service</code></td>
+<td>System health check (oneshot)</td>
+</tr>
+<tr>
+<td><code>map2-cpu-governor.service</code></td>
+<td>Set CPU governor to performance (oneshot)</td>
+</tr>
+<tr>
+<td><code>map2-disable-turbo.service</code></td>
+<td>Disable CPU turbo boost (oneshot)</td>
+</tr>
+<tr>
+<td><code>map2-verify-isolation.service</code></td>
+<td>Verify CPU isolation at boot (oneshot)</td>
+</tr>
+<tr>
+<td><code>map2-lcd.service</code></td>
+<td>LCD display driver (optional HW)</td>
+</tr>
+<tr>
+<td><code>map2-lcd-boot.service</code></td>
+<td>LCD boot splash (optional HW)</td>
+</tr>
+<tr>
+<td><code>map2-port80-proxy.service</code></td>
+<td>Port 80 → 8080 proxy</td>
+</tr>
+</tbody>
+</table>
+<h3 id="714-systemd-drop-in-overrides">7.14 systemd Drop-In Overrides</h3>
+<table>
+<thead>
+<tr>
+<th>Drop-In Path</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>/etc/systemd/system/map2-backend.service.d/10-mode.conf</code></td>
+<td>Mode-specific tuning (audio/all-in-one/management)</td>
+</tr>
+<tr>
+<td><code>/etc/systemd/user@.service.d/pipewire-affinity.conf</code></td>
+<td>Pin PipeWire to housekeeping cores 0-3</td>
+</tr>
+<tr>
+<td><code>/etc/systemd/journald.conf.d/map2-audio.conf</code></td>
+<td>Volatile journal (no disk I/O)</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="8-directory-structure-file-placement">8. Directory Structure &amp; File Placement</h2>
+<h3 id="81-complete-target-directory-map">8.1 Complete Target Directory Map</h3>
+<pre><code>/home/mm/map2-audio/                    ← Main repository root
+├── app/                                ← Python FastAPI backend
+│   ├── main.py                         ← Application entry point
+│   ├── config.py                       ← Configuration manager
+│   ├── paths.py                        ← Storage path management
+│   ├── routes/                         ← 95 API route modules
+│   ├── services/                       ← 99 service modules
+│   │   └── cluster/                    ← Cluster management services
+│   ├── middleware/                      ← Request logging, rate limiting
+│   ├── deployment/                     ← Deployment configuration
+│   ├── drivers/                        ← Hardware drivers
+│   ├── db/                             ← Database migrations
+│   └── lcd_models/                     ← LCD display models
+├── juce-engine/                        ← C++ JUCE audio engine
+│   ├── CMakeLists.txt                  ← Build configuration
+│   ├── Source/                         ← 74 C++ source/header files
+│   ├── Modules/
+│   │   └── NeuralAmpModelerCore/       ← NAM git submodule
+│   └── build/
+│       └── map2_audio_engine*.so       ← Built Python extension module
+├── web/                                ← React/Vite web frontend
+│   ├── src/                            ← TypeScript source
+│   ├── dist/                           ← Production build output
+│   └── package.json                    ← Node.js dependencies
+├── tui/                                ← Textual terminal UI
+│   ├── app.py                          ← TUI entry point
+│   ├── screens/                        ← TUI screen modules
+│   ├── components/                     ← TUI widget components
+│   ├── widgets/                        ← Custom widgets
+│   ├── styles/                         ← CSS styles
+│   └── node_console/                   ← Headless node TUI
+├── lcd/                                ← LCD display subsystem
+├── services/                           ← Standalone service scripts
+├── scripts/                            ← Utility/setup scripts
+│   ├── map2-mode.sh                    ← Mode manager (574 lines)
+│   ├── setup_realtime.sh               ← RT optimization setup
+│   ├── build-toobamp.sh                ← ToobAmp LV2 plugin builder
+│   ├── install-service.sh              ← systemd service installer
+│   ├── install-node.sh                 ← Cluster node installer (TUI)
+│   └── dev/
+│       └── build-tune.sh              ← Dev/stage mode switching
+├── systemd/                            ← systemd unit files
+│   ├── map2-backend.service
+│   ├── map2-boot-manager.service
+│   ├── map2-lcd.service
+│   ├── map2-lcd-boot.service
+│   ├── map2-system-check.service
+│   ├── map2-port80-proxy.service
+│   └── modes/
+│       ├── audio.conf                  ← Audio mode drop-in
+│       ├── all-in-one.conf             ← All-in-one mode drop-in
+│       └── management.conf             ← Management mode drop-in
+├── config/                             ← Configuration templates
+│   ├── cluster.conf.template
+│   ├── bash-completion/
+│   └── prometheus.yml
+├── packaging/                          ← RPM packaging
+│   ├── map2-audio.spec
+│   ├── build-rpm.sh
+│   └── systemd/                        ← Packaged service files
+├── branding/                           ← Plymouth boot splash
+├── data/                               ← Runtime data (SQLite DB)
+│   └── map2.db
+├── logs/                               ← Application logs
+├── .venv/                              ← Python virtual environment
+├── .map2-aliases                       ← Shell aliases
+├── map2.sh                             ← Master control script
+├── m2.sh                               ← Quick access shortcuts
+├── tui.sh                              ← TUI launcher
+└── install_on_new_host.sh              ← THIS SCRIPT
+</code></pre>
+<h3 id="82-system-level-file-placement">8.2 System-Level File Placement</h3>
+<pre><code>/etc/sysctl.d/
+├── 91-map2-audio-rt.conf
+├── 92-map2-audio-thp.conf
+├── 93-map2-audio-swappiness.conf
+└── 94-map2-audio-watchdog.conf
+
+/etc/default/
+├── grub.d/20-map2-audio-latency.cfg
+└── irqbalance
+
+/etc/security/limits.d/
+└── 99-map2-audio-realtime.conf
+
+/etc/modprobe.d/
+└── map2-audio-usb.conf
+
+/etc/udev/rules.d/
+└── 60-map2-ioschedulers.rules
+
+/etc/guitarfx-mode.conf
+/etc/map2/environment
+
+/etc/systemd/system/
+├── map2-backend.service
+├── map2-boot-manager.service
+├── map2-system-check.service
+├── map2-cpu-governor.service
+├── map2-disable-turbo.service
+├── map2-verify-isolation.service
+├── map2-lcd.service
+├── map2-lcd-boot.service
+├── map2-port80-proxy.service
+├── map2-backend.service.d/
+│   └── 10-mode.conf
+├── user@.service.d/
+│   └── pipewire-affinity.conf
+└── ...
+
+/etc/systemd/journald.conf.d/
+└── map2-audio.conf
+
+/usr/local/bin/
+├── map2-mode                           ← Mode manager symlink
+└── map2-verify-isolation.sh            ← CPU isolation verifier
+
+/home/mm/.config/pipewire/pipewire.conf.d/
+└── 99-map2-audio-latency.conf
+
+/home/mm/.map2/                         ← User config directory
+├── config.json
+├── data/
+└── deployment.json
+
+/home/mm/.local/share/map2/             ← User data directory
+├── nam/                                ← NAM models
+├── ir/
+│   ├── cabinets/
+│   ├── reverbs/
+│   └── user/
+└── soundfonts/
+
+/var/lib/map2/                          ← System data directory
+├── nam/
+├── ir/
+│   └── downloads/
+└── soundfonts/
+</code></pre>
+<hr>
+<h2 id="9-one-command-fresh-install-script">9. One-Command Fresh Install Script</h2>
+<p>The complete install script is located at:</p>
+<pre><code>/home/mm/map2-audio/install_on_new_host.sh
+</code></pre>
+<h3 id="usage">Usage</h3>
+<pre><code class="language-bash"># Full installation (interactive, prompts for reboot)
+sudo bash install_on_new_host.sh
+
+# Set specific mode
+sudo bash install_on_new_host.sh --mode audio
+sudo bash install_on_new_host.sh --mode all-in-one
+sudo bash install_on_new_host.sh --mode management
+
+# Dry run (preview only)
+sudo bash install_on_new_host.sh --dry-run
+
+# Skip reboot prompt
+sudo bash install_on_new_host.sh --skip-reboot
+
+# Different user
+sudo bash install_on_new_host.sh --user myuser
+</code></pre>
+<h3 id="what-the-script-does-18-phases">What the Script Does (18 Phases)</h3>
+<table>
+<thead>
+<tr>
+<th>Phase</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td>Pre-flight checks (root, user, distro, disk, internet)</td>
+</tr>
+<tr>
+<td>1</td>
+<td>Install all OS packages (distro-detected)</td>
+</tr>
+<tr>
+<td>2</td>
+<td>User configuration &amp; real-time privileges</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Clone/update git repository + submodules</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Python venv + all pip packages</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Node.js + web frontend build</td>
+</tr>
+<tr>
+<td>6</td>
+<td>JUCE C++ audio engine CMake build</td>
+</tr>
+<tr>
+<td>7</td>
+<td>Directory structure creation</td>
+</tr>
+<tr>
+<td>8</td>
+<td>sysctl.d configuration (4 files)</td>
+</tr>
+<tr>
+<td>9</td>
+<td>GRUB kernel parameters (⚡ REBOOT)</td>
+</tr>
+<tr>
+<td>10</td>
+<td>IRQ balance configuration</td>
+</tr>
+<tr>
+<td>11</td>
+<td>USB audio optimization + I/O scheduler</td>
+</tr>
+<tr>
+<td>12</td>
+<td>PipeWire low-latency configuration</td>
+</tr>
+<tr>
+<td>13</td>
+<td>systemd services installation (10 services)</td>
+</tr>
+<tr>
+<td>14</td>
+<td>Mode configuration (/etc/guitarfx-mode.conf)</td>
+</tr>
+<tr>
+<td>15</td>
+<td>Enable &amp; start services</td>
+</tr>
+<tr>
+<td>16</td>
+<td>Shell aliases &amp; convenience scripts</td>
+</tr>
+<tr>
+<td>17</td>
+<td>Firewall configuration</td>
+</tr>
+<tr>
+<td>18</td>
+<td>Installation verification</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="10-verification-checklist">10. Verification Checklist</h2>
+<p>Run this checklist on the new host <strong>after reboot</strong> to confirm 100% success.</p>
+<h3 id="101-kernel-cpu-isolation">10.1 Kernel &amp; CPU Isolation</h3>
+<pre><code class="language-bash"># ✅ Check kernel parameters are active
+cat /proc/cmdline | grep -o &quot;isolcpus=4,5&quot;
+cat /proc/cmdline | grep -o &quot;nohz_full=4,5&quot;
+cat /proc/cmdline | grep -o &quot;rcu_nocbs=4,5&quot;
+cat /proc/cmdline | grep -o &quot;threadirqs&quot;
+
+# ✅ Run verification script
+/usr/local/bin/map2-verify-isolation.sh --verbose
+</code></pre>
+<h3 id="102-sysctl-values">10.2 sysctl Values</h3>
+<pre><code class="language-bash"># ✅ RT scheduling
+sysctl kernel.sched_rt_runtime_us   # → 2950000
+sysctl kernel.sched_rt_period_us    # → 3000000
+
+# ✅ Memory
+sysctl vm.swappiness                 # → 0
+sysctl kernel.nmi_watchdog           # → 0
+
+# ✅ THP disabled
+cat /sys/kernel/mm/transparent_hugepage/enabled   # → [never]
+</code></pre>
+<h3 id="103-cpu-governor">10.3 CPU Governor</h3>
+<pre><code class="language-bash"># ✅ All CPUs at performance
+cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor   # → performance
+</code></pre>
+<h3 id="104-pipewire-audio">10.4 PipeWire &amp; Audio</h3>
+<pre><code class="language-bash"># ✅ PipeWire running
+systemctl --user status pipewire.service
+
+# ✅ Quantum and rate
+pw-metadata -n settings | grep clock.quantum      # → 64
+pw-metadata -n settings | grep clock.rate          # → 48000
+
+# ✅ JACK library is PipeWire
+ldconfig -p | grep libjack.so.0                    # → pipewire path
+</code></pre>
+<h3 id="105-services">10.5 Services</h3>
+<pre><code class="language-bash"># ✅ Backend running
+systemctl status map2-backend.service
+curl -s http://localhost:8080/api/health | jq .
+
+# ✅ All services enabled
+for svc in map2-backend map2-boot-manager map2-cpu-governor map2-verify-isolation map2-disable-turbo; do
+    echo &quot;$svc: $(systemctl is-enabled ${svc}.service)&quot;
+done
+</code></pre>
+<h3 id="106-application">10.6 Application</h3>
+<pre><code class="language-bash"># ✅ Python imports
+source ~/map2-audio/.venv/bin/activate
+python3 -c &quot;import fastapi, uvicorn, sqlalchemy, numpy, textual; print('All imports OK')&quot;
+
+# ✅ JUCE engine
+python3 -c &quot;import sys; sys.path.insert(0, 'juce-engine/build'); import map2_audio_engine; print('JUCE engine OK')&quot;
+
+# ✅ Web UI served
+curl -s http://localhost:8080/ | head -5
+
+# ✅ API docs
+curl -s http://localhost:8080/docs | head -5
+</code></pre>
+<h3 id="107-mode-verification">10.7 Mode Verification</h3>
+<pre><code class="language-bash"># ✅ Mode consistent across all stores
+map2-mode status
+map2-mode verify
+</code></pre>
+<h3 id="108-latency-test">10.8 Latency Test</h3>
+<pre><code class="language-bash"># ✅ Measure actual round-trip latency
+# Option A: PipeWire native
+pw-top   # Check quantum=64 → theoretical 1.33ms per buffer at 48kHz
+
+# Option B: JACK (via PipeWire JACK compat)
+jack_iodelay   # Should report &lt; 3ms total
+
+# Theoretical minimum:
+#   64 samples / 48000 Hz = 1.33 ms per buffer
+#   2 buffers (in + out) = 2.67 ms
+#   With USB overhead: ~2.8-3.0 ms total
+</code></pre>
+<h3 id="109-quick-health-summary">10.9 Quick Health Summary</h3>
+<pre><code class="language-bash"># Run the built-in validation suite
+cd ~/map2-audio
+bash validate-fixes.sh
+</code></pre>
+<hr>
+<h2 id="warnings">⚠️ Warnings</h2>
+<ol>
+<li><strong>REBOOT REQUIRED</strong> — Kernel parameters (<code>isolcpus</code>, <code>nohz_full</code>, etc.) require a full system reboot</li>
+<li><strong>LOG OUT REQUIRED</strong> — Audio group membership requires logout/login</li>
+<li><strong>Desktop Audio</strong> — The <code>isolcpus=4,5</code> parameter will remove cores 4-5 from general use. If this is also a desktop machine, normal apps will only see cores 0-3</li>
+<li><strong>Journald Volatile</strong> — The journald configuration sets <code>Storage=volatile</code>, meaning logs are lost on reboot. This is intentional for audio latency but may be undesirable for debugging. Disable by removing <code>/etc/systemd/journald.conf.d/map2-audio.conf</code></li>
+<li><strong>Swap Disabled</strong> — <code>vm.swappiness=0</code> means the system will prefer OOM-killing over swapping. Ensure sufficient RAM (recommended: 8GB+ for audio mode)</li>
+<li><strong>Turbo Boost Disabled</strong> — Reduces maximum single-core performance but eliminates frequency-scaling jitter</li>
+</ol>
+<hr>
+<h2 id="quick-reference-rsync-from-existing-host">Quick Reference: rsync from Existing Host</h2>
+<p>If you want to transplant from an existing host rather than clone from git:</p>
+<pre><code class="language-bash"># From the SOURCE host, to the NEW host:
+rsync -avz --progress \
+    --exclude='.venv' \
+    --exclude='node_modules' \
+    --exclude='juce-engine/build' \
+    --exclude='web/dist' \
+    --exclude='*.pyc' \
+    --exclude='__pycache__' \
+    --exclude='.git' \
+    --exclude='logs/*' \
+    --exclude='data/*.db*' \
+    /home/mm/map2-audio/ \
+    newhost:/home/mm/map2-audio/
+
+# Then on the NEW host:
+cd /home/mm/map2-audio
+sudo bash install_on_new_host.sh
+</code></pre>
+<hr>
+<p><em>End of Transplantation Guide</em></p>

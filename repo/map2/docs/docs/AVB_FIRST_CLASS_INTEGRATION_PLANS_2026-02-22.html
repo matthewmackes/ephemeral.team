@@ -1,0 +1,125 @@
+<h1 id="avb-first-class-integration-plans">AVB First-Class Integration Plans</h1>
+<p>Date: 2026-02-22<br>
+Owner: MAP2 AVB Engine + Backend API + Web UI<br>
+Scope: Non-hardware implementation and automated validation only</p>
+<h2 id="baseline-already-in-place">Baseline Already in Place</h2>
+<ul>
+<li>AVB router, endpoint inventory, and connection APIs exist under <code>/api/avb/router/*</code>.</li>
+<li>AVB status and device inventory APIs exist under <code>/api/avb/status</code> and <code>/api/avb/devices</code>.</li>
+<li>AVB routing GUI exists at <code>/avb-routing</code> with topology, matrix, and inspector surfaces.</li>
+<li>JUCE AVB and AVDECC bindings exist through <code>juce-engine/Source/PythonBindings.cpp</code> and <code>Map2AudioEngine</code> AVB APIs.</li>
+<li>Canonical remaining backlog already tracks readiness, channel capability, and web/API hardening as <code>T036</code>, <code>T037</code>, <code>T038</code>.</li>
+</ul>
+<h2 id="plan-1-runtime-convergence-and-truthful-status">Plan 1: Runtime Convergence and Truthful Status</h2>
+<p>Objective: Make AVB status consistent across JUCE, API, and all GUIs, with graceful no-AVB behavior.</p>
+<h3 id="workstreams">Workstreams</h3>
+<ol>
+<li>
+<p>JUCE and backend readiness convergence<br>
+- Implement one canonical readiness model with states: <code>enabled</code>, <code>configured</code>, <code>operational</code>, <code>degraded</code>.<br>
+- Replace fragmented checks with shared evaluator consumed by <code>/api/avb/status</code>, <code>/api/avb/devices</code>, and AVB service gating.<br>
+- Align interface source precedence: config store, persisted AVB marker metadata, env override.</p>
+</li>
+<li>
+<p>API reliability and lifecycle correctness<br>
+- Bind AVB router discovery/cleanup startup and shutdown to FastAPI lifespan.<br>
+- Add health counters for discovery loop state and endpoint counts by source.<br>
+- Return deterministic JSON error envelopes for unavailable AVB stack paths.</p>
+</li>
+<li>
+<p>GUI status unification and graceful fallback<br>
+- Add shared AVB status model in web state so all AVB views render from the same contract.<br>
+- Replace raw JSON parse failures with actionable diagnostics (proxy/static mismatch, non-JSON API response).<br>
+- If AVB is absent, show explicit degraded cards and disabled actions (not stack traces).</p>
+</li>
+</ol>
+<h3 id="acceptance-criteria-no-hardware">Acceptance Criteria (No Hardware)</h3>
+<ul>
+<li><code>/api/avb/status</code> and <code>/api/avb/devices</code> report coherent availability states in all simulated states.</li>
+<li>No AVB GUI shows raw parser exceptions; each failure state includes operator remediation text.</li>
+<li>Startup and shutdown tests verify router loop lifecycle wiring.</li>
+</ul>
+<h3 id="dependencies">Dependencies</h3>
+<ul>
+<li>Delivers and closes: <code>T036</code>, <code>T038</code></li>
+<li>Enables: <code>T037</code> and deep signal-chain integration</li>
+</ul>
+<h2 id="plan-2-avb-as-first-class-signal-chain-io">Plan 2: AVB as First-Class Signal-Chain I/O</h2>
+<p>Objective: Treat AVB inputs/outputs like native chain I/O endpoints throughout engine, API, and UI.</p>
+<h3 id="workstreams_1">Workstreams</h3>
+<ol>
+<li>
+<p>JUCE capability surface for chain-level routing<br>
+- Expose canonical AVB channel capabilities from JUCE/AVDECC descriptors:<br>
+  - <code>local_inputs[]</code>, <code>local_outputs[]</code>, <code>avb_talkers[]</code>, <code>avb_listeners[]</code><br>
+- Remove synthetic defaults when authoritative descriptor data exists.<br>
+- Preserve explicit unknown values when data is not yet discoverable.</p>
+</li>
+<li>
+<p>Management API unification<br>
+- Add canonical endpoint <code>GET /api/avb/capabilities/channels</code>.<br>
+- Refactor <code>/api/audio/ports</code> to consume canonical capability model (or strict adapter).<br>
+- Add signal-chain route semantics so AVB endpoints can be selected in chain input/output assignment APIs.</p>
+</li>
+<li>
+<p>GUI chain integration<br>
+- Extend chain editor and routing controls to include AVB endpoints in source/sink pickers.<br>
+- Surface channel counts, sample rates, format, ownership, and availability in chain UX.<br>
+- Add preflight validation warnings for incompatible channel count or sample-rate mismatches.</p>
+</li>
+</ol>
+<h3 id="acceptance-criteria-no-hardware_1">Acceptance Criteria (No Hardware)</h3>
+<ul>
+<li>Capability endpoint returns deterministic schema in mocked JUCE/AVDECC states.</li>
+<li>AVB endpoints appear in chain source/sink selectors and are persisted in chain payloads.</li>
+<li>Audio ports and AVB routing views reflect the same channel counts and directionality.</li>
+</ul>
+<h3 id="dependencies_1">Dependencies</h3>
+<ul>
+<li>Depends on: Plan 1 readiness/status convergence</li>
+<li>Delivers and closes: <code>T037</code></li>
+</ul>
+<h2 id="plan-3-unified-routing-studio-and-operations-grade-avb-ux">Plan 3: Unified Routing Studio and Operations-Grade AVB UX</h2>
+<p>Objective: Provide one coherent GUI for all routing concepts plus fleet-visible AVB health across management views.</p>
+<h3 id="workstreams_2">Workstreams</h3>
+<ol>
+<li>
+<p>Unified routing studio GUI<br>
+- Build a dedicated routing studio view that combines:<br>
+  - Node topology graph (MAP2 + AVDECC entities)<br>
+  - Talker/listener matrix<br>
+  - Signal-chain mapping panel (chain input/output to AVB endpoints)<br>
+  - Connection lifecycle timeline (connect, admit, create, start, rollback)<br>
+- Make all edits transactional with explicit dry-run validation and rollback messaging.</p>
+</li>
+<li>
+<p>Global AVB health surfaces across GUI<br>
+- Add an AVB status widget to main dashboard/header with canonical runtime states.<br>
+- Add AVB section to node/engine health pages with readiness, PTP lock, TSN/qdisc state, and stream counts.<br>
+- Keep all pages resilient when AVB is disabled or unavailable.</p>
+</li>
+<li>
+<p>Operations and diagnostics UX<br>
+- Add guided troubleshooting panel linked to known remediation actions.<br>
+- Expose per-connection trace IDs and stream health counters in inspector/detail panes.<br>
+- Add exportable diagnostics bundle metadata (JSON summary for incident handoff).</p>
+</li>
+</ol>
+<h3 id="acceptance-criteria-no-hardware_2">Acceptance Criteria (No Hardware)</h3>
+<ul>
+<li>Routing studio can represent and validate all existing routing concepts from current requirements.</li>
+<li>Dashboard, AVB routing, and chain management surfaces all consume the same AVB status contract.</li>
+<li>Operator can complete route create/change/remove workflows with deterministic feedback and no hidden state drift.</li>
+</ul>
+<h3 id="dependencies_2">Dependencies</h3>
+<ul>
+<li>Depends on: Plan 1 and Plan 2</li>
+<li>Drives follow-on release readiness for deferred hardware qualification (<code>T007</code>, <code>T017</code>)</li>
+</ul>
+<h2 id="recommended-execution-order">Recommended Execution Order</h2>
+<ol>
+<li>Plan 1 (stabilize truth and lifecycle)</li>
+<li>Plan 2 (first-class chain I/O integration)</li>
+<li>Plan 3 (unified studio and full GUI ops integration)</li>
+</ol>
+<p>This order minimizes rework and keeps each GUI change grounded on stable contracts.</p>

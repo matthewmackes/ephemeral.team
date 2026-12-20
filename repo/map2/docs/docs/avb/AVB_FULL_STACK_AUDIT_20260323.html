@@ -1,0 +1,1262 @@
+<h1 id="map2-avb-full-stack-audit-report">MAP2 AVB Full-Stack Audit Report</h1>
+<p><strong>Date</strong>: 2026-03-23<br>
+<strong>Auditor</strong>: Claude Opus 4.6 (automated source-code audit)<br>
+<strong>Codebase</strong>: <code>master</code> branch, commit <code>3e3f17eb</code><br>
+<strong>Audit type</strong>: Static source-code analysis + testbed status snapshot (no live hardware)</p>
+<hr>
+<h2 id="executive-summary">Executive Summary</h2>
+<p>MAP2 has built a <strong>substantial AVB software stack</strong> spanning ~44,000 lines of code across C++ (3,881), Python services (13,087), API routes (5,806), setup scripts (3,362), Python tests (9,618), and frontend (14,183). The architecture covers IEEE 1722 AVTP audio transport, IEEE 1722.1 AVDECC device discovery/control via la_avdecc v4.3.1.1, JUCE AudioIODevice integration, Python service orchestration with SRP admission tracking, PTP monitoring, TSN qdisc management, a full N-to-M routing matrix UI, and Biamp Tesira TTP device control.</p>
+<p><strong>However, the platform is NOT production-ready for AVB.</strong></p>
+<h3 id="critical-findings">Critical findings</h3>
+<table>
+<thead>
+<tr>
+<th>Category</th>
+<th>Count</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>P0 blockers</strong> (blocks basic AVB)</td>
+<td>6</td>
+</tr>
+<tr>
+<td><strong>P1 issues</strong> (blocks compliance/interop)</td>
+<td>6</td>
+</tr>
+<tr>
+<td><strong>P2 gaps</strong> (performance/resilience/cleanup)</td>
+<td>5</td>
+</tr>
+<tr>
+<td><strong>Total remediation tasks</strong></td>
+<td>17</td>
+</tr>
+</tbody>
+</table>
+<h3 id="key-risks">Key risks</h3>
+<ol>
+<li><strong>Zero live AVB audio observed</strong> — no stream has ever carried audio on the testbed</li>
+<li><strong>All HIL qualification gates BLOCKED</strong> — Q04/Q05/Q06 cannot pass without hardware</li>
+<li><strong>PTP stuck in INITIALIZING</strong> — no grandmaster, no peer, no clock sync</li>
+<li><strong>No discovered AVDECC entities</strong> — controller wrapper exists but untested against real devices</li>
+<li><strong>Biamp Tesira interop unverified</strong> — TTP client works, AVB stream exchange never tested</li>
+<li><strong>No SRP protocol implementation in C++</strong> — Python service-level integration only</li>
+<li><strong>Advanced TSN standards absent</strong> — 802.1Qbv, 802.1Qbu, 802.1CB not implemented</li>
+</ol>
+<h3 id="readiness-verdict">Readiness verdict</h3>
+<table>
+<thead>
+<tr>
+<th>Target</th>
+<th>Ready?</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>MAP2 &lt;-&gt; MAP2 AVB audio</td>
+<td><strong>NO</strong> — unverified</td>
+</tr>
+<tr>
+<td>MAP2 &lt;-&gt; Biamp Tesira AVB interop</td>
+<td><strong>NO</strong> — unverified</td>
+</tr>
+<tr>
+<td>Production deployment</td>
+<td><strong>NO</strong> — blocked on hardware validation</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="audit-scope-and-test-context">Audit Scope and Test Context</h2>
+<h3 id="scope">Scope</h3>
+<ul>
+<li>All MAP2 source code related to AVB, AVTP, AVDECC, TSN, PTP, SRP, and Tesira</li>
+<li>Setup/deployment scripts and documentation</li>
+<li>Test infrastructure and qualification framework</li>
+<li>Frontend routing and observability surfaces</li>
+</ul>
+<h3 id="test-environment-current-testbed-2026-03-23">Test environment (current testbed, 2026-03-23)</h3>
+<ul>
+<li><strong>Host</strong>: MAP2-TESTBED, Fedora 43, Linux 6.18.5</li>
+<li><strong>PTP state</strong>: INITIALIZING (no peer)</li>
+<li><strong>Discovered nodes</strong>: 0</li>
+<li><strong>Active streams</strong>: 0</li>
+<li><strong>AVDECC entities</strong>: 0</li>
+<li><strong>Tesira devices</strong>: 0 connected</li>
+</ul>
+<h3 id="out-of-scope">Out of scope</h3>
+<ul>
+<li>Runtime packet captures (no live traffic)</li>
+<li>Latency/jitter measurements (no streams)</li>
+<li>Multi-node cluster testing (single node only)</li>
+<li>Biamp Tesira hardware testing (no units available)</li>
+</ul>
+<hr>
+<h2 id="audit-methodology">Audit Methodology</h2>
+<ol>
+<li><strong>Source inventory</strong>: Enumerated all AVB-related files by searching for AVB, AVTP, AVDECC, gPTP, SRP, TSN, Tesira keywords</li>
+<li><strong>Code analysis</strong>: Read all key implementation files, traced data flow from UI through API to C++ engine</li>
+<li><strong>Standard mapping</strong>: Mapped implementation against IEEE 802.1AS, 802.1Qav, 802.1Qat, 802.1Qbv, 802.1Qbu, 802.1CB, 1722, 1722.1</li>
+<li><strong>Test analysis</strong>: Counted and categorized all test functions, identified hardware-gated vs software-only tests</li>
+<li><strong>Architecture tracing</strong>: Traced AVB stream lifecycle from creation through transport to teardown</li>
+<li><strong>Evidence classification</strong>: Each finding labeled as VERIFIED / PARTIAL / MISSING / BROKEN / NOT TESTABLE / DELEGATED</li>
+</ol>
+<hr>
+<h2 id="layer-1-hardware">Layer 1: Hardware</h2>
+<h3 id="what-exists">What exists</h3>
+<ul>
+<li><strong>NIC detection</strong>: <code>scripts/setup_avb.sh</code> (1,206 lines) enumerates <code>/sys/class/net/*</code>, calls <code>ethtool -T</code> to detect hardware timestamping, filters virtual interfaces</li>
+<li><strong>Hardware matrix</strong>: <code>docs/avb-setup.md</code> documents tested NICs:</li>
+<li>Intel I210 (I210-AT/IS) — 1 Gbps — Recommended</li>
+<li>Intel I225 (I225-LM/IT) — 2.5 Gbps — Excellent</li>
+<li>Intel I350-T4 — 1 Gbps — Limited</li>
+<li>Marvell 88E6352 — Switch chip — Embedded only</li>
+<li><strong>Interface selection</strong>: <code>MAP2_AVB_INTERFACE</code> env var or <code>/etc/map2/avb-enabled</code> marker file</li>
+<li><strong>Capability validation</strong>: <code>AvbStream.h:246</code> <code>checkCapabilities()</code> verifies <code>CAP_NET_RAW</code> via libcap</li>
+</ul>
+<h3 id="what-works">What works</h3>
+<ul>
+<li><strong>VERIFIED</strong>: NIC detection logic in setup scripts</li>
+<li><strong>VERIFIED</strong>: ethtool-based TSN feature detection</li>
+<li><strong>VERIFIED</strong>: Interface selection and validation chain</li>
+</ul>
+<h3 id="what-is-missing-not-testable">What is missing / not testable</h3>
+<ul>
+<li><strong>NOT TESTABLE</strong>: No AVB-capable NIC currently connected to testbed</li>
+<li><strong>NOT TESTABLE</strong>: Hardware timestamping not validated on live hardware</li>
+<li><strong>MISSING</strong>: No automated NIC qualification test (only manual ethtool check)</li>
+</ul>
+<h3 id="evidence">Evidence</h3>
+<ul>
+<li><code>scripts/setup_avb.sh</code> — hardware detection section</li>
+<li><code>juce-engine/Source/AvbStream.h:246</code> — <code>checkCapabilities()</code></li>
+<li><code>docs/avb-setup.md</code> — NIC compatibility table</li>
+</ul>
+<hr>
+<h2 id="layer-2-kernel-drivers">Layer 2: Kernel / Drivers</h2>
+<h3 id="what-exists_1">What exists</h3>
+<ul>
+<li><strong>PTP monitoring</strong>: <code>app/services/avb/ptp_monitor.py</code> (277 lines)</li>
+<li><code>PTPMonitor</code> class (line 39) with async <code>get_status()</code> (line 52)</li>
+<li>Queries <code>pmc</code> tool, <code>systemctl</code>, and <code>journalctl</code> for ptp4l state</li>
+<li>Returns <code>PTPStatus</code> dataclass (line 20): state, offset_ns, mean_path_delay_ns, grandmaster_id</li>
+<li><strong>PTP setup</strong>: <code>scripts/setup_avb_ptp.sh</code> (390 lines)</li>
+<li>Generates <code>/etc/ptp4l.conf</code> with gPTP profile (<code>transportSpecific 0x1</code>, <code>delay_mechanism P2P</code>)</li>
+<li>Installs <code>map2-ptp4l.service</code> and <code>map2-phc2sys.service</code> systemd units</li>
+<li><strong>Clock drift capture</strong>: <code>scripts/avb_capture_clock_drift.sh</code> (246 lines)</li>
+<li>tcpdump + libavtp-based AVTP frame timing analysis</li>
+<li><strong>PTP clock read</strong>: <code>Map2AudioEngine.cpp</code> <code>getCurrentPtpTimestampNs()</code> reads <code>CLOCK_TAI</code>, falls back to <code>system_clock</code></li>
+</ul>
+<h3 id="what-works_1">What works</h3>
+<ul>
+<li><strong>VERIFIED</strong>: PTP monitoring service runs and returns structured status</li>
+<li><strong>VERIFIED</strong>: PTP setup script generates correct gPTP configuration</li>
+<li><strong>VERIFIED</strong>: phc2sys service configured for system-to-hardware clock sync</li>
+</ul>
+<h3 id="what-is-partial-delegated">What is partial / delegated</h3>
+<ul>
+<li><strong>DELEGATED</strong>: gPTP participation entirely handled by external <code>ptp4l</code> daemon — MAP2 has no native 802.1AS implementation</li>
+<li><strong>DELEGATED</strong>: Grandmaster election controlled by <code>ptp4l</code> <code>priority1</code> configuration, not by MAP2 application logic</li>
+<li><strong>PARTIAL</strong>: PTP status is read-only; MAP2 cannot influence clock domain, priority, or boundary clock behavior at runtime</li>
+</ul>
+<h3 id="what-is-blocked">What is blocked</h3>
+<ul>
+<li><strong>NOT TESTABLE</strong>: PTP currently stuck in <code>INITIALIZING</code> (no peer on network)</li>
+<li><strong>NOT TESTABLE</strong>: Clock offset accuracy, grandmaster stability, path delay measurements</li>
+<li><strong>NOT TESTABLE</strong>: phc2sys hardware clock synchronization</li>
+</ul>
+<h3 id="evidence_1">Evidence</h3>
+<ul>
+<li><code>app/services/avb/ptp_monitor.py:39</code> — <code>PTPMonitor</code> class</li>
+<li><code>app/services/avb/ptp_monitor.py:52</code> — <code>get_status()</code> method</li>
+<li><code>scripts/setup_avb_ptp.sh</code> — ptp4l.conf generation</li>
+<li><code>scripts/avb_capture_clock_drift.sh</code> — drift analysis script</li>
+</ul>
+<hr>
+<h2 id="layer-3-tsn-networking">Layer 3: TSN / Networking</h2>
+<h3 id="what-exists_2">What exists</h3>
+<ul>
+<li><strong>TSN qdisc manager</strong>: <code>app/services/avb/tsn_qdisc.py</code> (298 lines)</li>
+<li><code>TsnQdiscManager</code> class (line 50) with async <code>get_status()</code> (line 61)</li>
+<li>Parses <code>tc qdisc show</code> output for mqprio, CBS, ETF configuration</li>
+<li>Returns <code>TsnStatus</code> dataclass (line 19): interface, mqprio_configured, cbs_configured, etf_configured, vlan_configured</li>
+<li><strong>TSN setup</strong>: <code>scripts/setup_avb_qdiscs.sh</code> (326 lines)</li>
+<li>Configures mqprio (3 traffic classes), CBS (credit-based shaper), ETF (earliest-txtime-first)</li>
+<li>Creates VLAN 2 for AVB Class A traffic isolation</li>
+<li>CBS parameters: idleslope 10 Mbps, sendslope -990 Mbps for 1 Gbps link</li>
+<li><strong>SRP admission service</strong>: <code>app/services/avb/srp_admission.py</code> (1,111 lines)</li>
+<li><code>SrpAdmissionService</code> class (line 562)</li>
+<li><code>SrpAdmissionResult</code> dataclass (line 99): decision, reason_code, daemon_type, reservation_id</li>
+<li>Integrates with external SRP daemon (mrpd/msrpd) via UDP/UDS socket</li>
+<li><strong>SRP audit log</strong>: <code>app/services/avb/srp_log_store.py</code> (163 lines) — SQLite persistence for admission decisions</li>
+</ul>
+<h3 id="ieee-8021qav-credit-based-shaper-partial">IEEE 802.1Qav (Credit-Based Shaper) — PARTIAL</h3>
+<ul>
+<li><strong>VERIFIED</strong>: CBS configuration via tc qdisc in setup scripts</li>
+<li><strong>VERIFIED</strong>: Hardware offload attempted with software fallback</li>
+<li><strong>NOT TESTABLE</strong>: No live traffic to validate shaping behavior</li>
+</ul>
+<h3 id="ieee-8021qat-srp-stream-reservation-partial">IEEE 802.1Qat (SRP / Stream Reservation) — PARTIAL</h3>
+<ul>
+<li><strong>VERIFIED</strong>: Python service integrates with external SRP daemon</li>
+<li><strong>MISSING</strong>: No C++ MSRP/MVRP protocol implementation — cannot make or withdraw reservations natively</li>
+<li><strong>MISSING</strong>: No SRP participation in the JUCE engine layer</li>
+</ul>
+<h3 id="ieee-8021qbv-time-aware-shaper-tas-missing">IEEE 802.1Qbv (Time-Aware Shaper / TAS) — MISSING</h3>
+<ul>
+<li>No code references found anywhere in the codebase</li>
+<li>No gate control list (GCL) configuration</li>
+</ul>
+<h3 id="ieee-8021qbu-frame-preemption-missing">IEEE 802.1Qbu (Frame Preemption) — MISSING</h3>
+<ul>
+<li>No code references found</li>
+</ul>
+<h3 id="ieee-8021cb-frame-replication-and-elimination-for-reliability-frer-missing">IEEE 802.1CB (Frame Replication and Elimination for Reliability / FRER) — MISSING</h3>
+<ul>
+<li>No code references found</li>
+<li>No redundancy path support</li>
+</ul>
+<h3 id="evidence_2">Evidence</h3>
+<ul>
+<li><code>app/services/avb/tsn_qdisc.py:50</code> — <code>TsnQdiscManager</code> class</li>
+<li><code>app/services/avb/srp_admission.py:562</code> — <code>SrpAdmissionService</code> class</li>
+<li><code>scripts/setup_avb_qdiscs.sh</code> — qdisc setup with CBS/ETF/VLAN</li>
+</ul>
+<hr>
+<h2 id="layer-4-avtp-ieee-1722">Layer 4: AVTP (IEEE 1722)</h2>
+<h3 id="what-exists_3">What exists</h3>
+<ul>
+<li><strong>AVTP stream</strong>: <code>juce-engine/Source/AvbStream.h</code> (312 lines) + <code>AvbStream.cpp</code> (657 lines)</li>
+<li>IEEE 1722 AVTP AAF (Audio Format) — 24-byte header + interleaved float payload</li>
+<li>AF_PACKET raw sockets (<code>ETH_P_TSN</code>) for deterministic &lt;2ms latency</li>
+<li><code>sendFrame()</code> (line 183): talker transmit, RT-safe, no allocations</li>
+<li><code>receiveFrame()</code> (line 196): listener receive, RT-safe, no allocations</li>
+<li>Hardware timestamping via <code>SO_TIMESTAMPING</code> (line 264: <code>configureTimestamping()</code>)</li>
+<li>Sequence tracking: 0-255 wrap, gap detection, atomic stats counters</li>
+<li>NSR codes for 8 kHz through 192 kHz; format codes for 16/24/32-bit</li>
+<li><strong>JUCE audio device</strong>: <code>AvbAudioIODevice.h</code> (285 lines) + <code>.cpp</code> (449 lines)</li>
+<li>Full <code>juce::AudioIODevice</code> implementation</li>
+<li>Separate network thread for AVTP frame send/receive</li>
+<li>SPSC ring buffers (<code>AvbRingBuffer.h</code>, 221 lines) decouple JUCE RT thread from network thread</li>
+<li>Supports 44.1/48/88.2/96 kHz sample rates</li>
+<li><strong>JUCE device type</strong>: <code>AvbAudioIODeviceType.h</code> (147 lines) + <code>.cpp</code> (347 lines)</li>
+<li>Registers "AVB/TSN" device type with JUCE AudioDeviceManager</li>
+<li><code>scanForDevices()</code> lists local talker/listener + discovered mDNS devices</li>
+<li><code>isAvbAvailable()</code> checks config, interface, ptp4l</li>
+<li><strong>Tesira AVB node</strong>: <code>TesiraAvbNode.h</code> (134 lines) + <code>.cpp</code> (166 lines)</li>
+<li>RT-safe per-channel gain/mute for Biamp Tesira Forte (up to 5 devices, 128 channels each)</li>
+<li>Atomic state for all controls, pre-allocated scratch buffer, metering ring buffer</li>
+<li><strong>Exception handling</strong>: <code>AvbException.h</code> (62 lines)</li>
+<li>Init-only exceptions: <code>AvbCapabilityException</code>, <code>AvbSocketException</code>, <code>AvbConfigException</code>, <code>AvbTimestampException</code></li>
+<li><strong>Ring buffer</strong>: <code>AvbRingBuffer.h</code> (221 lines)</li>
+<li>SPSC lock-free, power-of-2 capacity, cache-line aligned atomics</li>
+</ul>
+<h3 id="what-works-code-verified">What works (code-verified)</h3>
+<ul>
+<li><strong>VERIFIED</strong>: AVTP AAF packet format construction and parsing</li>
+<li><strong>VERIFIED</strong>: AF_PACKET raw socket creation and binding</li>
+<li><strong>VERIFIED</strong>: RT-safe sendFrame/receiveFrame with pre-allocated buffers</li>
+<li><strong>VERIFIED</strong>: Sequence number tracking and gap detection</li>
+<li><strong>VERIFIED</strong>: Hardware timestamp capability detection</li>
+<li><strong>VERIFIED</strong>: Ring buffer thread safety (SPSC acquire/release semantics)</li>
+<li><strong>VERIFIED</strong>: JUCE AudioIODevice lifecycle (open/close/start/stop)</li>
+<li><strong>VERIFIED</strong>: Tesira AVB node atomic gain/mute processing</li>
+</ul>
+<h3 id="what-is-unverified">What is unverified</h3>
+<ul>
+<li><strong>NOT TESTABLE</strong>: Actual audio fidelity through AVTP transport</li>
+<li><strong>NOT TESTABLE</strong>: End-to-end latency through ring buffer chain</li>
+<li><strong>NOT TESTABLE</strong>: Timestamp accuracy under real network conditions</li>
+<li><strong>NOT TESTABLE</strong>: Behavior under packet loss or reordering</li>
+</ul>
+<h3 id="what-is-partial">What is partial</h3>
+<ul>
+<li><strong>PARTIAL</strong>: Only AVTP AAF subtype implemented — no CRF (Clock Reference Format), CVF (Compressed Video Format), or ACF (Ancillary Control Format)</li>
+<li><strong>PARTIAL</strong>: Presentation time offset is configurable but playout timing is not enforced by a media clock recovery loop</li>
+</ul>
+<h3 id="build-status">Build status</h3>
+<ul>
+<li><code>USE_AVB=ON</code> (default) — <code>juce-engine/CMakeLists.txt:178</code></li>
+<li>Requires: <code>libavtp-dev</code>, <code>libcap-dev</code></li>
+<li>Compile flag: <code>HAS_AVB=1</code> when dependencies found</li>
+</ul>
+<h3 id="evidence_3">Evidence</h3>
+<ul>
+<li><code>juce-engine/Source/AvbStream.h:183</code> — <code>sendFrame()</code> declaration</li>
+<li><code>juce-engine/Source/AvbStream.h:196</code> — <code>receiveFrame()</code> declaration</li>
+<li><code>juce-engine/Source/AvbStream.h:246</code> — <code>checkCapabilities()</code></li>
+<li><code>juce-engine/Source/AvbStream.h:264</code> — <code>configureTimestamping()</code></li>
+<li><code>juce-engine/Source/AvbAudioIODevice.h</code> — full JUCE device implementation</li>
+<li><code>juce-engine/Source/AvbRingBuffer.h</code> — SPSC lock-free buffer</li>
+<li><code>juce-engine/Source/TesiraAvbNode.h</code> — RT-safe Tesira node processing</li>
+<li><code>juce-engine/CMakeLists.txt:178</code> — <code>USE_AVB</code> option</li>
+</ul>
+<hr>
+<h2 id="layer-5-avdecc-ieee-17221">Layer 5: AVDECC (IEEE 1722.1)</h2>
+<h3 id="what-exists_4">What exists</h3>
+<ul>
+<li><strong>AVDECC controller</strong>: <code>juce-engine/Source/AvdeccController.h</code> (175 lines) + <code>.cpp</code> (560 lines)</li>
+<li>Wraps la_avdecc v4.3.1.1 (L-Acoustics production AVDECC library)</li>
+<li>Inherits <code>la::avdecc::controller::Controller::DefaultedObserver</code></li>
+<li><code>onEntityOnline()</code> (line 136): populates entity cache after full AEM enumeration</li>
+<li><code>getDiscoveredEntities()</code> (line 109): returns cached entities</li>
+<li><code>getEntityModelJson()</code> (line 110): returns full AEM tree as JSON</li>
+<li><code>connectStream()</code> (line 112): ACMP CONNECT_TX with std::promise/std::future (5s timeout)</li>
+<li><code>disconnectStream()</code> (line 114): ACMP DISCONNECT_TX</li>
+<li><code>getStreamFormat()</code> (line 119) / <code>setStreamFormat()</code> (line 126): AECP GET/SET_STREAM_FORMAT</li>
+<li><code>getActiveConnections()</code> (line 117): returns connection list</li>
+<li><strong>Descriptors</strong>: <code>AvdeccDescriptors.h</code> (366 lines)</li>
+<li>IEEE 1722.1-2013 binary PDU structs: EntityDescriptor, ConfigurationDescriptor, StreamDescriptor</li>
+<li>DescriptorType enum: ENTITY, CONFIGURATION, AUDIO_UNIT, STREAM_INPUT, STREAM_OUTPUT, CLOCK_SOURCE, CLOCK_DOMAIN</li>
+<li><strong>AEM cache</strong>: <code>app/services/avb/aem_cache.py</code> (593 lines)</li>
+<li>Caches AVDECC entity model descriptors, hit/miss stats, invalidation</li>
+<li><strong>Python bindings</strong>: <code>juce-engine/Source/PythonBindings.cpp</code></li>
+<li><code>is_avdecc_available()</code>, <code>get_avdecc_entities()</code>, <code>get_avdecc_entity_model()</code></li>
+<li><code>connect_stream()</code>, <code>disconnect_stream()</code>, <code>get_active_connections()</code></li>
+<li><code>get_stream_format()</code>, <code>set_stream_format()</code></li>
+<li>Fallback stubs when <code>HAS_AVDECC</code> disabled</li>
+</ul>
+<h3 id="what-works-code-verified_1">What works (code-verified)</h3>
+<ul>
+<li><strong>VERIFIED</strong>: Entity discovery observer pattern via la_avdecc</li>
+<li><strong>VERIFIED</strong>: Async-to-sync bridge for ACMP operations (5s timeout)</li>
+<li><strong>VERIFIED</strong>: AEM tree serialization to JSON</li>
+<li><strong>VERIFIED</strong>: Python binding interface matches C++ API</li>
+<li><strong>VERIFIED</strong>: Graceful fallback when AVDECC disabled (stub functions return empty)</li>
+</ul>
+<h3 id="what-is-partial_1">What is partial</h3>
+<ul>
+<li><strong>PARTIAL</strong>: Controller role only — MAP2 does not present itself as an AVDECC entity (no entity descriptors for MAP2 itself)</li>
+<li><strong>PARTIAL</strong>: No AEM descriptor validation against remote devices (trusts la_avdecc parsing)</li>
+<li><strong>PARTIAL</strong>: Stream format negotiation exists but conflict resolution is undefined</li>
+</ul>
+<h3 id="what-is-unverified_1">What is unverified</h3>
+<ul>
+<li><strong>NOT TESTABLE</strong>: Entity discovery against real AVB devices</li>
+<li><strong>NOT TESTABLE</strong>: ACMP connect/disconnect with real streams</li>
+<li><strong>NOT TESTABLE</strong>: AEM tree completeness for Biamp Tesira entities</li>
+<li><strong>NOT TESTABLE</strong>: Stream format set/get against Tesira devices</li>
+</ul>
+<h3 id="build-status_1">Build status</h3>
+<ul>
+<li><code>USE_AVDECC=OFF</code> (default) — <code>juce-engine/CMakeLists.txt:205</code></li>
+<li>Requires: <code>libpcap-devel</code></li>
+<li>FetchContent pulls <code>la_avdecc</code> tag <code>v4.3.1.1</code></li>
+<li>Compile flag: <code>HAS_AVDECC=1</code> when enabled and libpcap found</li>
+</ul>
+<h3 id="legacy-files-not-compiled">Legacy files (not compiled)</h3>
+<ul>
+<li><code>AvdeccEntity.h/cpp</code> — old custom entity model</li>
+<li><code>AvdeccEntityModel.h/cpp</code> — old AEM tree</li>
+<li><code>AvdeccEnumerator.h/cpp</code> — old discovery</li>
+<li>Kept on disk for reference only; not in CMake sources list</li>
+</ul>
+<h3 id="evidence_4">Evidence</h3>
+<ul>
+<li><code>juce-engine/Source/AvdeccController.h:109</code> — <code>getDiscoveredEntities()</code></li>
+<li><code>juce-engine/Source/AvdeccController.h:112</code> — <code>connectStream()</code></li>
+<li><code>juce-engine/Source/AvdeccController.h:136</code> — <code>onEntityOnline()</code></li>
+<li><code>juce-engine/Source/AvdeccDescriptors.h</code> — IEEE 1722.1 structs</li>
+<li><code>juce-engine/CMakeLists.txt:205</code> — <code>USE_AVDECC</code> option</li>
+<li><code>app/services/avb/aem_cache.py</code> — AEM caching service</li>
+</ul>
+<hr>
+<h2 id="layer-6-map2-application-integration">Layer 6: MAP2 Application Integration</h2>
+<h3 id="what-exists_5">What exists</h3>
+<h4 id="engine-integration">Engine integration</h4>
+<ul>
+<li><code>Map2AudioEngine.h:177</code> — <code>isAvbAvailable()</code>: checks HAS_AVB, env vars, interface, ptp4l</li>
+<li><code>Map2AudioEngine.h:178</code> — <code>createAvbStream()</code>: creates AvbAudioIODevice</li>
+<li><code>Map2AudioEngine.h:182-184</code> — <code>startAvbStream()</code>, <code>stopAvbStream()</code>, <code>deleteAvbStream()</code></li>
+<li><code>Map2AudioEngine.h:185</code> — <code>getAvbStreamStats()</code>: returns AvbStreamRuntimeStats</li>
+<li><code>Map2AudioEngine.h:189</code> — <code>listAvbStreams()</code>: returns active stream IDs</li>
+<li><code>Map2AudioEngine.h:196</code> — <code>getAvbInterfaceInfo()</code>: returns interface status</li>
+<li><code>Map2AudioEngine.h:1293</code> — <code>getAvdeccController()</code>: access to AVDECC controller</li>
+<li><code>Map2AudioEngine.h:1367</code> — <code>avdeccController_</code> member (unique_ptr)</li>
+</ul>
+<h4 id="python-services-7281-lines-total-in-appservicesavb">Python services (7,281 lines total in <code>app/services/avb/</code>)</h4>
+<ul>
+<li><strong>AvbService</strong> (<code>avb_service.py:97</code>, 1,213 lines): stream lifecycle — create/delete/start/stop, engine binding, SRP binding</li>
+<li><strong>AvbRouter</strong> (<code>avb_router.py:144</code>, 2,593 lines): N-to-M routing matrix, talker/listener discovery cache, connection state machine, SRP integration</li>
+<li><strong>AvbDiscovery</strong> (<code>avb_discovery.py</code>, 529 lines): mDNS <code>_map2-avb._tcp</code> service discovery + AVDECC entity enumeration</li>
+<li><strong>PTPMonitor</strong> (<code>ptp_monitor.py:39</code>, 277 lines): async ptp4l status monitoring</li>
+<li><strong>TsnQdiscManager</strong> (<code>tsn_qdisc.py:50</code>, 298 lines): tc qdisc status/management</li>
+<li><strong>SrpAdmissionService</strong> (<code>srp_admission.py:562</code>, 1,111 lines): SRP daemon integration + admission decisions</li>
+<li><strong>SrpAdmissionLogStore</strong> (<code>srp_log_store.py</code>, 163 lines): SQLite audit trail</li>
+<li><strong>AvbReadiness</strong> (<code>readiness.py:26</code>, 274 lines): multi-check readiness evaluation</li>
+<li><strong>AemCache</strong> (<code>aem_cache.py</code>, 593 lines): AVDECC entity model descriptor caching</li>
+</ul>
+<h4 id="api-routes-approutesavbpy-4017-lines">API routes (<code>app/routes/avb.py</code>, 4,017 lines)</h4>
+<ul>
+<li><strong>Stream management</strong>: GET/POST/DELETE <code>/streams</code>, <code>/streams/{id}/start</code>, <code>/streams/{id}/stop</code>, <code>/streams/{id}/stats</code></li>
+<li><strong>AVDECC</strong>: GET <code>/avdecc/entities</code>, <code>/avdecc/entities/{id}</code>, <code>/avdecc/connections</code>, POST <code>/avdecc/connections</code>, PATCH <code>/avdecc/entities/{id}/streams/{idx}/format</code></li>
+<li><strong>Discovery</strong>: GET <code>/discovery/nodes</code>, <code>/discovery/endpoints</code></li>
+<li><strong>Router</strong>: GET <code>/router/endpoints</code>, <code>/router/connections</code>, <code>/router/matrix</code>, POST <code>/router/connect</code>, <code>/router/disconnect</code></li>
+<li><strong>PTP</strong>: GET <code>/ptp/status</code></li>
+<li><strong>TSN</strong>: GET <code>/tsn/status</code>, <code>/tsn/calculate_cbs</code></li>
+<li><strong>SRP</strong>: GET <code>/srp/status</code>, <code>/srp/admissions</code></li>
+<li><strong>Setup</strong>: POST <code>/setup</code>, <code>/ptp/setup</code></li>
+<li>All routes return graceful <code>available=false</code> responses when AVB unavailable</li>
+</ul>
+<h4 id="configuration-appconfigpy">Configuration (<code>app/config.py</code>)</h4>
+<ul>
+<li>25+ AVB keys: <code>avb.enabled</code>, <code>avb.interface</code>, <code>avb.ptp_domain</code>, <code>avb.auto_connect</code>, <code>avb.max_streams</code>, <code>avb.presentation_offset_us</code>, <code>avb.failover_policy</code>, <code>avb.srp.*</code></li>
+<li>20+ Tesira keys: <code>tesira.enabled</code>, <code>tesira.devices</code>, <code>tesira.transport</code>, <code>tesira.ssh_*</code>, <code>tesira.sagevue_*</code></li>
+</ul>
+<h4 id="cluster-integration">Cluster integration</h4>
+<ul>
+<li><code>app/services/cluster/avb_cluster.py</code> (230 lines): <code>get_local_avb_metadata()</code> provides AVB fields for cluster node discovery</li>
+</ul>
+<h3 id="what-works-code-verified_2">What works (code-verified)</h3>
+<ul>
+<li><strong>VERIFIED</strong>: Complete stream lifecycle API (create → start → stats → stop → delete)</li>
+<li><strong>VERIFIED</strong>: Graceful degradation when AVB unavailable (all routes return structured errors)</li>
+<li><strong>VERIFIED</strong>: Multi-check readiness evaluation with specific failure reasons</li>
+<li><strong>VERIFIED</strong>: SRP admission audit trail with SQLite persistence</li>
+<li><strong>VERIFIED</strong>: N-to-M routing matrix with connection state tracking</li>
+<li><strong>VERIFIED</strong>: mDNS service advertisement and discovery</li>
+<li><strong>VERIFIED</strong>: Configuration schema with sensible defaults</li>
+<li><strong>VERIFIED</strong>: Cluster metadata integration</li>
+</ul>
+<h3 id="what-is-partial_2">What is partial</h3>
+<ul>
+<li><strong>PARTIAL</strong>: Stream persistence across reboot — config exists but untested</li>
+<li><strong>PARTIAL</strong>: Auto-connect on startup — config flag exists, implementation untested with real streams</li>
+<li><strong>PARTIAL</strong>: Failover policy — config defines <code>none/prefer_primary/round_robin/manual</code>, auto-recovery orchestration not proven</li>
+</ul>
+<h3 id="what-is-unverified_2">What is unverified</h3>
+<ul>
+<li><strong>NOT TESTABLE</strong>: Any of the above services with real AVB streams</li>
+<li><strong>NOT TESTABLE</strong>: Router connection management with real talker/listener endpoints</li>
+<li><strong>NOT TESTABLE</strong>: SRP admission with actual daemon responses</li>
+</ul>
+<h3 id="evidence_5">Evidence</h3>
+<ul>
+<li><code>juce-engine/Source/Map2AudioEngine.h:177-196</code> — AVB methods</li>
+<li><code>app/services/avb/avb_service.py:97</code> — <code>AvbService</code> class</li>
+<li><code>app/services/avb/avb_router.py:144</code> — <code>AvbRouter</code> class</li>
+<li><code>app/routes/avb.py</code> — 4,017 lines of API routes</li>
+</ul>
+<hr>
+<h2 id="layer-7-interoperability">Layer 7: Interoperability</h2>
+<h3 id="map2-map2">MAP2 &lt;-&gt; MAP2</h3>
+<h4 id="what-exists_6">What exists</h4>
+<ul>
+<li>mDNS discovery for <code>_map2-avb._tcp</code> service type</li>
+<li>Cluster node metadata with AVB fields (interface, PTP sync, stream counts)</li>
+<li>N-to-M routing matrix designed for multi-node operation</li>
+<li>Stream creation API supports <code>peer_node_id</code> and <code>owner_node_id</code> fields</li>
+</ul>
+<h4 id="status-not-testable">Status: <strong>NOT TESTABLE</strong></h4>
+<ul>
+<li>No second MAP2 node available on testbed</li>
+<li>No MAP2-to-MAP2 audio stream has ever been established</li>
+<li>Discovery, connection, and routing behavior between nodes is entirely unverified</li>
+</ul>
+<h3 id="map2-biamp-tesira">MAP2 &lt;-&gt; Biamp Tesira</h3>
+<h4 id="what-exists_7">What exists</h4>
+<ul>
+<li><strong>TTP client</strong> (<code>app/services/tesira/ttp_client.py</code>, 486 lines): async TCP Telnet to Tesira port 23</li>
+<li><strong>TesiraDevice</strong> (<code>app/services/tesira/tesira_device.py</code>, 610 lines): high-level wrapper for levels, mutes, EQ, crosspoints, presets, AVB streams, PTP status</li>
+<li><strong>TesiraFleet</strong> (<code>app/services/tesira/tesira_fleet.py</code>, 497 lines): multi-device management</li>
+<li><strong>Discovery</strong> (<code>app/services/tesira/discovery.py</code>, 524 lines): UDP broadcast + port 23 probe</li>
+<li><strong>DSP model</strong> (<code>app/services/tesira/tesira_dsp_model.py</code>, 302 lines) + <strong>block registry</strong> (879 lines): comprehensive DSP block library</li>
+<li><strong>PTP coordinator</strong> (<code>app/services/tesira/ptp_coordinator.py</code>, 178 lines): master/slave role management</li>
+<li><strong>Design tools</strong>: compiler (314 lines), workspace (352 lines), orchestrator (468 lines)</li>
+<li><strong>API routes</strong> (<code>app/routes/tesira.py</code>, 1,789 lines): full device control including AVB streams, PTP, DSP, presets, firmware, deploy</li>
+<li><strong>Frontend</strong>: <code>TesiraAvbTab.tsx</code> — PTP status display + AVB stream table per device</li>
+</ul>
+<h4 id="status-partial-ttp-verified-avb-unverified">Status: <strong>PARTIAL — TTP verified, AVB unverified</strong></h4>
+<ul>
+<li><strong>VERIFIED</strong>: TTP protocol client can parse responses and handle subscriptions</li>
+<li><strong>VERIFIED</strong>: Device wrapper provides structured access to levels, mutes, presets</li>
+<li><strong>VERIFIED</strong>: Fleet management handles connection pooling and lifecycle</li>
+<li><strong>NOT TESTABLE</strong>: AVB stream exchange between MAP2 and Tesira</li>
+<li><strong>NOT TESTABLE</strong>: PTP clock coordination between MAP2 and Tesira</li>
+<li><strong>NOT TESTABLE</strong>: AVDECC entity discovery of Tesira devices</li>
+<li><strong>NOT TESTABLE</strong>: Bidirectional audio routing (MAP2 talker -&gt; Tesira listener and reverse)</li>
+</ul>
+<h3 id="general-ieee-avb-interoperability">General IEEE AVB interoperability</h3>
+<ul>
+<li><strong>PARTIAL</strong>: AVDECC controller uses production la_avdecc library (known to interoperate with Biamp, MOTU, QSC)</li>
+<li><strong>MISSING</strong>: No MAP2 AVDECC entity descriptor — third-party controllers cannot discover MAP2 as an AVB entity</li>
+<li><strong>MISSING</strong>: No interoperability test suite for non-Tesira AVB devices</li>
+</ul>
+<h3 id="evidence_6">Evidence</h3>
+<ul>
+<li><code>app/services/tesira/ttp_client.py</code> — TTP protocol implementation</li>
+<li><code>app/services/tesira/tesira_device.py</code> — device wrapper</li>
+<li><code>app/routes/tesira.py</code> — 1,789 lines of API routes</li>
+<li><code>web/src/app/components/Tesira/components/TesiraAvbTab.tsx</code> — frontend</li>
+</ul>
+<hr>
+<h2 id="layer-8-observability-diagnostics">Layer 8: Observability / Diagnostics</h2>
+<h3 id="what-exists_8">What exists</h3>
+<h4 id="frontend-14183-lines-in-websrcappcomponentsavbrouting">Frontend (14,183 lines in <code>web/src/app/components/AvbRouting/</code>)</h4>
+<ul>
+<li><strong>AvbRoutingApp</strong>: full routing matrix UI with grid, node tree, topology modal, inspector, batch actions</li>
+<li><strong>TesiraAvbTab</strong>: per-device PTP status + AVB stream table</li>
+<li><strong>AVBNetworkTab</strong>: cluster dashboard AVB network view</li>
+<li><strong>useAvbStatus hook</strong>: React query-based AVB status polling</li>
+</ul>
+<h4 id="backend-diagnostics">Backend diagnostics</h4>
+<ul>
+<li><strong>Stream stats</strong>: atomic counters — framesSent/Received, errors, underruns/overruns, latencyNs, sequenceErrors, timestampSkewEvents</li>
+<li><strong>PTP monitoring</strong>: state, offset, delay, grandmaster identity</li>
+<li><strong>TSN status</strong>: qdisc configuration, queue stats</li>
+<li><strong>SRP audit log</strong>: admission decisions with timestamps and reasons</li>
+<li><strong>Readiness checks</strong>: 10+ individual checks with pass/fail per check</li>
+<li><strong>Stream diagnostics endpoint</strong>: GET <code>/streams/{id}/diagnostics</code> — consolidated status</li>
+</ul>
+<h4 id="setupops-tooling">Setup/ops tooling</h4>
+<ul>
+<li><strong>HIL qualification</strong>: <code>run_avb_hil_qualification.sh</code> (329 lines) — Q04/Q05/Q06 gates with BLOCKED/PASS/FAIL logic</li>
+<li><strong>24h soak</strong>: <code>run_avb_24h_soak.sh</code> (327 lines) — hourly checkpoints via API polling</li>
+<li><strong>Clock drift capture</strong>: <code>avb_capture_clock_drift.sh</code> (246 lines) — tcpdump + libavtp analysis</li>
+<li><strong>Latency optimizer</strong>: <code>scripts/avb_latency_optimizer/</code> (10 Python modules) — codebase scanning, CBS analysis, patch generation</li>
+</ul>
+<h3 id="what-works_2">What works</h3>
+<ul>
+<li><strong>VERIFIED</strong>: Frontend routing matrix renders correctly (Jest tests pass)</li>
+<li><strong>VERIFIED</strong>: Stream stats collection via atomic counters (RT-safe)</li>
+<li><strong>VERIFIED</strong>: PTP monitoring returns structured status</li>
+<li><strong>VERIFIED</strong>: Readiness evaluation returns actionable check results</li>
+<li><strong>VERIFIED</strong>: HIL qualification framework correctly marks gates as BLOCKED when hardware unavailable</li>
+</ul>
+<h3 id="what-is-missing">What is missing</h3>
+<ul>
+<li><strong>MISSING</strong>: WebSocket push for AVB stream state changes — uses HTTP polling (2s <code>refetchInterval</code>)</li>
+<li><strong>MISSING</strong>: Direct <code>/api/avb/*</code> client functions in <code>web/src/map2/api.ts</code> — Tesira AVB hooks exist but core AVB API not wrapped in TypeScript</li>
+<li><strong>MISSING</strong>: Real-time latency/jitter dashboard — stats collected but no visualization</li>
+<li><strong>MISSING</strong>: Alert/notification system for AVB failures (no push alerts)</li>
+<li><strong>MISSING</strong>: Structured logging for AVTP packet errors (stats tracked but no log events)</li>
+</ul>
+<h3 id="what-is-not-testable">What is not testable</h3>
+<ul>
+<li><strong>NOT TESTABLE</strong>: Any observability feature with live data (no active streams)</li>
+<li><strong>NOT TESTABLE</strong>: HIL qualification gates Q04/Q05/Q06</li>
+</ul>
+<h3 id="evidence_7">Evidence</h3>
+<ul>
+<li><code>web/src/app/components/AvbRouting/</code> — 14,183 lines of routing UI</li>
+<li><code>app/routes/avb.py</code> — diagnostics endpoints</li>
+<li><code>scripts/run_avb_hil_qualification.sh</code> — qualification framework</li>
+<li><code>scripts/avb_latency_optimizer/</code> — latency analysis tooling</li>
+</ul>
+<hr>
+<h2 id="standards-compliance-matrix">Standards Compliance Matrix</h2>
+<table>
+<thead>
+<tr>
+<th>Standard</th>
+<th>Description</th>
+<th>Status</th>
+<th>Evidence</th>
+<th>Required Remediation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>IEEE 1722-2016</strong></td>
+<td>AVTP audio transport</td>
+<td><strong>PARTIAL</strong></td>
+<td><code>AvbStream.cpp</code> implements AAF subtype only</td>
+<td>Add CRF subtype for clock reference; CVF/ACF optional</td>
+</tr>
+<tr>
+<td><strong>IEEE 1722.1-2013</strong></td>
+<td>AVDECC discovery/control</td>
+<td><strong>PARTIAL</strong></td>
+<td><code>AvdeccController.cpp</code> via la_avdecc v4.3.1.1; controller role only</td>
+<td>Add MAP2 entity descriptor for third-party discovery</td>
+</tr>
+<tr>
+<td><strong>IEEE 802.1AS-2020</strong></td>
+<td>gPTP time sync</td>
+<td><strong>DELEGATED</strong></td>
+<td>External <code>ptp4l</code> daemon; MAP2 reads but does not participate</td>
+<td>Acceptable design — document dependency clearly</td>
+</tr>
+<tr>
+<td><strong>IEEE 802.1Qav</strong></td>
+<td>Credit-Based Shaper (FQTSS)</td>
+<td><strong>PARTIAL</strong></td>
+<td><code>setup_avb_qdiscs.sh</code> configures CBS via tc; no runtime adjustment</td>
+<td>Validate with live traffic</td>
+</tr>
+<tr>
+<td><strong>IEEE 802.1Qat</strong></td>
+<td>Stream Reservation (SRP)</td>
+<td><strong>PARTIAL</strong></td>
+<td><code>srp_admission.py</code> integrates with external daemon; no C++ MSRP</td>
+<td>Evaluate native MSRP need</td>
+</tr>
+<tr>
+<td><strong>IEEE 802.1Qbv</strong></td>
+<td>Time-Aware Shaper (TAS)</td>
+<td><strong>MISSING</strong></td>
+<td>No code</td>
+<td>Evaluate need for professional audio</td>
+</tr>
+<tr>
+<td><strong>IEEE 802.1Qbu</strong></td>
+<td>Frame Preemption</td>
+<td><strong>MISSING</strong></td>
+<td>No code</td>
+<td>Evaluate need — low priority for audio</td>
+</tr>
+<tr>
+<td><strong>IEEE 802.1CB</strong></td>
+<td>Frame Replication (FRER)</td>
+<td><strong>MISSING</strong></td>
+<td>No code</td>
+<td>Evaluate for redundancy scenarios</td>
+</tr>
+</tbody>
+</table>
+<h3 id="avb-role-compliance">AVB Role Compliance</h3>
+<table>
+<thead>
+<tr>
+<th>Role</th>
+<th>Status</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Talker</strong></td>
+<td>IMPLEMENTED, UNVERIFIED</td>
+<td><code>AvbStream.cpp</code> sendFrame(), <code>AvbAudioIODevice</code> talker mode</td>
+</tr>
+<tr>
+<td><strong>Listener</strong></td>
+<td>IMPLEMENTED, UNVERIFIED</td>
+<td><code>AvbStream.cpp</code> receiveFrame(), <code>AvbAudioIODevice</code> listener mode</td>
+</tr>
+<tr>
+<td><strong>AVDECC Controller</strong></td>
+<td>IMPLEMENTED, UNVERIFIED</td>
+<td><code>AvdeccController.cpp</code> via la_avdecc</td>
+</tr>
+<tr>
+<td><strong>AVDECC Entity</strong></td>
+<td>MISSING</td>
+<td>MAP2 does not present itself as discoverable entity</td>
+</tr>
+<tr>
+<td><strong>gPTP Participant</strong></td>
+<td>DELEGATED</td>
+<td>ptp4l handles 802.1AS</td>
+</tr>
+<tr>
+<td><strong>gPTP GM Candidate</strong></td>
+<td>DELEGATED</td>
+<td>ptp4l priority1 configuration</td>
+</tr>
+<tr>
+<td><strong>SRP Participant</strong></td>
+<td>PARTIAL</td>
+<td>Python service-level only, no C++ protocol</td>
+</tr>
+<tr>
+<td><strong>Bridge / Forwarding</strong></td>
+<td>MISSING</td>
+<td>No code — not applicable for endpoint</td>
+</tr>
+<tr>
+<td><strong>Multi-Role Simultaneous</strong></td>
+<td>UNVERIFIED</td>
+<td>Architecture supports it, never tested</td>
+</tr>
+<tr>
+<td><strong>Cluster-Aware AVB Node</strong></td>
+<td>IMPLEMENTED, UNVERIFIED</td>
+<td><code>avb_cluster.py</code> metadata in cluster discovery</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="performance-findings">Performance Findings</h2>
+<h3 id="methodology">Methodology</h3>
+<p>No live performance data exists. The following assessment is based on code analysis and theoretical modeling.</p>
+<h3 id="theoretical-latency-budget">Theoretical latency budget</h3>
+<ul>
+<li>AVTP packet: 256 samples / 48000 Hz = <strong>5.33 ms</strong> per packet</li>
+<li>Ring buffer depth: configurable, default allows ~170ms buffering at 8192 capacity</li>
+<li>Presentation offset: 2000 µs (2 ms) default</li>
+<li><strong>Expected end-to-end</strong>: 5-10 ms (one-way, depending on ring buffer fill and network)</li>
+</ul>
+<h3 id="rt-safety-analysis-code-verified">RT-safety analysis (code-verified)</h3>
+<ul>
+<li><strong>VERIFIED</strong>: <code>sendFrame()</code> and <code>receiveFrame()</code> are RT-safe (no allocations, no locks)</li>
+<li><strong>VERIFIED</strong>: Ring buffer is SPSC lock-free with cache-line aligned atomics</li>
+<li><strong>VERIFIED</strong>: Stats counters use <code>std::atomic</code> with relaxed ordering</li>
+<li><strong>VERIFIED</strong>: TesiraAvbNode uses atomic gain/mute controls</li>
+<li><strong>VERIFIED</strong>: Exception handling is init-only, never in RT path</li>
+</ul>
+<h3 id="what-is-not-measured">What is not measured</h3>
+<ul>
+<li><strong>NOT MEASURED</strong>: Actual end-to-end latency (no live streams)</li>
+<li><strong>NOT MEASURED</strong>: Jitter variance (no timestamp data)</li>
+<li><strong>NOT MEASURED</strong>: Xrun rate under sustained load</li>
+<li><strong>NOT MEASURED</strong>: Multi-stream scaling behavior (CPU impact)</li>
+<li><strong>NOT MEASURED</strong>: Clock drift between MAP2 and Tesira PTP domains</li>
+<li><strong>NOT MEASURED</strong>: CBS shaping effectiveness under real traffic</li>
+</ul>
+<h3 id="existing-measurement-tooling">Existing measurement tooling</h3>
+<ul>
+<li><code>scripts/avb_latency_optimizer/latency_model.py</code> — theoretical budget calculator</li>
+<li><code>scripts/avb_capture_clock_drift.sh</code> — live drift measurement (requires tcpdump + AVTP traffic)</li>
+<li><code>scripts/run_avb_24h_soak.sh</code> — 24-hour stability soak with hourly checkpoints</li>
+<li><code>AvbStreamStats</code> atomic counters — maxLatencyNs, minLatencyNs, timestampSkewEvents</li>
+</ul>
+<hr>
+<h2 id="interoperability-findings">Interoperability Findings</h2>
+<h3 id="map2-map2_1">MAP2 &lt;-&gt; MAP2</h3>
+<table>
+<thead>
+<tr>
+<th>Aspect</th>
+<th>Status</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Discovery</td>
+<td>IMPLEMENTED, UNVERIFIED</td>
+<td>mDNS <code>_map2-avb._tcp</code> + cluster metadata</td>
+</tr>
+<tr>
+<td>Stream setup</td>
+<td>IMPLEMENTED, UNVERIFIED</td>
+<td>Router connect/disconnect API</td>
+</tr>
+<tr>
+<td>Audio transport</td>
+<td>IMPLEMENTED, UNVERIFIED</td>
+<td>AVTP AAF via AvbStream</td>
+</tr>
+<tr>
+<td>Clock sync</td>
+<td>DELEGATED, UNVERIFIED</td>
+<td>Both nodes need ptp4l with shared GM</td>
+</tr>
+<tr>
+<td>Routing matrix</td>
+<td>IMPLEMENTED, UNVERIFIED</td>
+<td>N-to-M UI with endpoint inspector</td>
+</tr>
+<tr>
+<td>Recovery</td>
+<td>UNKNOWN</td>
+<td>No reconnect/failover tested</td>
+</tr>
+</tbody>
+</table>
+<h3 id="map2-biamp-tesira_1">MAP2 &lt;-&gt; Biamp Tesira</h3>
+<table>
+<thead>
+<tr>
+<th>Aspect</th>
+<th>Status</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Device discovery (TTP)</td>
+<td>VERIFIED (code)</td>
+<td>UDP probe + port 23 Telnet</td>
+</tr>
+<tr>
+<td>AVDECC entity discovery</td>
+<td>UNVERIFIED</td>
+<td>la_avdecc should discover Tesira, never tested</td>
+</tr>
+<tr>
+<td>AVB stream subscription</td>
+<td>UNVERIFIED</td>
+<td>ACMP connect/disconnect untested</td>
+</tr>
+<tr>
+<td>Audio transport</td>
+<td>UNVERIFIED</td>
+<td>MAP2 talker/listener &lt;-&gt; Tesira stream</td>
+</tr>
+<tr>
+<td>PTP coordination</td>
+<td>UNVERIFIED</td>
+<td>Tesira PTP status readable, coordination logic exists</td>
+</tr>
+<tr>
+<td>DSP control</td>
+<td>VERIFIED (code)</td>
+<td>TTP commands for levels, mutes, EQ, crosspoints</td>
+</tr>
+<tr>
+<td>Preset management</td>
+<td>VERIFIED (code)</td>
+<td>Recall/capture via TTP</td>
+</tr>
+<tr>
+<td>Fleet management</td>
+<td>VERIFIED (code)</td>
+<td>Multi-device connection pooling</td>
+</tr>
+</tbody>
+</table>
+<h3 id="known-interoperability-risks">Known interoperability risks</h3>
+<ol>
+<li><strong>MAP2 has no AVDECC entity descriptor</strong> — Biamp controllers cannot discover MAP2 as a device</li>
+<li><strong>Stream format negotiation untested</strong> — Tesira may require specific AAF format parameters</li>
+<li><strong>VLAN 2 assumption</strong> — Tesira may use different VLAN configuration for AVB</li>
+<li><strong>PTP domain mismatch possible</strong> — MAP2 defaults to domain 0, Tesira may differ</li>
+<li><strong>la_avdecc compatibility</strong> — v4.3.1.1 is known to work with Biamp, but MAP2's wrapper layer adds abstraction that may mask issues</li>
+</ol>
+<hr>
+<h2 id="architecture-gap-analysis">Architecture Gap Analysis</h2>
+<h3 id="current-state-architecture">Current-state architecture</h3>
+<pre><code>┌─────────────────────────────────────────────────────────────┐
+│ Frontend (React/TypeScript)                                  │
+│  AvbRoutingApp (14K lines) │ TesiraAvbTab │ api.ts hooks     │
+├─────────────────────────────────────────────────────────────┤
+│ Python Backend (FastAPI)                                     │
+│  avb.py routes (4K) │ tesira.py routes (1.8K)               │
+│  AvbService │ AvbRouter │ Discovery │ PTP │ TSN │ SRP       │
+│  TesiraDevice │ TesiraFleet │ TTP Client                    │
+├─────────────────────────────────────────────────────────────┤
+│ C++ JUCE Engine                                              │
+│  Map2AudioEngine → AvbAudioIODevice → AvbStream (AVTP)      │
+│                  → AvdeccController (la_avdecc)              │
+│                  → TesiraAvbNode (gain/mute)                 │
+├─────────────────────────────────────────────────────────────┤
+│ System Services                                              │
+│  ptp4l (gPTP) │ phc2sys │ mrpd/msrpd (SRP) │ tc (qdiscs)   │
+├─────────────────────────────────────────────────────────────┤
+│ Kernel / Hardware                                            │
+│  AF_PACKET │ SO_TIMESTAMPING │ ETH_P_TSN │ CLOCK_TAI        │
+└─────────────────────────────────────────────────────────────┘
+</code></pre>
+<h3 id="target-state-architecture-for-production-grade-avb">Target-state architecture (for production-grade AVB)</h3>
+<p>Same layered stack, plus:<br>
+1. <strong>MAP2 AVDECC entity</strong> — MAP2 presents itself as discoverable AVB device<br>
+2. <strong>Native SRP participation</strong> — C++ MSRP/MVRP or verified external daemon integration<br>
+3. <strong>Media clock recovery</strong> — Enforced playout timing synchronized to PTP<br>
+4. <strong>WebSocket push</strong> — Real-time stream state, PTP status, error alerts<br>
+5. <strong>CRF subtype</strong> — Clock reference for multi-stream synchronization<br>
+6. <strong>Live validation evidence</strong> — All HIL gates passed with hardware</p>
+<h3 id="architectural-flaws">Architectural flaws</h3>
+<ol>
+<li><strong>AVDECC default OFF</strong> — <code>USE_AVDECC=OFF</code> in CMakeLists.txt means default builds have no device interop</li>
+<li><strong>No MAP2 entity descriptor</strong> — one-way discovery only (MAP2 can find others, others cannot find MAP2)</li>
+<li><strong>SRP at wrong layer</strong> — Python service wraps external daemon; no protocol-level participation in C++</li>
+<li><strong>Polling-based frontend</strong> — 2s HTTP polling instead of WebSocket push for stream state</li>
+</ol>
+<h3 id="protocol-layer-flaws">Protocol-layer flaws</h3>
+<ol>
+<li><strong>AAF only</strong> — no CRF means multi-stream clock alignment relies entirely on PTP (fragile)</li>
+<li><strong>No media clock recovery loop</strong> — presentation offset is configurable but not enforced at playout</li>
+<li><strong>No SRP bandwidth accounting</strong> — streams can be created without reservation verification in C++</li>
+</ol>
+<h3 id="product-integration-assessment">Product integration assessment</h3>
+<ul>
+<li><strong>Strong</strong>: API surface is comprehensive (30+ endpoints), graceful degradation, good config schema</li>
+<li><strong>Strong</strong>: Frontend routing matrix is full-featured with filtering, inspection, batch operations</li>
+<li><strong>Weak</strong>: No WebSocket push means UI can be up to 2s behind actual state</li>
+<li><strong>Weak</strong>: Direct AVB API not exposed in TypeScript api.ts (only Tesira AVB hooks)</li>
+<li><strong>Weak</strong>: No structured AVB event logging (only atomic counters)</li>
+</ul>
+<hr>
+<h2 id="global-worklist-additions">Global Worklist Additions</h2>
+<p>See <strong>Global Worklist Entries</strong> section below for structured task definitions.</p>
+<h3 id="summary-by-priority">Summary by priority</h3>
+<table>
+<thead>
+<tr>
+<th>Priority</th>
+<th>Count</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>P0</td>
+<td>6</td>
+<td>Blocks basic AVB functionality — hardware, streams, measurement, Tesira</td>
+</tr>
+<tr>
+<td>P1</td>
+<td>6</td>
+<td>Blocks standards compliance or interoperability — API, WebSocket, scaling, recovery</td>
+</tr>
+<tr>
+<td>P2</td>
+<td>5</td>
+<td>Performance, resilience, observability, cleanup</td>
+</tr>
+<tr>
+<td><strong>Total</strong></td>
+<td><strong>17</strong></td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<h3 id="dependency-chain">Dependency chain</h3>
+<pre><code>T360 (HW + PTP) ──┬── T361 (AVDECC discovery)
+                   │     └── T362 (E2E stream) ──┬── T363 (latency measurement)
+                   │                              ├── T364 (24h soak)
+                   │                              ├── T368 (multi-stream)
+                   │                              ├── T369 (persistence/recovery)
+                   │                              └── T370 (multi-role)
+                   └── T365 (Tesira interop)
+                   └── T371 (HIL Q04/Q05/Q06)
+
+T366 (api.ts)     ── independent
+T367 (WebSocket)  ── independent
+T372-T376         ── independent evaluations/cleanup
+</code></pre>
+<hr>
+<h2 id="recommended-remediation-order">Recommended Remediation Order</h2>
+<h3 id="phase-1-hardware-unblock-t360">Phase 1: Hardware Unblock (T360)</h3>
+<p>Connect AVB-capable NIC, configure switch, achieve PTP grandmaster lock. This unblocks everything else.</p>
+<h3 id="phase-2-core-validation-t361-t362-t363-t364">Phase 2: Core Validation (T361 → T362 → T363 → T364)</h3>
+<p>Discover AVDECC entity, establish first stream, measure latency, run soak test. This proves the stack works.</p>
+<h3 id="phase-3-tesira-interop-t365">Phase 3: Tesira Interop (T365)</h3>
+<p>Connect Tesira hardware, verify discovery + stream + control. This proves the interop story.</p>
+<h3 id="phase-4-compliance-hardening-t366-t371">Phase 4: Compliance Hardening (T366 → T371)</h3>
+<p>Add api.ts client, WebSocket push, run HIL gates. Parallel work on multi-stream, recovery, multi-role.</p>
+<h3 id="phase-5-standards-extension-t372-t376">Phase 5: Standards Extension (T372 → T376)</h3>
+<p>Evaluate advanced TSN standards, add CRF, clean up legacy code. Lower priority.</p>
+<hr>
+<h2 id="final-readiness-verdict">Final Readiness Verdict</h2>
+<h3 id="is-map2-currently-ready-for-production-grade-avb-use-with-other-map2-nodes">Is MAP2 currently ready for production-grade AVB use with other MAP2 nodes?</h3>
+<p><strong>NO.</strong></p>
+<p>Zero MAP2-to-MAP2 AVB audio streams have been established. The software stack is architecturally sound and comprehensively implemented, but entirely unverified with real hardware. PTP is stuck in INITIALIZING, no devices are discovered, no streams exist.</p>
+<h3 id="is-map2-currently-ready-for-biamp-avb-interoperability">Is MAP2 currently ready for Biamp AVB interoperability?</h3>
+<p><strong>NO.</strong></p>
+<p>The Tesira TTP control layer is verified at the code level, but no AVB audio exchange between MAP2 and Tesira has ever occurred. AVDECC discovery of Tesira entities is unverified. Stream subscription is unverified. PTP coordination is unverified.</p>
+<h3 id="what-prevents-approval">What prevents approval?</h3>
+<ol>
+<li>No AVB-capable hardware connected to testbed</li>
+<li>PTP unable to achieve grandmaster lock (no peer)</li>
+<li>Zero AVDECC entities discovered</li>
+<li>Zero AVB streams carrying audio</li>
+<li>All HIL qualification gates BLOCKED</li>
+<li>No latency/jitter measurements exist</li>
+<li>No Tesira AVB interop evidence exists</li>
+</ol>
+<h3 id="what-minimum-work-is-required-to-reach-approval">What minimum work is required to reach approval?</h3>
+<p><strong>Hardware prerequisite</strong>: Connect at minimum one AVB-capable NIC + one AVB switch + one peer (second MAP2 node or Tesira unit).</p>
+<p><strong>Then execute T360 → T362 → T363 → T364 → T365 → T371</strong> (6 tasks in sequence):<br>
+1. Achieve PTP lock (T360)<br>
+2. Discover entity + establish stream (T361 + T362)<br>
+3. Measure latency/jitter (T363)<br>
+4. Run 24h soak (T364)<br>
+5. Verify Tesira interop (T365)<br>
+6. Pass HIL gates (T371)</p>
+<p><strong>Estimated calendar time</strong>: 2-3 weeks with dedicated hardware access.</p>
+<h3 id="software-assessment">Software assessment</h3>
+<p>The software layer is <strong>ready to support production use</strong> once hardware validation passes. The architecture is sound, the API surface is comprehensive, test coverage is extensive (249+ Python test functions, 19+ C++ test sections, 240+ frontend test cases), and graceful degradation is well-implemented. The primary risk is not software quality but the complete absence of live validation evidence.</p>
+<hr>
+<h1 id="global-worklist-entries">Global Worklist Entries</h1>
+<pre><code>[AVB-P0-001] T360
+Title: Connect AVB-capable hardware and achieve PTP grandmaster lock
+Layer: Hardware / Kernel
+Priority: P0
+Problem: No AVB-capable NIC is connected to the MAP2 testbed. PTP is stuck in INITIALIZING with no peer. Zero AVB functionality can be validated without hardware.
+Evidence: /api/avb/ptp/status returns state=INITIALIZING; /api/avb/discovery/nodes returns empty; setup_avb.sh hardware detection finds no TSN-capable interface.
+Impact: Blocks ALL downstream AVB validation — every other audit finding depends on this.
+Required Implementation:
+  - Acquire and install AVB-capable NIC (Intel I210 or I225 recommended)
+  - Connect to AVB-capable switch (TSN support required)
+  - Run setup_avb.sh to configure PTP, qdiscs, VLAN
+  - Verify ptp4l achieves SLAVE or MASTER state
+  - Verify phc2sys synchronizes system clock to PTP hardware clock
+Acceptance Criteria: /api/avb/ptp/status shows state=SLAVE or state=MASTER with offset_ns &lt; 1000
+Validation Method: curl /api/avb/ptp/status; journalctl -u map2-ptp4l; pmc 'GET CURRENT_DATA_SET'
+Dependencies: Lab hardware procurement
+Risks if Deferred: ALL AVB production claims remain unsubstantiated
+</code></pre>
+<pre><code>[AVB-P0-002] T361
+Title: Discover at least one AVDECC entity and verify AEM enumeration
+Layer: AVDECC / Control
+Priority: P0
+Problem: AVDECC controller wrapper (AvdeccController.cpp) has never discovered a real entity. The onEntityOnline() callback and AEM cache have never been exercised with real device descriptors.
+Evidence: /api/avb/avdecc/entities returns empty list; USE_AVDECC=OFF by default in CMakeLists.txt.
+Impact: Without entity discovery, no AVDECC-managed connections can be established. Biamp Tesira interop blocked.
+Required Implementation:
+  - Enable USE_AVDECC=ON in build
+  - Connect AVB device (MAP2 peer or Tesira unit)
+  - Verify entity appears in /api/avb/avdecc/entities
+  - Verify AEM tree is complete via /api/avb/avdecc/entities/{id}/model
+  - Verify entity_name, firmware_version, talker/listener counts are accurate
+Acceptance Criteria: At least 1 entity with has_model=true and complete AEM descriptor tree
+Validation Method: curl /api/avb/avdecc/entities; curl /api/avb/avdecc/entities/{id}/model
+Dependencies: T360
+Risks if Deferred: AVDECC integration remains theoretical; connection management blocked
+</code></pre>
+<pre><code>[AVB-P0-003] T362
+Title: Establish end-to-end MAP2 AVB audio stream (talker -&gt; listener)
+Layer: AVTP / Application
+Priority: P0
+Problem: No AVB audio stream has ever carried audio on the MAP2 platform. The entire AVTP transport layer (AvbStream.cpp sendFrame/receiveFrame, AvbAudioIODevice, ring buffers) is unverified with real audio.
+Evidence: /api/avb/streams returns empty; listAvbStreams() returns empty; no stream stats ever recorded.
+Impact: The core AVB product claim — sharing audio between MAP2 nodes — is completely unproven.
+Required Implementation:
+  - Create talker stream on node A: POST /api/avb/streams (direction=talker)
+  - Create listener stream on node B: POST /api/avb/streams (direction=listener)
+  - Start both streams
+  - Inject known test signal (tone, impulse, chirp) into talker
+  - Verify signal appears at listener output
+  - Verify stream stats show framesSent &gt; 0, framesReceived &gt; 0, zero errors
+Acceptance Criteria: Audio passes end-to-end with zero sequence errors and zero decode errors; stream stats confirm frames transferred
+Validation Method: Test tone injection + output capture; curl /api/avb/streams/{id}/stats
+Dependencies: T360, T361
+Risks if Deferred: MAP2 cannot claim AVB audio transport works
+</code></pre>
+<pre><code>[AVB-P0-004] T363
+Title: Measure and document round-trip latency and jitter on live AVB stream
+Layer: Performance
+Priority: P0
+Problem: No latency or jitter measurements exist for MAP2 AVB. RT-safe code patterns are verified but actual timing behavior is unknown.
+Evidence: AvbStreamStats maxLatencyNs/minLatencyNs always zero; no drift capture data exists; latency optimizer has no real input data.
+Impact: Cannot make any latency claims. Cannot compare to competitors. Cannot validate fitness for live performance use.
+Required Implementation:
+  - Establish loopback stream (talker -&gt; switch -&gt; listener on same or different node)
+  - Measure one-way latency via AVTP timestamp analysis (avb_capture_clock_drift.sh)
+  - Measure round-trip latency via impulse injection and capture
+  - Calculate jitter (p50, p95, p99, max) over 10-minute window
+  - Document methodology and results
+  - Compare against target: &lt; 10ms one-way, &lt; 200us jitter
+Acceptance Criteria: Documented latency &lt; 10ms one-way; jitter p99 &lt; 500us; methodology reproducible
+Validation Method: avb_capture_clock_drift.sh output; stream stats maxLatencyNs/minLatencyNs
+Dependencies: T362
+Risks if Deferred: Performance claims remain qualitative; cannot validate fitness for live audio
+</code></pre>
+<pre><code>[AVB-P0-005] T364
+Title: Execute 24-hour AVB soak test with zero xruns
+Layer: Stability
+Priority: P0
+Problem: Long-term stability of AVB streams is completely unknown. No soak test has been executed.
+Evidence: run_avb_24h_soak.sh exists but has never produced results; Q06 gate permanently BLOCKED.
+Impact: Cannot claim production stability. Real deployments require sustained operation.
+Required Implementation:
+  - Start 2+ AVB streams (mix of talker and listener)
+  - Run run_avb_24h_soak.sh for 24 hours
+  - Collect hourly checkpoints (frame counters, error rates, latency stats)
+  - Verify zero xruns, zero sequence errors, monotonic frame counters
+  - Archive evidence artifacts
+Acceptance Criteria: 24 hours continuous operation; zero xruns; zero sequence error growth; stable latency
+Validation Method: run_avb_24h_soak.sh output; archived checkpoint data
+Dependencies: T362
+Risks if Deferred: Stability claims unsupported; production deployment risky
+</code></pre>
+<pre><code>[AVB-P0-006] T365
+Title: Verify Biamp Tesira AVB interoperability (discover + stream + control)
+Layer: Interoperability
+Priority: P0
+Problem: No MAP2 &lt;-&gt; Tesira AVB audio exchange has occurred. TTP control is code-verified but AVB stream interop is completely untested.
+Evidence: No Tesira devices in /api/tesira/devices; T030 and T072 BLOCKED on hardware.
+Impact: Biamp Tesira interoperability is a stated product goal. Without verification, the claim is empty.
+Required Implementation:
+  - Connect Tesira Forte AVB unit to same switch as MAP2
+  - Verify TTP discovery finds Tesira device
+  - Verify AVDECC discovers Tesira entity with correct AEM
+  - Subscribe MAP2 listener to Tesira talker stream
+  - Subscribe Tesira listener to MAP2 talker stream
+  - Verify bidirectional audio with test tones
+  - Verify PTP coordination (both nodes see same grandmaster)
+  - Test preset recall, level control, mute during active stream
+Acceptance Criteria: Bidirectional audio verified; AVDECC entity discovered; TTP control functional during streaming
+Validation Method: Audio loopback test; curl /api/avb/avdecc/entities; curl /api/tesira/devices/{id}/avb/streams
+Dependencies: T360
+Risks if Deferred: Biamp interop claim unsupported; cannot position MAP2 as Tesira-compatible
+</code></pre>
+<pre><code>[AVB-P1-001] T366
+Title: Add /api/avb/* client functions to web/src/map2/api.ts
+Layer: Frontend / API
+Priority: P1
+Problem: The core AVB API endpoints (/api/avb/streams, /api/avb/router, /api/avb/discovery, /api/avb/ptp, /api/avb/avdecc) are not wrapped in TypeScript client functions. Only Tesira AVB hooks exist in api.ts.
+Evidence: grep for '/api/avb/' in api.ts shows only Tesira-scoped endpoints; AvbRouting components use raw fetch via useAvbApi.ts hook.
+Impact: Inconsistent API access patterns; AvbRouting bypasses shared api.ts layer; harder to maintain type safety.
+Required Implementation:
+  - Add typed functions for stream CRUD, router operations, PTP status, AVDECC queries
+  - Add TanStack Query hooks with appropriate staleTime/refetchInterval
+  - Migrate AvbRouting hooks to use shared api.ts functions
+Acceptance Criteria: All /api/avb/* endpoints callable via typed api.ts functions; existing AvbRouting behavior preserved
+Validation Method: npm run typecheck; existing AvbRouting tests pass
+Dependencies: None
+Risks if Deferred: Continued API layer fragmentation; type safety gaps
+</code></pre>
+<pre><code>[AVB-P1-002] T367
+Title: Add WebSocket push for AVB stream state changes
+Layer: Observability
+Priority: P1
+Problem: AVB stream state, PTP status, and AVDECC entity changes are delivered via HTTP polling (2s interval). This means UI can be up to 2 seconds behind actual state.
+Evidence: AvbRouting components use refetchInterval: 2000; no /ws/avb namespace found in codebase.
+Impact: Delayed state updates during critical operations (stream start/stop, device discovery, connection changes). Poor operator experience during active routing.
+Required Implementation:
+  - Add WebSocket namespace for AVB events (stream state changes, AVDECC entity online/offline, PTP state transitions)
+  - Update frontend to subscribe to WS events with polling fallback
+  - Ensure WS events fire from AvbService and AvdeccController callbacks
+Acceptance Criteria: Stream state changes visible in UI within 200ms; PTP transitions push-notified
+Validation Method: Frontend integration test; WS connection verified via browser devtools
+Dependencies: None
+Risks if Deferred: Operators see stale state during active routing; 2s polling creates unnecessary API load
+</code></pre>
+<pre><code>[AVB-P1-003] T368
+Title: Verify multi-stream scaling (4+ simultaneous AVB streams)
+Layer: Performance / Application
+Priority: P1
+Problem: Stream scaling behavior is unknown. Single-stream operation may work but multiple simultaneous streams may reveal CPU contention, ring buffer starvation, or CBS bandwidth exhaustion.
+Evidence: No multi-stream test evidence exists; avb_service.py supports max_streams config but untested.
+Impact: Production use requires multiple simultaneous streams (e.g., 8-channel send + 8-channel receive minimum).
+Required Implementation:
+  - Create 4+ simultaneous streams (mix of talker and listener)
+  - Monitor CPU usage, ring buffer fill levels, sequence errors
+  - Verify no cross-stream interference
+  - Document scaling limits and resource consumption
+Acceptance Criteria: 4 simultaneous streams with zero errors; CPU &lt; 70%; documented scaling curve
+Validation Method: Stream stats monitoring; top/htop during test; CBS utilization check
+Dependencies: T362
+Risks if Deferred: Production deployments may hit undiscovered scaling limits
+</code></pre>
+<pre><code>[AVB-P1-004] T369
+Title: Verify stream persistence and recovery after network drop
+Layer: Resilience
+Priority: P1
+Problem: Stream behavior after network interruption is unknown. Config includes auto_connect and failover_policy but recovery has never been tested.
+Evidence: avb.auto_connect and avb.failover_policy config keys exist but are unexercised.
+Impact: Production AVB systems must survive transient network issues without operator intervention.
+Required Implementation:
+  - Establish active streams
+  - Disconnect and reconnect network cable
+  - Verify streams recover automatically (or document manual recovery path)
+  - Test with various interruption durations (1s, 10s, 60s, 5min)
+  - Verify PTP re-locks after interruption
+  - Document recovery time and any audio glitches
+Acceptance Criteria: Streams recover within 10s of network restoration; PTP re-locks within 30s
+Validation Method: Stream stats before/after interruption; PTP status monitoring
+Dependencies: T362
+Risks if Deferred: Network issues in production cause permanent stream loss requiring manual restart
+</code></pre>
+<pre><code>[AVB-P1-005] T370
+Title: Verify simultaneous talker + listener + controller roles on same node
+Layer: Application / AVDECC
+Priority: P1
+Problem: MAP2 architecture supports all three roles but simultaneous operation has never been tested. Resource contention between roles is unknown.
+Evidence: Map2AudioEngine has separate avdeccController_ and AVB stream members, but concurrent operation untested.
+Impact: Real-world use requires a node that talks, listens, and controls AVDECC simultaneously.
+Required Implementation:
+  - Configure one MAP2 node as talker AND listener AND AVDECC controller
+  - Establish streams in both directions while actively managing AVDECC connections
+  - Verify no resource conflicts (sockets, CPU, memory)
+  - Verify AVDECC callbacks fire during active streaming
+Acceptance Criteria: All three roles operate simultaneously without errors for 1 hour
+Validation Method: Stream stats + AVDECC entity list + connection management during test
+Dependencies: T362
+Risks if Deferred: Multi-role failure discovered only in production
+</code></pre>
+<pre><code>[AVB-P1-006] T371
+Title: Execute Q04/Q05/Q06 HIL qualification gates
+Layer: Qualification
+Priority: P1
+Problem: All three hardware-in-loop qualification gates remain BLOCKED since creation. The qualification framework is ready but has never produced passing results.
+Evidence: run_avb_hil_qualification.sh summary shows all gates BLOCKED; docs/fit-for-purpose-evidence/ contains BLOCKED artifacts only.
+Impact: Cannot claim qualification-backed AVB readiness. Release gates cannot pass.
+Required Implementation:
+  - Q04: Run AVB integration pytest gate with live hardware
+  - Q05: Run clock drift capture with active AVTP traffic (600s)
+  - Q06: Run 24-hour soak test
+  - Archive all evidence artifacts under docs/fit-for-purpose-evidence/
+  - Update qualification matrix with PASS/FAIL results
+Acceptance Criteria: All three gates show PASS; evidence archived with timestamps
+Validation Method: run_avb_hil_qualification.sh summary.txt shows 3x PASS
+Dependencies: T360, T362
+Risks if Deferred: Release indefinitely blocked; no production qualification evidence
+</code></pre>
+<pre><code>[AVB-P2-001] T372
+Title: Evaluate IEEE 802.1Qbv (Time-Aware Shaper) need and feasibility
+Layer: TSN / Networking
+Priority: P2
+Problem: Time-Aware Shaper (TAS) enables deterministic time-slot scheduling for AVB traffic. MAP2 uses CBS only. TAS may improve worst-case latency guarantees.
+Evidence: No 802.1Qbv code or configuration found in codebase.
+Impact: Without TAS, worst-case latency depends on CBS credit recovery timing, which is adequate but not deterministic.
+Required Implementation:
+  - Research TAS requirements for professional audio AVB (is it needed?)
+  - Evaluate Linux kernel tc-taprio support on target NICs
+  - If needed: add tc-taprio configuration to setup_avb_qdiscs.sh
+  - If not needed: document rationale for CBS-only approach
+Acceptance Criteria: Written evaluation with recommendation (implement or defer) and rationale
+Validation Method: Document review
+Dependencies: None (evaluation only)
+Risks if Deferred: May miss determinism improvements; competitors may have TAS support
+</code></pre>
+<pre><code>[AVB-P2-002] T373
+Title: Evaluate IEEE 802.1Qbu (Frame Preemption) need and feasibility
+Layer: TSN / Networking
+Priority: P2
+Problem: Frame preemption allows high-priority AVB frames to interrupt lower-priority traffic. Not implemented in MAP2.
+Evidence: No 802.1Qbu code found.
+Impact: Low — CBS provides sufficient prioritization for audio. Preemption mainly benefits mixed audio/video/data networks.
+Required Implementation:
+  - Evaluate whether frame preemption adds value for MAP2's audio-only AVB use case
+  - Check NIC hardware support (Intel I210/I225 preemption capability)
+  - Document recommendation
+Acceptance Criteria: Written evaluation with recommendation
+Validation Method: Document review
+Dependencies: None
+Risks if Deferred: Minimal for audio-only use case
+</code></pre>
+<pre><code>[AVB-P2-003] T374
+Title: Evaluate IEEE 802.1CB (Frame Replication/Elimination) for redundancy
+Layer: TSN / Networking
+Priority: P2
+Problem: FRER enables seamless redundancy via duplicate frames over disjoint paths. MAP2 has no redundancy mechanism for AVB streams.
+Evidence: No 802.1CB code found; avb.failover_interfaces config exists but is unused.
+Impact: Production installations may need redundant AVB paths for reliability.
+Required Implementation:
+  - Evaluate FRER requirements for MAP2 deployment scenarios
+  - Assess kernel support (tc-frer or custom)
+  - Assess switch requirements (dual-path topology)
+  - Document recommendation with deployment scenarios
+Acceptance Criteria: Written evaluation with recommended redundancy strategy
+Validation Method: Document review
+Dependencies: None
+Risks if Deferred: No redundancy path — single point of failure for AVB audio
+</code></pre>
+<pre><code>[AVB-P2-004] T375
+Title: Add AVTP CRF (Clock Reference Format) subtype support
+Layer: AVTP
+Priority: P2
+Problem: MAP2 only implements AVTP AAF (Audio Format). CRF provides clock reference distribution for multi-stream synchronization independent of PTP.
+Evidence: AvbStream.cpp handles AAF only; no CRF packet construction or parsing.
+Impact: Multi-stream deployments rely solely on PTP for synchronization. CRF provides an additional synchronization mechanism used by some AVB implementations.
+Required Implementation:
+  - Evaluate CRF need for MAP2 use cases (multi-channel, multi-device)
+  - If needed: add CRF stream type to AvbStream with dedicated send/receive
+  - Add CRF subscription and clock recovery logic
+Acceptance Criteria: CRF evaluation complete; if implemented, CRF streams interoperate with Tesira
+Validation Method: Wireshark CRF packet validation; clock recovery measurement
+Dependencies: T362
+Risks if Deferred: Multi-stream sync relies solely on PTP (acceptable for most cases)
+</code></pre>
+<pre><code>[AVB-P2-005] T376
+Title: Clean up legacy AVDECC files (AvdeccEntity, AvdeccEntityModel, AvdeccEnumerator)
+Layer: Codebase hygiene
+Priority: P2
+Problem: Six legacy AVDECC files (AvdeccEntity.h/cpp, AvdeccEntityModel.h/cpp, AvdeccEnumerator.h/cpp) are kept on disk but not compiled. They add confusion and maintenance burden.
+Evidence: Files exist in juce-engine/Source/ but are not listed in CMakeLists.txt sources.
+Impact: Low — files are dead code. Risk of accidental re-inclusion or developer confusion.
+Required Implementation:
+  - Archive legacy files to a docs/archive/ or remove entirely
+  - Add code comment in AvdeccController.h noting replacement history
+  - Update any documentation referencing old files
+Acceptance Criteria: Legacy files removed from Source/; no build impact; AvdeccController.h has migration note
+Validation Method: cmake --build build succeeds; grep confirms no remaining references
+Dependencies: None
+Risks if Deferred: Minimal — cosmetic/maintenance only
+</code></pre>

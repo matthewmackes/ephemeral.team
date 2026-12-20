@@ -1,0 +1,99 @@
+<h1 id="wl-func-021-common-seat-cpu-mitigation-release-2026-08-07">WL-FUNC-021 — common-seat CPU mitigation release (2026-08-07)</h1>
+<h2 id="diagnosis">Diagnosis</h2>
+<p>The common-mode load was concentrated in <code>mackesd</code> and its surrounding mesh<br>
+control plane rather than <code>mde-musicd</code>/mpv: synchronized five-second runtime<br>
+status sampling, repeated NWS no-fix refreshes, and fixed-cadence peer status<br>
+writes amplified Syncthing and control-plane churn across seats.</p>
+<h2 id="implemented-mitigations">Implemented mitigations</h2>
+<ul>
+<li>Seat snapshot startup now uses a deterministic host phase bounded to 1500 ms.</li>
+<li>Worker runtime status uses stable node phase/retry jitter, coalesces unchanged<br>
+  publications, and ignores unregistered rows without dropping valid rows.</li>
+<li>NWS no-fix retries use a one-time host phase and bounded 5/10/20/40/60-second<br>
+  backoff while preserving immediate degraded publication.</li>
+<li>Mesh peer status skips writes when only the heartbeat timestamp changed.</li>
+<li>Media registry mirrors skip atomic replacement when the credential-free body<br>
+  is unchanged.</li>
+<li>Node-grade and mesh-latency workers use deterministic bounded initial phases<br>
+  while preserving their freshness and shutdown semantics.</li>
+<li>Health reconciliation and alert relay startup sweeps also use deterministic<br>
+  bounded phases while preserving their existing cadence and shutdown bounds.</li>
+<li>Nebula supervisor startup sweeps use a deterministic bounded phase while<br>
+  preserving config repair, leadership, roster, and shutdown semantics.</li>
+</ul>
+<h2 id="verification">Verification</h2>
+<ul>
+<li>Seat pump: BigBoy farm 7/7; file-scoped pinned rustfmt passed.</li>
+<li>Runtime status: BigBoy farm 15/15; <code>.50</code> library check passed.</li>
+<li>NWS overlay: <code>.50</code> farm 16/16; file-scoped rustfmt passed.</li>
+<li>Media registry: <code>.90</code> farm 12/12; unchanged registry bodies preserve inode.</li>
+<li>Node grade: BigBoy farm 13/13; mesh latency: <code>.90</code> farm 7/7.</li>
+<li>Health reconciler: <code>.50</code> farm 13/13; alert relay: <code>.90</code> farm 13/13.</li>
+<li>Nebula supervisor: <code>.90</code> farm 57/57.</li>
+<li>Boot readiness: BigBoy farm 11/11; service aggregator: <code>.50</code> farm 18/18.</li>
+<li>Desktop sources: <code>.90</code> farm 44/44; recurring Workload/mDNS scans retain<br>
+  immediate publication and heartbeat/refresh semantics.</li>
+<li>Running apps: BigBoy farm 8/8; unchanged replicated documents preserve their<br>
+  inode and first <code>/proc</code> scans use a bounded hostname phase.</li>
+<li>Firewall monitor: <code>.90</code> farm 21/21; media server: BigBoy farm 23/23 with<br>
+  unchanged manifests preserving their inode.</li>
+<li>Installed apps: BigBoy farm 5/5; unchanged replicated app catalogs preserve<br>
+  their inode and first scans use a bounded hostname phase.</li>
+<li>UPnP discovery: BigBoy farm 6/6; retained-roster pruning now starts on a<br>
+  deterministic bounded hostname phase.</li>
+<li>Navidrome supervisor: BigBoy farm 2/2; synchronous systemd probes now start<br>
+  on a deterministic bounded hostname phase without moving the first-pass<br>
+  deadline.</li>
+<li>Music reconnect: <code>.50</code> farm 9/9; zero retry budgets normalize to a one-second<br>
+  floor so malformed configuration cannot create a duplicate-request hot loop.</li>
+<li>Music host identity: <code>.50</code> farm 20/20 in the state target; <code>local_host()</code> now<br>
+  caches the immutable hostname instead of spawning <code>hostname</code> per caller.</li>
+<li>Media cast discovery: <code>.90</code> farm 1/1; live SSDP/mesh discovery refreshes are<br>
+  coalesced for the two-second probe window while retaining prior targets.</li>
+<li>Music daemon sweep guard: <code>.50</code> farm full mde-musicd suite 187/187; the Bus<br>
+  responder now uses a bounded deterministic startup phase and skips unchanged<br>
+  idle workspace projection rewrites. Focused Bus-responder coverage includes<br>
+  the new phase/dedupe behavior (56/56).</li>
+<li>MPRIS idle guard: <code>.50</code> focused MPRIS coverage passed 10/10 and the full<br>
+  mde-musicd library suite passed 188/188; the no-op MPRIS lifetime thread now<br>
+  waits on shutdown notification instead of waking every 200 ms.</li>
+<li>Music UI poll guard: <code>.90</code> full mde-music-egui library coverage passed 55/55;<br>
+  retained daemon workspace reads are bounded to a 500 ms cadence and only<br>
+  daemon-authoritative surfaces schedule that refresh.</li>
+<li>Live-proof provenance guards: <code>.50</code> shell/network helper syntax and<br>
+  self-tests passed; <code>.90</code> DRM-proof compile/self-test passed. The live-seat<br>
+  helper now binds the running MainPID to the expected RPM-owned executable,<br>
+  while DRM PNG acceptance binds to its validated metadata sidecar.</li>
+<li>Media retained-state guard: <code>.90</code> farm full mde-media-egui suite 109/109;<br>
+  identical retained media-source rosters no longer reapply to the controller.</li>
+<li>NWS forecast recovery: <code>.50</code> farm 12/12; no-fix retries use a stable host<br>
+  phase and bounded backoff while retaining immediate degraded publication.</li>
+<li>Mesh-status helper syntax, farm probe, and diff checks passed.</li>
+<li>Fedora 44 container release-5 full build on BigBoy (current-source r6 lane)<br>
+  completed with base and lighthouse payload gates passing. The farm and<br>
+  pulled local artifacts match; final SHA-256 hashes are:</li>
+</ul>
+<pre><code class="language-text">magic-mesh-12.1.6-5.x86_64.rpm          dbc7f945fafe58c751e96e9779e2e15c0c38db190425f5645e1302a5de806f3c
+magic-mesh-lighthouse-12.1.6-5.x86_64.rpm 9e7162c85a67fe5d173b7ef8467a36a38476ec5415d22ecea86deb257a1097cb
+</code></pre>
+<p>The current-source r7 rebuild superseding those earlier hashes passed the same<br>
+payload gates. Its farm and pulled-local hashes match:</p>
+<pre><code class="language-text">magic-mesh-12.1.6-5.x86_64.rpm          288d303534dfd41e5ebe1df90871601278d240440a34988ac3dcc0838f0fa2ae
+magic-mesh-lighthouse-12.1.6-5.x86_64.rpm fc2f112402b1f0845e6bba4e42e113419fea23d44eb66642613b058c3cf54359
+</code></pre>
+<p>This is farm/source/package evidence, not a live result. The current-source r7<br>
+authorized SSH retry still found <code>172.20.0.225</code> at <code>No route to host</code>, the<br>
+configured Dell alias <code>172.20.146.2</code> also at <code>No route to host</code>, while<br>
+<code>10.42.0.4</code> and <code>10.42.0.146</code> timed out; no seat was changed. Installed-seat deployment,<br>
+post-change CPU sampling, and five-seat/renderer/handoff acceptance remain<br>
+open. Focused source/farm records:<br>
+<code>media-registry-dedupe-r1</code>, <code>node-grade-phase-r1</code>, <code>mesh-latency-phase-r1</code>,<br>
+<code>health-reconciler-phase-r1</code>, <code>alert-relay-phase-r1</code>, and<br>
+<code>nebula-supervisor-phase-r1</code>, <code>boot-readiness-phase-r1</code>, and<br>
+<code>service-aggregator-phase-r1</code>, and <code>desktop-sources-phase-r1</code>.<br>
+The running-apps record is <code>apps-running-phase-r1</code>; the firewall, media, and<br>
+installed-app records are <code>firewall-monitor-phase-r1</code>,<br>
+<code>media-server-dedupe-r1</code>, and <code>apps-installed-phase-r1</code>.<br>
+The authorized read-only seat-15 CPU proof was rerun with a ten-second window<br>
+and refused before sampling because the installed package is release 4 rather<br>
+than the expected release 5; no stale-package CPU result was accepted.</p>

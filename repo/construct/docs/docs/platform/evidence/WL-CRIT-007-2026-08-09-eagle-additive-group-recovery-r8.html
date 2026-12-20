@@ -1,0 +1,49 @@
+<h1 id="wl-crit-007-eagle-additive-grouped-recovery-r8">WL-CRIT-007 Eagle additive grouped recovery — r8</h1>
+<p>Date: 2026-08-09<br>
+Source base: <code>bcd5e6e01e7aa03260286733f4322fc161ebd79d</code></p>
+<h2 id="live-defect">Live defect</h2>
+<p>Read-only inspection of Eagle (<code>T470S-EAGLE</code>, <code>172.20.146.88</code>) found the<br>
+correct <code>magic-mesh-12.1.6-29.x86_64</code> package with clean RPM verification, but<br>
+<code>mackesd.target</code> was inactive. Control repeatedly remained active while<br>
+Observation stopped and Actions, Data, Compute, and Integrations stayed down.</p>
+<p>The journal showed repeated peer-recovery runs. Each run queued a non-blocking<br>
+<code>restart mackesd.target</code>, briefly observed all six children active, published<br>
+<code>recovered</code>, and then left the still-draining target restart to stop the groups<br>
+again. The cycle repeated roughly every minute. This was a false recovery<br>
+claim caused by observing child activity before the target's asynchronous stop<br>
+transaction completed.</p>
+<h2 id="correction">Correction</h2>
+<p><code>mesh-peer-recovery.sh</code> no longer restarts the grouped target during network or<br>
+resume recovery. It now:</p>
+<ol>
+<li>starts <code>mackesd.target</code> without stopping any existing process;</li>
+<li>checks each of the six grouped services;</li>
+<li>starts only groups that are not active; and</li>
+<li>publishes <code>recovered</code> only after the existing bounded six-group readiness<br>
+   poll succeeds.</li>
+</ol>
+<p>The hostile fixture models an active target with only Observation missing. It<br>
+requires exactly the XDG check, an additive target start, and an Observation<br>
+start, and rejects any target restart.</p>
+<h2 id="farm-verification">Farm verification</h2>
+<p>Farm node <code>172.20.0.50</code>, slot <code>peer-recovery-additive-r20</code>:</p>
+<ul>
+<li><code>bash -n</code> passed for the helper and fixture;</li>
+<li>the full root fixture passed every offline, identity, Lighthouse, substrate,<br>
+  boot-race, delayed-group, healthy-repeat, partial-group, lock, and trigger<br>
+  case; and</li>
+<li>the new partial-group case passed with no <code>mackesd.target</code> restart.</li>
+</ul>
+<p>Source hashes:</p>
+<ul>
+<li><code>fdd61c13bb505ea348e6da24ddd85b36eed284784dd00076978512e88fa61c4f</code><br>
+  — <code>install-helpers/mesh-peer-recovery.sh</code></li>
+<li><code>3b1cac0c2300f3f8ba49faf9456964d4e412284bf34c1101fe71b1ce7b586970</code><br>
+  — <code>install-helpers/test-mesh-peer-recovery.sh</code></li>
+</ul>
+<h2 id="live-deployment-boundary">Live deployment boundary</h2>
+<p>No Eagle mutation was performed. The configured <code>mm</code> key does not have<br>
+non-interactive sudo and direct root SSH is refused, so the installed<br>
+release-29 helper remains unchanged. A signed package carrying this correction<br>
+and a warning-gated privileged deployment are still required before Eagle can<br>
+claim live recovery. WL-CRIT-007 remains <code>Remaining</code>.</p>

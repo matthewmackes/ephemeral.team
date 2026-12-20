@@ -1,0 +1,29 @@
+<h1 id="wl-arch-009-bus-supervisor-shutdown-ownership">WL-ARCH-009 — Bus supervisor shutdown ownership</h1>
+<p>Date: 2026-08-13</p>
+<h2 id="scope">Scope</h2>
+<p><code>BusSupervisor</code> previously waited through its complete child-restart delay after<br>
+<code>mde-bus</code> exited. The singleton-owner path waits 30 seconds, so a process-group<br>
+shutdown arriving during that interval could not complete until the retry timer<br>
+expired. The missing-binary retry had a separate interruptible wait.</p>
+<p>The supervisor now routes both retry paths through one shutdown-aware wait. A<br>
+shutdown edge ends the worker without another child activation, including while<br>
+the 30-second singleton-owner backoff is active. The regression uses Tokio's<br>
+paused clock to prove shutdown wins without advancing the retry timer.</p>
+<h2 id="farm-gates">Farm gates</h2>
+<ul>
+<li>Host <code>172.20.0.130</code> (BigBoy), slot<br>
+<code>arch009-bus-shutdown-focused-r486</code>:<br>
+<code>cargo test -p mackesd --locked singleton_owner_backoff_is_interrupted_by_group_shutdown --lib -- --nocapture</code><br>
+  passed <code>1/1</code> (<code>0</code> failed; <code>4926</code> filtered out).</li>
+<li>Host <code>172.20.0.170</code>, slot <code>arch009-bus-supervisor-module-r486</code>:<br>
+<code>cargo test -p mackesd --locked workers::bus_supervisor::tests --lib -- --nocapture</code><br>
+  passed <code>4/4</code> (<code>0</code> failed; <code>4923</code> filtered out).</li>
+<li>Host <code>172.20.0.196</code>, slot <code>arch009-bus-supervisor-clippy-r486</code>:<br>
+<code>cargo clippy -p mackesd --locked --lib -- -D warnings</code> completed with exit<br>
+  code <code>0</code>.</li>
+</ul>
+<h2 id="remaining-epic-acceptance">Remaining epic acceptance</h2>
+<p>This closes one bounded process-supervision shutdown gap. <code>WL-ARCH-009</code> remains<br>
+open for the broader ownership and unified Workers UI cutover, removal of<br>
+duplicate runtime surfaces, and the deferred package/fleet/live proof described<br>
+by the canonical worklist.</p>

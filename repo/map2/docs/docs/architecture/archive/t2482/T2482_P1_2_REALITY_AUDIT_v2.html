@@ -1,0 +1,102 @@
+<h1 id="t2482-p12-reality-audit-v2-iter-71-supersedes-iter-61-audit-on-gap-b">T2482-P1.2 — Reality audit v2 (iter 71, supersedes iter-61 audit on Gap B)</h1>
+<p><strong>Date:</strong> 2026-05-01 (iter 71, SHIP loop 8 start).<br>
+<strong>Supersedes:</strong> <a href="T2482_P1_2_REALITY_AUDIT.md"><code>T2482_P1_2_REALITY_AUDIT.md</code></a> §§ "Gap B" + "Gap C".<br>
+<strong>Pattern:</strong> the iter-61 audit was wrong about Gap B. Gap B is <strong>DONE</strong>.</p>
+<hr>
+<h2 id="what-changed-since-iter-61">What changed since iter 61</h2>
+<p>The iter-61 audit said:</p>
+<blockquote>
+<p>Gap B (libremidi → MappingEngine end-to-end): PARTIALLY WIRED — shm<br>
+ring producer side done, no consumer pulls events through the<br>
+mapping engine. Biggest remaining gap.</p>
+</blockquote>
+<p>This was wrong. Iter 71 re-read <code>juce-engine/Source/ControllerHost/main.cpp</code> more carefully:</p>
+<h3 id="gap-b-is-done-drain_ring_and_dispatch-exists-at-line-532">Gap B is DONE — <code>drain_ring_and_dispatch</code> exists at line 532</h3>
+<p>The function at <code>main.cpp:532</code> does <strong>exactly</strong> what Gap B asked for:</p>
+<ol>
+<li>Pops events from a shm ring (<code>ring.pop(&amp;ts, buf, sizeof(buf), &amp;slot_index)</code>)</li>
+<li>Resolves <code>controller_key</code> from the slot's <code>controllerIndex</code> via the per-port table built when <code>midi_open_input_request</code> is dispatched</li>
+<li>Calls <code>mapping_engine.planDispatch(controller_key, status, data1, channel)</code> — including the high-nibble + raw-status fallback for descriptors that don't split out the channel</li>
+<li>Calls <code>mapping_engine.dispatch(controller_key, plan.callback_name, bytes)</code> to invoke the JS callback</li>
+<li>Drains JS-side outbound queues:<br>
+   - <code>mapping_engine.js().drainEngineCommands()</code> → <code>engine_command</code> IPC frames<br>
+   - <code>mapping_engine.js().drainLogs()</code> → <code>log_event</code> IPC frames<br>
+   - <code>mapping_engine.drainShortMidi()</code> → <code>midi_send_request</code> IPC frames<br>
+   - <code>mapping_engine.drainSysExMidi()</code> → <code>midi_send_request</code> IPC frames</li>
+</ol>
+<p>And it's called from the main loop at lines 732-751:</p>
+<pre><code class="language-cpp">if (rt_ok)
+{
+    drain_ring_and_dispatch (client_fd, rtRing, mapping_engine,
+                              controller_keys_by_index,
+                              active_controller_key, 64);
+}
+if (ctl_ok)
+{
+    drain_ring_and_dispatch (client_fd, controlRing, mapping_engine,
+                              controller_keys_by_index,
+                              active_controller_key, 16);
+}
+</code></pre>
+<p>The 1 ms poll cadence ensures every shm-ring event flows through the mapping engine within ~1 ms of arriving. <strong>End-to-end live dispatch was already shipped before SHIP loop 7 started.</strong> The iter-61 audit missed it because the function name <code>drain_ring_and_dispatch</code> is generic; only reading the body shows it IS the Gap B implementation.</p>
+<h3 id="gap-c-is-the-actual-remaining-work">Gap C is the actual remaining work</h3>
+<p>Iter-61 said "Gap C outbound back-loop: PARTIALLY WIRED". This part is correct. Lines 605-613 of <code>drain_ring_and_dispatch</code> route outbound MIDI to <strong>Python IPC frames</strong> (<code>midi_send_request</code>), not to libremidi output ports:</p>
+<pre><code class="language-cpp">for (auto&amp; sm : mapping_engine.drainShortMidi())
+{
+    const std::vector&lt;std::uint8_t&gt; bytes { sm.status, sm.data1, sm.data2 };
+    if (! send_frame (client_fd, build_midi_send_request_frame (sm.controller_key, bytes)))
+        return false;
+}
+</code></pre>
+<p>For Maschine MK1 (LED echoes from JS callbacks) this is wrong: the outbound bytes are supposed to land back on the controller's <strong>own port</strong> (or a virtual port the host published), not get round-tripped through Python. The Python-side then has to send them back via <code>MidiHostClient.send_short_message()</code> which is silly — it's a circular path.</p>
+<p><strong>Fix</strong>: the outbound drain should resolve the matching libremidi output port for <code>sm.controller_key</code> and send directly via <code>LibremidiAdapter::sendMessage()</code> (or whatever the equivalent surface is). Falls back to the Python IPC path only when no output port is registered for the controller_key.</p>
+<hr>
+<h2 id="revised-ship-loop-8-plan">Revised SHIP loop 8 plan</h2>
+<p>The iter-70 closing log budgeted iters 71-74 for "Gap B + Gap C completion". With Gap B already done, those 4 iters now cover:</p>
+<table>
+<thead>
+<tr>
+<th>Iter</th>
+<th>Goal</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>71</td>
+<td>THIS DOC. Re-audit. Gap B is done; Gap C is the real remainder.</td>
+</tr>
+<tr>
+<td>72</td>
+<td>Add <code>LibremidiAdapter::sendMessage(port_id, bytes)</code> if missing; verify the symbol surface</td>
+</tr>
+<tr>
+<td>73</td>
+<td>Wire the outbound drain in <code>drain_ring_and_dispatch</code> to prefer libremidi-direct send when a port is registered for the controller_key</td>
+</tr>
+<tr>
+<td>74</td>
+<td>B5 fixture that exercises a JS callback emitting outbound MIDI; assert it lands on a virtual port the test reads back (not on the IPC channel)</td>
+</tr>
+</tbody>
+</table>
+<p>That's <strong>2 iters reclaimed</strong> for other Loop 8 work (iters 75-79 stay as-is).</p>
+<hr>
+<h2 id="updated-p12-status">Updated P1.2 status</h2>
+<p>After iter 71's audit:<br>
+- ✅ Gap A request dispatcher: DONE (loop 7)<br>
+- ✅ Gap B libremidi → MappingEngine: <strong>DONE (was already done before loop 7; iter 61 missed it)</strong><br>
+- ⚠️ Gap C outbound back-loop: PARTIALLY WIRED — drains exist but route to Python IPC. Loop 8 iters 72-74 fix.<br>
+- ✅ Gap D B5 fixtures: DONE (loop 7)<br>
+- 🟡 Gap E namespace isolation: SEAM SHIPPED (loop 7); default OFF<br>
+- ✅ Gap F IPC schema: DONE (loop 7)<br>
+- ✅ Gap G XML reader retirement: ALREADY DONE per iter-39</p>
+<p>So the <strong>active remaining work</strong> for P1.2 is just Gap C (3 iters) + Gap E flag-flip (1 iter probably). The rest of Loop 8 (iters 75-79) is the post-loop-6 rtmidi cleanup + Maschine virtual-port flip.</p>
+<hr>
+<h2 id="cross-references">Cross-references</h2>
+<ul>
+<li>iter-61 audit: <a href="T2482_P1_2_REALITY_AUDIT.md"><code>T2482_P1_2_REALITY_AUDIT.md</code></a>. The Gap B section there is now superseded by §1 of this doc.</li>
+<li>iter-39 design doc: <a href="T2482_P1_2_CONTROLLERENGINE_INTEGRATION.md"><code>T2482_P1_2_CONTROLLERENGINE_INTEGRATION.md</code></a>. Gap B definition there is now closed.</li>
+<li><code>juce-engine/Source/ControllerHost/main.cpp:532-616</code> — <code>drain_ring_and_dispatch</code> (the actual Gap B impl).</li>
+<li><code>juce-engine/Source/ControllerHost/main.cpp:732-751</code> — main-loop callsite.</li>
+<li><code>juce-engine/Source/ControllerHost/main.cpp:605-613</code> — the Gap C remainder (lines that route outbound to Python IPC instead of libremidi).</li>
+</ul>

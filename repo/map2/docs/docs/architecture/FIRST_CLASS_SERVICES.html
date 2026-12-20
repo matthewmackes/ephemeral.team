@@ -1,0 +1,179 @@
+<h1 id="first-class-platform-service-offerings">First-class platform service offerings</h1>
+<p><strong>Status</strong>: Template established 2026-05-01 by T2482 (MIDI Services). Reusable across the five-services platform model (T2521 added SonoBus as the 5th first-class service offering on 2026-05-15).</p>
+<p><strong>Predecessor</strong>: <code>~/.claude/projects/-home-mm-map2-audio/memory/project_first_class_services.md</code> (the standing platform directive).<br>
+<strong>Reference implementation</strong>: <code>docs/architecture/MIDI_SERVICES.md</code> + <code>docs/architecture/MIDI_BACKEND.md</code> + the T2482 epic in <code>docs/PROJECT_WORKLIST.md</code>. Read those first; this doc is the abstraction over them.</p>
+<hr>
+<h2 id="1-the-five-services-platform-model">1. The five-services platform model</h2>
+<p>MAP2 is <strong>five first-class platform service offerings</strong> on equal architectural footing:</p>
+<table>
+<thead>
+<tr>
+<th>Service</th>
+<th>Status (2026-05-15)</th>
+<th>Canonical surface</th>
+<th>Canonical authority</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>MIDI Services</strong></td>
+<td>Phase 2 SHIPPED, Phase 3 user-gated</td>
+<td><code>/midi</code> (Phase 3 pending)</td>
+<td><code>MidiBinding</code> table</td>
+</tr>
+<tr>
+<td><strong>AVB Services</strong></td>
+<td>Phase 1 SHIPPED</td>
+<td><code>/avb</code></td>
+<td>AVB stream + entity authority</td>
+</tr>
+<tr>
+<td><strong>Sampler Services</strong></td>
+<td>Epic stub queued</td>
+<td>TBD (likely <code>/sampler</code>)</td>
+<td>TBD (asset + instrument authority)</td>
+</tr>
+<tr>
+<td><strong>Audio Effects Services</strong></td>
+<td>Epic stub queued</td>
+<td>TBD (likely <code>/effects</code>)</td>
+<td>State Authority graph (already partial)</td>
+</tr>
+<tr>
+<td><strong>SonoBus / AOO Remote Transport</strong></td>
+<td>Code-side complete (T2521 cycles 26-36, 2026-05-15); bench-gated daemon + validation only</td>
+<td><code>/sonobus</code></td>
+<td><code>SonoBusBinding</code> table (<code>app/services/sonobus/binding_authority.py</code>)</td>
+</tr>
+</tbody>
+</table>
+<p>Each gets the <strong>same template</strong>. Whatever pattern lands first becomes the template; MIDI Services is that first epic and this doc captures what it produced. SonoBus is the most recent service to land — it reused the AVB template verbatim (single-writer authority, <code>/sonobus</code> mount, capability-aware routing, recorder-gate Q12 enforcement) and shipped code-side in 11 cycles.</p>
+<hr>
+<h2 id="2-the-template-what-makes-a-service-first-class">2. The template — what makes a service "first class"</h2>
+<p>A service offering qualifies as "first class" on this platform when it has <strong>all six</strong> of the following, end-to-end:</p>
+<h3 id="21-single-canonical-authority">2.1 Single canonical authority</h3>
+<p>One backend service that owns the concept. No parallel stores. No per-device or per-consumer scattering.</p>
+<p>For MIDI Services this is <code>app/services/midi/authority.py</code> (<code>MidiBindingAuthority</code>) writing to the <code>midi_bindings</code> SQLite table (migration v12). It is the <strong>only</strong> writer to that table. Every consumer migration in T2482-P2.3+ writes through this service via per-consumer projections.</p>
+<p>For AVB / Sampler / Audio Effects: equivalent service+table per offering. The pattern is "one writer, one table, one set of indexes."</p>
+<h3 id="22-single-canonical-surface">2.2 Single canonical surface</h3>
+<p>One operator-facing entry point at a top-level route. Specialized editing tools may exist (snapshot editor's per-effect bindings, device-pack DSP editors, etc.) but they all read/write through the canonical authority.</p>
+<p>For MIDI Services this is <code>/midi</code> mounted in Phase 3 (per Q2 lock-in: renamed from "MIDI Hub" to "MIDI Services"). Old <code>/midi-hub/*</code> routes redirect cleanly.</p>
+<p>For AVB / Sampler / Audio Effects: equivalent top-level route per offering. Avoid bikeshed-naming — pick one, mount one, redirect rest.</p>
+<h3 id="23-full-legacy-migration">2.3 Full legacy migration</h3>
+<p>When unifying an offering, every legacy store gets migrated into the canonical table and the legacy implementation is <strong>deleted</strong>. No dual-write transition periods that linger. No "we'll get to it later" parallel paths.</p>
+<p>For MIDI Services: production migration ran 2026-05-01 against the live DB. The legacy <code>snapshot_midi_maps</code> and <code>midi_mappings</code> tables still exist on disk (P2.8 deletion deferred one SHIP loop as a safety net) but are no longer authoritative. Migration scripts are idempotent + tested + ran clean against live data.</p>
+<p>For AVB / Sampler / Audio Effects: each epic includes its migration scripts as part of Phase 2-equivalent work. No epic ships "phase 1" without a concrete plan for legacy retirement.</p>
+<h3 id="24-provenance-traceability">2.4 Provenance + traceability</h3>
+<p>Every binding/entity/asset/chain row carries provenance metadata: who created it, when, via which surface. Migrated rows additionally carry <code>source="legacy-migration"</code> + <code>metadata.legacy_table=&lt;name&gt;</code> + <code>metadata.legacy_row_id=&lt;id&gt;</code> for audit traceability.</p>
+<p>For MIDI Services this is enforced at the schema layer (the <code>created_by</code> / <code>modified_by</code> / <code>source</code> / <code>metadata</code> columns are NOT NULL with sensible defaults; the authority bumps them on every write).</p>
+<h3 id="25-documented-diagram-complete">2.5 Documented + diagram-complete</h3>
+<p>Every first-class service has:<br>
+- <strong>Architecture doc</strong> in <code>docs/architecture/&lt;SERVICE&gt;_SERVICES.md</code> (design intent, schema, IA, migration strategy, risk register, effort estimate)<br>
+- <strong>Backend implementation-state doc</strong> in <code>docs/architecture/&lt;SERVICE&gt;_BACKEND.md</code> (current implementation state, where things live, what's planned vs shipped)<br>
+- <strong>Architectural diagrams</strong> (5 required views — see §3 below)<br>
+- <strong>Worklist epic</strong> in <code>docs/PROJECT_WORKLIST.md</code> with the canonical subtask plan + status<br>
+- <strong>Memory file</strong> in <code>~/.claude/projects/-home-mm-map2-audio/memory/</code> for cross-session persistence</p>
+<p>For MIDI Services: all five exist and are current.</p>
+<h3 id="26-reusable-architectural-pattern">2.6 Reusable architectural pattern</h3>
+<p>The unification pattern (authority + surface + migration + provenance + docs + diagrams) is identical across all four. Whatever pattern lands first becomes the template; future epics lift from it.</p>
+<p>This doc IS that template. AVB / Sampler / Audio Effects epics open with "scope:" boilerplate that points back here for the pattern, then customize only the parts that genuinely differ (e.g., AVB's authority handles AVB streams + AVDECC entities, not bindings).</p>
+<hr>
+<h2 id="3-the-5-required-architectural-diagrams">3. The 5 required architectural diagrams</h2>
+<p>Per the 2026-05-01 user directive, every first-class service stack ships diagrams covering five views. Format: <strong>Mermaid embedded in the service's architecture doc</strong> (renders inline on GitHub/GitLab; plain text in version control).</p>
+<h3 id="31-process-topology">3.1 Process topology</h3>
+<p>Show every process that owns part of the service's responsibility, and the IPC seams between them. Mark planned-but-not-shipped boxes distinctly from currently-active boxes (use color or labels — Mermaid's <code>style ... fill:#xxx</code> works).</p>
+<p>For MIDI Services see <code>MIDI_SERVICES.md</code> §8.1 — three processes (host FastAPI / map2-controller-host / juce-engine), UDS control plane, SPSC shm event ring.</p>
+<h3 id="32-storage-layout">3.2 Storage layout</h3>
+<p>Show the canonical authority table + every legacy store that's being absorbed. Mark each as canonical / legacy-still-on-disk / backed-up. Include the migration arrows (which legacy table feeds which canonical row).</p>
+<p>For MIDI Services see <code>MIDI_SERVICES.md</code> §8.2 — <code>midi_bindings</code> canonical, <code>snapshot_midi_maps</code> + <code>midi_mappings</code> + <code>MidiDeviceState.bindings</code> + <code>app/services/midi_hub/</code> legacy, backup file location.</p>
+<h3 id="33-consumer-surface">3.3 Consumer surface</h3>
+<p>Show every API surface and editor UI that reads/writes through the authority. Make the "no bypass paths" discipline visible in the graph: every editor flows through a per-consumer projection, which flows through the authority.</p>
+<p>For MIDI Services see <code>MIDI_SERVICES.md</code> §8.3 — <code>/api/midi/*</code> routes, snapshot editor inline editors, Brain Setup task, <code>/midi</code> Phase 3 console.</p>
+<h3 id="34-migration-narrative">3.4 Migration narrative</h3>
+<p>Left-to-right timeline showing what's shipped vs what's open. Group by epic phase. Highlight production-migration boxes (the moment the live data flipped to canonical) distinctly.</p>
+<p>For MIDI Services see <code>MIDI_SERVICES.md</code> §8.4 — T2459-H subsumed slices, T2482 Phase 2 SHIPPED (with green highlights on the boxes that ran in production), Phase 3 + Phase 4 user-gated.</p>
+<h3 id="35-four-services-framing-position">3.5 Four-services framing position</h3>
+<p>Show all four service stacks and the cross-service consumer relationships. Mark each service's status (shipped / queued / in-flight). Make the "no service writes into another's storage" discipline visible.</p>
+<p>For MIDI Services see <code>MIDI_SERVICES.md</code> §8.5 — MAP2 platform with MIDI/AVB/Sampler/Effects, template extraction at FIRST_CLASS_SERVICES.md, consumer relationships (Sampler → MIDI, AVB → Audio Effects, MIDI → Audio Effects).</p>
+<hr>
+<h2 id="4-anti-patterns-explicitly-forbidden">4. Anti-patterns explicitly forbidden</h2>
+<p>These come from the <code>project_first_class_services.md</code> memory + the lessons learned during T2482:</p>
+<ul>
+<li><strong>"We have a MIDI Hub <em>and</em> a MIDI Console <em>and</em> a MIDI Authority"</strong> — pick one name, delete the rest. (Q2 lock-in: "MIDI Services" mounted at <code>/midi</code>; old "MIDI Hub" deprecated.)</li>
+<li><strong>"The legacy store stays for back-compat"</strong> — back-compat lives at the API layer, not the storage layer. The legacy storage tables get deleted (P2.8) once the authority is verified live; back-compat APIs route through the canonical authority.</li>
+<li><strong>"Each device has its own MIDI mapping table"</strong> — wrong. Devices have <em>projections</em> of the canonical authority. (See <code>app/services/midi/projections/device_pack.py</code> for the pattern.)</li>
+<li><strong>"The snapshot editor stores its own MIDI bindings separately"</strong> — wrong. The snapshot editor is a <em>consumer surface</em> on top of the canonical authority. Per the Q2 refinement, inline editors stay in place visually but rewire the backend through the projection.</li>
+<li><strong>"We'll consolidate AVB after we ship a few more AVDECC features"</strong> — no. The unification IS the feature. Don't accumulate technical debt that the next epic has to pay down.</li>
+<li><strong>Dual-write transition periods that linger</strong> — write the migration as forward-only with backup-restore as the rollback. Don't ship "for the next 3 months we'll write to both stores until everyone migrates" — that's a permanent state in disguise.</li>
+</ul>
+<hr>
+<h2 id="5-the-next-three-epics">5. The next three epics</h2>
+<h3 id="51-avb-services-queued">5.1 AVB Services (queued)</h3>
+<p><strong>Architecture stub</strong>: <code>docs/architecture/AVB_SERVICES.md</code> (to be written when the epic opens).</p>
+<p><strong>Today's state</strong> (2026-05-01):<br>
+- Backend: <code>la_avdecc</code> v4.3.1.1 integrated via <code>juce-engine/Source/AvdeccController.h/cpp</code>. Single canonical AVDECC controller per JUCE engine instance.<br>
+- Frontend: <code>web/src/app/components/AvbRouting/</code> workspace exists with routing matrix + topology + entity inspector.<br>
+- Tesira AVB panels live under <code>web/src/app/components/Devices/Tesira/</code> (overlap with MIDI Services Tesira TTP — but AVB is the audio plane; TTP is the control plane; they share the device but not the concern).</p>
+<p><strong>Unification scope</strong> (when the epic opens):<br>
+- Canonical authority: an <code>AvbStream</code> or <code>AvbEntity</code> table (final shape TBD) — every AVDECC stream binding (talker → listener) lives here.<br>
+- Canonical surface: <code>/avb</code> (or similar) — single entry point for stream management, entity discovery, format negotiation.<br>
+- Migration: lift any in-memory <code>AvbRouting</code> workspace state + Tesira AVB panel state into canonical rows.<br>
+- Diagrams: 5 views per §3 above.</p>
+<p><strong>Cross-service consumer relationship</strong>: Audio Effects consumes AVB. An AVB input stream feeds the chain graph; chain output absorbs into an AVB output stream.</p>
+<h3 id="52-sampler-services-queued">5.2 Sampler Services (queued)</h3>
+<p><strong>Architecture stub</strong>: <code>docs/architecture/SAMPLER_SERVICES.md</code> (to be written when the epic opens).</p>
+<p><strong>Today's state</strong> (2026-05-01):<br>
+- Spread across <code>app/services/performance_brain/</code> (Brain library scanner), built-in NAM model loader, SoundFont/SFZ/sample asset readers, Synthforge integration.<br>
+- Frontend: Brain library section in <code>/brain?section=library</code>; samples are loaded into Brain slots ad hoc.</p>
+<p><strong>Unification scope</strong> (when the epic opens):<br>
+- Canonical authority: <code>SampleAsset</code> + <code>SamplerInstrument</code> tables — every loadable sound source has a canonical row.<br>
+- Canonical surface: <code>/sampler</code> (or similar) — library browser, asset inspector, format conversions, version management.<br>
+- Migration: lift the Brain library scanner's in-memory asset list + Synthforge's part config into canonical rows.<br>
+- Diagrams: 5 views per §3 above.</p>
+<p><strong>Cross-service consumer relationship</strong>: MIDI consumes Sampler. A MIDI binding can reference a Sampler instrument as its target (e.g., key press → sampler trigger). Brain slots reference Sampler assets.</p>
+<h3 id="53-audio-effects-services-queued">5.3 Audio Effects Services (queued)</h3>
+<p><strong>Architecture stub</strong>: <code>docs/architecture/AUDIO_EFFECTS_SERVICES.md</code> (to be written when the epic opens).</p>
+<p><strong>Today's state</strong> (2026-05-01):<br>
+- The State Authority graph (<code>app/services/state_authority_graph.py</code>, <code>SNAPSHOT_GRAPH_VERSION = "2026.04"</code>) is the closest existing canonical authority. It's already used by the Snapshot Editor.<br>
+- However: the chain/plugin runtime state is partly in the JUCE engine (audio callback owns the live plugin graph), partly in the Snapshot Editor (UI state), partly in the snapshot service (persistent state).</p>
+<p><strong>Unification scope</strong> (when the epic opens):<br>
+- Canonical authority: extend State Authority graph to be THE canonical for chains/plugins/parameters/automation/insertions/loops. Already partly there.<br>
+- Canonical surface: <code>/effects</code> (or similar) — single entry point for chain authoring, plugin browsing, parameter automation, A/B comparison.<br>
+- Migration: retire any parallel chain/plugin storage layers.<br>
+- Diagrams: 5 views per §3 above.</p>
+<p><strong>Cross-service consumer relationship</strong>: Audio Effects consumes MIDI (the most common pattern — MIDI bindings drive plugin parameters via the <code>plugin_param</code> consumer in MIDI Services). Audio Effects also consumes AVB (input/output streams) and Sampler (effects can be in-line with sampler outputs).</p>
+<hr>
+<h2 id="6-process-for-opening-a-new-first-class-services-epic">6. Process for opening a new first-class-services epic</h2>
+<p>When you're ready to open the AVB / Sampler / Audio Effects epic:</p>
+<ol>
+<li><strong>Verify the offering is one of the four named</strong> in <code>project_first_class_services.md</code> memory. If you're adding a fifth (Cluster Services? Telemetry Services?), update the memory + this doc + get user sign-off first — don't sneak in a fifth without explicit framing.</li>
+<li><strong>Read <code>MIDI_SERVICES.md</code> end-to-end</strong> as the reference implementation. Don't re-derive the architecture; lift it.</li>
+<li><strong>Open the worklist epic</strong> with the same boilerplate sections T2482 used: locked decisions table, scope inventory, phase plan, definition of done, lineage notes.</li>
+<li><strong>Write the architecture doc</strong> as a customization of the MIDI Services doc. Sections 1-7 stay structurally identical (substitute the offering's specifics); §8 architectural diagrams use the 5 required views from this doc's §3.</li>
+<li><strong>Write the backend implementation-state doc</strong> as a snapshot of where things are when the epic opens.</li>
+<li><strong>Migrate forward-only</strong>. Take a backup before any production migration. Document the skipped/orphaned data honestly. Don't invent fields to make legacy rows fit the canonical model — skip + document is better than fabricate.</li>
+<li><strong>Run the verification suite end-to-end</strong> before declaring Phase 2-equivalent done.</li>
+<li><strong>Open the canonical surface</strong> with <code>/api/&lt;service&gt;/*</code> routes wired through the authority. Then user-gate the frontend bundles.</li>
+<li><strong>Update this doc</strong> with the new service's "today's state" → "unification scope" content as the epic progresses.</li>
+</ol>
+<hr>
+<h2 id="7-references">7. References</h2>
+<ul>
+<li><strong>Standing platform directive</strong>: <code>~/.claude/projects/-home-mm-map2-audio/memory/project_first_class_services.md</code></li>
+<li><strong>Reference implementation</strong>:</li>
+<li><code>docs/architecture/MIDI_SERVICES.md</code> (design + diagrams)</li>
+<li><code>docs/architecture/MIDI_BACKEND.md</code> (implementation state)</li>
+<li><code>docs/PROJECT_WORKLIST.md</code> epic <code>T2482</code></li>
+<li><strong>AVB Services reference</strong>: <code>docs/architecture/AVB_SERVICES.md</code></li>
+<li><strong>SonoBus / AOO reference</strong> (5th service, added 2026-05-15):</li>
+<li><code>docs/architecture/SONOBUS_AOO_TRANSPORT.md</code> (design + diagrams + 21 locked decisions)</li>
+<li><code>docs/architecture/SONOBUS_BENCH_HANDOFF.md</code> (bench-gate runbook for T2521-4 + T2521-10)</li>
+<li><code>docs/PROJECT_WORKLIST.md</code> epic <code>T2521</code></li>
+<li><strong>Production migration evidence</strong>: <code>docs/fit-for-purpose-evidence/20260501/T2482_phase2_migration_evidence.md</code></li>
+<li><strong>Predecessor docs (subsumed)</strong>:</li>
+<li><code>docs/architecture/CONTROLLER_LAYER.md</code> — T2459 controller subsystem locked decisions</li>
+<li><strong>Memory files</strong>:</li>
+<li><code>project_first_class_services.md</code> — the five-services framing (updated 2026-05-15 with SonoBus)</li>
+<li><code>project_t2459_controller_layer.md</code> — historical (subsumed by T2482)</li>
+<li><code>project_t2459h_midi_unification.md</code> — historical (subsumed by T2482)</li>
+</ul>

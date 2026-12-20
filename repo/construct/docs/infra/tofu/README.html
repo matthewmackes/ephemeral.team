@@ -1,0 +1,89 @@
+<h1 id="infratofu-the-build-farm-as-code-devops-substrate">infra/tofu — the build farm as code (DEVOPS-SUBSTRATE)</h1>
+<blockquote>
+<p><strong>⚠️ DEPRECATED (2026-06-22, DATACENTER-1) — do NOT <code>tofu apply</code> here.</strong> The farm<br>
+was cut over to the <strong>XAPI-native, no-XO</strong> config in <strong><code>xen-xapi/</code></strong> (3 aliased<br>
+providers, all 3 build VMs imported, <code>0-destroy</code> plan). This <code>xenorchestra</code><br>
+config still has state for the same VMs; applying it would conflict with the new<br>
+one. Kept for reference/rollback only until its state is removed. Use <code>xen-xapi/</code>.</p>
+</blockquote>
+<p>Declares the MCNF build farm against live <strong>Xen Orchestra</strong> via the<br>
+<code>vatesfr/xenorchestra</code> OpenTofu provider. This is the durable replacement for<br>
+the <code>install-helpers/*xcp*</code> bash provisioners: XO drives XAPI, so the whole<br>
+<code>xe</code>-over-ssh quoting / SR-naming / template class of bugs (see <code>docs/farm.md</code>)<br>
+disappears. Proven against live XO (<code>tofu plan</code> resolves both pools, networks,<br>
+and SRs).</p>
+<h2 id="what-it-manages">What it manages</h2>
+<ul>
+<li>One Fedora build VM per XCP pool, on a deterministic LAN IP:</li>
+<li><code>XEN-HOME-SERVICES</code> (172.20.0.9) → build VM <code>172.20.0.50</code></li>
+<li><code>KVM-XCP1</code> (172.20.145.193) → build VM <code>172.20.0.51</code></li>
+<li>The cloud-init seed carries the <strong>proven NM-keyfile network fix</strong> (the dark-VM<br>
+  root cause from <code>docs/farm.md</code>): a static-IP NetworkManager keyfile written<br>
+  directly, since cloud-init's netplan-v2 → NM render is broken on Fedora+Xen.</li>
+</ul>
+<p>The VM resources are <strong>inert until <code>golden_template_name</code> is set</strong> (XCP-2 / DS-5:<br>
+the <code>MDE-VM-golden</code> template the VMs clone from). With it empty, <code>tofu plan</code><br>
+proves XO connectivity and validates config but creates nothing. Set it once the<br>
+golden template exists to enable <code>tofu apply</code>.</p>
+<h2 id="secrets">Secrets</h2>
+<p>The XO API <strong>token is never in the repo</strong>. It lives <code>0600</code> at<br>
+<code>/root/.mcnf-xo-token</code>, minted with <code>install-helpers/xo-mint-token.sh</code> (a<br>
+dedicated, named, revocable <code>opentofu-fam</code> token). <code>url</code> + <code>insecure</code> are<br>
+non-secret tofu vars. State is gitignored (it can hold sensitive values).</p>
+<h2 id="run">Run</h2>
+<pre><code class="language-sh"># one-time: mint the token (idempotent — re-run to rotate)
+../../install-helpers/xo-mint-token.sh
+
+# every session: source the env, then drive tofu
+cp env.sh.example env.sh        # env.sh is gitignored
+source ./env.sh
+tofu init
+tofu plan                       # reads live XO; 0 changes until the golden template is set
+</code></pre>
+<p>To rotate the token: revoke the old one in the XO UI (Settings → Tokens), re-run<br>
+<code>xo-mint-token.sh</code>, re-<code>source ./env.sh</code>.</p>
+<h2 id="layout">Layout</h2>
+<table>
+<thead>
+<tr>
+<th>file</th>
+<th>role</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>versions.tf</code></td>
+<td>provider source + version pin</td>
+</tr>
+<tr>
+<td><code>providers.tf</code></td>
+<td>XO connection (token from <code>$XOA_TOKEN</code>)</td>
+</tr>
+<tr>
+<td><code>variables.tf</code></td>
+<td>url/insecure, golden template, VM sizing, network</td>
+</tr>
+<tr>
+<td><code>main.tf</code></td>
+<td>the fleet map + live-XO data reads (pool/network/SR)</td>
+</tr>
+<tr>
+<td><code>build-vms.tf</code></td>
+<td>the build-VM resources + golden-template data source (gated)</td>
+</tr>
+<tr>
+<td><code>cloud-init/build-vm.yaml.tftpl</code></td>
+<td>cloud-init seed w/ the NM-keyfile fix</td>
+</tr>
+<tr>
+<td><code>outputs.tf</code></td>
+<td>resolved XO IDs (connectivity proof)</td>
+</tr>
+</tbody>
+</table>
+<h2 id="next-to-enable-apply">Next (to enable <code>apply</code>)</h2>
+<ol>
+<li>Build the XCP-2 golden template (<code>MDE-VM-golden</code>); set <code>golden_template_name</code>.</li>
+<li><code>tofu apply</code> → the two build VMs, then <code>install-helpers/farm.sh toolchain &lt;ip&gt;</code><br>
+   (or the Ansible play in <code>infra/ansible/</code>) for the Rust toolchain.</li>
+</ol>

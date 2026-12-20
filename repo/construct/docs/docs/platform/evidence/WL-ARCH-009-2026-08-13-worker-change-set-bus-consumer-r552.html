@@ -1,0 +1,64 @@
+<h1 id="wl-arch-009-authenticated-worker-change-set-bus-consumer-r552">WL-ARCH-009 — authenticated Worker change-set Bus consumer (r552)</h1>
+<p>Date: 2026-08-13</p>
+<p>Commit: recorded by the commit that adds this evidence.</p>
+<h2 id="result">Result</h2>
+<p>The Actions process now owns a production consumer for<br>
+<code>action/workers/change-set/&lt;node&gt;</code>. For every bounded retained request it:</p>
+<ul>
+<li>decodes the closed <code>WorkerChangeSetRequest</code> contract;</li>
+<li>binds <code>ActionAuthorizer</code> to the exact retained body, local node identity,<br>
+<code>workers-change-set</code> verb, and <code>change-set:&lt;request_id&gt;</code> target;</li>
+<li>resolves every requested worker and one exact generation from the<br>
+  observation-owned aggregate runtime status;</li>
+<li>dispatches only an admitted body to the generation-bound<br>
+<code>WorkerChangeSetExecutor</code>; and</li>
+<li>retains a validated <code>WorkerChangeSetResult</code> on<br>
+<code>state/workers/change-set/&lt;node&gt;</code>.</li>
+</ul>
+<p>Wrong-body, wrong-identity, and replayed capabilities are refused before the<br>
+executor can stage or mutate work. The authorization nonce is claimed through<br>
+the existing durable replay ledger. Malformed bodies without a trustworthy<br>
+typed request identity do not produce synthetic results. A missing current<br>
+runtime aggregate also fails closed.</p>
+<p>No authenticated mutation provider exists yet. <code>Commit</code> therefore continues<br>
+to return the explicit typed refusal <code>no authenticated mutation handler is
+registered</code>; this slice does not fabricate a handler or success.</p>
+<h2 id="files">Files</h2>
+<ul>
+<li><code>crates/mesh/mackesd/src/worker_change_set.rs</code></li>
+<li><code>crates/mesh/mackesd/src/bin/mackesd/spawn.rs</code></li>
+</ul>
+<h2 id="farm-gates">Farm gates</h2>
+<ul>
+<li><code>172.20.0.90</code>, slot <code>1</code>:<br>
+<code>cargo test -p mackesd --lib --features async-services worker_change_set::tests::bus_admission_rejects_wrong_body_identity_and_replay_before_dispatch -- --exact --nocapture</code><br>
+  — passed, 1 passed / 0 failed / 4,998 filtered.</li>
+<li><code>172.20.0.90</code>, slot <code>1</code>:<br>
+<code>cargo clippy -p mackesd --all-targets --all-features -- -D warnings</code><br>
+  — passed in 4m42s.</li>
+<li><code>172.20.0.130</code>, slot <code>3</code>:<br>
+<code>cargo build -p mackesd --all-targets --all-features</code><br>
+  — passed in 8m23s.</li>
+<li><code>172.20.0.196</code>, slot <code>1</code>:<br>
+<code>cargo fmt -p mackesd -- --check</code><br>
+  — found one owned wrap in <code>spawn.rs</code> and unrelated pre-existing formatting<br>
+  drift elsewhere in the crate; the owned wrap was corrected exactly. No<br>
+  package-wide mechanical rewrite was applied.</li>
+<li>Scoped <code>git diff --check</code> — passed.</li>
+</ul>
+<p>The initial <code>.50/1</code> build route refused before sync because <code>/home</code> had only<br>
+5.2 GiB free versus the helper's 8 GiB safety floor. It was replaced, not<br>
+duplicated, by the successful BigBoy build above. Cold or lock-contended test<br>
+attempts on <code>.170</code> and <code>.196</code> were stopped before the final unique <code>.90/1</code><br>
+focused gate.</p>
+<h2 id="remaining-arch-009-acceptance">Remaining ARCH-009 acceptance</h2>
+<ul>
+<li>Add a canonical action descriptor only together with an existing<br>
+  authenticated, generation-aware mutation provider, then register that<br>
+  provider with the executor.</li>
+<li>Continue retiring legacy Fleet/Workbench/This Node route aliases where a<br>
+  typed Workers leaf already exists.</li>
+<li>Cut and install the first full release.</li>
+<li>After that release, run the deferred non-blocking one-node Action Console,<br>
+  lifecycle, restart, and direct-DRM acceptance.</li>
+</ul>

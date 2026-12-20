@@ -1,0 +1,77 @@
+<h1 id="wl-func-021-common-seat-cpu-investigation-and-mitigation">WL-FUNC-021 — common seat CPU investigation and mitigation</h1>
+<p>Date: 2026-08-06<br>
+Scope: read-only live investigation of seat <code>172.20.0.15</code> and Dell<br>
+<code>172.20.146.225</code>, followed by source-side bounded retry mitigations. Dell<br>
+runtime was not mutated.</p>
+<h2 id="finding">Finding</h2>
+<p>The persistent load is in <code>mackesd</code>, not Music playback. Both canonical seats<br>
+held one hot Tokio worker at roughly one full core while <code>mde-musicd</code> was idle<br>
+or only around 1–2% CPU and no <code>mpv</code> playback process was present. The live<br>
+pattern was common-mode and phase-aligned:</p>
+<ul>
+<li><code>node_grade</code> sampled every 10 seconds and its workstation audio observation<br>
+  spawned several <code>runuser</code>/PipeWire/PulseAudio commands on every sample.</li>
+<li><code>vehicle</code> and <code>airspace</code> both attempted the configured MG90 gateway/scan path<br>
+  every 5 seconds. The gateway was unavailable, so this repeatedly launched<br>
+  bounded SSH/curl/<code>iw</code> work.</li>
+<li><code>nws_alert_overlay</code> logged “fresh same-host MG90 vehicle fix unavailable” at<br>
+  approximately 5-second intervals because its no-fix path had no backoff.</li>
+<li>The runtime status publisher sampled every 5 seconds and repeatedly rejected<br>
+  an unregistered worker; the rejection was a secondary diagnostic/publish<br>
+  amplifier. Syncthing and the shared Bus also showed churn and retention<br>
+  pressure, but were not the primary proof of the full-core daemon thread.</li>
+</ul>
+<p>The live hot thread was a running <code>tokio-rt-worker</code>; seat tooling did not have<br>
+<code>perf</code>, <code>strace</code>, or <code>gdb</code>, so the exact inner future was not individually<br>
+symbolized. The cadence and child-process evidence identify the recurring<br>
+failure paths above without claiming a narrower stack trace than the hosts<br>
+provided.</p>
+<h2 id="source-mitigation">Source mitigation</h2>
+<p>The current source now:</p>
+<ul>
+<li>caches workstation audio health probes for 60 seconds, including failed<br>
+  probes, while retaining the 10-second health contract;</li>
+<li>backs off NWS no-fix and fetch failures to bounded 5/10/20/40/60-second<br>
+  retries, resetting immediately after a healthy response;</li>
+<li>backs off failed airspace surveys to the same bounded retry ladder, while<br>
+  preserving 5-second cadence after a ready survey;</li>
+<li>backs off failed or timed-out vehicle current-status probes to the same<br>
+  bounded retry ladder, while preserving normal current-status and heartbeat<br>
+  behavior after recovery.</li>
+<li>backs off rejected runtime-status samples from 5 seconds through a bounded<br>
+  60-second ceiling, while retaining the 5-second publication cadence after a<br>
+  valid supervisor snapshot. This prevents an invalid worker registration from<br>
+  repeatedly rebuilding the full status projection and Bus/file publication<br>
+  path.</li>
+</ul>
+<p>Relevant implementation: <code>node_grade.rs</code>, <code>nws_alert_overlay.rs</code>,<br>
+<code>airspace.rs</code>, and <code>vehicle.rs</code> under<br>
+<code>crates/mesh/mackesd/src/workers/</code>, plus the runtime publisher in<br>
+<code>crates/mesh/mackesd/src/bin/mackesd/spawn.rs</code>.</p>
+<p>These changes are source-only at this checkpoint. The installed seat remains<br>
+on <code>magic-mesh-12.1.6-4</code>; the current workspace release identity is newer, so<br>
+no live CPU improvement is claimed until a rebuilt package is explicitly<br>
+installed and observed.</p>
+<h2 id="verification">Verification</h2>
+<ul>
+<li>BigBoy <code>172.20.0.130</code>, slot <code>cpu-spike-fix-nws</code>: file-scoped rustfmt passed<br>
+  for all four changed worker files.</li>
+<li>BigBoy focused tests passed: NWS <code>15/15</code>, node-grade <code>10/10</code>, airspace<br>
+<code>13/13</code>, vehicle <code>58/58</code>.</li>
+<li>BigBoy full <code>mackesd</code> serial gate reached <code>4386 passed, 1 failed, 1
+  ignored</code>; the sole failure was the unrelated pre-existing<br>
+<code>workers::cloud::tests::a_missing_mutation_schema_is_rejected_before_any_backend_call</code><br>
+  assertion. The changed worker suites passed within that run.</li>
+<li>Farm <code>cargo check -p mackesd --bin mackesd --features async-services --locked</code><br>
+  passed after the runtime-status publisher backoff change. File-scoped<br>
+  rustfmt showed only the two pre-existing <code>spawn.rs</code> formatting regions; the<br>
+  new publisher block was formatter-clean.</li>
+<li>Farm <code>.90</code>, slot <code>cpu-status-retry-regression-r1</code>, passed the focused bounded<br>
+  retry-ladder regression: <code>1 passed, 0 failed</code>.</li>
+<li>Farm <code>.50</code>, slot <code>cpu-status-bin-check-r1</code>, passed the <code>mackesd</code> binary<br>
+<code>cargo check --features async-services --locked</code> gate.</li>
+</ul>
+<h2 id="remaining-proof">Remaining proof</h2>
+<p>Package and install proof, post-install CPU sampling on both seats, and the<br>
+remaining Music/Media live loss, handoff, renderer, second-seat, and current<br>
+package checks remain open. The goal therefore stays active.</p>

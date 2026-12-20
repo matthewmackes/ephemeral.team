@@ -1,0 +1,54 @@
+<h1 id="dedicated-capacity-planner">Dedicated Capacity Planner</h1>
+<p>The Dedicated capacity planner estimates whether a DigitalOcean Dedicated Inference build is worth creating before the console sends the build request.</p>
+<h2 id="inputs">Inputs</h2>
+<p>The planner combines:</p>
+<ul>
+<li>Dedicated build fields from the Console lifecycle form: region, model slug, accelerator slug, scale, hourly price, daily budget, idle teardown window, and fallback model.</li>
+<li>Local Serverless usage from the last 24 hours, unless the request provides <code>projected_serverless_daily_usd</code>.</li>
+<li>DigitalOcean Dedicated discovery endpoints for available sizes and GPU/model configuration when <code>DIGITALOCEAN_TOKEN</code> is configured.</li>
+<li>Provider health data for account, billing/prepay, platform, and incident signals.</li>
+<li>Current model registry state through the existing Dedicated lifecycle payload.</li>
+</ul>
+<h2 id="cost-model">Cost Model</h2>
+<p>Dedicated cost is calculated from the configured <code>price_per_hour</code>.</p>
+<ul>
+<li>Hourly: configured hourly price.</li>
+<li>Daily: hourly price multiplied by 24.</li>
+<li>30-day estimate: hourly price multiplied by 720.</li>
+<li>Idle teardown exposure: hourly price multiplied by the configured teardown window.</li>
+<li>Break-even point: Dedicated daily cost compared with projected daily Serverless spend.</li>
+</ul>
+<p>The planner does not fetch a committed invoice price for a future Dedicated build. Operators should treat the hourly price as an estimate until DigitalOcean accepts the build and billing data settles.</p>
+<h2 id="recommendations">Recommendations</h2>
+<p>The planner returns one of four recommendations:</p>
+<ul>
+<li><code>build</code>: preflight passes, live capacity/model fit is visible, pricing is present, and Dedicated is projected to be cheaper than Serverless.</li>
+<li><code>prefer_serverless</code>: Dedicated is more expensive than projected Serverless usage.</li>
+<li><code>review</code>: the build is not blocked, but pricing, capacity, fit, or billing confidence needs operator review.</li>
+<li><code>blocked</code>: preflight fails or the DigitalOcean token is missing.</li>
+</ul>
+<p>The Console renders the planner before Dedicated build confirmation. The build request also carries the rendered plan in <code>capacity_plan</code> for operator context.</p>
+<h2 id="uncertainty">Uncertainty</h2>
+<p>Capacity can be uncertain when:</p>
+<ul>
+<li><code>DIGITALOCEAN_TOKEN</code> is missing.</li>
+<li>Dedicated sizes or GPU/model config discovery fails.</li>
+<li>The selected accelerator or model slug is not present in the discovery payload.</li>
+<li>The selected region is outside the currently documented Dedicated Inference regions: <code>atl1</code>, <code>nyc2</code>, and <code>tor1</code>.</li>
+<li>Account, prepay, or platform health signals indicate risk.</li>
+</ul>
+<p>DigitalOcean can still reject or delay capacity after a plan looks valid. The planner is a pre-build decision aid, not a reservation system.</p>
+<h2 id="api">API</h2>
+<p><code>POST /api/dedicated/capacity-plan</code> accepts the same form fields as Dedicated build/preflight plus optional <code>projected_serverless_daily_usd</code>.</p>
+<p>The response includes:</p>
+<ul>
+<li><code>recommendation</code></li>
+<li><code>cost</code></li>
+<li><code>serverless_comparison</code></li>
+<li><code>capacity</code></li>
+<li><code>readiness</code></li>
+<li><code>fallback</code></li>
+<li><code>uncertainty_notes</code></li>
+<li><code>live_discovery</code></li>
+</ul>
+<p>The route requires the <code>dedicated_admin</code> permission.</p>

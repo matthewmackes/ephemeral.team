@@ -1,0 +1,143 @@
+<h1 id="wl-func-023-turn-key-fresh-install-heal-nags-and-2026-08-24-fleet-solutions">WL-FUNC-023 — turn-key fresh install, heal nags, and 2026-08-24 fleet solutions</h1>
+<p>Operator 2026-08-24: document dirty-upgrade leftovers vs onboard/health/heal<br>
+gaps, with corrected-forward solutions. Fresh install must be user-friendly<br>
+and turn-key. If a service is disabled or broken, Construct must nag with an<br>
+automated typed-mackesd fix (not silent fail, not SSH). <code>production_admitted</code><br>
+unchanged. This note is an evidence <strong>input</strong> to <code>WL-FUNC-023</code> S11/S13/S17;<br>
+it is not a second worklist.</p>
+<p>Live topology at write: mesh <code>mcnf-clean-20260728</code>; LH <code>10.42.0.1</code>–<code>.3</code>;<br>
+Dell <code>10.42.0.4</code>, Seat 15 <code>10.42.0.5</code>, Surface <code>10.42.0.7</code>; unpublished<br>
+<code>magic-mesh-13.0.0-35</code> (<code>7e3474eeb</code>).</p>
+<h2 id="nag-contract-construct">Nag contract (Construct)</h2>
+<p>Reuse the existing System and Mesh Health modal and <code>event/toast/show</code>.<br>
+Do not add a parallel Notifications surface (chat already subsumes that).</p>
+<p>Each blocking or warning condition MUST carry:</p>
+<ol>
+<li>Honest title and observed fact (no “unknown” when systemd is explicit).</li>
+<li>One primary <strong>Fix</strong> that publishes a typed <code>mackesd</code> verb / lifecycle<br>
+<code>VerifyAndCorrect</code> step (same path as <code>health_pending_action</code> in<br>
+<code>mde-shell-egui</code> <code>health_modal.rs</code>).</li>
+<li>Red <code>AI-GENERATED-ALERT</code> + five-second hold for seat-mutating fixes.</li>
+<li>Stop on integrity/auth/health failure; recover corrected-forward.</li>
+<li>If Fix is impossible without a dest (identity receipt, arming<br>
+   credential, Vitelity), the nag says so and offers the ONBOARD landing —<br>
+   never invents a mesh-id, bearer, or unsigned JSON.</li>
+</ol>
+<p><code>pending-convergence</code> is itself a nag source: first-boot must publish a<br>
+toast and a Health row, not only a systemd failed unit.</p>
+<h2 id="findings-and-solutions">Findings and solutions</h2>
+<h3 id="f1-firstboot-always-pending-units-verification">F1. Firstboot always Pending (<code>units</code> + <code>verification</code>)</h3>
+<p><strong>Class:</strong> health/onboard gap. A clean <code>13.0.0-35</code> install still fails.</p>
+<p><strong>Cause:</strong> <code>gather_live</code> uses <code>units_for_role()</code>, which still expects<br>
+monolithic <code>mackesd.service</code> and <code>etcd.service</code> on every node, and includes<br>
+<code>mcnf-lifecycle-firstboot.service</code> itself. Workstations run grouped<br>
+<code>mackesd-*.service</code> (postinstall removes monolithic <code>mackesd.service</code>).<br>
+Workstations are etcd <strong>clients</strong>. While firstboot is <code>activating</code>,<br>
+<code>systemctl is-active --quiet mcnf-lifecycle-firstboot.service</code> fails, so<br>
+the unit can never stamp <code>firstboot-converged</code> on its own boot.</p>
+<p><strong>Solution:</strong> <code>runtime_expected_units(role)</code> for firstboot facts:</p>
+<ul>
+<li>Never require <code>mcnf-lifecycle-firstboot.service</code> (self).</li>
+<li>Workstation: require the six grouped units when<br>
+<code>mackesd-control.service</code> is shipped; do not require <code>mackesd.service</code> or<br>
+<code>etcd.service</code>.</li>
+<li>Lighthouse: keep <code>mackesd.service</code> + <code>etcd.service</code>.</li>
+<li>After groups are active, stamp <code>firstboot-converged</code> or nag with Fix =<br>
+<code>lifecycle-firstboot</code> retry (idempotent).</li>
+</ul>
+<h3 id="f2-missing-etcmackesdetcd-endpoints-after-join">F2. Missing <code>/etc/mackesd/etcd-endpoints</code> after join</h3>
+<p><strong>Class:</strong> onboard gap (Seat 15 only had the file after leftover-3 reenroll).</p>
+<p><strong>Solution:</strong> <code>join</code> / finish_network_enrollment MUST run packaged<br>
+<code>setup-etcd --client-only --anchors &lt;lighthouse overlay IPs from bundle&gt;</code><br>
+on workstation/server. Fail-closed if anchors unknown. Heal nag: Fix runs<br>
+the same helper from live overlay neighbors (never invents IPs). Secret<br>
+store then works without SSH.</p>
+<h3 id="f3-collaboration-identity-dest-not-produced-by-join">F3. Collaboration identity dest not produced by join</h3>
+<p><strong>Class:</strong> onboard dest gap. Groups <code>Requires=</code> the materializer.</p>
+<p><strong>Solution:</strong> turn-key path is capsule/token carrying the node-scoped<br>
+signed receipt + seed put (FUNC-023 S6/S11). Until that capsule exists,<br>
+nag: “Collaboration identity missing” with Fix opening ONBOARD (do not<br>
+unsigned-JSON, do not copy another node’s receipt). Operator-admitted<br>
+receipts on Dell/Seat 15/Surface stay valid.</p>
+<h3 id="f4-empty-varlibmackesdnebulaoverlay-ip-after-reboot">F4. Empty <code>/var/lib/mackesd/nebula/overlay-ip</code> after reboot</h3>
+<p><strong>Class:</strong> heal gap. <code>nebula1</code> was up; file was 0 bytes. Supervisor pin<br>
+mismatch refused config refresh; sshd_overlay_bind deferred.</p>
+<p><strong>Solution:</strong> control-group publisher writes overlay-ip from <code>nebula1</code>’s<br>
+global IPv4 every 5s even when supervisor skips rewrite. Heal nag: Fix =<br>
+rewrite from live iface (what the 2026-08-24 Surface repair did by hand).</p>
+<h3 id="f5-nebula_supervisor-relay-pin-local-enrollment-pin">F5. <code>nebula_supervisor</code> relay pin ≠ local enrollment pin</h3>
+<p><strong>Class:</strong> heal gap (fail-closed is correct). Overlay can still forward.</p>
+<p><strong>Solution:</strong> nag with observed pin mismatch. Fix = VerifyAndCorrect<br>
+re-materialize only when the replicated bundle’s authority matches the<br>
+enroll-endpoint dest; otherwise offer leftover-3 reenroll, never a silent<br>
+overwrite.</p>
+<h3 id="f6-orphan-grouped-mackesd-pids-worker-group-already-has-a-live-owner">F6. Orphan grouped <code>mackesd</code> PIDs / “worker group already has a live owner”</h3>
+<p><strong>Class:</strong> dirty upgrade leftover + heal gap (<code>systemctl stop</code> left Aug-23<br>
+PIDs).</p>
+<p><strong>Solution:</strong> upgrade/stop must <code>KillMode=</code> the cgroup; heal Fix = stop<br>
+unit, SIGKILL leftover owners of that group, start once. Nag names the<br>
+PID/start time. Fresh install avoids orphans; heal still required after<br>
+any failed stop.</p>
+<h3 id="f7-xdg-bind-refuse-local-data-would-be-obscured">F7. XDG bind refuse: local data would be obscured</h3>
+<p><strong>Class:</strong> heal gap. Empty root <code>.mde-vdi-clipboard-staging</code> in Downloads<br>
+blocked communal binds. VDI worker wrote local before binds.</p>
+<p><strong>Solution:</strong> worker must create staging on the communal tree (or after<br>
+binds). Heal: if the only occupant is empty <code>.mde-vdi-clipboard-staging</code>,<br>
+relocate or rmdir then retry bind (2026-08-24 Surface). Non-empty user<br>
+files: nag “Move to mesh Downloads?” with Fix = copy into<br>
+<code>/mnt/mesh-storage/home/Downloads</code> then bind — never delete.</p>
+<h3 id="f8-lighthouse-run-full-nebula-recv-q-wedge-etcd-memorymax-128m">F8. Lighthouse <code>/run</code> full, Nebula Recv-Q wedge, etcd MemoryMax 128M</h3>
+<p><strong>Class:</strong> dirty age + heal/health gap on thin droplets.</p>
+<p><strong>Solution:</strong> retention must keep <code>/run/mde-bus</code> under 50% bytes and 25%<br>
+inodes (already intended in <code>bus_retention_policy</code>). Heal nag on<br>
+<code>bus/run-low</code>: Fix = stop grouped/thin mackesd, prune spool, start<br>
+(historical BUS-RETENTION workaround). Nebula Recv-Q &gt; 64KiB: Fix =<br>
+restart nebula <strong>without</strong> <code>reload-or-restart</code> storm (supervisor must not<br>
+HUP a wedged process in a loop). etcd catch-up: packaged thin profile<br>
+MemoryMax ≥ 256M (live drop-in <code>30-catchup-headroom.conf</code> on LH1). Quorum:<br>
+mutate one lighthouse at a time.</p>
+<h3 id="f9-cloud-arming-credential-unavailable">F9. Cloud arming credential unavailable</h3>
+<p><strong>Class:</strong> onboard dest gap. Privileged Bus mutations stay disabled.</p>
+<p><strong>Solution:</strong> same dest discipline as identity. Nag + ONBOARD Fix. Do not<br>
+bypass <code>Requires=</code> or invent systemd credentials.</p>
+<h3 id="f10-browser-vm-mcnf-node-virt-inactive-on-dell-and-surface">F10. Browser VM / <code>mcnf-node-virt</code> inactive on Dell and Surface</h3>
+<p><strong>Class:</strong> onboard gap. Seat 15 has running <code>browser-vm</code>; others have KVM<br>
+but no guests. Fresh install does not create the VM.</p>
+<p><strong>Solution:</strong> Workstation onboard S11 must admit <code>mcnf-node-virt</code> and the<br>
+signed Browser VM workload. Health nag: “No Browser VM” with Fix =<br>
+typed Workload start (never raw virsh). Missing image dest → ONBOARD, not<br>
+a fake guest.</p>
+<h3 id="f11-syncthing-active-but-mntmesh-storage-not-a-mountpoint">F11. Syncthing active but <code>/mnt/mesh-storage</code> not a mountpoint</h3>
+<p><strong>Class:</strong> health honesty. Directory-on-root can be the file plane.</p>
+<p><strong>Solution:</strong> health must publish whether the Syncthing folder is the<br>
+governed path, peer-connected, and XDG binds exact. Nag if folder missing<br>
+or binds down; Fix = <code>setup-syncthing --listen &lt;overlay&gt;</code> (idempotent,<br>
+join already documents this) plus XDG recovery.</p>
+<h3 id="f12-66-pending-enrollment-tokens-surface">F12. 66 pending enrollment tokens (Surface)</h3>
+<p><strong>Class:</strong> dirty onboard leftover. Firstboot must not decrement tokens<br>
+(existing lock).</p>
+<p><strong>Solution:</strong> Health lists count only (no token bodies). Fix = leftover-3<br>
+style dest-signed leave/join when operator authorizes; do not drain tokens<br>
+from SSH.</p>
+<h3 id="f13-stale-rpm-vs-in-tree-gui-transfers-hotkeys-files">F13. Stale RPM vs in-tree GUI (Transfers, hotkeys, Files)</h3>
+<p><strong>Class:</strong> dirty/stale package, not heal. Set aside for REL cut.</p>
+<p><strong>Solution:</strong> unpublished current-revision candidate on the three seats<br>
+(TEST-002). Nags must not claim HEAD features on <code>13.0.0-35</code>.</p>
+<h3 id="f14-feature-lane-calls-media-mesh-mount-sip-toml-co-edit">F14. Feature lane (Calls media, mesh mount, SIP toml, co-edit)</h3>
+<p><strong>Class:</strong> product leftovers (FUNC-024–032), not install dirt.</p>
+<p><strong>Solution:</strong> remain on those epics. Core heal nags do not fake media or<br>
+invent <code>gateway.toml</code>.</p>
+<h2 id="fresh-install-definition-of-done-this-note">Fresh-install definition of done (this note)</h2>
+<p>A newly imaged Workstation that redeems a valid join token, without SSH:</p>
+<ol>
+<li>Overlay up, overlay-ip published, etcd-endpoints written, Syncthing on<br>
+<code>/mnt/mesh-storage</code>, grouped mackesd active, Construct on DRM.</li>
+<li>Firstboot stamps <code>firstboot-converged</code> or a Fix-able nag — never a<br>
+   silent failed unit plus Ready-looking shell.</li>
+<li>Identity/arming/Browser VM missing → nag + ONBOARD Fix, not inactive<br>
+   groups with no toast.</li>
+<li>Any later disable/break → Health row + toast + one automated Fix.</li>
+</ol>
+<p>Live 2026-08-24 dests (identity on three seats, LH overlay repair, Surface<br>
+XDG/overlay-ip) are operator-corrected examples of what Fix must do<br>
+unattended.</p>

@@ -1,0 +1,280 @@
+<blockquote>
+<p><strong>HISTORICAL / SUPERSEDED (2026-07-22):</strong> interface-paradigm design retired by the PLATFORM-INTERFACES standard (Apple-HIG-principled Construct + Car); see <a href="../design/platform-interfaces.md">docs/design/platform-interfaces.md</a>. Archived; do not implement from this document.</p>
+</blockquote>
+<h1 id="motion-audit-1-static-no-feedback-component-gap-list">MOTION-AUDIT-1 — static / no-feedback component gap list</h1>
+<blockquote>
+<p><strong>HISTORICAL / SUPERSEDED (2026-07-19):</strong> a component gap-list taken against the retired iced/<code>mde-workbench</code>/<code>mde-cosmic-applet</code> GUIs. The live desktop is the egui-native, DRM-native shell <code>mde-shell-egui</code> — see <a href="quasar-vdi-desktop.md"><code>quasar-vdi-desktop.md</code></a>. The motion <em>intent</em> still informs the shell, but the crate paths and component inventory below are stale.</p>
+</blockquote>
+<p><strong>Unit:</strong> MOTION-AUDIT-1 (Epic 8, <code>docs/design/motion-system.md</code>). <strong>Type:</strong> survey<br>
+/ report (no code change). <strong>Method:</strong> a <code>/audit</code>-style sweep over the GUI crates<br>
+(<code>mde-workbench</code>, <code>mde-files</code>, <code>mde-cosmic-applet</code>, <code>mde-music</code>, <code>mde-voice-hud</code>,<br>
+shared <code>mde-theme</code>/<code>controls</code>/<code>panel_chrome</code>) for <strong>interactive</strong> components that<br>
+lack the standard hover / focus / press / selection feedback or transition motion<br>
+defined by the MOTION epic.</p>
+<p>Every gap below cites <code>file:component</code> evidence and is <strong>lifted to a concrete<br>
+follow-on task</strong> (a MOTION-FEEDBACK-<em> / MOTION-TRANS-</em> parent, or a new sub-item)<br>
+— satisfying the acceptance ("a checklist of gaps, each lifted to a<br>
+MOTION-FEEDBACK/TRANS task").</p>
+<p>Base commit of this survey: <code>d87d0c7</code>.</p>
+<hr>
+<h2 id="coverage-baseline-what-is-already-done-not-a-gap">Coverage baseline (what is already done — NOT a gap)</h2>
+<p>So the gaps below are read in context, here is what the sweep found <strong>already<br>
+covered</strong> (do not re-file these):</p>
+<ul>
+<li><strong>Shared <code>variant_button</code></strong> (<code>crates/workbench/mde-workbench/src/controls.rs:80</code>,<br>
+<code>variant_button_style:136</code>) — full hover-tint + hover-lift-shadow + press-darken</li>
+<li>reduce-motion contract (MOTION-FEEDBACK-1 landed here, 43 call sites).</li>
+<li><strong><code>mde-files</code> rows/tiles</strong> (<code>crates/services/mde-files/src/widgets.rs:878</code><br>
+<code>file_row</code> / <code>:1141</code> <code>list_row</code>) — hover-lift, selection-accent tween,<br>
+  staggered reveal-slide, all off one <code>mde_theme::animation::Animator</code>, with the<br>
+<code>reduce_motion</code> (<code>rm</code>) flag threaded through (<code>views.rs:1055</code>).</li>
+<li><strong><code>mde-music</code></strong> (<code>crates/services/mde-music/src/main.rs</code>) — the showcase: welcome<br>
+  reveal, skeleton shimmer, hover-lift, slide-up, staggered queue reveal, one<br>
+  kill-switch gate (<code>:192</code>), optimistic transport + retry (MOTION-NET-4).</li>
+<li><strong>Apps launcher applet</strong> (<code>crates/platform/mde-cosmic-applet/src/bin/mde-apps-applet.rs</code>)<br>
+  — per-tile hover-lift, open-in slide, tab crossfade off one <code>Animator</code><br>
+  (APPS-FX-1, <code>:25</code>/<code>:306</code>).</li>
+<li><strong>Notification Hub</strong> (<code>crates/workbench/mde-workbench/src/bin/mde-notify-center.rs</code>)<br>
+  — new-item slide/blink, open-in slide, beam tick (NOTIFY-FX-1, <code>:285</code>).</li>
+<li><strong>Voice HUD</strong> (<code>crates/services/mde-voice-hud/src/main.rs:55</code>) — appear/hover<br>
+  tweens off one <code>Animator</code>.</li>
+<li><strong><code>datacenter</code> panel cards</strong> (<code>crates/workbench/mde-workbench/src/panels/datacenter.rs:950</code>)<br>
+  — per-card hover-lift tween (MOTION-FEEDBACK-2).</li>
+<li><strong><code>home</code> panel buttons</strong> (<code>crates/workbench/mde-workbench/src/panels/home.rs:1955</code>)<br>
+  — animated press ring + depress (covered, but <strong>bespoke</strong> — see AUDIT-2 note).</li>
+<li><strong><code>panel_chrome::skeleton</code></strong> (<code>panel_chrome.rs:347</code>) — the MOTION-NET-2 animated<br>
+  shimmer skeleton (this is the live one; the <code>controls.rs</code> skeleton below is the<br>
+  stale static copy).</li>
+<li><strong>Header window-controls</strong> (<code>header.rs:184</code> <code>control_button</code>) — hover + press.</li>
+<li><strong><code>panel_chrome::empty_state</code> CTA</strong> (<code>panel_chrome.rs:501</code>) — hover + press.</li>
+</ul>
+<hr>
+<h2 id="gaps-the-checklist">GAPS (the checklist)</h2>
+<h3 id="g1-controlsvariant_button-has-no-keyboard-focus-ring-fork-blocked">G1 — <code>controls::variant_button</code> has no keyboard-focus ring (FORK-BLOCKED)</h3>
+<ul>
+<li><strong>Evidence:</strong> <code>crates/workbench/mde-workbench/src/controls.rs:136</code><br>
+<code>variant_button_style</code> matches only <code>Active | Hovered | Pressed | Disabled</code>. The<br>
+  vendored fork's <code>button::Status</code><br>
+  (<code>~/.cargo/git/checkouts/libcosmic-*/iced/widget/src/button.rs:677</code>) has <strong>no<br>
+<code>Focused</code> variant</strong> — the widget tracks <code>is_focused</code> internally (<code>:269</code>, used at<br>
+<code>:429</code> for Enter-to-activate) but never surfaces it to the style closure, and<br>
+  the <code>is_focused()</code>/<code>focus()</code> accessors are commented out (<code>:723</code>–<code>:738</code>).</li>
+<li><strong>Gap:</strong> the "animated 2 px Carbon focus ring keyed off REAL focus" promised by<br>
+  MOTION-FEEDBACK-1 is <strong>unreachable on every shared button</strong> — a keyboard-only<br>
+  user gets no focus indication on any <code>variant_button</code>. <code>FOCUS_RING_WIDTH</code>/<br>
+<code>FOCUS_RING_OFFSET</code> consts exist (<code>controls.rs:44</code>) but are never applied to a<br>
+  button.</li>
+<li><strong>Lift to:</strong> <strong>MOTION-FEEDBACK-1</strong> (re-open / new sub-item <strong>MOTION-FEEDBACK-1a</strong>:<br>
+  surface <code>Focused</code> from the fork's button — either add the enum variant + plumb<br>
+<code>is_focused</code> into the status, or expose the <code>is_focused()</code> accessor — then paint<br>
+  the focus ring in <code>variant_button_style</code>). <strong>Upstream/fork blocker</strong>; note in<br>
+<code>NEEDS-OPERATOR.md</code> if the fork edit is out of scope.</li>
+</ul>
+<h3 id="g2-controlstoggle-does-not-animate-the-knob-slide">G2 — <code>controls::toggle</code> does not animate the knob slide</h3>
+<ul>
+<li><strong>Evidence:</strong> <code>controls.rs:244</code> <code>toggle</code> — the knob position snaps<br>
+  (<code>knob_offset</code> is computed from the boolean value, no tween); the doc comment<br>
+  states "Slide animation (140 ms ease-out per spec) deferred to UX-9.a<br>
+  subscription wiring — stateless snap for now" (<code>:242</code>). Hover only does a flat<br>
+<code>brighten(bg, 1.05)</code> (<code>:293</code>); no press feedback.</li>
+<li><strong>Gap:</strong> the shared toggle pill pops between on/off with no slide and no press<br>
+  cue — inconsistent with the rest of the feedback vocabulary.</li>
+<li><strong>Lift to:</strong> <strong>MOTION-FEEDBACK-1</strong> (toolbar/controls feedback) for the knob-slide</li>
+<li>press; gated on MOTION-INFRA-1 <code>Animator</code> wiring into the workbench app the<br>
+  way <code>mde-files</code>/<code>mde-music</code> already do.</li>
+</ul>
+<h3 id="g3-controlsskeleton-controlsspinner-are-static">G3 — <code>controls::skeleton</code> + <code>controls::spinner</code> are static</h3>
+<ul>
+<li><strong>Evidence:</strong> <code>controls.rs:450</code> <code>skeleton</code> ("shimmer animation wires in<br>
+  UX-9.a") renders a flat tinted rect; <code>controls.rs:479</code> <code>spinner</code> ("Static accent<br>
+  circle; animation wiring deferred to UX-9.a") never rotates. The static spinner<br>
+  is on a <strong>live latency surface</strong>: <code>crates/workbench/mde-workbench/src/panels/connect.rs:649</code><br>
+  shows <code>controls::spinner(palette)</code> during the connect probe — a frozen "loading"<br>
+  dot, exactly the frozen-render the MOTION brief forbids.</li>
+<li><strong>Gap:</strong> a no-motion loading affordance on a real wait. (Note: the <strong>good</strong><br>
+  animated skeleton lives in <code>panel_chrome::skeleton</code>, MOTION-NET-2 — these two<br>
+<code>controls</code> copies are stale and should either route through the shared shimmer<br>
+  or be removed.)</li>
+<li><strong>Lift to:</strong> <strong>MOTION-NET-2</strong> (skeleton/shimmer) for <code>controls::skeleton</code>; a new<br>
+<strong>MOTION-FEEDBACK / MOTION-NET sub-item</strong> for an animated <code>spinner</code> (or replace<br>
+  the <code>connect.rs</code> use with the <code>panel_chrome</code> loading indicator). Overlaps<br>
+<strong>MOTION-AUDIT-2</strong> (remove the duplicate static copies).</li>
+</ul>
+<h3 id="g4-mesh_federation-panel-11-buttons-with-no-hoverpressfocus-feedback">G4 — <code>mesh_federation</code> panel: 11 buttons with NO hover/press/focus feedback</h3>
+<ul>
+<li><strong>Evidence:</strong> <code>crates/workbench/mde-workbench/src/panels/mesh_federation.rs</code> — 11<br>
+  buttons built with <code>.sty(move |_t, _s: ButtonStatus| button::Style { … })</code><br>
+  (<code>:745</code>, <code>:796</code>, <code>:870</code>, <code>:994</code>, <code>:1040</code>, <code>:1096</code>, …) that <strong>discard the status<br>
+  param entirely</strong>, so the mint / revoke / accept / add / remove federation<br>
+  actions are fully static (no hover, no press, no focus). Zero <code>variant_button</code><br>
+  use in this panel.</li>
+<li><strong>Gap:</strong> an entire high-stakes control panel (federation key minting/revocation)<br>
+  renders dead-flat controls.</li>
+<li><strong>Lift to:</strong> <strong>MOTION-FEEDBACK-1</strong> — migrate these to <code>controls::variant_button</code><br>
+  (inherits the shared hover/press for free) or, where a bespoke style is needed,<br>
+  consult <code>status</code>.</li>
+</ul>
+<h3 id="g5-mesh_bus-panel-9-buttons-with-no-hoverpressfocus-feedback">G5 — <code>mesh_bus</code> panel: 9 buttons with NO hover/press/focus feedback</h3>
+<ul>
+<li><strong>Evidence:</strong> <code>crates/workbench/mde-workbench/src/panels/mesh_bus.rs</code> — 9 buttons<br>
+  with <code>.sty(move |_t: &amp;Theme, _s: ButtonStatus| button::Style { … })</code> discarding<br>
+  the status (<code>:1208</code>, <code>:1374</code>, <code>:1425</code>, …). Zero <code>variant_button</code> use.</li>
+<li><strong>Gap:</strong> the bus control panel's actions are static (same defect as G4).</li>
+<li><strong>Lift to:</strong> <strong>MOTION-FEEDBACK-1</strong> — migrate to <code>variant_button</code> / consult<br>
+<code>status</code>.</li>
+</ul>
+<h3 id="g6-styled_text_input-all-raw-text_input-have-no-carbon-focus-styling">G6 — <code>styled_text_input</code> + all raw <code>text_input</code> have no Carbon focus styling</h3>
+<ul>
+<li><strong>Evidence:</strong> <code>controls.rs:216</code> <code>styled_text_input</code> selects the built-in<br>
+<code>cosmic::theme::iced::TextInput::Default</code> class (<code>:237</code>) because "the libcosmic<br>
+<code>cosmic::Theme</code> text_input Catalog … has NO per-instance closure variant" — so<br>
+  the spec's "2 px accent on focus" (<code>:214</code>) and the bottom-divider line cannot be<br>
+  rendered. Plus <strong>38 raw <code>text_input(</code> call sites</strong> across the workbench bypass<br>
+  even <code>styled_text_input</code> and inherit the same Default class.</li>
+<li><strong>Gap:</strong> focusing any text field gives no Carbon-consistent focus cue; the input<br>
+  chrome is whatever the cosmic Default paints, not the shell vocabulary.</li>
+<li><strong>Lift to:</strong> <strong>MOTION-FEEDBACK-1</strong> (focus feedback) — <strong>fork-gated</strong> on the<br>
+  libcosmic text_input growing a per-instance style closure (same class of blocker<br>
+  as G1). File alongside CUT-1 fork-drift in <code>NEEDS-OPERATOR.md</code>; in the interim,<br>
+  a sub-task to route the 38 raw call sites through <code>styled_text_input</code> so the fix<br>
+  lands in one place when the fork allows it.</li>
+</ul>
+<h3 id="g7-sidebar-nav-rows-section_label-groups-have-no-motion-instant-swaps">G7 — <code>sidebar</code> nav rows + <code>section_label</code> groups have no motion (instant swaps)</h3>
+<ul>
+<li><strong>Evidence:</strong> <code>crates/workbench/mde-workbench/src/sidebar.rs:250</code> <code>nav_row</code><br>
+  (style closure <code>:295</code>) and <code>:190</code> <code>section_label</code> (style closure <code>:209</code>) switch<br>
+  the background on <code>Hovered</code>/<code>Pressed</code> with instant<br>
+<code>Background::Color(...)</code> swaps; the active-row accent stripe (<code>:259</code>) and the<br>
+  focus ring (<code>:305</code>) snap in/out. There is <strong>no animated</strong> selection-slide,<br>
+  hover-tint ease, or stripe transition.</li>
+<li><strong>Gap:</strong> the primary navigation has correct <em>states</em> but no <em>motion</em> — switching<br>
+  panels/groups is an instant cut, inconsistent with the "selection animates the<br>
+  accent" + "panel switches crossfade" goals. Also: the nav focus ring keys off the<br>
+  app-level <code>sidebar_focused</code> flag, <strong>not</strong> real per-row keyboard focus (related to<br>
+  G1).</li>
+<li><strong>Lift to:</strong> <strong>MOTION-FEEDBACK-1</strong> (nav-item hover/focus motion) +<br>
+<strong>MOTION-FEEDBACK-2</strong> (selection-slide on the active stripe) +<br>
+<strong>MOTION-TRANS-1</strong> (the route/panel-switch crossfade the nav drives).</li>
+</ul>
+<h3 id="g8-panel_chromedata_row-is-a-non-interactive-shared-row-no-hoverselect">G8 — <code>panel_chrome::data_row</code> is a non-interactive shared row (no hover/select)</h3>
+<ul>
+<li><strong>Evidence:</strong> <code>panel_chrome.rs:117</code> <code>data_row</code> renders a plain label/value <code>row!</code><br>
+  with no <code>button</code>/<code>mouse_area</code>, no hover, no selection — even though "rows/tables<br>
+  selection + row state" (MOTION-FEEDBACK-2) is a target. (It currently has <strong>0<br>
+  call sites</strong> — <code>grep data_row( panels/</code> is empty — so it is also dead; flag for<br>
+  AUDIT-2 / a dead-code sweep, but if revived it must gain row feedback.)</li>
+<li><strong>Gap:</strong> the shared data-row primitive offers no interactive feedback path;<br>
+  panels needing selectable rows have nowhere shared to reach for.</li>
+<li><strong>Lift to:</strong> <strong>MOTION-FEEDBACK-2</strong> — give the shared row an interactive variant<br>
+  (hover-tint + selection-accent) mirroring <code>mde-files</code> <code>list_row</code>, <strong>or</strong> remove<br>
+  it as dead (AUDIT-2) and standardize panels on the <code>mde-files</code> row helpers.</li>
+</ul>
+<h3 id="g9-workbench-animated-transitions-are-fork-gated-panel-switch-data-crossfade">G9 — workbench animated transitions are fork-gated (panel switch / data crossfade)</h3>
+<ul>
+<li><strong>Evidence:</strong> there is no panel-switch crossfade in <code>app.rs</code>, and MOTION-NET-3's<br>
+  old→new data crossfade is explicitly blocked: <code>mde_theme::animation</code> notes "the<br>
+  iced-0.13-fork having no opacity/transform widget" (WORKLIST MOTION-NET-3, <code>[&gt;]</code>);<br>
+  MOTION-TRANS-1's crossfade depends on the same. Workbench panels currently hard-<br>
+  cut on view change.</li>
+<li><strong>Gap:</strong> large view changes (panel/route switch, data replacement) are instant<br>
+  cuts in the workbench, not the intended crossfade.</li>
+<li><strong>Lift to:</strong> <strong>MOTION-TRANS-1</strong> (route/panel crossfade) + <strong>MOTION-NET-3</strong><br>
+  (data crossfade) — both already <code>[&gt;]</code>/gated on the iced-0.14 opacity/transform<br>
+  widget (UX-PRE blocker). No new task; this gap <strong>confirms</strong> those parents are<br>
+  the right home and that no other workbench surface needs a separate ticket.</li>
+</ul>
+<hr>
+<h2 id="cross-cutting-note-hand-off-to-motion-audit-2">Cross-cutting note (hand-off to MOTION-AUDIT-2)</h2>
+<p>The sweep also turned up <strong>bespoke-but-present</strong> feedback that is <em>not</em> an<br>
+AUDIT-1 gap (the component DOES give feedback) but IS an <strong>AUDIT-2</strong> target<br>
+(duplicate/one-off logic instead of the shared primitive):</p>
+<ul>
+<li><code>mesh_control.rs:213</code>, <code>mesh_services.rs:323/609/616</code>, <code>routing.rs:320/904</code>,<br>
+<code>home.rs:1955</code>, <code>mesh_federation.rs:640</code> — hand-rolled <code>Hovered</code>/<code>Pressed</code> match<br>
+  arms inside per-panel <code>.sty</code> closures instead of <code>controls::variant_button</code>.</li>
+<li>Counted via <code>grep -rn "_s: ButtonStatus" panels/</code> (no-feedback, G4/G5) vs.<br>
+<code>grep -rn "Status::Hovered" panels/</code> (bespoke-but-present, AUDIT-2).</li>
+</ul>
+<p>These are listed here only to keep the boundary clean: <strong>AUDIT-1</strong> = "no feedback<br>
+at all" (G1–G9); <strong>AUDIT-2</strong> = "feedback exists but isn't routed through the<br>
+shared module."</p>
+<hr>
+<h2 id="summary-table">Summary table</h2>
+<table>
+<thead>
+<tr>
+<th>Gap</th>
+<th>Component</th>
+<th>File:loc</th>
+<th>Lift to</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>G1</td>
+<td>shared button keyboard-focus ring (fork: no <code>Focused</code>)</td>
+<td><code>controls.rs:136</code>; fork <code>button.rs:677</code></td>
+<td>MOTION-FEEDBACK-1 (fork-blocked)</td>
+</tr>
+<tr>
+<td>G2</td>
+<td><code>toggle</code> knob slide + press</td>
+<td><code>controls.rs:244</code></td>
+<td>MOTION-FEEDBACK-1</td>
+</tr>
+<tr>
+<td>G3</td>
+<td>static <code>skeleton</code> + <code>spinner</code></td>
+<td><code>controls.rs:450/479</code>; <code>connect.rs:649</code></td>
+<td>MOTION-NET-2 + AUDIT-2</td>
+</tr>
+<tr>
+<td>G4</td>
+<td><code>mesh_federation</code> 11 no-feedback buttons</td>
+<td><code>mesh_federation.rs:745…</code></td>
+<td>MOTION-FEEDBACK-1</td>
+</tr>
+<tr>
+<td>G5</td>
+<td><code>mesh_bus</code> 9 no-feedback buttons</td>
+<td><code>mesh_bus.rs:1208…</code></td>
+<td>MOTION-FEEDBACK-1</td>
+</tr>
+<tr>
+<td>G6</td>
+<td>text-input focus styling (fork-gated)</td>
+<td><code>controls.rs:216/237</code> (+38 raw sites)</td>
+<td>MOTION-FEEDBACK-1 (fork-blocked)</td>
+</tr>
+<tr>
+<td>G7</td>
+<td>sidebar nav/group no motion</td>
+<td><code>sidebar.rs:209/295</code></td>
+<td>FEEDBACK-1/-2 + TRANS-1</td>
+</tr>
+<tr>
+<td>G8</td>
+<td><code>data_row</code> non-interactive (and dead)</td>
+<td><code>panel_chrome.rs:117</code></td>
+<td>MOTION-FEEDBACK-2 / AUDIT-2</td>
+</tr>
+<tr>
+<td>G9</td>
+<td>workbench panel-switch / data crossfade</td>
+<td><code>app.rs</code>; WORKLIST NET-3 <code>[&gt;]</code></td>
+<td>MOTION-TRANS-1 + NET-3 (iced-0.14 gated)</td>
+</tr>
+<tr>
+<td></content></td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td></invoke></td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+</tbody>
+</table>

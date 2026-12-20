@@ -1,0 +1,809 @@
+<h1 id="map2-maschine-mk1-headless-operation-guide">MAP2 + Maschine MK1 Headless Operation Guide</h1>
+<blockquote>
+<p><strong>Revision:</strong> 2026-04-20 (T700 Phase 5 epic deliverable)<br>
+<strong>Epic:</strong> T700 MK1 Headless Primary Interface<br>
+<strong>Hardware:</strong> Native Instruments Maschine MK1 (VID <code>0x17CC</code> / PID <code>0x0808</code>)<br>
+<strong>75 locked design decisions:</strong> Q1–Q75 (stored in <code>.claude/projects/-home-mm-map2-audio/memory/project_t700_mk1_headless.md</code>)</p>
+</blockquote>
+<hr>
+<h2 id="overview">Overview</h2>
+<p>The Native Instruments Maschine MK1 is the primary headless control surface for the MAP2 Audio Platform. In MAP2 it is not treated as a local authority. The daemon renders controller state by observing backend-owned services, and all snapshot, transport, automation, Brain, and admin decisions remain rooted in platform services.</p>
+<p>This guide describes the shipped MK1 contract as of <code>2026-04-20</code>:</p>
+<ul>
+<li>retained-mode dual LCD rendering at <code>255x64</code> per panel</li>
+<li>all <code>T1</code> through <code>T25</code> LCD profiles, including hidden <code>T18 Admin Console</code></li>
+<li>LED brightness tiers, animation rules, profile signatures, inspection overlays, and choreography</li>
+<li>first-run onboarding, boot/shutdown ceremony, screensaver, incident logging, and long-operation feedback</li>
+<li>controller-native admin actions with bounded sudo-backed system control</li>
+<li>the merged <code>/maschine</code> web surface with embedded hardware layout and MIDI-map editing</li>
+</ul>
+<h2 id="operating-model">Operating Model</h2>
+<ul>
+<li>The MK1 is an observer and command surface. It does not compute snapshot state, morph state, Brain state, or automation truth locally.</li>
+<li>The backend is authoritative for profile render data, transport state, service status, update status, and admin action outcomes.</li>
+<li>The daemon owns only hardware I/O, profile selection state, temporary overlays, and gesture dispatch.</li>
+<li>If backend and controller disagree, trust backend APIs and retained incident-log breadcrumbs first.</li>
+</ul>
+<h2 id="hardware-surface">Hardware Surface</h2>
+<h3 id="displays">Displays</h3>
+<ul>
+<li>Left LCD: list, roster, or overview panel.</li>
+<li>Right LCD: focused detail, status, or confirmation panel.</li>
+<li>Both LCDs always reserve a top bar and bottom bar.</li>
+<li>The renderer emits both XBM preview payloads and MK1-ready framebuffers.</li>
+</ul>
+<h3 id="pads">Pads</h3>
+<ul>
+<li><code>16</code> pads mirror block selection, overlay signatures, choreography, onboarding progress, or screensaver state depending on the active surface owner.</li>
+<li>Normal profile behavior:</li>
+<li>tap pad: select the mapped block</li>
+<li>hold/alternate workflow: used for bypass or pressure-aware interactions where the active profile exposes them</li>
+<li>Pressure is sent as poly-aftertouch to MIDI and also fanned out to observer paths in automation and Brain telemetry.</li>
+</ul>
+<h3 id="encoders">Encoders</h3>
+<ul>
+<li><code>NAV</code> encoder:</li>
+<li>move through menu items when the menu is open</li>
+<li>change focused metric in <code>T16 Monitor</code></li>
+<li>select blocks in the active chain when no special surface owns the encoder</li>
+<li>select admin actions inside <code>T18 Admin Console</code></li>
+<li><code>Encoders 1-8</code>: primary parameter-control path for the selected block</li>
+<li><code>Master encoders</code>: fixed utility controls for volume, tempo, and swing according to the shipped encoder map</li>
+</ul>
+<h3 id="buttons">Buttons</h3>
+<ul>
+<li><code>CONTROL</code>: jump to <code>T1 CTRL</code></li>
+<li><code>STEP</code>: jump to <code>T9 Effect Chain Editor</code></li>
+<li><code>AUTO WRITE</code>: jump to <code>T16 Monitor</code></li>
+<li><code>NAVIGATE</code>: open the current category menu</li>
+<li><code>NOTE REPEAT</code>: confirm menu selection or open the menu when it is closed</li>
+<li><code>ERASE</code>: context cancel/clear where supported</li>
+<li><code>SHIFT+NOTE REPEAT</code>: cycle profile category</li>
+<li><code>SHIFT+NAVIGATE</code>: cycle LED inspection overlay</li>
+<li><code>SHIFT+CONTROL</code>: open hidden <code>T18 Admin Console</code></li>
+<li><code>SHIFT+ERASE</code>: cancel the active cancellable long operation when one is visible</li>
+</ul>
+<h2 id="boot-shutdown-and-idle-behavior">Boot, Shutdown, And Idle Behavior</h2>
+<h3 id="boot-ceremony">Boot Ceremony</h3>
+<p>Boot starts automatically when the daemon starts.</p>
+<p>Sequence:</p>
+<ol>
+<li>MAP2 wordmark reveal</li>
+<li>system-status pass</li>
+<li>LED chase</li>
+<li>LCD test</li>
+<li>profile handoff</li>
+</ol>
+<p>Rules:</p>
+<ul>
+<li>Any first pad, button, or encoder interaction skips the remainder of the ceremony.</li>
+<li>Boot lifecycle entries are retained in the Maschine incident log.</li>
+</ul>
+<h3 id="shutdown-ceremony">Shutdown Ceremony</h3>
+<p>Shutdown runs when the daemon exits cleanly.</p>
+<p>Sequence:</p>
+<ol>
+<li>saving state</li>
+<li>per-item receipts</li>
+<li>session summary</li>
+<li>farewell wave</li>
+<li>goodbye frame</li>
+</ol>
+<p>Rules:</p>
+<ul>
+<li>The farewell path takes direct hardware ownership after the worker threads stop.</li>
+<li>Shutdown lifecycle entries are retained in the incident log.</li>
+</ul>
+<h3 id="screensaver">Screensaver</h3>
+<p>The screensaver activates after <code>10</code> minutes of controller inactivity.</p>
+<p>While active:</p>
+<ul>
+<li>LCDs switch to ambient status and wake guidance</li>
+<li>the LED layer swaps to a dim ambient posture</li>
+<li>the first wake gesture is swallowed so it does not also trigger a live action</li>
+</ul>
+<p>Wake sources:</p>
+<ul>
+<li>first pad pressure above the wake threshold (<code>96</code> raw by default)</li>
+<li>first button press</li>
+<li>first encoder move</li>
+</ul>
+<h2 id="first-connection-onboarding">First-Connection Onboarding</h2>
+<p>The onboarding tour starts automatically after boot completes and the backend is connected, unless the tour has already been completed or skipped.</p>
+<p>Progression:</p>
+<ul>
+<li><code>NOTE REPEAT</code>: next step</li>
+<li><code>NAVIGATE</code>: previous step</li>
+<li><code>ERASE</code>: skip the rest of the tour</li>
+</ul>
+<p>Tour content:</p>
+<ol>
+<li>welcome / MAP2 + MK1</li>
+<li><code>CONTROL</code> profile</li>
+<li><code>STEP</code> profile</li>
+<li><code>AUTO WRITE</code> profile</li>
+<li>menu navigation</li>
+<li>profile selection and category cycling</li>
+<li>inspection overlay</li>
+<li>pad block selection</li>
+<li>screensaver wake model</li>
+<li>ready state</li>
+</ol>
+<p>Persistence:</p>
+<ul>
+<li>current step index is retained in runtime config</li>
+<li>completion writes the initial Maschine transport-policy config</li>
+<li>skip/completion prevents automatic replay on subsequent boots unless state is manually cleared</li>
+</ul>
+<h2 id="shift-state-machine-q53">SHIFT State Machine (Q53)</h2>
+<p>Three SHIFT tiers:</p>
+<table>
+<thead>
+<tr>
+<th>State</th>
+<th>Activation</th>
+<th>SHIFT LED</th>
+<th>LCD header suffix</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>OFF</code></td>
+<td>Default</td>
+<td>Off</td>
+<td><code>SHIFT: OFF</code></td>
+</tr>
+<tr>
+<td><code>STICKY</code> (one-shot)</td>
+<td>Single tap SHIFT</td>
+<td>Solid</td>
+<td><code>SHIFT: STICKY</code></td>
+</tr>
+<tr>
+<td><code>META</code> (caps-lock)</td>
+<td>Double-tap SHIFT</td>
+<td>Pulse</td>
+<td><code>SHIFT: META</code></td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>STICKY:</strong> SHIFT applies to the next single action, then releases automatically.</li>
+<li><strong>META:</strong> SHIFT is locked until a second explicit exit (tap SHIFT again).</li>
+<li>If META is stuck, double-tap SHIFT to clear it.</li>
+</ul>
+<h2 id="universal-encoder-rules-q54">Universal Encoder Rules (Q54)</h2>
+<table>
+<thead>
+<tr>
+<th>Action</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Turn</td>
+<td>Coarse adjust (medium resolution per Q10/4=D)</td>
+</tr>
+<tr>
+<td>SHIFT + Turn</td>
+<td>Fine adjust (1-step resolution)</td>
+</tr>
+<tr>
+<td>Push</td>
+<td>Commit / select current value</td>
+</tr>
+<tr>
+<td>Push-hold 500ms</td>
+<td>Secondary action (context-dependent)</td>
+</tr>
+<tr>
+<td>Push while turning</td>
+<td><strong>Not supported</strong> — release push before turning</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>LED flashes on push confirmation.</li>
+<li>LCD shows ring-fill progress bar during push-hold.</li>
+</ul>
+<h2 id="profile-navigation">Profile Navigation</h2>
+<h3 id="category-order">Category Order</h3>
+<p>The category cycler uses this order:</p>
+<p><code>Control -&gt; Chain -&gt; Brain -&gt; Sampler -&gt; Monitor -&gt; Admin -&gt; Help</code></p>
+<h3 id="menu-rules">Menu Rules</h3>
+<ul>
+<li><code>NAVIGATE</code>: open the top-level menu for the current category</li>
+<li><code>NAV</code> encoder: move within the category roster</li>
+<li><code>NOTE REPEAT</code>: activate the highlighted profile</li>
+<li><code>CONTROL</code>: back out of the open menu</li>
+<li><code>SHIFT+NOTE REPEAT</code>: move to the next category and focus its first visible profile</li>
+</ul>
+<h3 id="inspection-overlay">Inspection Overlay</h3>
+<p><code>SHIFT+NAVIGATE</code> cycles:</p>
+<p><code>assigned -&gt; muted -&gt; automated -&gt; off</code></p>
+<p>Meanings:</p>
+<ul>
+<li><code>assigned</code>: blocks with active encoder assignments</li>
+<li><code>muted</code>: blocks currently bypassed</li>
+<li><code>automated</code>: blocks with automation lanes</li>
+</ul>
+<h2 id="lcd-profile-catalog">LCD Profile Catalog</h2>
+<h3 id="control">Control</h3>
+<h4 id="t1-ctrl">T1 CTRL</h4>
+<ul>
+<li>Purpose: primary live operating view</li>
+<li>Left LCD: live snapshot name and block roster</li>
+<li>Right LCD: selected block, focused parameter, and progress band</li>
+<li>Use it when you want the default performance surface</li>
+</ul>
+<h4 id="t2-step">T2 Step</h4>
+<ul>
+<li>Purpose: drum sequencer summary</li>
+<li>Left LCD: pattern, variation, swing, and first track activity</li>
+<li>Right LCD: focused pattern/variation/swing values</li>
+</ul>
+<h4 id="t5-snap">T5 Snap</h4>
+<ul>
+<li>Purpose: active live snapshot identity</li>
+<li>Left LCD: live snapshot name plus recent snapshot roster</li>
+<li>Right LCD: snapshot id, tempo, and tempo source</li>
+</ul>
+<h4 id="t6-auto">T6 Auto</h4>
+<ul>
+<li>Purpose: automation posture</li>
+<li>Left LCD: automation state, loop posture, and lane count</li>
+<li>Right LCD: focused state, count, and current automation time</li>
+</ul>
+<h4 id="t19-midi-learn">T19 MIDI Learn</h4>
+<ul>
+<li>Purpose: observer view over engine, hub, and drum MIDI learn state</li>
+<li>Left LCD: active/idle rows by surface</li>
+<li>Right LCD: target parameter and scope summary</li>
+</ul>
+<h4 id="t20-macro-recorder">T20 Macro Recorder</h4>
+<ul>
+<li>Purpose: macro and recorder status</li>
+<li>Left LCD: macro count, session count, record posture, and focus item</li>
+<li>Right LCD: focused status and compact detail summary</li>
+</ul>
+<h3 id="chain">Chain</h3>
+<h4 id="t9-effect-chain-editor">T9 Effect Chain Editor</h4>
+<ul>
+<li>Purpose: focused chain-detail view</li>
+<li>Left LCD: selected effect list</li>
+<li>Right LCD: focused block detail and parameter lanes</li>
+</ul>
+<h3 id="sampler">Sampler</h3>
+<h4 id="t3-brws">T3 BRWS</h4>
+<ul>
+<li>Purpose: Brain library collection browser</li>
+<li>Left LCD: collection roster and asset counts</li>
+<li>Right LCD: focused collection, featured asset, and source label</li>
+</ul>
+<h4 id="t4-smpl">T4 SMPL</h4>
+<ul>
+<li>Purpose: sample-editor summary</li>
+<li>Left LCD: slot, waveform, and trim-range facts</li>
+<li>Right LCD: slot, duration, asset path, and waveform summary</li>
+</ul>
+<h4 id="t14-kit-browser">T14 Kit Browser</h4>
+<ul>
+<li>Purpose: drum-kit inventory browser</li>
+<li>Left LCD: current kit roster with source labels</li>
+<li>Right LCD: active kit, category, and first instrument focus</li>
+</ul>
+<h3 id="brain">Brain</h3>
+<h4 id="t7-b-l">T7 B-L</h4>
+<ul>
+<li>Purpose: Brain left-bank slot roster</li>
+<li>Left LCD: left-bank slot list with active emphasis</li>
+<li>Right LCD: focused slot name, mode, and bank label</li>
+</ul>
+<h4 id="t8-b-r">T8 B-R</h4>
+<ul>
+<li>Purpose: Brain right-bank slot roster</li>
+<li>Left LCD: right-bank slot list with active emphasis</li>
+<li>Right LCD: focused slot name, mode, and bank label</li>
+</ul>
+<h4 id="t10-brain-seq">T10 Brain Seq</h4>
+<ul>
+<li>Purpose: Brain sequencer summary</li>
+<li>Left LCD: pattern roster with lane and length counts</li>
+<li>Right LCD: current pattern, fill mode, and song-entry count</li>
+</ul>
+<h4 id="t15-quad-morph">T15 Quad Morph</h4>
+<ul>
+<li>Purpose: observer-backed morph summary</li>
+<li>Left LCD: position, source, target, and engine rows</li>
+<li>Right LCD: focused position, engine label, source, and target</li>
+</ul>
+<h3 id="monitor">Monitor</h3>
+<h4 id="t11-tuner">T11 Tuner</h4>
+<ul>
+<li>Purpose: explicit unsupported-state tuner profile</li>
+<li>Left LCD: unsupported-state guidance</li>
+<li>Right LCD: focused fallback status</li>
+</ul>
+<p>Note:</p>
+<ul>
+<li>This profile intentionally reports that a dedicated tuner runtime is not present yet. It is a truthful unsupported-state surface, not a broken screen.</li>
+</ul>
+<h4 id="t12-metronome">T12 Metronome</h4>
+<ul>
+<li>Purpose: tempo and MIDI-clock monitor</li>
+<li>Left LCD: BPM, tempo source, clock mode, and transport owner</li>
+<li>Right LCD: focused BPM, clock mode, and owner label</li>
+</ul>
+<h4 id="t16-monitor">T16 Monitor</h4>
+<ul>
+<li>Purpose: live health and metric follow view</li>
+<li>Left LCD: metric roster</li>
+<li>Right LCD: focused metric value and emphasis band</li>
+<li><code>NAV</code> encoder changes the focused metric while this profile is active</li>
+</ul>
+<h4 id="t17-system-health">T17 System Health</h4>
+<ul>
+<li>Purpose: backend health summary</li>
+<li>Left LCD: status, CPU, memory, audio, and issue-count rows</li>
+<li>Right LCD: overall health emphasis and issue summary</li>
+</ul>
+<h4 id="t21-diagnostics">T21 Diagnostics</h4>
+<ul>
+<li>Purpose: quick backend/device/audio/MIDI chain check</li>
+<li>Left LCD: daemon, USB, audio, MIDI-route, block-count, and health checks</li>
+<li>Right LCD: daemon/device/transport labels</li>
+</ul>
+<h3 id="admin">Admin</h3>
+<h4 id="t13-incident-log">T13 Incident Log</h4>
+<ul>
+<li>Purpose: newest retained incident entries</li>
+<li>Left LCD: latest log rows</li>
+<li>Right LCD: focused severity, timestamp, message, and detail</li>
+</ul>
+<h4 id="t18-admin-console">T18 Admin Console</h4>
+<ul>
+<li>Purpose: hidden controller-native admin surface</li>
+<li>Entry: <code>SHIFT+CONTROL</code></li>
+<li>Unlock: first <code>NOTE REPEAT</code></li>
+<li>Selection: turn <code>NAV</code></li>
+<li>Confirm: press <code>NOTE REPEAT</code> three times on the selected action</li>
+<li>Cancel or relock: <code>ERASE</code></li>
+</ul>
+<p>Available actions:</p>
+<ul>
+<li><code>RESTART BACKEND</code></li>
+<li><code>RESTART WEB</code></li>
+<li><code>RESTART MASCHINE</code></li>
+<li><code>START ALL</code></li>
+<li><code>STOP ALL</code></li>
+<li><code>RUN FULL UPDATE</code></li>
+<li><code>REBOOT HOST</code></li>
+</ul>
+<p>Execution model:</p>
+<ul>
+<li>service restarts and reboot use bounded <code>sudo -n systemctl ...</code></li>
+<li>orchestrator actions call backend orchestrator services</li>
+<li>full update uses the backend hybrid update manager</li>
+<li>action receipts are retained and rendered back on the LCD surface</li>
+</ul>
+<h4 id="t22-log-viewer">T22 Log Viewer</h4>
+<ul>
+<li>Purpose: retained incident-log viewer with source and path emphasis</li>
+<li>Left LCD: recent retained log rows</li>
+<li>Right LCD: source, time, message, and JSONL path hint</li>
+</ul>
+<h4 id="t23-preferences">T23 Preferences</h4>
+<ul>
+<li>Purpose: Maschine transport-policy view</li>
+<li>Left LCD:</li>
+<li>transport preference</li>
+<li>kernel-detach posture</li>
+<li>virtual port</li>
+<li>observer reminder</li>
+<li>Right LCD:</li>
+<li>active link mode</li>
+<li>detach state</li>
+<li>port label</li>
+<li>when changes apply</li>
+</ul>
+<p>Transport settings:</p>
+<ul>
+<li><code>transport_preference</code>: <code>auto</code>, <code>hidapi</code>, or <code>pyusb-bulk</code></li>
+<li><code>allow_kernel_detach</code>: whether the daemon may detach the kernel driver on connect</li>
+</ul>
+<h3 id="help">Help</h3>
+<h4 id="t24-help-manual">T24 Help Manual</h4>
+<ul>
+<li>Purpose: compact first-use help on the controller itself</li>
+<li>Left LCD: essential gesture reminders</li>
+<li>Right LCD: modifier-first guidance and help focus text</li>
+</ul>
+<h4 id="t25-reference-card">T25 Reference Card</h4>
+<ul>
+<li>Purpose: condensed live cheat sheet</li>
+<li>Left LCD: high-frequency gesture reminders</li>
+<li>Right LCD: rapid recall summary for performance use</li>
+</ul>
+<h2 id="led-system">LED System</h2>
+<h3 id="brightness-tiers">Brightness Tiers</h3>
+<ul>
+<li><code>off</code></li>
+<li><code>dim</code></li>
+<li><code>mid</code></li>
+<li><code>bright</code></li>
+<li><code>full</code></li>
+</ul>
+<h3 id="layer-precedence">Layer Precedence</h3>
+<p>From highest to lowest priority:</p>
+<ol>
+<li>boot/shutdown ceremony</li>
+<li>onboarding</li>
+<li>long-operation overlay</li>
+<li>screensaver</li>
+<li>profile-signature overlay</li>
+<li>inspection overlay</li>
+<li>choreography / reactive layer</li>
+<li>profile baseline and category LEDs</li>
+</ol>
+<h3 id="core-led-roles">Core LED Roles</h3>
+<ul>
+<li>direct profile selectors:</li>
+<li><code>CONTROL</code>: active <code>T1</code></li>
+<li><code>STEP</code>: active <code>T9</code></li>
+<li><code>AUTO WRITE</code>: active <code>T16</code></li>
+<li><code>NAVIGATE</code>: backend heartbeat and menu-state guidance</li>
+<li><code>NOTE REPEAT</code>: menu/confirm guidance</li>
+<li><code>GROUP A-H</code>: category ownership, and Brain lane flash during Brain profiles</li>
+</ul>
+<h3 id="choreography">Choreography</h3>
+<p>Outside menus and higher-priority overlays:</p>
+<ul>
+<li><code>GRID</code>: transport beat flash</li>
+<li><code>SAMPLING</code>: clip or energy indicator</li>
+<li>non-Brain profiles: spectrum-reactive pad overlay</li>
+<li>Brain profiles: slot/lane-aware choreography driven by Brain state and transport clock</li>
+<li><code>SCENE</code>: Brain fill/posture indicator where applicable</li>
+</ul>
+<h3 id="long-operation-led-ownership">Long-Operation LED Ownership</h3>
+<p>When a long operation is active:</p>
+<ul>
+<li><code>TRANSPORT LEFT</code>, <code>PLAY</code>, <code>REC</code>, <code>RESTART</code>, and <code>TRANSPORT RIGHT</code> become a five-step progress bar</li>
+<li><code>ERASE</code> lights only when cancellation is available</li>
+</ul>
+<h2 id="long-operations-and-receipts">Long Operations And Receipts</h2>
+<p>Current long-operation sources:</p>
+<ul>
+<li>startup progress from <code>/api/services/startup-order</code></li>
+<li>cluster update progress from <code>/api/cluster/update/status</code></li>
+<li>plugin scan progress from <code>/api/plugins/scan-status</code></li>
+<li>admin actions through <code>T18</code></li>
+</ul>
+<p>While active:</p>
+<ul>
+<li>LCDs show operation title, detail, percent, and status</li>
+<li>the underlying profile is temporarily hidden</li>
+</ul>
+<p>Receipt states:</p>
+<ul>
+<li>completed</li>
+<li>failed</li>
+<li>cancelled</li>
+</ul>
+<p>After the short receipt dwell, the controller returns to the underlying profile automatically.</p>
+<h2 id="incident-log">Incident Log</h2>
+<p>The retained incident log lives at:</p>
+<p><code>~/.map2/maschine_incident_log.jsonl</code></p>
+<p>Sources already logged include:</p>
+<ul>
+<li>daemon connect/disconnect</li>
+<li>backend websocket connect/disconnect</li>
+<li>device connect/disconnect</li>
+<li>onboarding events</li>
+<li>long-operation cancel and receipt events</li>
+<li>admin unlock/action events</li>
+<li>boot/shutdown lifecycle breadcrumbs</li>
+</ul>
+<p>Use <code>T13</code> or <code>T22</code> to inspect retained entries from the controller.</p>
+<h2 id="admin-console-runtime-contract">Admin Console Runtime Contract</h2>
+<p>The admin console is backend-owned. The daemon never invents service or update state locally.</p>
+<p>Bounded sudo contract:</p>
+<ul>
+<li>restart backend</li>
+<li>restart production web service</li>
+<li>restart Maschine daemon</li>
+<li>reboot host</li>
+</ul>
+<p>Installer/runtime artifact:</p>
+<ul>
+<li><code>config/sudoers/map2-maschine-admin</code></li>
+<li>installed by <code>scripts/install-node.sh</code> into <code>/etc/sudoers.d/map2-maschine-admin</code></li>
+</ul>
+<p>Security posture:</p>
+<ul>
+<li>only <code>mm</code> and <code>map2</code> receive the bounded command alias</li>
+<li>there is no blanket <code>NOPASSWD:ALL</code> requirement for this surface</li>
+</ul>
+<h2 id="web-surface">Web Surface</h2>
+<p>The web UI remains the secondary visual companion surface.</p>
+<ul>
+<li>canonical route: <code>/maschine</code></li>
+<li>legacy redirect: <code>/maschine/midi-map -&gt; /maschine#hardware-layout</code></li>
+<li>embedded tools: hardware-faithful layout view and MIDI-map editor</li>
+</ul>
+<p>Use the web surface when you need a larger visual editor or want to inspect the merged controller configuration alongside the live hardware contract.</p>
+<h2 id="render-and-font-runtime">Render And Font Runtime</h2>
+<p>Renderer:</p>
+<ul>
+<li>retained-mode scene graph</li>
+<li>double-buffered LCD ownership</li>
+<li>damage tracking for changed regions</li>
+<li>multiple dither strategies in the render core</li>
+</ul>
+<p>Font roster:</p>
+<ul>
+<li><code>Spleen</code></li>
+<li><code>Cozette</code></li>
+<li><code>Tamsyn</code></li>
+<li><code>Terminus</code></li>
+<li><code>Unscii</code></li>
+<li><code>Nerd Font Mono</code></li>
+<li><code>MAP2 Display 32</code></li>
+</ul>
+<p><code>MAP2 Display 32</code> extras:</p>
+<ul>
+<li>MAP2 logo tokens: <code>MAP2_LOGO</code>, <code>MAP2_MONOGRAM</code></li>
+<li>compact aliases: <code>¤</code>, <code>§</code></li>
+<li>musical symbols: <code>♪</code>, <code>♫</code>, <code>♩</code>, <code>♬</code>, <code>♭</code>, <code>♯</code></li>
+</ul>
+<h2 id="recovery-and-troubleshooting">Recovery And Troubleshooting</h2>
+<h3 id="controller-looks-frozen">Controller Looks Frozen</h3>
+<ol>
+<li>Check whether a boot, onboarding, long-operation, or admin overlay owns the surface.</li>
+<li>Press <code>CONTROL</code> to return to the main profile if the controller is otherwise idle.</li>
+<li>Inspect <code>T13 Incident Log</code> or <code>T22 Log Viewer</code>.</li>
+<li>Confirm backend health at <code>/api/health</code>.</li>
+</ol>
+<h3 id="first-input-did-nothing">First Input Did Nothing</h3>
+<p>Common causes:</p>
+<ul>
+<li>the screensaver was active and the first wake gesture was swallowed</li>
+<li>boot ceremony skip consumed the first interaction</li>
+<li>onboarding owned the surface and swallowed normal live actions</li>
+</ul>
+<p>Try the gesture again after the wake/skip transition.</p>
+<h3 id="admin-action-did-not-run">Admin Action Did Not Run</h3>
+<p>Check:</p>
+<ul>
+<li>the admin session is unlocked</li>
+<li>all three confirmation presses were sent</li>
+<li>the bounded sudoers drop-in is installed on the host</li>
+<li>retained admin receipts in <code>T18</code>, <code>T13</code>, or <code>T22</code></li>
+</ul>
+<h3 id="device-not-found">Device Not Found</h3>
+<p>Check:</p>
+<ul>
+<li>USB device <code>17cc:0808</code></li>
+<li>pyusb access</li>
+<li>udev rule presence</li>
+<li><code>map2-maschine.service</code></li>
+<li>backend health</li>
+</ul>
+<h3 id="tuner-does-not-tune">Tuner Does Not Tune</h3>
+<p>That is expected. <code>T11</code> is an explicit unsupported-state profile until a dedicated tuner runtime exists.</p>
+<h2 id="verification-commands">Verification Commands</h2>
+<p>Catalog and render verification:</p>
+<ul>
+<li><code>python3 scripts/maschine_render_bench.py</code></li>
+<li><code>python3 scripts/maschine_phase1_verify.py</code></li>
+<li><code>python3 scripts/maschine_phase1_verify.py --include-hidden</code></li>
+</ul>
+<p>Hardware verification:</p>
+<ul>
+<li><code>python3 scripts/maschine_phase1_verify.py --include-hidden --hardware --dwell-ms 250</code></li>
+<li><code>./scripts/maschine_e2e_verify.sh</code></li>
+<li><code>./scripts/maschine_e2e_verify.sh --blink</code></li>
+<li><code>./scripts/maschine_e2e_verify.sh --hardware-catalog --dwell-ms 250 --blink</code></li>
+</ul>
+<h2 id="snapshot-workflow-on-hardware-q73">Snapshot Workflow on Hardware (Q73)</h2>
+<p>MK1 performs <strong>recall, quick-save, and delete only.</strong> All authoring (rename, edit, version, template) stays in the web UI.</p>
+<h3 id="recall">Recall</h3>
+<ol>
+<li>Navigate to <code>T5 SNAP</code> profile.</li>
+<li>Turn NAV encoder to browse the snapshot roster.</li>
+<li>Push NAV to activate the highlighted snapshot.</li>
+<li>LCD shows activation phases: <strong>VALIDATING → STAGING → APPLYING → VERIFYING → LIVE</strong></li>
+<li>Transport LED bar fills as each phase completes.</li>
+<li>If rollback triggers: transport LED bar reverses, LCD shows <code>ROLLBACK</code>.</li>
+</ol>
+<h3 id="quick-save-q73">Quick-Save (Q73)</h3>
+<p>Hold <code>SHIFT + REC</code> for 2 seconds → snapshot quick-saved with timestamp name. LCD confirms: <code>SAVED — &lt;timestamp&gt;</code>.</p>
+<h3 id="delete-q41-tier-3">Delete (Q41 tier-3)</h3>
+<p>In <code>T5 SNAP</code>, highlight the snapshot to delete → double-tap <strong>ERASE</strong> → LCD confirmation dialog → push NAV to confirm.</p>
+<h2 id="config-two-layer-q74">Config Two-Layer (Q74)</h2>
+<pre><code>~/.map2/maschine_midi_map.json              ← global defaults
+snapshot JSONB: document.controllers.maschine_mk1.overrides  ← per-snapshot overrides
+</code></pre>
+<table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Scope</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Button bindings</td>
+<td>Global</td>
+</tr>
+<tr>
+<td>Encoder assignments</td>
+<td>Global</td>
+</tr>
+<tr>
+<td>Screensaver config</td>
+<td>Global</td>
+</tr>
+<tr>
+<td>Admin unlock timeout</td>
+<td>Global</td>
+</tr>
+<tr>
+<td>Pad layout</td>
+<td>Per-snapshot</td>
+</tr>
+<tr>
+<td>LCD profile</td>
+<td>Per-snapshot</td>
+</tr>
+<tr>
+<td>LED animations</td>
+<td>Per-snapshot</td>
+</tr>
+</tbody>
+</table>
+<h2 id="boot-ceremony-durations-q60">Boot Ceremony Durations (Q60)</h2>
+<table>
+<thead>
+<tr>
+<th>Stage</th>
+<th>Duration</th>
+<th>Left LCD</th>
+<th>Right LCD</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>wordmark</code></td>
+<td>0.55 s</td>
+<td><code>MAP2</code></td>
+<td><code>PIXEL WIPE</code></td>
+</tr>
+<tr>
+<td><code>status</code></td>
+<td>0.80 s</td>
+<td><code>SYSTEM STATUS</code></td>
+<td><code>BACKEND AND USB</code></td>
+</tr>
+<tr>
+<td><code>led_chase</code></td>
+<td>0.75 s</td>
+<td><code>LED CHASE</code></td>
+<td><code>SURFACE TEST</code></td>
+</tr>
+<tr>
+<td><code>lcd_test</code></td>
+<td>0.45 s</td>
+<td><code>LCD TEST</code></td>
+<td><code>DUAL PANEL</code></td>
+</tr>
+<tr>
+<td><code>profile_load</code></td>
+<td>0.55 s</td>
+<td><code>PROFILE LOAD</code></td>
+<td><code>CTRL READY</code></td>
+</tr>
+</tbody>
+</table>
+<p>Total: ~3.1 seconds. Any interaction during boot skips the remainder.</p>
+<h2 id="shutdown-ceremony-durations-q61">Shutdown Ceremony Durations (Q61)</h2>
+<table>
+<thead>
+<tr>
+<th>Stage</th>
+<th>Duration</th>
+<th>Left LCD</th>
+<th>Right LCD</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>saving</code></td>
+<td>0.60 s</td>
+<td><code>SAVING STATE</code></td>
+<td><code>SNAPSHOT AND LOG</code></td>
+</tr>
+<tr>
+<td><code>receipts</code></td>
+<td>0.60 s</td>
+<td><code>RECEIPTS</code></td>
+<td><code>ENGINE / AUDIO</code></td>
+</tr>
+<tr>
+<td><code>summary</code></td>
+<td>0.60 s</td>
+<td><code>SESSION SUMMARY</code></td>
+<td><code>READY TO STOP</code></td>
+</tr>
+<tr>
+<td><code>farewell</code></td>
+<td>0.60 s</td>
+<td><code>FAREWELL</code></td>
+<td><code>LED WAVE</code></td>
+</tr>
+<tr>
+<td><code>goodbye</code></td>
+<td>0.60 s</td>
+<td><code>GOODBYE</code></td>
+<td><code>POWER SAFE</code></td>
+</tr>
+</tbody>
+</table>
+<p>Session summary includes: session duration, snapshot count, incident count, xrun count.</p>
+<h2 id="state-authority-sign-off">State Authority Sign-Off</h2>
+<p>The Maschine path remains aligned with the MAP2 State Authority contract:</p>
+<ul>
+<li>snapshot state is rendered from backend-owned services</li>
+<li>morph state is observed from engine/Brain endpoints</li>
+<li>automation state is observed from backend runtime services</li>
+<li>the daemon does not compute or persist alternate snapshot/morph authority</li>
+<li>admin actions call backend services or bounded host commands rather than local shadow state machines</li>
+</ul>
+<p>This means the MK1 remains an observer-plus-command surface, not a competing source of truth.</p>
+<p>Final verification on April 18, 2026:</p>
+<ul>
+<li><code>sudo -n systemctl restart map2-maschine.service</code> completed cleanly and the service returned <code>active</code></li>
+<li><code>./scripts/maschine_e2e_verify.sh --hardware-catalog --dwell-ms 250 --blink</code> passed with zero warnings on the connected MK1</li>
+<li>the daemon-aware E2E pass validated route health, all-profile catalog traversal, hardware blink, admin action surface, and the observer-only audit in one run</li>
+</ul>
+<p><strong>T700 Phase 5 epic closure (2026-04-20):</strong></p>
+<ul>
+<li>All 75 locked design decisions (Q1–Q75) are implemented and referenced in this guide.</li>
+<li>Phases 1–4 delivered via T666 subtasks (T2407–T2410 in the canonical worklist).</li>
+<li>This document is the final Phase 5 deliverable per Q75=A.</li>
+<li>120 backend tests pass across the full MK1 service suite.</li>
+<li>Source of truth for hardware constants: <code>app/services/maschine/mk1_protocol.py</code></li>
+<li>Source of truth for profile definitions: <code>app/services/maschine/profiles/</code></li>
+</ul>
+<h2 id="quick-reference">Quick Reference</h2>
+<p>Primary gestures:</p>
+<ul>
+<li><code>CONTROL</code>: home</li>
+<li><code>STEP</code>: chain detail</li>
+<li><code>AUTO WRITE</code>: monitor</li>
+<li><code>NAVIGATE</code>: open menu</li>
+<li><code>NOTE REPEAT</code>: confirm / enter</li>
+<li><code>SHIFT+NOTE REPEAT</code>: next category</li>
+<li><code>SHIFT+NAVIGATE</code>: inspection overlay</li>
+<li><code>SHIFT+CONTROL</code>: admin console</li>
+<li><code>SHIFT+ERASE</code>: cancel active long op</li>
+</ul>
+<p>Wake rules:</p>
+<ul>
+<li>first wake gesture only wakes</li>
+<li>second gesture performs the intended action</li>
+</ul>
+<p>Onboarding:</p>
+<ul>
+<li><code>NOTE REPEAT</code> next</li>
+<li><code>NAVIGATE</code> back</li>
+<li><code>ERASE</code> skip</li>
+</ul>
+<p>Admin:</p>
+<ul>
+<li>enter with <code>SHIFT+CONTROL</code></li>
+<li>unlock with <code>NOTE REPEAT</code></li>
+<li>turn <code>NAV</code> to choose action</li>
+<li>press <code>NOTE REPEAT</code> three times to fire</li>
+<li><code>ERASE</code> clears confirm or re-locks</li>
+</ul>

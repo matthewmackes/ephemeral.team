@@ -1,0 +1,306 @@
+<h1 id="latency-audit-quick-reference-action-items">Latency Audit – Quick Reference &amp; Action Items</h1>
+<p><strong>Audit Document:</strong> <a href="LATENCY_AUDIT_COMPREHENSIVE_2026.md">LATENCY_AUDIT_COMPREHENSIVE_2026.md</a></p>
+<hr>
+<h2 id="the-verdict">THE VERDICT</h2>
+<p>✅ <strong>YES, &lt;3 ms is achievable</strong> on this system with AUDIO mode + all P0/P1 fixes.</p>
+<ul>
+<li><strong>AUDIO Mode:</strong> 2.5–3.5 ms expected (90% confidence)</li>
+<li><strong>ALL-IN-ONE Mode:</strong> 4.0–5.5 ms expected (40% confidence)</li>
+<li><strong>Current State:</strong> ~4–7 ms (multiple gaps identified)</li>
+</ul>
+<hr>
+<h2 id="top-10-critical-fixes-do-these-first">TOP 10 CRITICAL FIXES (Do These First)</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Fix</th>
+<th>Priority</th>
+<th>Impact</th>
+<th>Effort</th>
+<th>File</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Fix buffer size: 128 → 64 samples</td>
+<td><strong>P0</strong></td>
+<td>-2–3 ms</td>
+<td>5 min</td>
+<td><code>juce-engine/Source/Common.h:30</code></td>
+</tr>
+<tr>
+<td>2</td>
+<td>Ban irqbalance from cores 4,5</td>
+<td><strong>P0</strong></td>
+<td>-0.5–2 ms</td>
+<td>10 min</td>
+<td><code>/etc/default/irqbalance</code></td>
+</tr>
+<tr>
+<td>3</td>
+<td>Set <code>sched_rt_runtime_us = 2950000</code></td>
+<td><strong>P0</strong></td>
+<td>Reliability</td>
+<td>5 min</td>
+<td><code>/etc/sysctl.d/91-map2-audio-rt.conf</code></td>
+</tr>
+<tr>
+<td>4</td>
+<td>Add kernel params: <code>skew_tick=1 nmi_watchdog=0 audit=0 idle=nomwait</code></td>
+<td><strong>P0</strong></td>
+<td>-0.5–1 ms</td>
+<td>Reboot</td>
+<td><code>/etc/default/grub.d/20-map2-audio-latency.cfg</code></td>
+</tr>
+<tr>
+<td>5</td>
+<td>Disable THP completely</td>
+<td><strong>P0</strong></td>
+<td>-0.5–1 ms</td>
+<td>5 min</td>
+<td><code>/etc/sysctl.d/92-map2-audio-thp.conf</code></td>
+</tr>
+<tr>
+<td>6</td>
+<td>Set swappiness=0, disable swap</td>
+<td><strong>P0</strong></td>
+<td>Critical</td>
+<td>10 min</td>
+<td><code>/etc/sysctl.d/93-map2-audio-swappiness.conf</code></td>
+</tr>
+<tr>
+<td>7</td>
+<td>Add mlock() to audio buffer</td>
+<td><strong>P0</strong></td>
+<td>-1–10 ms</td>
+<td>30 min</td>
+<td><code>juce-engine/Source/Map2AudioEngine.cpp</code></td>
+</tr>
+<tr>
+<td>8</td>
+<td>Create AUDIO mode systemd drop-in</td>
+<td><strong>P0</strong></td>
+<td>-1–2 ms</td>
+<td>20 min</td>
+<td><code>/etc/systemd/system/map2-backend.service.d/audio-mode-override.conf</code></td>
+</tr>
+<tr>
+<td>9</td>
+<td>Verify CPU isolation with script</td>
+<td><strong>P1</strong></td>
+<td>Visibility</td>
+<td>15 min</td>
+<td><code>/usr/local/bin/verify-cpu-isolation.sh</code></td>
+</tr>
+<tr>
+<td>10</td>
+<td>Pin PipeWire to housekeeping cores</td>
+<td><strong>P1</strong></td>
+<td>-1–2 ms</td>
+<td>10 min</td>
+<td><code>/etc/systemd/user@.service.d/pipewire-affinity.conf</code></td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="recommended-implementation-order">Recommended Implementation Order</h2>
+<h3 id="week-1-core-fixes-reboot-required"><strong>Week 1: Core Fixes (Reboot Required)</strong></h3>
+<ol>
+<li>Update kernel cmdline with GRUB drop-in (fix #4)</li>
+<li>Fix buffer size in Common.h (fix #1)</li>
+<li>Add sysctl.d files (fixes #3, #5, #6)</li>
+<li>Rebuild juce-engine</li>
+<li><strong>Reboot system</strong></li>
+</ol>
+<p><strong>Expected latency after Week 1:</strong> 4.0–5.0 ms</p>
+<hr>
+<h3 id="week-2-systemd-audio-engine"><strong>Week 2: Systemd &amp; Audio Engine</strong></h3>
+<ol start="6">
+<li>Add mlock() to C++ code (fix #7)</li>
+<li>Create mode-specific systemd drop-ins (fix #8)</li>
+<li>Create CPU isolation verification script (fix #9)</li>
+<li>Pin PipeWire to housekeeping (fix #10)</li>
+<li>Rebuild + redeploy</li>
+</ol>
+<p><strong>Expected latency after Week 2:</strong> 3.0–4.0 ms</p>
+<hr>
+<h3 id="week-3-optimization"><strong>Week 3: Optimization</strong></h3>
+<ul>
+<li>Disable journald disk logging</li>
+<li>Set CPU frequency governor to performance</li>
+<li>Disable C-states</li>
+<li>Move database to tmpfs</li>
+<li>Tune ALSA period to 2</li>
+</ul>
+<p><strong>Expected latency after Week 3:</strong> <strong>2.5–3.5 ms ✅</strong></p>
+<hr>
+<h2 id="current-implementation-status">Current Implementation Status</h2>
+<h3 id="whats-already-good">✅ What's Already Good</h3>
+<ul>
+<li>Kernel: PREEMPT_DYNAMIC (correct)</li>
+<li>CPU isolation: cores 4,5 (correct)</li>
+<li>threadirqs enabled (correct)</li>
+<li>rcu_nocbs configured (correct)</li>
+<li>PipeWire quantum forced to 128 samples (close, should be 64)</li>
+<li>LimitRTPRIO=95 (correct)</li>
+<li>LimitMEMLOCK=infinity (correct)</li>
+<li>systemd drop-ins in place (good pattern)</li>
+<li>Swappiness lowered to 10 (good)</li>
+<li>HugePages pre-allocated (good)</li>
+</ul>
+<h3 id="whats-brokenmissing">❌ What's Broken/Missing</h3>
+<ol>
+<li><strong>Buffer size mismatch:</strong> Common.h says 128, systemd forces 64 → PipeWire resampling overhead</li>
+<li><strong>irqbalance still active:</strong> Can steal audio device IRQ to isolated core</li>
+<li><strong>sched_rt_runtime_us not tuned:</strong> = -1 (unlimited but undefined)</li>
+<li><strong>Missing kernel params:</strong> <code>skew_tick=1</code>, <code>nmi_watchdog=0</code>, <code>audit=0</code>, <code>idle=nomwait</code></li>
+<li><strong>THP not fully disabled:</strong> Can cause compaction pauses</li>
+<li><strong>No mlock() in C++:</strong> Page faults possible during audio callback</li>
+<li><strong>No mode-specific overrides:</strong> FastAPI can run on audio cores</li>
+<li><strong>No verification script:</strong> Silent failures possible</li>
+<li><strong>PipeWire not pinned:</strong> Session manager can run on isolated cores</li>
+<li><strong>journald writes to disk:</strong> Can cause 5–20 ms spikes</li>
+</ol>
+<hr>
+<h2 id="audit-files-location">Audit Files Location</h2>
+<table>
+<thead>
+<tr>
+<th>Document</th>
+<th>Purpose</th>
+<th>Lines</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="LATENCY_AUDIT_COMPREHENSIVE_2026.md">LATENCY_AUDIT_COMPREHENSIVE_2026.md</a></td>
+<td><strong>Full technical audit</strong> (all 6 steps)</td>
+<td>~1000</td>
+</tr>
+<tr>
+<td><a href="LATENCY_OPTIMIZATIONS_APPLIED.md">LATENCY_OPTIMIZATIONS_APPLIED.md</a></td>
+<td>Previous quantum/buffer work (reference)</td>
+<td>~250</td>
+</tr>
+<tr>
+<td>This file</td>
+<td>Quick reference &amp; action items</td>
+<td>~150</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="testing-after-changes">Testing After Changes</h2>
+<h3 id="manual-latency-measurement">Manual Latency Measurement</h3>
+<pre><code class="language-bash"># Start audio processing
+systemctl restart map2-backend
+
+# Monitor xruns
+pw-stat | grep &quot;clock.rate&quot;
+pw-stat | grep &quot;quantum&quot;
+
+# Check CPU isolation
+grep isolcpus /proc/cmdline
+
+# Monitor latency histogram (requires API endpoint)
+curl http://localhost:8080/api/metrics/audio/realtime
+
+# Watch system load
+top -p $(pgrep -f &quot;uvicorn&quot;)
+</code></pre>
+<h3 id="expected-baseline">Expected Baseline</h3>
+<p>After all Phase 2 fixes:<br>
+- <strong>Latency:</strong> 3.0–4.0 ms typical<br>
+- <strong>Xruns:</strong> 0 (if hardware supports it)<br>
+- <strong>CPU Load:</strong> &lt;50% on core 4,5 during playback<br>
+- <strong>Memory:</strong> &lt;500 MB (buffer + engine)</p>
+<hr>
+<h2 id="risk-mitigation">Risk Mitigation</h2>
+<p><strong>If system becomes unstable after changes:</strong></p>
+<ol>
+<li>Revert grub changes (keep fallback in GRUB menu)</li>
+<li>Comment out aggressive sysctl settings</li>
+<li>Remove mlock() if causing issues</li>
+<li>Increase buffer to 128 samples temporarily</li>
+</ol>
+<p><strong>Rollback command:</strong></p>
+<pre><code class="language-bash">grub2-mkconfig -o /boot/grub2/grub.cfg
+systemctl reboot
+</code></pre>
+<hr>
+<h2 id="next-phase-monitoring-validation">Next Phase: Monitoring &amp; Validation</h2>
+<p>After all fixes applied, implement:</p>
+<ol>
+<li><strong>Real-time xrun counter</strong> (API endpoint)</li>
+<li><strong>Latency histogram</strong> (track distribution)</li>
+<li><strong>Per-core CPU tracking</strong> (verify isolation)</li>
+<li><strong>Temperature monitoring</strong> (prevent throttling)</li>
+<li><strong>Automated regression testing</strong> (detect regressions)</li>
+</ol>
+<hr>
+<h2 id="questions-gotchas">Questions &amp; Gotchas</h2>
+<p><strong>Q: Why can't we just use JACK directly?</strong><br>
+A: JACK adds compatibility overhead. PipeWire is faster now, but needs careful tuning (same 2–3 ms achievable).</p>
+<p><strong>Q: Why not disable PipeWire altogether?</strong><br>
+A: PipeWire handles device hot-plug, routing, multiple clients. Removing it gains &lt;0.5 ms; not worth loss of features.</p>
+<p><strong>Q: What if buffer size 64 samples causes xruns?</strong><br>
+A: Fall back to 128. Current system likely stable at 64 (CPU sufficient).</p>
+<p><strong>Q: Why FastAPI on isolated cores?</strong><br>
+A: Python + C++ = scheduler contention. Moving FastAPI to cores 0–3 solves it.</p>
+<p><strong>Q: Can we achieve &lt;3 ms on ALL-IN-ONE?</strong><br>
+A: Rarely. Accept 4–5 ms as compromise. If need &lt;3 ms, must use AUDIO-only mode.</p>
+<hr>
+<h2 id="success-criteria">Success Criteria</h2>
+<table>
+<thead>
+<tr>
+<th>Criterion</th>
+<th>Target</th>
+<th>How to Measure</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Round-trip latency (AUDIO)</strong></td>
+<td><strong>&lt;3.5 ms 99%ile</strong></td>
+<td>Use latency histogram endpoint</td>
+</tr>
+<tr>
+<td><strong>Xruns per hour</strong></td>
+<td><strong>0</strong></td>
+<td>Monitor xrun counter</td>
+</tr>
+<tr>
+<td><strong>CPU load (core 4,5)</strong></td>
+<td><strong>&lt;60%</strong></td>
+<td><code>top</code> or <code>/proc/stat</code></td>
+</tr>
+<tr>
+<td><strong>Jitter (max deviation)</strong></td>
+<td><strong>&lt;200 μs</strong></td>
+<td>Histogram stddev</td>
+</tr>
+<tr>
+<td><strong>Dropout recovery</strong></td>
+<td><strong>&lt;100 ms</strong></td>
+<td>Manual playback test</td>
+</tr>
+<tr>
+<td><strong>Thermal stability</strong></td>
+<td><strong>&lt;80°C sustained</strong></td>
+<td><code>/sys/class/thermal/*</code></td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="contact-support">Contact &amp; Support</h2>
+<p>For implementation questions:<br>
+- Review <a href="LATENCY_AUDIT_COMPREHENSIVE_2026.md">LATENCY_AUDIT_COMPREHENSIVE_2026.md</a> for detailed explanations<br>
+- Check <a href="juce-engine/">juce-engine/</a> for code changes needed<br>
+- See <a href="systemd/map2-backend.service">systemd/map2-backend.service</a> for current configuration</p>
+<hr>
+<p><strong>Generated:</strong> February 8, 2026<br>
+<strong>System:</strong> Fedora 43, Kernel 6.18.5-200.fc43 PREEMPT_DYNAMIC<br>
+<strong>Audit Confidence:</strong> 90% (AUDIO mode), 40% (ALL-IN-ONE mode)</p>

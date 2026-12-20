@@ -1,0 +1,345 @@
+<h1 id="stage-first-notification-surface-spec">Stage-First Notification Surface Spec</h1>
+<p>Last updated: 2026-04-17</p>
+<h2 id="purpose">Purpose</h2>
+<p>This document defines the approved notification contract for the MAP2 React GUI after the user's 100-question poll on 2026-04-17.</p>
+<p>The core rule is strict:</p>
+<ul>
+<li>The notification system must behave like an operator-grade live-audio alert surface, not a generic web-app toast stack.</li>
+<li>Live snapshot state, workflow results, and critical engine/path failures must share one coherent notification model.</li>
+<li>React-Toastify is the approved notification engine, but MAP2 may render custom banner and rail layouts on top of that engine.</li>
+</ul>
+<h2 id="scope">Scope</h2>
+<p>This spec covers:</p>
+<ul>
+<li>consolidation of the current split notification systems in the React GUI</li>
+<li>expanded full-width bottom alert banner behavior</li>
+<li>collapsed floating right-rail behavior</li>
+<li>live snapshot persistence and replacement rules</li>
+<li>major workflow notifications for snapshot publish, activation, deactivation, deploy, and recovery</li>
+<li>critical alert takeover behavior</li>
+<li>alert priority, deduplication, merge, and rate-limit rules</li>
+<li>approved accessibility and copy rules</li>
+</ul>
+<p>This spec does not require:</p>
+<ul>
+<li>a notification-center drawer or inbox</li>
+<li>a keyboard shortcut dedicated to notification focus</li>
+<li>analytics or telemetry for notification interactions</li>
+<li>drag-to-dismiss interactions</li>
+<li>a new global "performance mode" outside the notification surface itself</li>
+</ul>
+<h2 id="existing-react-gui-surfaces-to-replace-or-absorb">Existing React GUI Surfaces To Replace Or Absorb</h2>
+<p>The current web app spreads notification behavior across multiple systems:</p>
+<ul>
+<li><a href="/home/mm/map2-audio/web/src/app/components/Toasts.tsx:37">web/src/app/components/Toasts.tsx</a></li>
+<li><a href="/home/mm/map2-audio/web/src/app/App.tsx:266">web/src/app/App.tsx</a></li>
+<li><a href="/home/mm/map2-audio/web/src/app/components/NodeAlerts/NodeAlertToast.tsx:7">web/src/app/components/NodeAlerts/NodeAlertToast.tsx</a></li>
+<li><a href="/home/mm/map2-audio/web/src/app/hooks/useAlertNotifications.tsx:132">web/src/app/hooks/useAlertNotifications.tsx</a></li>
+<li><a href="/home/mm/map2-audio/web/src/app/components/AvbRouting/hooks/useNotifications.ts:35">web/src/app/components/AvbRouting/hooks/useNotifications.ts</a></li>
+<li>snapshot workflow toast call sites in <a href="/home/mm/map2-audio/web/src/app/components/snapshots/SnapshotModalContent.tsx:97">web/src/app/components/snapshots/SnapshotModalContent.tsx</a>, <a href="/home/mm/map2-audio/web/src/app/components/snapshots/SnapshotDeployModal.tsx:145">web/src/app/components/snapshots/SnapshotDeployModal.tsx</a>, <a href="/home/mm/map2-audio/web/src/app/pages/SnapshotPublishPage.tsx:412">web/src/app/pages/SnapshotPublishPage.tsx</a>, and <a href="/home/mm/map2-audio/web/src/app/pages/SnapshotEditorPageContent.tsx:1055">web/src/app/pages/SnapshotEditorPageContent.tsx</a></li>
+</ul>
+<p>The implementation must converge these into one notification domain model.</p>
+<h2 id="operator-context">Operator Context</h2>
+<p>The target operator environment is live audio and stage use.</p>
+<p>The surface must therefore optimize for:</p>
+<ul>
+<li>instant recognition under pressure</li>
+<li>one obvious primary message</li>
+<li>clear separation between critical failures, live snapshot state, and low-value workflow chatter</li>
+<li>layouts that remain readable at a distance</li>
+<li>restrained motion after the initial alert moment</li>
+</ul>
+<h2 id="core-principles">Core Principles</h2>
+<h3 id="one-system-multiple-presentations">One system, multiple presentations</h3>
+<ul>
+<li>Notification data must have one canonical source in the React app.</li>
+<li>Expanded banner, collapsed rail, and minor transient toasts are presentations of the same system, not separate subsystems.</li>
+</ul>
+<h3 id="stage-first-hierarchy">Stage-first hierarchy</h3>
+<ul>
+<li>The primary alert must always be obvious.</li>
+<li>Secondary alerts may exist, but they must not compete with the main message.</li>
+<li>The layout must favor signal continuity and active live state over routine CRUD success copy.</li>
+</ul>
+<h3 id="rich-where-it-matters">Rich where it matters</h3>
+<ul>
+<li>Snapshot publish, activation, deactivation, deploy, and recovery must use richer layouts than generic text toasts.</li>
+<li>Routine background successes should usually be suppressed.</li>
+</ul>
+<h3 id="adaptive-merge-not-stack-spam">Adaptive merge, not stack spam</h3>
+<ul>
+<li>Related events should merge into an existing surface in place whenever possible.</li>
+<li>One resource should have one current notification state at a time.</li>
+<li>Repeated events must update counts or details instead of multiplying cards.</li>
+</ul>
+<h2 id="notification-classes">Notification Classes</h2>
+<h3 id="critical-alert">Critical alert</h3>
+<p>Examples:</p>
+<ul>
+<li>engine failure</li>
+<li>audio dropout</li>
+<li>disconnected output</li>
+<li>failed live path or unrecoverable route loss</li>
+</ul>
+<p>Rules:</p>
+<ul>
+<li>may temporarily take over the full width on first trigger</li>
+<li>uses the highest-priority slot</li>
+<li>replaces live snapshot banner while active</li>
+</ul>
+<h3 id="warning-alert">Warning alert</h3>
+<p>Examples:</p>
+<ul>
+<li>degraded routing</li>
+<li>retrying backend link</li>
+<li>partial node confirmation failure</li>
+<li>live warning states that do not yet represent total path loss</li>
+</ul>
+<p>Rules:</p>
+<ul>
+<li>can take over the secondary strip or main banner depending on severity</li>
+<li>may escalate into the primary alert area</li>
+</ul>
+<h3 id="live-snapshot-state">Live snapshot state</h3>
+<p>Examples:</p>
+<ul>
+<li>snapshot is live</li>
+<li>snapshot publish requested</li>
+<li>snapshot recovered after interruption</li>
+</ul>
+<p>Rules:</p>
+<ul>
+<li>persistent while active</li>
+<li>read-only in the banner</li>
+<li>carries at most one icon-based navigation affordance to the relevant window</li>
+</ul>
+<h3 id="workflow-notification">Workflow notification</h3>
+<p>Examples:</p>
+<ul>
+<li>publish started</li>
+<li>publish succeeded</li>
+<li>deploy failed</li>
+<li>snapshot deactivated</li>
+</ul>
+<p>Rules:</p>
+<ul>
+<li>richer summary layouts are allowed</li>
+<li>shown primarily for explicit user-triggered actions</li>
+<li>should use <code>toast.promise</code>, <code>toast.loading</code>, or <code>toast.update</code> semantics under the hood</li>
+</ul>
+<h3 id="minor-transient-notification">Minor transient notification</h3>
+<p>Examples:</p>
+<ul>
+<li>preference saved</li>
+<li>plugin list refreshed</li>
+<li>non-critical informational update</li>
+</ul>
+<p>Rules:</p>
+<ul>
+<li>short-lived</li>
+<li>suppressed when low value</li>
+<li>rendered only when not better expressed inline in a local surface</li>
+</ul>
+<h2 id="severity-and-priority-ladder">Severity And Priority Ladder</h2>
+<p>Only one item may own the primary alert area at a time.</p>
+<p>Priority order:</p>
+<ol>
+<li>Signal continuity and safety failures</li>
+<li>Engine failure and disconnected output conditions</li>
+<li>Connectivity failures and critical infrastructure alerts</li>
+<li>Live snapshot state</li>
+<li>Explicit user-triggered workflow updates</li>
+<li>Background informational events</li>
+</ol>
+<p>Additional rules:</p>
+<ul>
+<li>audio-dropout, engine-failure, and disconnected-output conditions outrank live snapshot state</li>
+<li>the same priority ladder must apply in both expanded and collapsed modes</li>
+<li>the top-priority item must always occupy the most prominent slot</li>
+</ul>
+<h2 id="presentation-modes">Presentation Modes</h2>
+<h3 id="mode-a-initial-full-width-alert-takeover">Mode A: Initial full-width alert takeover</h3>
+<p>This is the brief first-alert emphasis state for new high-priority alerts.</p>
+<p>Rules:</p>
+<ul>
+<li>occupies the full available width</li>
+<li>uses stronger motion, contrast, and typography than the steady-state banner</li>
+<li>automatically downgrades after a short interval into the persistent banner</li>
+<li>keeps a consistent alert area placement so operators learn where to look</li>
+</ul>
+<p>Visual rules:</p>
+<ul>
+<li>critical: red background, white text, alert icon on the left</li>
+<li>warning: yellow background, black text and icon</li>
+</ul>
+<p>This mode may take inspiration from broadcast alert chyrons, but must remain an original MAP2 design aligned to Carbon principles.</p>
+<h3 id="mode-b-expanded-bottom-banner">Mode B: Expanded bottom banner</h3>
+<p>This is the primary alerting surface when expanded.</p>
+<p>Rules:</p>
+<ul>
+<li>spans the full viewport width</li>
+<li>occupies approximately the lower fifth of the screen</li>
+<li>pushes the rest of the UI upward instead of overlaying it</li>
+<li>uses one dominant primary alert area</li>
+<li>may include subordinate regions for secondary alerts and ticker content</li>
+<li>must remain clear and usable on stage</li>
+</ul>
+<p>Composition rules:</p>
+<ul>
+<li>one primary message area</li>
+<li>one optional secondary strip for compact related alerts</li>
+<li>one optional ticker region for urgent or accumulating lower-priority events</li>
+<li>layouts may vary by state, but the primary alert zone must stay recognizable</li>
+</ul>
+<h3 id="mode-c-persistent-live-snapshot-banner">Mode C: Persistent live snapshot banner</h3>
+<p>This is a specialized expanded-banner template used while a snapshot is live.</p>
+<p>Rules:</p>
+<ul>
+<li>shown whenever a snapshot is live and any window except the Snapshot Editor is open</li>
+<li>remains pinned while the snapshot stays active</li>
+<li>pushes the UI upward through reserved layout space</li>
+<li>is hidable by the operator</li>
+<li>is otherwise read-only</li>
+<li>provides only an icon-based navigation affordance to the appropriate snapshot window</li>
+</ul>
+<p>Required content:</p>
+<ul>
+<li>snapshot name</li>
+<li>live status</li>
+<li>relevant target or scope</li>
+<li>last meaningful action or state summary</li>
+<li>any other high-value live context that fits the approved hierarchy</li>
+</ul>
+<h3 id="mode-d-collapsed-floating-right-rail">Mode D: Collapsed floating right rail</h3>
+<p>This is the compact form used after the operator hides the expanded banner.</p>
+<p>Rules:</p>
+<ul>
+<li>floats on the right side of the viewport</li>
+<li>occupies roughly 25% of horizontal space</li>
+<li>is the same notification surface as the collapsed mini-alert stack</li>
+<li>does not become a separate toast system</li>
+<li>preserves priority ordering</li>
+<li>clicking a compact alert expands the full-width banner focused on that alert</li>
+</ul>
+<p>Content rules:</p>
+<ul>
+<li>compact mode uses icons, color, and only a few words</li>
+<li>it does not attempt to preserve the full detail density of expanded mode</li>
+<li>it may show multiple compact alert items at once</li>
+<li>it keeps the same severity identity as the expanded banner</li>
+</ul>
+<h3 id="mode-e-restored-live-snapshot-banner">Mode E: Restored live snapshot banner</h3>
+<p>When a temporary alert overlay ends:</p>
+<ul>
+<li>the live snapshot banner returns</li>
+<li>the prior expanded or collapsed state must be remembered and restored</li>
+</ul>
+<h2 id="replacement-rules">Replacement Rules</h2>
+<h3 id="alert-replaces-snapshot-banner">Alert replaces snapshot banner</h3>
+<ul>
+<li>Temporary warning, critical, or recovery overlays fully replace the live snapshot banner while active.</li>
+<li>The live snapshot banner does not remain visible underneath those overlays.</li>
+</ul>
+<h3 id="snapshot-banner-restoration">Snapshot banner restoration</h3>
+<ul>
+<li>When the temporary overlay settles, the live snapshot banner returns.</li>
+<li>The previously chosen expanded or collapsed state is restored.</li>
+</ul>
+<h2 id="merge-and-deduplication-rules">Merge And Deduplication Rules</h2>
+<ul>
+<li>Related notifications must merge into the current banner in a fluid, adaptive way.</li>
+<li>Incoming events may add, replace, or reorder sections based on priority and relevance.</li>
+<li>One resource should present one active notification identity at a time.</li>
+<li>Duplicate events must be prevented with stable ids or active checks.</li>
+<li>Repeated identical failures should update an existing surface with new count/detail context.</li>
+<li>Noisy polling and websocket failures must be rate-limited.</li>
+<li>Non-urgent background events may be delayed slightly to avoid interrupting immediate interaction.</li>
+</ul>
+<h2 id="snapshot-workflow-rules">Snapshot Workflow Rules</h2>
+<p>Snapshot publish, activation, deactivation, and deploy events require richer notifications.</p>
+<p>Required capabilities:</p>
+<ul>
+<li>headline with snapshot name and operation state</li>
+<li>result summary</li>
+<li>expandable or otherwise richer detail area for affected channels, blocks, paths, or destinations</li>
+<li>in-place update as more precise backend data arrives</li>
+</ul>
+<p>File-path anchor points for later implementation:</p>
+<ul>
+<li><a href="/home/mm/map2-audio/web/src/app/utils/snapshotActivationToast.ts:308">web/src/app/utils/snapshotActivationToast.ts</a></li>
+<li><a href="/home/mm/map2-audio/web/src/app/components/snapshots/SnapshotModalContent.tsx:323">web/src/app/components/snapshots/SnapshotModalContent.tsx</a></li>
+<li><a href="/home/mm/map2-audio/web/src/app/components/snapshots/SnapshotDeployModal.tsx:366">web/src/app/components/snapshots/SnapshotDeployModal.tsx</a></li>
+<li><a href="/home/mm/map2-audio/web/src/app/pages/SnapshotEditorPageContent.tsx:6295">web/src/app/pages/SnapshotEditorPageContent.tsx</a></li>
+<li><a href="/home/mm/map2-audio/web/src/app/pages/SnapshotPublishPage.tsx:412">web/src/app/pages/SnapshotPublishPage.tsx</a></li>
+</ul>
+<h2 id="readability-and-copy-rules">Readability And Copy Rules</h2>
+<ul>
+<li>Copy must prefer operator-facing remediation language over raw backend exceptions whenever possible.</li>
+<li>Notification titles must identify the source area clearly.</li>
+<li>Copy should follow a consistent pattern: what happened, where, what next.</li>
+<li>Timestamps should appear only when they add operational value.</li>
+<li>Hostname or device name should lead node-critical alerts.</li>
+<li>User-triggered workflow notifications should look distinct from background system alerts.</li>
+</ul>
+<h2 id="accessibility-rules">Accessibility Rules</h2>
+<ul>
+<li>Each rendered notification must use explicit ARIA roles and labels rather than relying solely on defaults.</li>
+<li>Critical notifications should preserve assertive semantics where appropriate.</li>
+<li>Expanded and collapsed surfaces must remain screen-reader addressable.</li>
+</ul>
+<p>The system does not require a dedicated notification hotkey.</p>
+<h2 id="interaction-rules">Interaction Rules</h2>
+<ul>
+<li>Live snapshot banner is read-only except for a single icon-only navigation affordance.</li>
+<li>Drag-to-dismiss is not required.</li>
+<li>Keyboard-only access should still remain functional through ordinary focus order.</li>
+<li>Minor transient items may auto-close; critical items should require stronger persistence rules.</li>
+</ul>
+<h2 id="standard-timing-rules">Standard Timing Rules</h2>
+<ul>
+<li>success notifications close quickly</li>
+<li>warnings stay longer</li>
+<li>critical alerts may require manual dismissal or explicit state transition</li>
+<li>resolved states remain visible briefly before settling back to the normal state</li>
+</ul>
+<p>Not every backend or cluster-health issue should remain persistent until actual recovery. Persistence must follow severity and state rules, not a blanket infrastructure policy.</p>
+<h2 id="preferred-technical-approach">Preferred Technical Approach</h2>
+<p>React-Toastify is the approved engine because it already supports:</p>
+<ul>
+<li>stable ids and duplicate suppression</li>
+<li><code>toast.promise</code></li>
+<li><code>toast.loading</code> plus <code>toast.update</code></li>
+<li>controlled progress</li>
+<li>queue limiting</li>
+<li>custom components</li>
+<li>change listeners and headless notification-center data</li>
+</ul>
+<p>Implementation should prefer:</p>
+<ul>
+<li>one MAP2 notification domain model</li>
+<li>React-Toastify as lifecycle and queue engine</li>
+<li>custom MAP2 banner and rail renderers for the stage-first layouts</li>
+</ul>
+<p>Implementation should avoid multiplying brittle containers unless a concrete layout requirement proves unavoidable.</p>
+<h2 id="explicitly-rejected-or-deferred-ideas">Explicitly Rejected Or Deferred Ideas</h2>
+<ul>
+<li>no notification drawer/inbox</li>
+<li>no dedicated keyboard shortcut for focusing notifications</li>
+<li>no notification analytics requirement</li>
+<li>no drag-dismiss requirement</li>
+<li>no "all backend health toasts stay pinned until recovery" blanket rule</li>
+<li>no separate documentation-heavy taxonomy exercise as a prerequisite for implementation</li>
+</ul>
+<h2 id="acceptance-criteria">Acceptance Criteria</h2>
+<p>The future implementation is conformant when:</p>
+<ul>
+<li>the current split notification systems are replaced by one coherent notification model</li>
+<li>major snapshot workflows render richer banner-grade notifications</li>
+<li>expanded mode uses a full-width bottom banner that pushes layout upward</li>
+<li>collapsed mode becomes a floating right rail with compact alert items</li>
+<li>high-priority alerts briefly take over the full width, then settle into persistent mode</li>
+<li>live snapshot state appears as a pinned, hidable, read-only banner outside the Snapshot Editor</li>
+<li>higher-priority alerts temporarily replace that live banner and then restore it correctly</li>
+<li>duplicate and noisy events are merged, deduplicated, and rate-limited</li>
+<li>primary vs secondary alert hierarchy remains obvious in all modes</li>
+</ul>

@@ -1,0 +1,36 @@
+<h1 id="wl-func-020-android-catalog-staging-crash-recovery-r492">WL-FUNC-020 Android catalog staging crash recovery — r492</h1>
+<h2 id="acceptance-gap">Acceptance gap</h2>
+<p>The governed Android catalog importer persisted an admitted catalog through one<br>
+PID-derived <code>create_new</code> staging path. An unclean exit could leave that path in<br>
+place; later PID reuse then made every newer signed catalog fail before durable<br>
+last-good replacement. That converted harmless crash debris into a persistent<br>
+provider denial and prevented corrected-forward catalog authority.</p>
+<h2 id="implementation">Implementation</h2>
+<p><code>crates/mesh/mackesd/src/workers/android_catalog.rs</code> now searches a bounded set<br>
+of 32 private PID/suffix staging names. Existing entries are neither trusted,<br>
+followed, removed, nor overwritten. Non-collision I/O failures still fail<br>
+closed, and exhausting the bounded set returns an actionable error. The durable<br>
+write retains <code>create_new</code>, mode <code>0600</code>, <code>O_NOFOLLOW</code>, file sync, atomic rename,<br>
+and parent-directory sync.</p>
+<p>The focused regression leaves a hostile stale first staging file in place,<br>
+persists and reloads a newly signed catalog through the next slot, and verifies<br>
+that the stale bytes were not modified.</p>
+<h2 id="farm-gates">Farm gates</h2>
+<ul>
+<li><code>.50</code>, slot <code>func020-catalog-staging-recovery-r492</code>:<br>
+<code>cargo test -p mackesd --lib workers::android_catalog::tests::stale_cache_staging_file_cannot_wedge_signed_catalog_updates -- --exact --nocapture</code><br>
+  passed 1/1 (4,929 filtered out).</li>
+<li><code>.170</code>, slot <code>func020-catalog-clean-clippy-r492</code>:<br>
+<code>cargo clippy -p mackesd --lib -- -D warnings</code> passed from a clean detached<br>
+  branch worktree carrying only this source change. The first <code>.90</code> attempt was<br>
+  rejected because an unrelated concurrent <code>ipc/files.rs</code> edit contained<br>
+  unused imports; that file was absent from the authoritative clean rerun.</li>
+<li><code>.196</code>, slot <code>func020-catalog-staging-fmt-r492</code>:<br>
+<code>rustfmt --edition 2021 --check crates/mesh/mackesd/src/workers/android_catalog.rs</code><br>
+  passed.</li>
+</ul>
+<h2 id="remaining-epic-acceptance">Remaining epic acceptance</h2>
+<p>This closes one catalog crash-recovery/provider availability boundary. FUNC-020<br>
+still requires release and guest packaging, nested-KVM execution, Remote<br>
+Sessions attachment, and the deferred post-release Cuttlefish/VDI/isolation and<br>
+recovery proof described by the canonical worklist.</p>

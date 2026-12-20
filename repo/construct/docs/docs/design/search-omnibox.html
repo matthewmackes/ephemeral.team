@@ -1,0 +1,60 @@
+<h1 id="search-omnibox-unified-launchersearch-foundation">SEARCH-omnibox — unified launcher/search foundation</h1>
+<blockquote>
+<p><strong>Design-standard note (2026-07-22):</strong> look-and-feel guidance in this doc is subordinate to the platform interface standard — see <a href="platform-interfaces.md">platform-interfaces.md</a> (Apple-HIG-principled Construct + Car). Feature/behavior content remains authoritative.</p>
+</blockquote>
+<p><code>SEARCH-omnibox</code> is the remaining launcher-restructure epic: one fast entry point<br>
+for apps, files, mesh units, Browser history/bookmarks/search suggestions, and<br>
+assistant-ranked follow-up rows. <code>mde_egui::search_omnibox</code> owns a pure<br>
+ranked-result model; the Start Menu, Browser, Explorer, and Files adapters use it<br>
+without taking over their local dispatch paths.</p>
+<h2 id="locks">Locks</h2>
+<ol>
+<li><strong>One scorer, many adapters.</strong> Start Menu, Browser omnibox, Explorer unit<br>
+   search, Files recursive search, and future Front Door UI should feed candidates<br>
+   into the shared model instead of cloning ranking rules.</li>
+<li><strong>Typed exactness wins.</strong> Ranking tiers are title prefix, target/URL prefix,<br>
+   title substring, auxiliary substring, then fuzzy title. A future AI/local model<br>
+   score may break ties inside a tier, but must not bury a direct typed match.</li>
+<li><strong>Action dispatch stays local.</strong> The model carries a typed payload; callers keep<br>
+   their existing action seams (<code>Surface</code> activation, Browser <code>submit_address</code>,<br>
+   Files navigation/search, Explorer <code>jump_to_id</code>). The shared layer does not<br>
+   duplicate command behavior.</li>
+<li><strong>No fake indexing.</strong> File candidates come from the Files model/search worker or<br>
+   a real indexer when that exists. Mesh candidates come from discovered units.<br>
+   Browser candidates come from the existing bookmark/history/suggestion stores.</li>
+<li><strong>Incremental reachability.</strong> Every slice must be used by a runtime path or by<br>
+   an adapter with an existing dispatch path. Pure helpers are allowed only when a<br>
+   live caller lands with the same slice.</li>
+</ol>
+<h2 id="current-slice">Current Slice</h2>
+<ul>
+<li>Added <code>crates/shared/mde-egui/src/search_omnibox.rs</code> with <code>SearchDomain</code>,<br>
+<code>SearchItem&lt;T&gt;</code>, <code>SearchHit&lt;T&gt;</code>, <code>MatchTier</code>, and <code>ranked_hits</code>. The model<br>
+  lives in the shared egui harness so independent surfaces can feed the same<br>
+  scorer without depending on the shell crate.</li>
+<li>Rewired <code>start_menu::search_matches</code> to build app candidates from<br>
+<code>Surface::ALL</code> and <code>TILE_GROUPS</code>, preserving the existing Start-menu behavior<br>
+  through the shared ranker.</li>
+<li>Rewired Browser bookmark autocomplete through the shared ranker and added<br>
+<code>SuggestionState::ordered_search_items</code> so bookmark, history, and SearXNG rows<br>
+  expose <code>BrowserBookmark</code>/<code>BrowserHistory</code>/<code>WebSuggestion</code> candidates while<br>
+  preserving the existing render order and <code>submit_address</code> commit payloads.</li>
+<li>Rewired Explorer's <code>/</code> unit search through shared <code>Mesh</code> candidates. Each real<br>
+  unit field (name, address, type taxonomy, LAN id/MAC, hosting node, service<br>
+  labels, and enrichment text) becomes a <code>SearchItem&lt;usize&gt;</code> payload that still<br>
+  jumps through Explorer's existing <code>jump_to_id</code> path.</li>
+<li>Added the Files adapter: <code>FileBrowser::search_omnibox_items(pane)</code> projects the<br>
+  active tab's current rows into <code>File</code> candidates with a typed<br>
+<code>FileSearchTarget</code>. Current folders and streamed recursive-search result sets<br>
+  both flow through the same row model, and activation forwards to the existing<br>
+<code>open_row</code> path.</li>
+<li>Covered all planned source domains in unit tests: apps, files, mesh, Browser<br>
+  bookmarks/history, web suggestions, and assistant rows.</li>
+</ul>
+<h2 id="next-slices">Next Slices</h2>
+<ol>
+<li>Front Door/full omnibox UI: one shell-owned focused entry field that can show<br>
+   instant local hits first and append slower assistant/model rows as they arrive.</li>
+<li>Optional real file indexer: feed the same <code>File</code> candidate model from an<br>
+   explicit background worker when that exists; do not add in-UI filesystem crawls.</li>
+</ol>

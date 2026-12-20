@@ -1,0 +1,56 @@
+<h1 id="maschine-mk1-pyusb-claim-validation">Maschine MK1 PyUSB Claim Validation</h1>
+<p>Date: 2026-04-07</p>
+<p>This note records the current-host proof that the <code>pyusb-bulk</code> transport can safely detach <code>snd-usb-caiaq</code>, claim the richer Maschine MK1 vendor interface, read traffic from the preferred bulk endpoint, and reattach the kernel driver on disconnect.</p>
+<h2 id="host">Host</h2>
+<ul>
+<li>Device: Native Instruments Maschine MK1 <code>17cc:0808</code></li>
+<li>Backend user: <code>mm</code></li>
+<li>Backend service user: <code>mm</code></li>
+<li>Relevant supplemental group: <code>audio</code></li>
+<li>Kernel driver on interface <code>0</code>: <code>snd-usb-caiaq</code></li>
+</ul>
+<h2 id="endpoint-mapping">Endpoint mapping</h2>
+<ul>
+<li>Alternate setting <code>0</code>: bulk <code>0x01</code> OUT, <code>0x81</code> IN</li>
+<li>Alternate setting <code>1</code>: bulk <code>0x01</code> OUT, <code>0x81</code> IN, <code>0x08</code> OUT, <code>0x84</code> IN</li>
+<li>Preferred rich path: alternate setting <code>1</code>, <code>0x08</code> OUT, <code>0x84</code> IN</li>
+</ul>
+<h2 id="validation-sequence">Validation sequence</h2>
+<ol>
+<li>Confirmed the default host posture was still blocked for the unprivileged session:<br>
+   - <code>/dev/bus/usb/002/029</code> was <code>root:root 0664</code><br>
+   - the <code>mm</code> session could open the node read-only but not read/write</li>
+<li>Installed <code>pyusb</code> into the host Python environment.</li>
+<li>Temporarily granted the usbfs node to the <code>audio</code> group as <code>0660 root:audio</code>.</li>
+<li>Ran <code>PyUsbBulkMaschineTransport(vendor_id=0x17CC, product_id=0x0808, allow_kernel_detach=True)</code> as both <code>root</code> and the normal <code>mm</code> user.</li>
+<li>Verified the transport:<br>
+   - detached <code>snd-usb-caiaq</code><br>
+   - claimed interface <code>0</code><br>
+   - selected alternate setting <code>1</code><br>
+   - resolved <code>0x08</code> OUT and <code>0x84</code> IN<br>
+   - read a 64-byte report from <code>0x84</code><br>
+   - disconnected and reattached the kernel driver</li>
+</ol>
+<h2 id="observed-results">Observed results</h2>
+<ul>
+<li>Root validation connected successfully and read <code>64</code> bytes from <code>0x84</code>.</li>
+<li>Unprivileged validation also connected successfully once the device node was <code>0660 root:audio</code>.</li>
+<li>Example read preview from the scripted unprivileged run:</li>
+<li><code>000000100020003000400050006000700080009000a000b000c000d000e000f0000000100020003000400050006000700080009000a000b000c000d000e000f0</code></li>
+</ul>
+<h2 id="production-posture">Production posture</h2>
+<ul>
+<li>The transport stack is no longer blocked by unknown endpoint or detach behavior.</li>
+<li>The remaining host requirement is persistent usbfs policy, not transport implementation.</li>
+<li>Use the repo-owned rule:</li>
+<li><code>config/udev/90-map2-maschine-mk1.rules</code></li>
+<li>Install it to:</li>
+<li><code>/etc/udev/rules.d/90-map2-maschine-mk1.rules</code></li>
+<li>Then reload udev and retrigger the device so the usbfs node stays writable by the MAP2 service user.</li>
+</ul>
+<h2 id="recommended-runtime-policy">Recommended runtime policy</h2>
+<ul>
+<li><code>transport_preference=pyusb-bulk</code> or <code>auto</code></li>
+<li><code>allow_kernel_detach=true</code></li>
+<li>Keep ALSA MIDI available for the raw MIDI path; use <code>pyusb-bulk</code> for the richer LCD/LED vendor path</li>
+</ul>

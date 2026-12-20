@@ -1,0 +1,140 @@
+<h1 id="wl-crit-007-lighthouse-quorum-capacity-recovery-r107">WL-CRIT-007 — lighthouse quorum capacity recovery (r107)</h1>
+<p>Date: 2026-08-10</p>
+<p>Revision deployed to the five physical seats: <code>d43ceef1e5fcbb5712eb6bcc2fc087a29b43d1ff</code></p>
+<h2 id="incident-and-root-cause">Incident and root cause</h2>
+<p>All five Fedora 44 seats had converged on signed<br>
+<code>magic-mesh-12.1.6-30.x86_64</code>, but coordinated publication and privileged<br>
+actions remained unavailable. Each of the three etcd endpoints reported<br>
+<code>RAFT NO LEADER</code>, and linearizable reads timed out. Nebula transport itself was<br>
+intact: every voter's <code>2379</code> and <code>2380</code> ports were reachable and raft streams<br>
+were established.</p>
+<p>Read-only inspection of lighthouse <code>.1</code> proved resource starvation rather than<br>
+membership or firewall drift:</p>
+<ul>
+<li>the DigitalOcean inventory placed all three voters on 512 MiB / 1-vCPU / 10<br>
+  GB droplets;</li>
+<li><code>.1</code> had 444 MiB usable RAM, 262 MiB swap in use, load above 25, and only<br>
+  about 6 MiB free;</li>
+<li><code>vmstat</code> observed 5–11 MiB/s swap-in and swap-out with up to 98% system CPU;</li>
+<li>the kernel OOM-killed <code>mackesd</code> repeatedly, including at 07:53 and 08:11 UTC;</li>
+<li>etcd was itself carrying about 102 MiB of swapped pages; and</li>
+<li>raft terms advanced from 5504 through 5520 while leadership lasted only<br>
+  seconds. The three persisted voter IDs and cluster ID remained consistent.</li>
+</ul>
+<p>The supported 512 MiB profile bounded individual cgroups, but aggregate Fedora,<br>
+Nebula, etcd, and monolithic release-5 mackesd demand still exceeded the host.<br>
+No etcd data directory, snapshot, member, certificate, or overlay identity was<br>
+deleted or rewritten.</p>
+<h2 id="corrected-forward-capacity-recovery">Corrected-forward capacity recovery</h2>
+<p>Every mutation emitted the red <code>AI-GENERATED-ALERT</code> and waited five seconds.<br>
+The first member's wedged monolithic mackesd was stopped to protect etcd. Its<br>
+graceful stop remained trapped in uninterruptible swap I/O, so only that service<br>
+cgroup was killed. The already-stopping <code>.1</code> etcd process was then force-killed<br>
+and restarted from the intact <code>/var/lib/etcd</code> directory.</p>
+<p>The three DigitalOcean droplets were resized one at a time from<br>
+<code>s-1vcpu-512mb-10gb</code> to <code>s-1vcpu-1gb</code> without <code>--resize-disk</code>:</p>
+<table>
+<thead>
+<tr>
+<th>overlay</th>
+<th style="text-align: right;">droplet ID</th>
+<th>region</th>
+<th>result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>10.42.0.2</code></td>
+<td style="text-align: right;"><code>588147933</code></td>
+<td><code>fra1</code></td>
+<td>resized first, powered on, and rejoined before the next member</td>
+</tr>
+<tr>
+<td><code>10.42.0.1</code></td>
+<td style="text-align: right;"><code>588147605</code></td>
+<td><code>nyc3</code></td>
+<td>resized second; formed a stable majority with <code>.2</code></td>
+</tr>
+<tr>
+<td><code>10.42.0.3</code></td>
+<td style="text-align: right;"><code>588149952</code></td>
+<td><code>sfo3</code></td>
+<td>resized last while two healthy 1-GiB voters remained online</td>
+</tr>
+</tbody>
+</table>
+<p>This is a reversible CPU/RAM-only resize: each disk remains 10 GB. DigitalOcean<br>
+reported all three droplets active with 1,024 MiB RAM. The monthly plan cost<br>
+changed from $4 to $6 per lighthouse, or $12 to $18 for the three-member fleet.</p>
+<p>After <code>.1</code> and <code>.2</code> returned, three consecutive status samples held term 5534<br>
+with one leader and no errors. After <code>.3</code> returned, all members converged:</p>
+<pre><code class="language-text">10.42.0.1  leader=true   term=5534  applied=455216
+10.42.0.2  leader=false  term=5534  applied=455217
+10.42.0.3  leader=false  term=5534  applied=455218
+</code></pre>
+<p>All three <code>/health</code> endpoints then returned <code>{"health":"true","reason":""}</code>.</p>
+<h2 id="lighthouse-release-correction">Lighthouse release correction</h2>
+<p>The accessible <code>.1</code> member was upgraded corrected-forward from<br>
+<code>magic-mesh-lighthouse-12.1.6-5</code> to the signed thin<br>
+<code>magic-mesh-lighthouse-12.1.6-9</code> artifact built from <code>d43ceef1</code>.</p>
+<ul>
+<li>artifact SHA-256:<br>
+<code>25cbf3f7fe44c33443d4dd5d0f95c7cc9e08ebd4ffca70b4d69c8e34a283f423</code>;</li>
+<li><code>rpm -K</code>: <code>digests signatures OK</code>;</li>
+<li><code>rpm -Uvh --test</code>: passed;</li>
+<li>installed <code>rpm -V magic-mesh-lighthouse</code>: passed;</li>
+<li><code>/etc/etcd/etcd.env</code> retained SHA-256<br>
+<code>e6130b27adef7b8ad6f32d5e874032d1964cc61e7b1a66aac60724779ef3428a</code>;</li>
+<li>all three original member IDs remained <code>started</code>; and</li>
+<li>the monolithic service is absent/inactive while all six bounded grouped<br>
+  services, etcd, and Nebula are active.</li>
+</ul>
+<p>Release 9 on <code>.1</code> settled with about 419 MiB available. The stale local<br>
+file-backed DNF mirror still emits a harmless repository warning and should be<br>
+removed or repopulated in a separate packaging/operations correction.</p>
+<h2 id="five-seat-acceptance-hold">Five-seat acceptance hold</h2>
+<p>Two live passes separated by mesh-health watchdog executions proved:</p>
+<ul>
+<li>all 25 directed seat-to-seat overlay paths (<code>10.42.0.4</code> through <code>.8</code>) pass;</li>
+<li>Dell, seat 15, Eagle, Surface, and T480 all remain on exact<br>
+<code>magic-mesh-12.1.6-30.x86_64</code> with clean installed-file verification;</li>
+<li>all six grouped mackesd services, <code>mde-shell-egui</code>, Nebula, and Syncthing are<br>
+  active on every seat with no failed MCNF service;</li>
+<li>each mesh-health invocation reports <code>Result=success</code> and<br>
+<code>ExecMainStatus=0</code>;</li>
+<li>peer-publication stamps are fresh at 45–57 seconds;</li>
+<li>Nebula restart counters remain zero; and</li>
+<li>the cloud-arm and mesh-secret one-shots have systemd <code>Result=success</code>.<br>
+  Exit 124 on the bounded cloud lookup is an accepted success status, not a<br>
+  failed unit.</li>
+</ul>
+<p>Dell's persistent Browser VM remains running, autostart-enabled, 4-vCPU / 8-GiB,<br>
+with UUID <code>a1100a2f-5b65-4064-ac9f-925e1affa1fb</code>. Its inactive XML SHA-256 is<br>
+unchanged at <code>a3157ab7c197ff8500cbef187742f002b2f7dc42bc64c36f9a45044b325dbe33</code>.</p>
+<h2 id="recurrence-prevention-and-focused-gates">Recurrence prevention and focused gates</h2>
+<p>The supported lighthouse plan is now <code>s-1vcpu-1gb</code> everywhere a node can be<br>
+planned or provisioned: founding and join helpers, cloud-init guidance,<br>
+promotion automation, the onboarding planner, Datacenter HCL, node-admin CLI,<br>
+OpenTofu defaults and validation, and operator/design documentation. The<br>
+former 512-MiB plan is rejected by strict callers and normalized to the sole<br>
+supported profile at the rolling wire boundary.</p>
+<p>Only checks that cover the correction were run:</p>
+<ul>
+<li>machine 196, slot <code>lh-capacity-r107-ops</code>: shell syntax for the changed<br>
+  provision/promotion helpers plus worklist linter self-test and live lint;</li>
+<li>machine 193, slot <code>lh-capacity-r107-dc</code>: the three exact Datacenter<br>
+  lighthouse-resource library tests passed 3/3;</li>
+<li>machine 9, slot <code>lh-capacity-r107-spawn</code>: the unsupported-size normalization<br>
+  library test passed 1/1; and</li>
+<li>local OpenTofu <code>fmt -check</code> passed for <code>infra/tofu/zone1-do/variables.tf</code>.</li>
+</ul>
+<p>The first Rust invocations accidentally omitted <code>--lib</code> and began linking<br>
+unrelated integration binaries. They were stopped rather than counted as<br>
+evidence; only the focused library results above support this checkpoint.</p>
+<h2 id="remaining-limit">Remaining limit</h2>
+<p>Lighthouses <code>.2</code> and <code>.3</code> still run release 5. The account's current local SSH<br>
+key is registered with DigitalOcean but was not injected into those two<br>
+existing droplets, so this checkpoint does not claim a three-lighthouse<br>
+release-9 rollout. Their capacity and quorum are healthy; completing the signed<br>
+package rollout requires a supported access correction or a quorum-preserving<br>
+add/retire replacement, not a password or membership shortcut.</p>

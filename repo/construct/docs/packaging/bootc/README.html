@@ -1,0 +1,235 @@
+<h1 id="packagingbootc-the-one-immutable-mcnf-image-e12-13">packaging/bootc/ — the ONE immutable MCNF image (E12-13)</h1>
+<p>The §5/QC-1 delivery lock: <strong>one immutable bootc/ostree image for every role</strong> —<br>
+egui-DRM shell + <code>mackesd</code> + Podman + Nebula + the CONSTRUCT-CLOUD<br>
+libvirt/QEMU-KVM/OVN host bits baked in; VM disks + mesh state live on the<br>
+writable partition. <strong>Role is a config flag, not a build</strong>: a Lighthouse runs<br>
+the byte-identical image with the desktop seat skipped/masked. The dnf/RPM<br>
+channel lane (PKG-8, gh-pages) is unchanged and carries on in parallel — this<br>
+directory adds the image lane on top of the same monolithic <code>magic-mesh</code> RPM.</p>
+<p>Contents:</p>
+<ul>
+<li><code>Containerfile</code> — FROM the manifest-authorized, digest-pinned Fedora 44 bootc base, installs the<br>
+<code>magic-mesh</code> RPM (two lanes, below), adds the cloud substrate: <code>podman</code>,<br>
+  libvirt/QEMU-KVM, Open vSwitch, and OVN host bits. <code>cloud-hypervisor</code> is<br>
+  deliberately absent per CONSTRUCT-CLOUD/QC-1. Wires the DRM seat, boots to<br>
+<code>graphical.target</code>. The writable-partition doctrine is inline.</li>
+<li><code>units/mde-shell-egui.service</code> — the Construct <strong>DRM-seat unit</strong> (greetd-style,<br>
+  no display manager, no compositor — <code>quasar-vdi-desktop.md</code> lock 34). Image<br>
+  lane only; the dnf/RPM lane keeps launching the shell from a session via<br>
+<code>org.magicmesh.Shell.desktop</code>.</li>
+<li><code>build-image.sh</code> — typed-gated build driver (podman build + optional<br>
+  bootc-image-builder disk image). Exit contract: <code>0</code> built; <code>2</code> REFUSED<br>
+  (missing/invalid inputs, itemized — author error); <code>3</code> <strong>GATED</strong> — the<br>
+  registry is unreachable from this host (<code>GATED[E12-13/base-image]</code>, the<br>
+  expected outcome on the airgap-ish farm; never a raw podman splat mid-build).<br>
+  An image already in local storage skips the pull probe entirely, so a<br>
+  side-loaded base (<code>podman load</code>) builds fully offline. Before any staging,<br>
+  pull, or build it requires the complete Surface provenance verifier to pass<br>
+  and requires the effective bootc base to exactly match the manifest's<br>
+  digest-pinned <code>quay.io/fedora/fedora-bootc:44@sha256:...</code> identity. A ready<br>
+  manifest supplies that base; <code>--base</code> may only repeat it. Shellcheck-clean.</li>
+<li><code>system-preset/45-mcnf-quasar.preset</code> — the image-lane systemd preset (the<br>
+  declared seat policy; the Containerfile's <code>systemctl enable</code> materializes<br>
+  it, the preset keeps factory-reset/<code>preset-all</code> flows honest).</li>
+<li><code>verify-image.sh</code> — <strong>static</strong> acceptance checks against the built image<br>
+  (payload binaries including <code>virsh</code>, <code>ovs-vsctl</code>, and QEMU; explicit<br>
+  cloud-hypervisor absence; seat unit + preset; enablement symlinks;<br>
+  graphical default; doctrine artifacts). Explicitly not a boot test.</li>
+<li><code>rpms/</code> — staging dir for the local-RPM lane (populated by<br>
+<code>build-image.sh --rpm</code>; only <code>.gitkeep</code> is committed).</li>
+<li><code>context.containerignore</code> — build-context allowlist (only <code>packaging/</code><br>
+  reaches the builder), passed via <code>--ignorefile</code> so no other container<br>
+  build inherits it.</li>
+<li><code>../surface/</code> — the Fedora 44 Surface package provenance schema and manifest.<br>
+  Run <code>install-helpers/verify-surface-stack.sh --self-test</code>, then<br>
+<code>install-helpers/verify-surface-stack.sh</code>, before treating the Surface layer<br>
+  as buildable. The committed manifest is intentionally <code>blocked</code>: no governed<br>
+  Fedora 44 source/RPM/signing evidence is currently available. A future ready<br>
+  manifest admits only exact local RPM bytes and NEVRAs signed by the pinned<br>
+  local key; no mutable repository URL or network key enters the Surface install.</li>
+</ul>
+<h2 id="building">Building</h2>
+<p>Context is always the <strong>repo root</strong> (the Containerfile COPYies<br>
+<code>packaging/repo/magic-mesh.repo</code> + <code>packaging/bootc/…</code>).</p>
+<pre><code class="language-sh"># Lane A — channel: install magic-mesh from the gh-pages dnf repo (needs network)
+packaging/bootc/build-image.sh
+
+# Lane B — local RPM: bake a farm-built RPM (no channel dependency)
+packaging/bootc/build-image.sh \
+  --rpm ~/mcnf-release-artifacts/magic-mesh-11.4.5-1.x86_64.rpm
+
+# Either lane + a bootable disk image (root podman required)
+sudo packaging/bootc/build-image.sh --rpm &lt;rpm&gt; --disk qcow2
+</code></pre>
+<p><code>--base</code> overrides the Fedora bootc base (e.g. an F43 rebase);<br>
+<code>--tag</code> names the output (default <code>localhost/magic-mesh-bootc:latest</code>);<br>
+<code>MCNF_PULL_TIMEOUT=&lt;secs&gt;</code> bounds the base-image pull probe (default 120 —<br>
+raise it on a slow uplink, the fleet base is GB-scale).</p>
+<p>Fully offline (no registry egress at all): side-load the base once —</p>
+<pre><code class="language-sh">podman load -i fedora-bootc-42.tar      # exported elsewhere via podman save
+packaging/bootc/build-image.sh --rpm &lt;farm-built.rpm&gt;
+</code></pre>
+<p>the gate sees the base in local storage and skips the pull; podman build's<br>
+default <code>missing</code> pull policy never touches the network; the local-RPM lane<br>
+avoids the dnf channel. Everything else fails <strong>typed</strong> (rc 3, above).</p>
+<h2 id="boot-to-seat-the-systemd-unit-set">Boot-to-seat &amp; the systemd unit set</h2>
+<p>The image enables <strong><code>mde-shell-egui.service</code></strong> (new, this directory) +<br>
+<strong><code>podman.socket</code></strong>, sets <code>graphical.target</code>, and inherits the RPM<br>
+post-install's all-roles set: <code>mackesd.target</code> and its six process groups,<br>
+<code>nebula.service</code> (+ the<br>
+<code>nebula.service.d/10-mesh-recovery.conf</code> drop-in), <code>mesh-health.timer</code>,<br>
+<code>mesh-status.timer</code>, <code>magic-setup.service</code> (first-run wizard),<br>
+the first-boot fetch oneshots<br>
+(<code>mesh-shell-setup</code> / <code>mesh-broker-setup</code> / <code>mesh-netdata-setup</code>) and the<br>
+<code>mde-musicd.service</code> user unit. <code>etcd.service</code> + <code>syncthing.service</code> ship<br>
+condition-gated (they only start where <code>setup-etcd.sh</code> /<br>
+<code>setup-syncthing.sh</code> wrote their config — that config lives in <code>/etc</code>, which<br>
+persists).</p>
+<p>Boot flow on a fresh Workstation: <code>magic-setup.service</code> owns tty1 until a role<br>
+is pinned to <code>/var/lib/mde/role.toml</code>; <code>mde-shell-egui.service</code> (ordered<br>
+<code>After=magic-setup.service</code>, <code>ConditionPathExists=/var/lib/mde/role.toml</code>,<br>
+<code>ExecCondition</code> = role <code>"workstation"</code>) then takes the VT and the egui shell<br>
+takes DRM master directly (the RPM links <code>mde-shell-egui</code> with<br>
+<code>--features drm</code>). If the shell hits its start limit, <code>OnFailure</code> restores<br>
+<code>getty@tty1</code> so the console is never lost without racing a normal shell restart.</p>
+<h2 id="roles-the-5-config-flag">Roles (the §5 config flag)</h2>
+<p>Nothing is masked by default — <strong>every role boots this same image</strong>:</p>
+<ul>
+<li><strong>Workstation</strong> — <code>role = "workstation"</code> in <code>/var/lib/mde/role.toml</code> →<br>
+  seat unit passes its <code>ExecCondition</code>, shell on the DRM seat, VDI stack live.</li>
+<li><strong>Lighthouse / headless</strong> — any other (or no) role → the seat unit skips<br>
+  cleanly at every boot. Hard-off (§5 "Option 1", belt-and-braces on a box<br>
+  that must never light a seat):</li>
+</ul>
+<p><code>sh
+  systemctl mask mde-shell-egui.service
+  systemctl --global mask mde-musicd.service
+  systemctl set-default multi-user.target</code></p>
+<p>Re-roling is the reverse (<code>unmask</code> + <code>set-default graphical.target</code> + pin<br>
+  the role) — no reinstall, per §5.</p>
+<p>Relation to the <strong>dnf-lane mesh-only set</strong>: on the package channel the<br>
+headless story is the <code>magic-mesh-server</code> variant RPM (same daemon + units,<br>
+no GUI payload; conflicts with the full <code>magic-mesh</code>, <code>dnf swap</code> moves a node<br>
+between them). The image lane deliberately has <strong>no such variant</strong> — one<br>
+image, and the seat unit's role gate does what the package split does on the<br>
+dnf lane. Both lanes read the same <code>/var/lib/mde/role.toml</code>.</p>
+<h2 id="writable-partition-doctrine">Writable-partition doctrine</h2>
+<p>Full annotated table in the <code>Containerfile</code> header. The short form:</p>
+<table>
+<thead>
+<tr>
+<th>Lane</th>
+<th>Semantics across <code>bootc upgrade</code></th>
+<th>MCNF state there</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>/usr</code>, <code>/boot</code></td>
+<td>swapped atomically</td>
+<td>all binaries + units + assets</td>
+</tr>
+<tr>
+<td><code>/etc</code></td>
+<td>3-way merge — local edits persist</td>
+<td><code>/etc/mackesd</code>, <code>/etc/nebula</code>, <code>/etc/etcd/etcd.env</code>, setup-written drop-ins, <code>/etc/hosts</code> mesh merges</td>
+</tr>
+<tr>
+<td><code>/var</code></td>
+<td>machine-local; image <code>/var</code> seeds <strong>first boot only</strong></td>
+<td><code>/var/lib/mackesd</code>, <code>/var/lib/mde/role.toml</code> (the role flag), <code>/var/lib/etcd</code>, <code>/var/lib/mcnf-syncthing</code>, <code>~/Local</code> VM disks (<code>/home</code>→<code>var/home</code>), <code>/mnt/mesh-storage</code> (<code>/mnt</code>→<code>var/mnt</code>), <code>/opt/mcnf</code> (<code>/opt</code>→<code>var/opt</code>)</td>
+</tr>
+<tr>
+<td><code>/run/mde-bus</code></td>
+<td>tmpfs, tmpfiles re-creates per boot</td>
+<td>the shared bus spool</td>
+</tr>
+</tbody>
+</table>
+<p>⚠ Known caveat: the RPM's <code>/opt/mcnf</code> automation/backoffice plane rides the<br>
+<code>/var</code> seed, so <strong>image upgrades do not refresh it</strong> — acceptable today (that<br>
+plane converges control-VM-side, DAR-46), flagged by <code>bootc container lint</code><br>
+during the build (deliberately non-fatal).</p>
+<h2 id="update-rollback-story">Update / rollback story</h2>
+<pre><code class="language-sh">bootc status                      # what's deployed / staged / rolled back
+bootc upgrade                     # pull + stage the new image; reboot to apply
+bootc rollback                    # flip back to the previous deployment; reboot
+bootc switch &lt;registry&gt;/&lt;image&gt;   # rebase to a different image/tag
+</code></pre>
+<p>Updates are atomic: the new image stages beside the running one and a reboot<br>
+swaps <code>/usr</code> wholesale; <code>/etc</code> merges; <code>/var</code> (VM disks, mesh state, role flag)<br>
+is untouched — a failed update is one <code>bootc rollback</code> away. Publishing the<br>
+image to a registry (so <code>bootc upgrade</code> has a source) is <strong>operator-gated</strong><br>
+alongside the RPM channel publish (/release).</p>
+<h2 id="verification-status-2026-07-01-re-run-on-170-supersedes-the-killed">Verification status (2026-07-01, re-run on .170 — supersedes the killed</h2>
+<h2 id="workers-130-capture">worker's .130 capture)</h2>
+<p><strong>Authoring-lane checks (worktree):</strong></p>
+<ul>
+<li><code>bash -n</code> + shellcheck clean on both scripts; <code>systemd-analyze verify</code> on<br>
+  the seat unit clean (only the expected missing-binary note off-fleet).</li>
+<li>Refusal gates exercised live: multi-fault itemized refusal (bad <code>--rpm</code> +<br>
+  bad <code>--disk</code>; <code>--out</code> without <code>--disk</code>) → rc 2. Typed base gate exercised<br>
+  live with an RFC-2606 <code>.invalid</code> registry → <code>GATED[E12-13/base-image]</code>,<br>
+  rc 3.</li>
+<li>Every doctrine claim grep-verified at source: role regex ≡<br>
+<code>mde-shell-egui.service</code>; bus/workgroup env pins ≡ the grouped mackesd units;<br>
+  the enabled-unit set ≡ the RPM <code>post_install_script</code>; tmpfiles + <code>/etc</code><br>
+  unit + <code>.repo</code> destinations ≡ the <code>generate-rpm</code> assets.</li>
+</ul>
+<p><strong>Real farm builds (mm@172.20.0.170, podman 5.4.1, rootless):</strong></p>
+<ul>
+<li>The earlier ".130 cannot reach quay.io" story is <strong>not</strong> the current farm<br>
+  truth: <strong>.170 pulls <code>quay.io/fedora/fedora-bootc:42</code> fine</strong>, and the<br>
+  resolve gate's local-storage path was also proven ("offline OK", zero<br>
+  network, on rebuilds).</li>
+<li><strong>Channel lane: fails typed at dnf, not at the registry</strong> — the gh-pages<br>
+  channel 404s for fedora-42 repodata (<code>No match for argument: magic-mesh</code>).<br>
+  The channel lane is therefore gated on the operator <code>/release</code> channel<br>
+  publish, not on reachability.</li>
+<li><strong>Local lane: green again for QC-1 (2026-07-10)</strong> with the farm-built<br>
+<code>magic-mesh-12.0.0-1.x86_64.rpm</code> →<br>
+<code>localhost/magic-mesh-bootc:qc1-20260710</code> on BigBoy. QC-1 supersedes the older<br>
+  cloud-hypervisor bake: the image now installs libvirt/QEMU-KVM, Open vSwitch,<br>
+  and OVN directly from Fedora and rejects <code>/usr/bin/cloud-hypervisor</code> in the<br>
+  static verifier. The build also fixed the linux-surface layer for Fedora 42<br>
+<code>dnf5</code> by using <code>dnf -y install --allowerasing</code>.</li>
+<li><strong>Disk lane: green for qcow2 on BigBoy (2026-07-10)</strong> using root podman and<br>
+<code>bootc-image-builder</code> against <code>localhost/magic-mesh-bootc:qc1-ovs-20260710</code>.<br>
+  Artifact:<br>
+<code>~/magic-mesh-farm-qc1-image-build/packaging/bootc/out-qc1-ovs/qcow2/disk.qcow2</code><br>
+  (2,080,833,536 bytes). The run fixed two disk-lane blockers: relative <code>--out</code><br>
+  paths now mount as absolute host paths, and the image now embeds<br>
+<code>/usr/lib/bootc/install/50-magic-mesh.toml</code> with XFS as the default root<br>
+  filesystem. The linux-surface layer also removes the Fedora base kernel so<br>
+  bootc sees a single <code>/usr/lib/modules</code> tree.</li>
+<li><strong>Generated-qcow2 boot proof: live on BigBoy XCP (2026-07-10).</strong> The qcow2<br>
+  was converted/imported as raw into throwaway XCP VMs, then destroyed after<br>
+  evidence capture. The final <code>qc1-ovs-20260710</code> VM (<code>testvm-qc1-cloudinit</code>)<br>
+  reported <code>running</code>, BIOS boot, and Xen PV drivers detected. A stock-preserving<br>
+  NoCloud seed created only the temporary <code>mm</code> SSH user and static test IP.<br>
+  Inside the booted image, <code>cloud-init-*</code>, <code>NetworkManager</code>, <code>openvswitch</code>,<br>
+<code>ovsdb-server</code>, and <code>ovs-vswitchd</code> were active; <code>virsh version</code> reported<br>
+  libvirt 11.0.0 / QEMU 9.2.4; <code>sudo ovs-vsctl show</code> returned the OVS UUID and<br>
+<code>ovs_version: "3.4.5-3.fc42"</code>; required RPMs were installed; and<br>
+<code>/usr/bin/cloud-hypervisor</code> was absent. Plain <code>ovs-vsctl show</code> as the seeded<br>
+  non-root user is denied by Fedora's <code>/run/openvswitch/db.sock</code> permissions<br>
+  (<code>openvswitch:hugetlbfs</code>, <code>750</code>); root/sudo is the expected host-admin proof.</li>
+<li><strong><code>verify-image.sh</code>: static checks cover QC-1 and pass on the built image</strong> — payload binaries<br>
+  (<code>virsh</code>, <code>ovs-vsctl</code>, QEMU, <code>cloud-init</code>, <code>qemu-ga</code>), explicit<br>
+  cloud-hypervisor absence, seat unit + preset, role gate, the bootc install<br>
+  rootfs config, single-kernel tree, the cloud-init/OVS enablement symlinks,<br>
+<code>graphical.target</code> default, <code>.repo</code> + tmpfiles doctrine.<br>
+  Static container inspection only — <strong>not</strong> a boot and not live<br>
+  virtio-gpu/QEMU validation.</li>
+</ul>
+<p><strong>Still gated outside the image lane:</strong></p>
+<ul>
+<li><strong>QEMU virtio-gpu→egui validation</strong> — the stock qcow2 now has live in-guest<br>
+  access and host-virt proof. The missing QEMU/libvirt fast-path implementation<br>
+  is filed as <code>docs/WORKLIST.md</code> <strong>QC-23</strong>; RDP/VNC/SPICE remain the honest<br>
+  fallback paths until that lands.</li>
+<li><strong>Channel-lane image build</strong> — operator-gated <code>/release</code> channel publish<br>
+  (the 404 above).</li>
+<li><strong>Registry publish</strong> of the bootc image (what gives <code>bootc upgrade</code> a<br>
+  source) — operator-gated alongside the RPM channel publish.</li>
+</ul>

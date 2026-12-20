@@ -1,0 +1,41 @@
+<h1 id="wl-arch-010-quadlet-runtime-rematerialization-2026-08-13">WL-ARCH-010 Quadlet runtime rematerialization — 2026-08-13</h1>
+<h2 id="gap-closed">Gap closed</h2>
+<p>Rootful Quadlet source units are intentionally materialized under<br>
+<code>/run/containers/systemd</code>. After a host reboot or runtime-state loss, the<br>
+durable Workload journal could therefore retain an admitted container Start in<br>
+<code>WaitingForGuest</code>, or a Restart in its journaled <code>Starting</code> phase, while the<br>
+generated unit no longer existed. Recovery previously polled the absent service<br>
+or issued <code>systemctl start</code> against the missing unit until the bounded operation<br>
+failed.</p>
+<p><code>workload_compute</code> now rematerializes the exact catalog-approved OCI-backed<br>
+Quadlet and reloads systemd before retrying start in those two states. The<br>
+decision is fail-closed: it cannot recreate a VM, an already-running service, a<br>
+cleanup operation, or a Restart that has not durably crossed into <code>Starting</code>.<br>
+The normal bounded operation deadline and adapter retry ceiling remain the sole<br>
+retry budget.</p>
+<h2 id="farm-evidence">Farm evidence</h2>
+<ul>
+<li><code>.90</code>, slot <code>arch010-quadlet-runtime-recovery-clippy-r497</code>: final-source<br>
+  focused regression<br>
+<code>workers::workload_compute::tests::quadlet_runtime_loss_recovers_only_admitted_start_phases</code><br>
+  passed 1/1; 4,946 tests were filtered out. An earlier invocation that selected<br>
+  zero tests was rejected and is not evidence.</li>
+<li><code>.90</code>, the same final-source workspace: strict<br>
+<code>cargo clippy -p mackesd --lib --features async-services -- -D warnings</code><br>
+  passed.</li>
+<li><code>.170</code>, slot <code>arch010-quadlet-runtime-filelines-r497</code>: rustfmt rendered the<br>
+  complete authorized source to a temporary file and a zero-context diff proved<br>
+  every newly added recovery hunk clean. Package-wide <code>cargo fmt</code> remains red on<br>
+  inherited unrelated drift and was not claimed.</li>
+<li><code>.196</code>, slot <code>arch010-quadlet-runtime-module-r497</code>: a broader module run was<br>
+  started when the host was restored, but later SSH/sync saturation prevented a<br>
+  trustworthy completion. It is explicitly not claimed as evidence.</li>
+<li><code>git diff --check</code> passed before the explicit-path commit.</li>
+</ul>
+<h2 id="scope-and-residual-acceptance">Scope and residual acceptance</h2>
+<p>The implementation changes only<br>
+<code>crates/mesh/mackesd/src/workers/workload_compute.rs</code>. Concurrent runtime-probe,<br>
+service-catalog, weather, and unrelated evidence work remained unstaged.</p>
+<p>Remaining WL-ARCH-010 acceptance is the package/repository gate, real<br>
+libvirt/Quadlet StartAndAttach readiness, native KMS/Display1 recovery, and the<br>
+deferred post-release installed-seat/fleet lifecycle matrix.</p>

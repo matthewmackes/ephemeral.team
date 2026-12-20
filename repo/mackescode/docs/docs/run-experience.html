@@ -1,0 +1,66 @@
+<h1 id="v2-run-experience">V2 Run Experience</h1>
+<p>The V2 Run workspace stores operator-authored prompt templates, run profiles,<br>
+run records, conversation branches, and session snapshots in a local SQLite<br>
+runtime database. The default path is:</p>
+<pre><code class="language-text">~/.cache/matts-value-set/studio/operational.sqlite3
+</code></pre>
+<p>The Run tables now share the operational store (<code>MATTS_OPERATIONAL_DB</code>) with<br>
+trace backfills, model registry rows, research dossiers, DigitalOcean snapshots,<br>
+and analyst runs. Set <code>MATTS_V2_RUN_DB</code> only when intentionally splitting the<br>
+Run workspace onto a legacy or diagnostic database.<br>
+This state is operator data, not release configuration, and should be handled by<br>
+runtime backup/restore processes rather than committed to the repository.</p>
+<h2 id="prompt-templates">Prompt Templates</h2>
+<p>Prompt templates contain a reusable body, declared variables, example payloads,<br>
+owner notes, tags, and a monotonic version. Template preview renders<br>
+<code>{{variable}}</code> placeholders with operator-provided JSON values and reports<br>
+missing variables before use.</p>
+<p>Template examples are stored as small JSON objects with a title, values,<br>
+rendered prompt, and note. They are meant to document safe reuse patterns, not<br>
+to store production transcripts. Owner notes are local operator guidance for<br>
+when a template should or should not be used.</p>
+<p>Each template save creates an immutable snapshot in<br>
+<code>prompt_template_versions</code>. Rollback creates a new current version from an<br>
+older snapshot and does not rewrite history.</p>
+<p>Templates should remain secret-free. Runtime secrets belong in environment<br>
+variables, token files, or provider-specific credential stores.</p>
+<h2 id="run-profiles">Run Profiles</h2>
+<p>Run profiles capture reproducibility settings for a class of work:</p>
+<ul>
+<li>selected model</li>
+<li>linked prompt template</li>
+<li>default prompt</li>
+<li>system instructions</li>
+<li>mode, sampling parameters, and token limits</li>
+<li>tool allow/deny lists</li>
+<li>budget caps</li>
+<li>gateway policy JSON</li>
+<li>tags and description</li>
+</ul>
+<p>Each save creates a new current profile version. The profile version snapshot is<br>
+archived in <code>run_profile_versions</code> with <code>INSERT OR IGNORE</code>, so an existing<br>
+snapshot is not rewritten by later activation, rollback, or edit operations.</p>
+<p>Rollback creates a new current version from an older immutable snapshot. It does<br>
+not modify the old version.</p>
+<h2 id="run-records">Run Records</h2>
+<p>Run records link execution evidence to the exact profile/template versions used<br>
+for a run. A record stores:</p>
+<ul>
+<li>trace ID</li>
+<li>session ID</li>
+<li>run profile ID and resolved profile version</li>
+<li>prompt template ID and resolved template version</li>
+<li>input and result summaries</li>
+<li>metadata, status, and tags</li>
+</ul>
+<p>When a run record is saved with <code>profile_id</code> or <code>prompt_template_id</code> but without<br>
+an explicit version, the store resolves the current version at save time. This<br>
+keeps later profile/template edits from changing the historical record.</p>
+<h2 id="runtime-state-boundary">Runtime-State Boundary</h2>
+<p>The operational database is local runtime state. It can contain prompts,<br>
+operator notes, trace IDs, session IDs, and workflow metadata, so it must be<br>
+treated as sensitive. It is intentionally separate from release config such as<br>
+the git-tracked <code>config/models.json</code> export snapshot, source files, and<br>
+generated frontend client artifacts.</p>
+<p>Do not store provider API keys, access tokens, or long-lived secrets in prompt<br>
+templates, run profiles, run records, branches, or snapshots.</p>

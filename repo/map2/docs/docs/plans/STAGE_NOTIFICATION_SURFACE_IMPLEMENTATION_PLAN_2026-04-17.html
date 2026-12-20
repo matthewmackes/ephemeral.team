@@ -1,0 +1,370 @@
+<h1 id="stage-notification-surface-implementation-plan">Stage Notification Surface Implementation Plan</h1>
+<p>Created: 2026-04-17</p>
+<p>Status: Planning complete. Not yet implemented.</p>
+<p>Epic intent:</p>
+<ul>
+<li>Consolidate MAP2's split web notification systems into one React-Toastify-backed notification domain.</li>
+<li>Deliver the stage-first banner and rail model defined in <code>docs/specs/STAGE_NOTIFICATION_SURFACE_SPEC.md</code>.</li>
+</ul>
+<h2 id="a-executive-summary">A. Executive Summary</h2>
+<p>The current React GUI already has enough notification entry points to justify a dedicated implementation program, not another round of ad hoc toast helpers.</p>
+<p>Today the app mixes:</p>
+<ul>
+<li>a custom panel-based provider in <code>web/src/app/components/Toasts.tsx</code></li>
+<li>reconnect toasts in <code>web/src/app/App.tsx</code></li>
+<li>a node-alert Carbon toast stack in <code>web/src/app/components/NodeAlerts/NodeAlertToast.tsx</code></li>
+<li>a custom alert-notification hook in <code>web/src/app/hooks/useAlertNotifications.tsx</code></li>
+<li>many direct <code>pushToast(...)</code> call sites across snapshot, MIDI, host, and routing surfaces</li>
+</ul>
+<p>The plan below replaces those with one notification architecture and stages the work so snapshot/live-state behavior lands first.</p>
+<h2 id="b-recommended-technical-strategy">B. Recommended Technical Strategy</h2>
+<h3 id="use-react-toastify-as-the-engine-not-the-final-visual-language">Use React-Toastify as the engine, not the final visual language</h3>
+<p>React-Toastify should own:</p>
+<ul>
+<li>toast ids and duplicate suppression</li>
+<li>promise-driven lifecycles</li>
+<li>loading and update semantics</li>
+<li>dismissal and queue rules</li>
+<li>change observation</li>
+</ul>
+<p>MAP2 should own:</p>
+<ul>
+<li>the domain model for alert classes and priorities</li>
+<li>the full-width bottom banner</li>
+<li>the collapsed floating right rail</li>
+<li>the critical takeover and downgrade behavior</li>
+<li>snapshot-specific layout templates</li>
+</ul>
+<h3 id="avoid-a-brittle-many-container-design">Avoid a brittle many-container design</h3>
+<p>React-Toastify's own docs caution that multiple containers are brittle and error-prone.</p>
+<p>Recommended approach:</p>
+<ol>
+<li>keep one canonical notification store/provider in the app shell</li>
+<li>emit all events through one adapter layer</li>
+<li>use React-Toastify lifecycle primitives plus custom MAP2 renderers</li>
+<li>keep any conventional toast container limited to true transient/minor notifications if still needed</li>
+</ol>
+<p>Two viable implementation patterns:</p>
+<ul>
+<li>preferred: use <code>toast.onChange</code> and/or <code>useNotificationCenter</code> as the canonical event feed into MAP2 banner/rail state</li>
+<li>fallback: wrap <code>toast</code> in a local domain provider that mirrors every emit/update/dismiss action into app state</li>
+</ul>
+<h2 id="c-current-files-to-touch">C. Current Files To Touch</h2>
+<h3 id="core-notification-layer">Core notification layer</h3>
+<ul>
+<li><code>web/src/app/components/Toasts.tsx</code></li>
+<li><code>web/src/app/App.tsx</code></li>
+<li><code>web/src/app/components/AvbRouting/hooks/useNotifications.ts</code></li>
+<li><code>web/src/app/hooks/useAlertNotifications.tsx</code></li>
+<li><code>web/src/app/components/NodeAlerts/NodeAlertToast.tsx</code></li>
+</ul>
+<h3 id="snapshot-and-live-state-entry-points">Snapshot and live-state entry points</h3>
+<ul>
+<li><code>web/src/app/utils/snapshotActivationToast.ts</code></li>
+<li><code>web/src/app/components/snapshots/SnapshotModalContent.tsx</code></li>
+<li><code>web/src/app/components/snapshots/SnapshotDeployModal.tsx</code></li>
+<li><code>web/src/app/pages/SnapshotPublishPage.tsx</code></li>
+<li><code>web/src/app/pages/SnapshotEditorPageContent.tsx</code></li>
+</ul>
+<h3 id="likely-shelllayout-integration-points">Likely shell/layout integration points</h3>
+<ul>
+<li><code>web/src/app/layout/AppShell.tsx</code></li>
+<li><code>web/src/app/layout/AppShell.css</code></li>
+<li>route/window shell surfaces that must reserve bottom-banner space</li>
+</ul>
+<h3 id="tests-that-will-need-migration">Tests that will need migration</h3>
+<ul>
+<li>tests mocking <code>useToasts</code></li>
+<li>snapshot workflow tests</li>
+<li>route-shell layout tests</li>
+<li>node-alert tests</li>
+</ul>
+<h2 id="d-proposed-domain-model">D. Proposed Domain Model</h2>
+<p>Introduce a typed notification model before changing visuals.</p>
+<p>Suggested shape:</p>
+<pre><code class="language-ts">type NotificationSeverity = 'info' | 'success' | 'warning' | 'critical'
+type NotificationClass =
+  | 'critical_alert'
+  | 'warning_alert'
+  | 'live_snapshot'
+  | 'workflow'
+  | 'minor_transient'
+
+type NotificationSurfaceMode =
+  | 'takeover'
+  | 'expanded_banner'
+  | 'collapsed_rail'
+  | 'transient'
+
+interface NotificationResourceKey {
+  kind: 'snapshot' | 'node' | 'device' | 'backend' | 'workflow' | 'generic'
+  id: string
+}
+
+interface NotificationRecord {
+  id: string
+  class: NotificationClass
+  severity: NotificationSeverity
+  resource?: NotificationResourceKey
+  title: string
+  message: string
+  sourceLabel?: string
+  timestamp: number
+  sticky?: boolean
+  liveSnapshotPinned?: boolean
+  replaceLiveBanner?: boolean
+  details?: Record&lt;string, unknown&gt;
+  actions?: Array&lt;{ kind: 'link'; icon: string; href: string }&gt;
+}
+</code></pre>
+<p>Key rules:</p>
+<ul>
+<li>one resource gets one current active notification identity</li>
+<li>records are updateable in place</li>
+<li>severity and class determine presentation</li>
+<li>live snapshot banner is a specialized record class, not a separate system</li>
+</ul>
+<h2 id="e-phased-implementation">E. Phased Implementation</h2>
+<h3 id="phase-0-foundation-and-dependency-landing">Phase 0: Foundation and dependency landing</h3>
+<p>Goals:</p>
+<ul>
+<li>add <code>react-toastify</code> to <code>web/package.json</code></li>
+<li>create the canonical notification adapter/provider</li>
+<li>preserve existing <code>useToasts()</code> call sites during migration</li>
+</ul>
+<p>Steps:</p>
+<ol>
+<li>Add the frontend dependency and lockfile update.</li>
+<li>Replace the current custom panel in <code>web/src/app/components/Toasts.tsx</code> with a Toastify-backed provider.</li>
+<li>Keep a compatibility <code>useToasts()</code> API so the app does not break all at once.</li>
+<li>Define notification ids, severity mapping, and resource-key mapping.</li>
+</ol>
+<p>Validation:</p>
+<ul>
+<li>typecheck</li>
+<li>focused provider tests</li>
+<li>shell render smoke test</li>
+</ul>
+<h3 id="phase-1-notification-domain-unification">Phase 1: Notification-domain unification</h3>
+<p>Goals:</p>
+<ul>
+<li>eliminate the split logic between provider panel, node-alert stack, and custom alert hook</li>
+<li>create one source of truth for all notification events</li>
+</ul>
+<p>Steps:</p>
+<ol>
+<li>Migrate <code>NodeAlertToast.tsx</code> to emit into the canonical domain instead of rendering its own toast stack.</li>
+<li>Refactor <code>useAlertNotifications.tsx</code> to stop owning a separate visual list.</li>
+<li>Adapt AVB routing notification hook to the new typed adapter.</li>
+<li>Normalize reconnect and unreachable events in <code>App.tsx</code> into stable ids and in-place updates.</li>
+</ol>
+<p>Acceptance:</p>
+<ul>
+<li>one provider</li>
+<li>one active event model</li>
+<li>no duplicate visible systems</li>
+</ul>
+<h3 id="phase-2-snapshot-first-rich-notifications">Phase 2: Snapshot-first rich notifications</h3>
+<p>Goals:</p>
+<ul>
+<li>land the first user-visible rich surface around snapshot workflows</li>
+<li>stop reducing snapshot outcomes to plain sentence toasts</li>
+</ul>
+<p>Steps:</p>
+<ol>
+<li>Replace <code>buildSnapshotActivationToastMessage(...)</code> string-only output with richer data payloads or typed content descriptors.</li>
+<li>Convert snapshot activation and publish flows to <code>toast.promise</code> or <code>toast.loading</code> plus <code>toast.update</code>.</li>
+<li>Introduce rich snapshot templates for:<br>
+   - publish requested<br>
+   - live confirmed<br>
+   - deactivated<br>
+   - deploy succeeded<br>
+   - deploy failed<br>
+   - recovery</li>
+<li>Include snapshot name, scope, and expandable detail summary where relevant.</li>
+</ol>
+<p>Acceptance:</p>
+<ul>
+<li><code>SnapshotModalContent.tsx</code>, <code>SnapshotDeployModal.tsx</code>, <code>SnapshotPublishPage.tsx</code>, and <code>SnapshotEditorPageContent.tsx</code> stop emitting only flat text for major workflow outcomes</li>
+</ul>
+<h3 id="phase-3-expanded-bottom-banner">Phase 3: Expanded bottom banner</h3>
+<p>Goals:</p>
+<ul>
+<li>establish the new primary alerting surface</li>
+<li>reserve layout space instead of layering popups over core controls</li>
+</ul>
+<p>Steps:</p>
+<ol>
+<li>Build <code>StageNotificationBanner</code> component and shell integration.</li>
+<li>Add bottom layout reservation in the app shell.</li>
+<li>Implement one dominant primary alert area plus subordinate strip/ticker regions.</li>
+<li>Define expanded templates for critical, warning, live snapshot, workflow, and recovery states.</li>
+</ol>
+<p>Acceptance:</p>
+<ul>
+<li>expanded banner spans full width</li>
+<li>page content reflows upward</li>
+<li>primary alert area is visually stable and dominant</li>
+</ul>
+<h3 id="phase-4-critical-takeover-behavior">Phase 4: Critical takeover behavior</h3>
+<p>Goals:</p>
+<ul>
+<li>make severe alerts impossible to miss without leaving the UI in a permanently loud state</li>
+</ul>
+<p>Steps:</p>
+<ol>
+<li>Add temporary full-width takeover mode for high-priority alerts.</li>
+<li>Use red/white critical palette and yellow/black warning palette.</li>
+<li>Downgrade automatically into the persistent banner after the configured interval.</li>
+<li>Preserve the same alert identity between takeover and steady state.</li>
+</ol>
+<p>Acceptance:</p>
+<ul>
+<li>a new critical alert first appears as takeover, then settles</li>
+<li>it remains the same alert record, not a new duplicated event</li>
+</ul>
+<h3 id="phase-5-live-snapshot-pinned-banner">Phase 5: Live snapshot pinned banner</h3>
+<p>Goals:</p>
+<ul>
+<li>give live snapshot state a persistent, stage-usable home outside the Snapshot Editor</li>
+</ul>
+<p>Steps:</p>
+<ol>
+<li>Detect when a snapshot is live and any non-editor window is active.</li>
+<li>Render a persistent read-only snapshot banner in expanded mode.</li>
+<li>Add a hide/collapse control.</li>
+<li>Provide only an icon-based navigation affordance to the relevant snapshot window.</li>
+</ol>
+<p>Acceptance:</p>
+<ul>
+<li>live snapshot banner appears outside Snapshot Editor</li>
+<li>remains pinned while live</li>
+<li>pushes layout upward</li>
+<li>contains no inline operational controls</li>
+</ul>
+<h3 id="phase-6-collapsed-floating-right-rail">Phase 6: Collapsed floating right rail</h3>
+<p>Goals:</p>
+<ul>
+<li>turn hidden state into a useful compact alert surface instead of simple dismissal</li>
+</ul>
+<p>Steps:</p>
+<ol>
+<li>Build collapsed floating right rail at roughly 25% width.</li>
+<li>Use icon/color/few-word compact items.</li>
+<li>Keep rail content within the same provider state as expanded mode.</li>
+<li>Clicking a compact item expands the banner focused on that alert.</li>
+</ol>
+<p>Acceptance:</p>
+<ul>
+<li>collapsed state is not a separate toast stack</li>
+<li>compact items preserve priority ordering</li>
+<li>visual identity matches expanded mode</li>
+</ul>
+<h3 id="phase-7-replacement-and-restoration-rules">Phase 7: Replacement and restoration rules</h3>
+<p>Goals:</p>
+<ul>
+<li>ensure live snapshot state and temporary alert overlays behave predictably</li>
+</ul>
+<p>Steps:</p>
+<ol>
+<li>Let critical and warning overlays replace the live snapshot banner while active.</li>
+<li>Restore the live snapshot banner when the overlay settles.</li>
+<li>Remember whether the user had the surface expanded or collapsed before the temporary overlay.</li>
+</ol>
+<p>Acceptance:</p>
+<ul>
+<li>live banner is fully replaced during alert ownership</li>
+<li>previous state restores correctly afterward</li>
+</ul>
+<h3 id="phase-8-merge-dedupe-and-noise-control">Phase 8: Merge, dedupe, and noise control</h3>
+<p>Goals:</p>
+<ul>
+<li>stop alert spam before broad feature migration</li>
+</ul>
+<p>Steps:</p>
+<ol>
+<li>Use stable ids or resource keys for backend reconnect, node alerts, and snapshot workflow states.</li>
+<li>Add repeated-failure count updates.</li>
+<li>Rate-limit polling and websocket failure surfaces.</li>
+<li>Suppress low-value background success messages.</li>
+<li>Show timestamps only where operationally useful.</li>
+</ol>
+<p>Acceptance:</p>
+<ul>
+<li>operator sees merged evolving state, not bursts of duplicate cards</li>
+</ul>
+<h3 id="phase-9-inline-vs-global-cleanup">Phase 9: Inline-vs-global cleanup</h3>
+<p>Goals:</p>
+<ul>
+<li>move context-bound feedback out of the global surface when it belongs with the current panel</li>
+</ul>
+<p>Steps:</p>
+<ol>
+<li>Audit snapshot publish/activation/deactivation, upload, and editor-local messages.</li>
+<li>Convert panel-local validation and form failures into inline notifications where appropriate.</li>
+<li>Keep only cross-surface or stage-relevant items in the global banner/rail system.</li>
+</ol>
+<p>Acceptance:</p>
+<ul>
+<li>the global surface becomes higher-signal</li>
+</ul>
+<h2 id="f-testing-strategy">F. Testing Strategy</h2>
+<h3 id="unit-and-component-coverage">Unit and component coverage</h3>
+<ul>
+<li>provider and adapter tests</li>
+<li>priority and replacement rules</li>
+<li>collapse/expand state restoration</li>
+<li>dedupe and rate-limit behavior</li>
+<li>snapshot template rendering</li>
+</ul>
+<h3 id="integration-coverage">Integration coverage</h3>
+<ul>
+<li>app shell with reserved bottom-banner space</li>
+<li>critical takeover to steady-state downgrade</li>
+<li>live snapshot banner outside Snapshot Editor</li>
+<li>live snapshot hidden -&gt; collapsed rail -&gt; re-expand flow</li>
+<li>snapshot publish/activate/deploy journeys</li>
+</ul>
+<h3 id="suggested-file-additions">Suggested file additions</h3>
+<ul>
+<li><code>web/src/app/components/notifications/StageNotificationProvider.test.tsx</code></li>
+<li><code>web/src/app/components/notifications/StageNotificationBanner.test.tsx</code></li>
+<li><code>web/src/app/components/notifications/StageNotificationRail.test.tsx</code></li>
+<li><code>web/src/app/components/notifications/notificationPriority.test.ts</code></li>
+<li><code>web/src/app/components/notifications/notificationMerge.test.ts</code></li>
+<li>snapshot workflow integration tests updated to assert richer content instead of plain strings</li>
+</ul>
+<h2 id="g-dependencies-and-platform-notes">G. Dependencies And Platform Notes</h2>
+<p>Planned dependency change:</p>
+<ul>
+<li>add <code>react-toastify</code> to the web frontend package manifest and lockfile</li>
+</ul>
+<p>Installer/environment note:</p>
+<ul>
+<li>this is a bundled frontend dependency, not a host-level runtime service or OS package</li>
+<li>no new systemd unit or installer package is expected solely from this library addition</li>
+<li>if later implementation introduces build tooling changes beyond the package manifest, update any affected frontend build or installer artifacts in the same task</li>
+</ul>
+<h2 id="h-recommended-delivery-order">H. Recommended Delivery Order</h2>
+<p>Deliver in this order:</p>
+<ol>
+<li>Foundation provider and adapter</li>
+<li>Snapshot-rich workflow notifications</li>
+<li>Expanded bottom banner</li>
+<li>Critical takeover</li>
+<li>Live snapshot pinned banner</li>
+<li>Collapsed right rail</li>
+<li>Merge/dedupe/noise rules</li>
+<li>Cleanup of remaining legacy call sites</li>
+</ol>
+<p>This order lands visible value quickly while keeping the riskiest layout and state logic behind a stable provider contract.</p>
+<h2 id="i-exit-criteria">I. Exit Criteria</h2>
+<p>This initiative is complete when:</p>
+<ul>
+<li>the custom notification panel, node-alert stack, and alert hook no longer operate as separate visual systems</li>
+<li>snapshot publish and live-state workflows render through the new banner/rail architecture</li>
+<li>the live snapshot banner behaves according to the approved hide/replace/restore rules</li>
+<li>severe alerts take over briefly, then settle</li>
+<li>collapsed mode is a compact right rail tied to the same state model</li>
+<li>low-value toast spam is measurably reduced in the touched flows</li>
+</ul>

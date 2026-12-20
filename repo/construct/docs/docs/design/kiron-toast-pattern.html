@@ -1,0 +1,154 @@
+<h1 id="kiron-the-global-lower-third-chyron-toast-pattern-kiron-13">KIRON — the global lower-third "chyron" toast pattern (KIRON-1..3)</h1>
+<blockquote>
+<p><strong>Design-standard note (2026-07-22):</strong> look-and-feel guidance in this doc is subordinate to the platform interface standard — see <a href="platform-interfaces.md">platform-interfaces.md</a> (Apple-HIG-principled Construct + Car). Feature/behavior content remains authoritative.</p>
+<p><strong>Status: LOCKED 2026-07-02</strong> — 12-question operator survey (this session, per<br>
+<code>/plan</code>). "Kiron" = <strong>chyron</strong>, the TV-news lower-third. This is the ONE canonical<br>
+transient-alert pattern for the platform: a lower-third news-style band that every<br>
+surface (chat, seat/host-controls OSD, security, build-farm, compute) emits into,<br>
+replacing the ad-hoc overlays NOTIFY-CHAT and the host-controls rich-OSD each<br>
+rolled on their own. Foundational — it lands <strong>before</strong> NOTIFY-CHAT-5's toasts and<br>
+E12-19's OSD, which both retarget to it.</p>
+</blockquote>
+<h2 id="the-locks">The locks</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Fork</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Home</td>
+<td><strong>A <code>toast</code> module in the shared <code>mde-egui</code> crate</strong> (beside Style/Motion/widgets): a <code>ToastHost</code> the shell paints once per frame + a <code>Toast</code> model any surface constructs. One host, headless-testable, lives with the look-source.</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Tiers</td>
+<td><strong>Severity tiers (Info / Warning / Critical, reusing the existing <code>Severity</code>) for alert chyrons, PLUS a distinct transient OSD/HUD tier</strong> for hardware feedback (volume/brightness level bar — replaces-in-place, no dismissal). Two families, one host.</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Placement</td>
+<td><strong>Lower-third chyron band</strong> (TV-news style) for alert toasts, floating above any fullscreen guest; the <strong>OSD level tier flashes center-bottom</strong> (the classic volume/brightness spot), separate + instant.</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Queue</td>
+<td><strong>One-at-a-time rotating queue</strong>: the band shows one alert for its dwell then advances; a <strong>Critical preempts to the front</strong> and can hold longer; a small <strong>"N more"</strong> counter shows backlog. The OSD level tier is separate + instant (never queued behind alerts).</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Anatomy</td>
+<td><strong>Left:</strong> severity-colored category flag (<code>SECURITY</code>/<code>BUILD</code>/<code>CHAT</code>/…) + source icon. <strong>Center:</strong> source <strong>host (hostname)</strong> + headline. <strong>Right:</strong> optional action button (Open / Go to) + dwell countdown + "N more". Reads like a news lower-third, carries host identity (hostname=username) + a click-through.</td>
+</tr>
+<tr>
+<td>6</td>
+<td>Dwell</td>
+<td><strong>Five-second dwell for Info and Warning; until-acknowledged for Critical</strong>; <strong>hover pauses</strong> the countdown; click-action or dismiss-"X"/swipe removes now; a Critical requires explicit <strong>acknowledge</strong>. Motion-table slide in/out (FAST/BASE).</td>
+</tr>
+<tr>
+<td>7</td>
+<td>Emit API</td>
+<td><strong>A typed Bus lane <code>event/toast/show</code></strong> (severity, source-host, flag, headline, optional action-verb) that the shell's <code>ToastHost</code> subscribes + renders — so any node/worker (incl. mackesd + remote peers) can raise a chyron, fleet-wide. In-shell surfaces may also call <code>ToastHost</code> <strong>directly</strong> for the instant OSD level tier (volume).</td>
+</tr>
+<tr>
+<td>8</td>
+<td>Sound</td>
+<td><strong>The ToastHost owns the notification sound</strong> — the single place it fires, severity-scaled via the E12-16 mixer, suppressed by DND / mute. Every emitter gets consistent audio by emitting a toast; no double-beeps.</td>
+</tr>
+<tr>
+<td>9</td>
+<td>vs Chat</td>
+<td><strong>KIRON is THE one toast; chat emits into it.</strong> A new chat message / folded alert emits <code>event/toast/show</code> → the lower-third band; clicking opens that conversation. NOTIFY-CHAT Lock 13 retargets here. Durable record stays the chat ring-log; the chyron is the transient surface.</td>
+</tr>
+<tr>
+<td>10</td>
+<td>Suppression</td>
+<td>Respects <strong>DND</strong> and a <strong>per-VM-session focus/gaming mute</strong> (fullscreen game → no lower-third for Info/Warning) — <strong>but a Critical always breaks through</strong> (safety over immersion).</td>
+</tr>
+<tr>
+<td>11</td>
+<td>Record</td>
+<td><strong>The chyron is pure transient</strong>; every item it shows also exists as a message in the <strong>NOTIFY-CHAT ring-log</strong> (its source, or a mirror). Dismissing loses nothing; no separate toast-history store (the chat IS the history).</td>
+</tr>
+<tr>
+<td>12</td>
+<td>Epic</td>
+<td><strong>KIRON-1..3, foundational — lands before NOTIFY-CHAT-5 toasts + E12-19 OSD</strong>, which both retarget to it.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="architecture">Architecture</h2>
+<pre><code>any node / worker / surface                shell (mde-shell-egui)
+┌───────────────────────────┐             ┌──────────────────────────────┐
+│ chat worker (folded alert │  event/     │ ToastHost (mde-egui::toast)   │
+│  or new message)          │─ toast/ ───▶│  · queue: 1-at-a-time,        │
+│ seat / host-controls OSD  │  show (Bus) │    Critical preempt, &quot;N more&quot; │
+│ security / build / compute│             │  · dwell (severity), hover-   │
+│                           │  direct     │    pause, ack-Critical        │
+│ in-shell OSD (volume) ────┼── call ────▶│  · lower-third chyron render  │
+└───────────────────────────┘             │  · center-bottom OSD tier     │
+                                          │  · sound (mixer, DND-aware)   │
+   Toast { tier, severity, source_host,   │  · DND + focus-mute suppress; │
+           flag, headline, action_verb }  │    Critical breaks through    │
+                                          │  · click action_verb → nav    │
+                                          └──────────────────────────────┘
+        the record lives in NOTIFY-CHAT (ring-log); KIRON is display-only
+</code></pre>
+<ul>
+<li><strong><code>mde-egui::toast</code></strong> (shared crate): the <code>Toast</code> model (tiers/severity/source/<br>
+  flag/headline/action/dwell), the <code>ToastHost</code> (queue + preempt + dwell/hover/ack<br>
+  state machine, pure + headless-tested), and the two renders — the lower-third<br>
+  chyron + the center-bottom level OSD — over <code>Style</code> + <code>Motion</code>.</li>
+<li><strong>§6/§9</strong>: the Bus lane is <code>event/toast/show</code> (typed; the shell subscribes). Any<br>
+  mackesd worker or remote node raises a toast → fleet-wide alerts + the chat fold<br>
+  ride it. In-shell instant OSD (volume/brightness) uses the direct <code>ToastHost</code><br>
+  call to avoid a Bus round-trip on a slider.</li>
+<li><strong>Reuse (§6)</strong>: <code>Severity</code> from mde-notify/mde-chat; <code>Motion</code> for slides; the<br>
+  E12-16 mixer for sound; the DND/focus-mute state from host-controls/NOTIFY-CHAT.</li>
+</ul>
+<h2 id="the-units-kiron-13-lifted-to-worklist">The units (KIRON-1..3, lifted to WORKLIST)</h2>
+<ul>
+<li><strong>KIRON-1 — <code>mde-egui::toast</code> ToastHost + chyron/OSD render.</strong> The <code>Toast</code> model</li>
+<li><code>ToastHost</code> queue/preempt/dwell/hover-pause/ack state machine (pure, headless-<br>
+  tested) + the lower-third chyron render (flag+source+host+headline+action+countdown<br>
+  +"N more") + the center-bottom OSD level tier. <code>Style</code>/<code>Motion</code> only.</li>
+<li><strong>KIRON-2 — the <code>event/toast/show</code> Bus lane + shell drain + sound + suppression.</strong><br>
+  The typed Bus message; the shell's <code>ToastHost</code> subscribes + paints once per frame;<br>
+  DND + per-session focus-mute suppression with Critical-breakthrough; severity-scaled<br>
+  DND-aware sound via the mixer; click-through action-verb → shell nav.</li>
+<li><strong>KIRON-3 — adopt across surfaces (prove ≥2 real emitters).</strong> Retarget E12-19's<br>
+  rich-OSD to emit the OSD tier into KIRON, and wire the folded-alert / a security<br>
+  emitter as the first real <code>event/toast/show</code> producers (so the pattern is<br>
+  runtime-reachable, §7). NOTIFY-CHAT-5's toasts then emit here rather than rolling<br>
+  their own.</li>
+</ul>
+<h2 id="acceptance-epic-level-runtime-observable">Acceptance (epic-level, runtime-observable)</h2>
+<ol>
+<li>Three alerts arrive at once → the lower-third shows one at a time with a "2 more"<br>
+   counter; a Critical arriving jumps to the front and holds until acknowledged.</li>
+<li>A remote worker publishes <code>event/toast/show</code> → the chyron appears on the shell<br>
+   with the source hostname + a working action button that navigates the shell.</li>
+<li>A volume hotkey flashes the center-bottom OSD level bar instantly (direct call),<br>
+   independent of the alert queue.</li>
+<li>DND (or a per-session focus mute) suppresses Info/Warning chyrons + their sound;<br>
+   a Critical still breaks through with sound.</li>
+<li>Hovering the band pauses the countdown; dismissing an item advances to the next;<br>
+   nothing dismissed is lost (it's in the NOTIFY-CHAT log).</li>
+<li>E12-19's OSD + NOTIFY-CHAT's toasts both render through the one ToastHost — no<br>
+   second overlay path remains.</li>
+</ol>
+<h2 id="risks-out-of-scope">Risks / out of scope</h2>
+<ul>
+<li><strong>Risks</strong>: a Critical-storm could monopolize the band (mitigate: coalesce<br>
+  duplicate sources, "N more" backlog, ack clears); lower-third occlusion of a<br>
+  guest's own bottom UI (accept — it's transient + focus-mute exists); Bus latency<br>
+  for the alert path vs the direct OSD path (that's why OSD is a direct call).</li>
+<li><strong>Out of scope</strong>: a full ticker/marquee mode (rejected in Q4 — rotating queue<br>
+  instead); a separate toast-history store (Q11 — chat is the record); configurable<br>
+  anchors (Q3 — fixed lower-third + center-bottom); rich multi-line cards in the band<br>
+  (Q5 — chyron stays a single-line lower-third; deep detail lives in the chat).</li>
+</ul>

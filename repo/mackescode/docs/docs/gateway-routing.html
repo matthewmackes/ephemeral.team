@@ -1,0 +1,62 @@
+<h1 id="gateway-routing-policy">Gateway Routing Policy</h1>
+<p>The proxy gateway policy lives in <code>config/gateway-policy.json</code> and is loaded by<br>
+<code>do-anthropic-proxy.py</code>. If the file is missing or invalid, the proxy falls back<br>
+to built-in defaults and reports the policy state through<br>
+<code>/v1/claude-do/gateway-policy</code>.</p>
+<p>The Console System Operations area shows the current policy and recent gateway<br>
+decisions from trace records.</p>
+<h2 id="policy-precedence">Policy Precedence</h2>
+<p>Request handling applies policy in this order:</p>
+<ol>
+<li>Resolve model aliases.</li>
+<li>Apply SLO routing when the request selects a router model or carries SLO<br>
+   metadata.</li>
+<li>Apply gateway rate limits.</li>
+<li>Apply configured budget blocks.</li>
+<li>Reject unavailable or inaccessible models.</li>
+<li>Check Dedicated lifecycle readiness.</li>
+<li>Check cache and circuit-breaker state.</li>
+<li>Call the provider and optionally fail over on configured retry statuses.</li>
+</ol>
+<p>Explicit model requests remain explicit by default. SLO constraints are enforced<br>
+for explicit models only when <code>slo_routing.enforce_explicit_constraints</code> is true<br>
+or the request carries SLO metadata.</p>
+<h2 id="slo-router-models">SLO Router Models</h2>
+<p>The default router aliases are:</p>
+<ul>
+<li><code>router:slo</code> uses <code>slo_routing.default_goal</code></li>
+<li><code>router:cheapest</code> chooses the lowest estimated request cost</li>
+<li><code>router:fastest</code> chooses the lowest observed or configured latency</li>
+<li><code>router:quality</code> chooses the highest configured quality score</li>
+<li><code>router:context</code> chooses the largest context window that satisfies constraints</li>
+</ul>
+<p>The selected provider model is written into <code>claude_do.upstream_model</code>.</p>
+<h2 id="constraints">Constraints</h2>
+<p><code>slo_routing.constraints</code> can set:</p>
+<ul>
+<li><code>modality</code></li>
+<li><code>min_context_window</code></li>
+<li><code>max_estimated_cost_usd</code></li>
+<li><code>max_input_cost_per_mtok</code></li>
+<li><code>max_output_cost_per_mtok</code></li>
+<li><code>max_latency_ms</code></li>
+<li><code>require_tools</code></li>
+</ul>
+<p>The proxy estimates input tokens from reviewed request text and output tokens<br>
+from <code>max_tokens</code>. Cost checks use registry pricing. Context, modality, max<br>
+output, and tool support come from the model registry when available.</p>
+<p>If no candidate satisfies the constraints, the proxy returns <code>409</code> before any<br>
+provider call.</p>
+<h2 id="routing-proof">Routing Proof</h2>
+<p>SLO routing records an auditable proof containing the selected model, goal,<br>
+constraints, accepted/rejected candidates, rejection reasons, estimated cost,<br>
+context window, latency, error rate, and quality score.</p>
+<p>Proof appears in:</p>
+<ul>
+<li>response <code>claude_do.slo_routing</code></li>
+<li>local proxy logs</li>
+<li>trace <code>gateway_policy</code></li>
+<li>Console chat Show Detail</li>
+<li>Console Gateway Decisions</li>
+</ul>
+<p>Prompt and response text are not required for the proof.</p>

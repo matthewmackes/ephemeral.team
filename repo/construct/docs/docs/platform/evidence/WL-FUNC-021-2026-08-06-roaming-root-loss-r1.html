@@ -1,0 +1,30 @@
+<h1 id="wl-func-021-roaming-owner-release-on-workgroup-root-loss">WL-FUNC-021 — roaming owner release on workgroup-root loss</h1>
+<p>Date: 2026-08-06<br>
+Scope: <code>crates/desktop/mde-media-core/src/roaming.rs</code><br>
+Gate: <code>MCNF_BUILD_HOST=172.20.0.90 MCNF_BUILD_SLOT=media-core-roaming-root-loss-r1 install-helpers/xcp-build.sh cargo test -p mde-media-core roaming --locked -- --nocapture</code></p>
+<h2 id="audit-finding">Audit finding</h2>
+<p>An already logged-in owner previously returned <code>PollOutcome::Offline</code> when the<br>
+workgroup root disappeared. That left an actively playing seat running without<br>
+a readable or writable lease, so another seat could acquire the session after a<br>
+remount while the old seat continued playing.</p>
+<h2 id="change">Change</h2>
+<p>Active sessions now fail closed when the workgroup root is unavailable:</p>
+<ul>
+<li><code>held_gen == 0</code> remains the pre-login <code>Offline</code> case.</li>
+<li>A session that already holds a lease returns <code>PollOutcome::Released</code>, pauses<br>
+<code>Loading</code>/<code>Playing</code> once, and clears any deferred resume.</li>
+<li>The same release helper is used when a pending resume discovers that its lease<br>
+  has vanished, so a later pump cannot seek stale handoff state.</li>
+</ul>
+<h2 id="verification">Verification</h2>
+<p>The farm gate completed successfully on <code>.90</code>:</p>
+<pre><code class="language-text">running 18 tests
+test result: ok. 18 passed; 0 failed; 0 ignored
+</code></pre>
+<p>The new regression <code>active_owner_yields_when_the_workgroup_root_disappears</code><br>
+removes the shared root after login and playback start, then verifies the first<br>
+poll returns <code>Released</code>, pauses the player, and remains <code>Released</code> on the next<br>
+poll. Existing two-seat resume, owner-yield, failed-load, failed-seek, and<br>
+record-integrity tests also passed.</p>
+<p>This is source/farm evidence only; live cross-seat remount and provider-loss<br>
+recovery remain separate acceptance gates.</p>

@@ -1,0 +1,151 @@
+<h1 id="philosophy-cluster-management-and-what-is-synchronised-between-map-servers">Philosophy — Cluster Management, and What is Synchronised between MAP Servers</h1>
+<blockquote>
+<p><strong>Audience:</strong> Operators running multi-node deployments, engineers extending the cluster control plane, and anyone wondering what happens when a peer disappears.<br>
+<strong>Scope:</strong> Node identity, the control transport, what state is synchronised vs. what is local, the Raft-backed management quorum, and the deliberate gaps that exist today.</p>
+</blockquote>
+<h2 id="1-the-thesis">1. The thesis</h2>
+<p>A MAP2 cluster is a <strong>federation of single-owner nodes</strong> with a Raft-elected management plane and a State Authority document store. The platform commits to:</p>
+<ol>
+<li><strong>Single-owner devices.</strong> No two nodes ever drive the same hardware. Adoption is enforced by a unique constraint at the database layer.</li>
+<li><strong>Document-shaped state.</strong> The same graph documents that act as the snapshot single source of truth are the same documents replicated between nodes.</li>
+<li><strong>Explicit transitions.</strong> Node promotion/demotion, device adoption, and state failover are all operator-driven, not silent.</li>
+<li><strong>Honest gaps.</strong> Where clustering is partial today (backup replication, cross-node device failover), the documentation says so.</li>
+</ol>
+<h2 id="2-what-a-node-is">2. What a node is</h2>
+<p>Every MAP2 server boots with an identity:</p>
+<ul>
+<li><code>node_id</code> of the form <code>AUDIO-NODE-&lt;4-hex&gt;</code> or <code>MANAGEMENT-NODE-&lt;4-hex&gt;</code> derived from a hostname hash (<code>app/services/node_identity.py</code>).</li>
+<li>A role: <code>AUDIO-NODE</code> (processes audio, hosts devices) or <code>MANAGEMENT-NODE</code> (orchestrates the cluster, drives adoption, hosts Raft state).</li>
+<li>An entry in the persistent cluster registry at <code>/var/lib/map2/cluster.db</code> (<code>app/services/cluster/registry.py</code>), holding IP, MAC, capabilities, status, health score, and recent metrics.</li>
+</ul>
+<p>Roles are runtime-promotable: <code>POST /api/cluster/nodes/{id}/promote</code> and <code>/demote</code> move a node up or down, and a demote drains its responsibilities to its peers before completing. There is no "every node is the same" symmetry — a cluster has at least one management node, and audio nodes do not orchestrate.</p>
+<h2 id="3-two-transports-two-purposes">3. Two transports, two purposes</h2>
+<p><strong>Control plane: HTTP + WebSocket.</strong></p>
+<p><code>app/routes/nodes.py</code> exposes <code>/api/node/{id}/proxy/{path}</code>, which forwards requests to a peer via httpx with a 3 s timeout, header sanitisation, and a 60 req/min rate limiter. This is how one node "reaches into" another to read live snapshot state, fetch diagnostic info, or trigger a remediation. It is deliberately HTTP — the same surface a browser would use — so cluster operations are debuggable with <code>curl</code>.</p>
+<p><code>WebSocketFederator</code> (<code>app/services/ws_federation.py</code>) layers a mesh on top: every node subscribes to peer event streams with a 5 s heartbeat. This is how parameter changes, snapshot transitions, and device events fan out without polling.</p>
+<p><strong>Audio plane: AVB.</strong></p>
+<p>The audio side does not use the control plane. Cross-node audio rides AVTP streams as described in <em>Philosophy — AVB</em>. The two planes meet only at the routing UI, which uses the control plane to orchestrate stream creation and the audio plane to actually carry samples.</p>
+<h2 id="4-what-is-synchronised-between-nodes">4. What is synchronised between nodes</h2>
+<table>
+<thead>
+<tr>
+<th>State</th>
+<th>Source</th>
+<th>Replication</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Snapshot graph documents</strong></td>
+<td>etcd-backed State Authority</td>
+<td>Watch-driven across peers</td>
+<td>The canonical state. Live cluster-wide.</td>
+</tr>
+<tr>
+<td><strong>Node registry</strong></td>
+<td><code>/var/lib/map2/cluster.db</code></td>
+<td>Heartbeat + manual sync</td>
+<td>Each node holds its own view; reconciled on heartbeat.</td>
+</tr>
+<tr>
+<td><strong>Adoption records</strong></td>
+<td><code>adoption_records</code> table</td>
+<td>Single writer per record</td>
+<td><code>node_id UNIQUE</code> prevents conflict.</td>
+</tr>
+<tr>
+<td><strong>Special settings</strong></td>
+<td><code>app/services/special_settings_raft.py</code></td>
+<td>Raft log replication</td>
+<td>Only management-plane consumer of Raft today.</td>
+</tr>
+<tr>
+<td><strong>Live snapshot state</strong></td>
+<td>Per-node <code>SnapshotRuntimeStateService</code></td>
+<td>Broadcast on <code>RUNTIME_LIVE_STATE_TOPIC</code></td>
+<td>Per-node activation phase, surfaced cluster-wide.</td>
+</tr>
+<tr>
+<td><strong>Health metrics</strong></td>
+<td>Per-node</td>
+<td>Polled via <code>/api/cluster/health</code></td>
+<td>Aggregated, not replicated.</td>
+</tr>
+</tbody>
+</table>
+<table>
+<thead>
+<tr>
+<th>Local-only state</th>
+<th>Why</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Backups</strong></td>
+<td><code>app/services/backup_service.py</code> writes to <code>/var/lib/map2/backups/</code> on the local node. Cluster-wide backup replication is future work.</td>
+</tr>
+<tr>
+<td><strong>Asset blobs</strong></td>
+<td>NAMs and IRs live on the local filesystem; the State Authority document references them by SHA-256 but does not transport them.</td>
+</tr>
+<tr>
+<td><strong>Telemetry SQLite databases</strong></td>
+<td>Cluster events, platform events, network topology — each node keeps its own.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="5-raft-sparsely-used">5. Raft, sparsely used</h2>
+<p><code>app/services/cluster/raft_consensus.py</code> is a real Raft implementation: leader election, log replication, FSM, the standard <code>FOLLOWER → CANDIDATE → LEADER</code> transitions. As of today its only production consumer is <code>special_settings_raft.py</code>. Why so little:</p>
+<ul>
+<li>The State Authority's etcd-backed document store <em>already</em> gives compare-and-swap semantics with cluster-wide watches. Putting the heavy work in etcd means the Raft layer in MAP2 is needed only for a few management-plane decisions that benefit from a strong-consistency log replay (special settings, future cluster-wide configuration toggles).</li>
+<li>Layered consensus (etcd for state, Raft for management decisions) is more debuggable than one big Raft mesh holding everything.</li>
+</ul>
+<p>The pattern to expect: when a new piece of cluster-wide management state appears that is <em>not</em> a snapshot graph (e.g. cluster-wide feature flags, scheduled maintenance windows), it lands in the Raft log. Snapshot state stays in etcd.</p>
+<h2 id="6-device-ownership-and-adoption">6. Device ownership and adoption</h2>
+<p>The single-owner rule is enforced in SQL: <code>adoption_records.node_id TEXT UNIQUE</code>. The FSM:</p>
+<pre><code>candidate → claimable → adopted → ready → active
+</code></pre>
+<p>Transitions:</p>
+<ul>
+<li><strong>candidate → claimable</strong>: readiness checks pass (device responds, profile resolved).</li>
+<li><strong>claimable → adopted</strong>: a management node claims the device, either interactively (one-time code) or via a signed bootstrap token.</li>
+<li><strong>adopted → ready</strong>: local services come up green.</li>
+<li><strong>ready → active</strong>: the device is in use by the snapshot graph.</li>
+</ul>
+<p>There is no automatic failover. If the owning node dies, the device sits in <code>not_found</code> on its peers' UI until an operator re-adopts. This is a deliberate trade: silent failover during a live show is worse than a banner that says "Tesira on node B is offline; re-adopt to take over here?"</p>
+<h2 id="7-reconciliation">7. Reconciliation</h2>
+<p>Two reconcilers run on a clock:</p>
+<ul>
+<li><strong>State Authority reconciler</strong> (<code>app/services/state_authority_cluster_reconciler.py</code>) — fetches each node's observed snapshot state via <code>/api/node/{id}/proxy/api/snapshots/live</code>, diffs against the desired state in etcd, reports parameter drift, topology drift, missing assets, and triggers corrections.</li>
+<li><strong>Heartbeat monitor</strong> (<code>app/services/cluster/heartbeat_monitor.py</code>) — tracks node liveness, consecutive failures, response times. Marks a node <code>degraded</code> after configured failure thresholds.</li>
+</ul>
+<p>Reconciliation reports surface as Prometheus metrics (<code>app/services/state_authority_reconciliation_scheduler.py</code>) and feed <code>/api/cluster/health</code>.</p>
+<h2 id="8-what-clustering-does-not-yet-do">8. What clustering does not yet do</h2>
+<p>Honesty matters here. Today:</p>
+<ul>
+<li><strong>Distributed snapshot migration is manual.</strong> Moving a snapshot from node A to node B is a <code>proxy</code> call sequence, not a single API.</li>
+<li><strong>Backup replication is local.</strong> A node's backup directory does not mirror to its peers.</li>
+<li><strong>No cross-node device hot-failover.</strong> As described above, adoption is single-owner and operator-driven.</li>
+<li><strong>AVB cross-node orchestration is partial.</strong> The router has <code>talker_node_id</code> and <code>listener_node_id</code> fields and the UI exposes them, but full end-to-end cluster-wide stream choreography (especially with SRP admission across switches) is still being hardened.</li>
+<li><strong>Raft is not the cluster-wide state log.</strong> It carries special settings only.</li>
+</ul>
+<p>These are not bugs. They are deliberate scope boundaries to keep the platform predictable while the State Authority and Raft layers settle.</p>
+<h2 id="9-operator-implications">9. Operator implications</h2>
+<ul>
+<li>A cluster has exactly one source of audio truth (the snapshot graph in etcd) and exactly one source of management truth (the Raft log). They do not contradict each other because they cover different state.</li>
+<li>A node loss is visible. Banners explain consequences. Re-adoption is one operator action, not three.</li>
+<li>Drift is detected on a clock, not on a hope. The reconciler reports parameter, topology, and asset divergence.</li>
+<li>Cluster-wide observability is <code>/api/cluster/health</code> plus Prometheus. There is no separate dashboard the platform doesn't ship.</li>
+</ul>
+<h2 id="10-where-to-read-next">10. Where to read next</h2>
+<ul>
+<li><code>app/services/cluster/registry.py</code> — node registry and CMDB.</li>
+<li><code>app/services/cluster/adoption.py</code> — the adoption FSM.</li>
+<li><code>app/services/state_authority_cluster_reconciler.py</code> — drift detection.</li>
+<li><code>app/services/cluster/raft_consensus.py</code> — the Raft layer.</li>
+<li><code>docs/AVB_MULTI_NODE_ARCHITECTURE.md</code> — audio plane.</li>
+<li><code>docs/ADOPTION_WORKFLOW_RUNBOOK.md</code> — operator procedures.</li>
+<li><code>docs/design/CARBON_CONFORMANCE_STANDARD.md</code> §10 — operator-state discipline (T2474). Cluster-facing UI surfaces (ClusterDashboardWorkspace, ManagementWorkspace, the global NodeNavChip pill) consume the canonical <code>--map2-state-*</code> (live / staged / uncommitted), <code>--map2-health-*</code> (ok / caution / critical / offline), and <code>--map2-clock-*</code> token groups; node identity is owned exclusively by the Unified Pill in the global nav bar per <code>docs/CLAUDE.md</code>.</li>
+</ul>

@@ -1,0 +1,119 @@
+<h1 id="birthrights-install-first-boot-provisioning-policy">Birthrights — install + first-boot provisioning policy</h1>
+<blockquote>
+<p><strong>Note (post-SUBSTRATE-6):</strong> the <strong>LizardFS / QNM-Shared birthright<br>
+(BIRTHRIGHT-1) is RETIRED</strong> — LizardFS is removed. The shared-state plane is now<br>
+<strong>etcd</strong> (coordination, provisioned at enroll) + <strong>Syncthing</strong> (files on a plain<br>
+<code>/mnt/mesh-storage</code> dir); their RPM deps (<code>etcd</code>, <code>syncthing</code>) and first-boot<br>
+setup replace the LizardFS bundle/fetch and <code>setup-qnm-shared</code>. The LizardFS<br>
+rows + the BIRTHRIGHT-1 section below are kept as the historical record of the<br>
+old substrate's provisioning policy. The <strong>ntfy</strong> and <strong>starship</strong> birthrights<br>
+are unchanged and still live.</p>
+</blockquote>
+<p>Audit: docs/COMPLIANCE.md "Birthrights vs advertised service requirements"<br>
+(2026-06-16). Worklist: the <strong>BIRTHRIGHT</strong> epic in docs/WORKLIST.md.</p>
+<p>A <em>birthright</em> is anything a fresh <code>dnf install magic-mesh</code> + <code>network-enroll
+found</code>/<code>join</code> must provision automatically for the advertised platform to be<br>
+fit-for-purpose out of the box. The audit found two classes of dependency:</p>
+<ol>
+<li><strong>In-repo deps</strong> — present in the Fedora base repos. Declared as hard RPM<br>
+<code>Requires:</code> (<code>nebula</code>, <code>nmap</code>, <code>alsa-lib</code>) or weak <code>Recommends:</code><br>
+   (<code>ansible-core</code>, <code>kamailio</code>, <code>rtpengine</code>, …). These resolve at <code>dnf install</code><br>
+   time. Correct as-is.</li>
+<li><strong>Out-of-repo deps</strong> — NOT in the Fedora repos, so they <em>cannot</em> be an RPM<br>
+<code>Requires:</code>. These were silently un-provisioned (the failure mode the audit<br>
+   caught). Each needs an explicit provisioning policy, below.</li>
+</ol>
+<h2 id="birthright-2-bundle-vs-fetch-decision-per-out-of-repo-dependency">BIRTHRIGHT-2 — bundle-vs-fetch decision per out-of-repo dependency</h2>
+<p>The provisioning model is a first-boot helper (<code>mesh-install-&lt;dep&gt;</code> +<br>
+<code>*-setup.service</code>, all roles) that installs a <strong>pinned, sha256-verified</strong><br>
+upstream binary. Pure-fetch breaks an <strong>air-gapped</strong> first boot (no internet →<br>
+no provision). Per dependency:</p>
+<table>
+<thead>
+<tr>
+<th>Dependency</th>
+<th>Role of dep</th>
+<th>Decision</th>
+<th>Offline behavior</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>ntfy</strong></td>
+<td>cross-node notification broker (NOTIFY-DIST-1)</td>
+<td><strong>Bundle</strong></td>
+<td>RPM ships the pinned tarball under <code>/usr/share/magic-mesh/vendor/</code>; first boot provisions with <strong>no network</strong>.</td>
+</tr>
+<tr>
+<td><strong>starship</strong></td>
+<td>mesh bash prompt (SHELL-2)</td>
+<td><strong>Bundle</strong></td>
+<td>Same — bundled-first, offline-capable.</td>
+</tr>
+<tr>
+<td>~~<strong>lizardfs / lizardfs-adm</strong>~~</td>
+<td>§1 shared-state substrate</td>
+<td><strong>RETIRED (SUBSTRATE-6)</strong> — was Bundle (BIRTHRIGHT-1)</td>
+<td>LizardFS is removed; the shared-state plane is now etcd (coordination) + Syncthing (files). The bundle/<code>mesh-install-lizardfs</code> path below is historical.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>LizardFS (BIRTHRIGHT-1) — RETIRED by SUBSTRATE-6 (historical):</strong> the fc43 LizardFS family (<code>lizardfs-master</code>,<br>
+<code>-chunkserver</code>, <code>-client</code>, <code>-adm</code>, <code>-cgi*</code>, <code>-metalogger</code>; 7 RPMs / ~2.5 MB) is<br>
+bundled the same way. <code>vendor-lizardfs-rpms.sh</code> runs <code>dnf download 'lizardfs*'</code><br>
+(family only — NOT the base-OS closure, since F44 already has glibc/systemd/<br>
+fuse) inside a fedora:43 container into <code>vendor/birthright/lizardfs/</code>; the RPM<br>
+ships them to <code>/usr/share/magic-mesh/vendor/lizardfs/</code>. They install on F44 via<br>
+<code>rpm --nodeps</code> (the fc43 binaries run on F44, the only path that works since<br>
+LizardFS is absent from the F44 base repos).</p>
+<h3 id="mechanics-bundle-path">Mechanics (bundle path)</h3>
+<ul>
+<li><strong>Bundled-first, fetch-fallback.</strong> <code>mesh-install-ntfy</code> / <code>mesh-install-starship</code><br>
+  prefer the bundled tarball at <code>/usr/share/magic-mesh/vendor/$ASSET</code> (checksum<br>
+  verified); only when it is absent/invalid do they reach the network. So an<br>
+  online install still self-heals if the bundle is ever dropped, and an offline<br>
+  install Just Works.</li>
+<li><strong>Pins are single-sourced</strong> in the install scripts (<code>VER</code> / <code>SHA256</code> / <code>ASSET</code><br>
+  / <code>URL</code>). <code>install-helpers/vendor-birthright-blobs.sh</code> parses those pins and<br>
+  fetches + verifies the blobs into <code>vendor/birthright/</code> at <strong>build</strong> time — the<br>
+  blobs are NOT committed to git (third-party binaries), they are<br>
+<code>.gitignore</code>d and produced by the build. <code>build-rpm-fedora43.sh</code> runs the<br>
+  vendor step before <code>cargo generate-rpm</code>; the <code>[package.metadata.generate-rpm]</code><br>
+<code>assets</code> array ships them into the RPM. The bundle therefore can never drift<br>
+  from what the installer verifies.</li>
+<li><strong>License coverage:</strong> NOTICE records ntfy (Apache-2.0) + starship (ISC) as<br>
+  bundled, aggregated (not linked) third-party binaries, GPL-3.0-compatible.</li>
+</ul>
+<h3 id="air-gapped-build-caveat">Air-gapped build caveat</h3>
+<p>The <em>build</em> machine still needs network the first time it stages the blobs<br>
+(the vendor step fetches them). The <em>install/first-boot</em> machine does not. A<br>
+fully air-gapped build would pre-seed <code>vendor/birthright/</code> out-of-band; the<br>
+vendor step is idempotent and leaves a present, checksum-valid blob untouched.</p>
+<h2 id="birthright-1-auto-provision-lizardfsqnm-shared-at-enrollment-retired-by-substrate-6-historical">BIRTHRIGHT-1 — auto-provision LizardFS/QNM-Shared at enrollment (RETIRED by SUBSTRATE-6, historical)</h2>
+<blockquote>
+<p><strong>Retired:</strong> LizardFS is removed; enrollment now provisions <strong>etcd</strong> + <strong>Syncthing</strong><br>
+instead. The section below documents the old LizardFS provisioning as it stood<br>
+before the rip-out — it no longer runs.</p>
+</blockquote>
+<p>A fresh <code>dnf install magic-mesh</code> + <code>mackesd found</code>/<code>join</code> then stood up the<br>
+LizardFS shared-state plane automatically:</p>
+<ul>
+<li><strong><code>mackesd found</code></strong> (founding lighthouse) → <code>provision_qnm_shared(role,
+  is_founder=true, …)</code> installs LizardFS and runs <code>setup-qnm-shared --master
+  --chunkserver --client</code> (master bound on the founder's overlay IP), mounting<br>
+<code>/mnt/mesh-storage</code>, BEFORE <code>mackesd.service</code> starts.</li>
+<li><strong><code>mackesd join</code></strong> → role-aware: Workstation = <code>--client</code>; Server / a second<br>
+  Lighthouse = <code>--chunkserver --client</code>; master via the floating VIP<br>
+  (<code>10.42.0.1</code>). Never a second master.</li>
+<li><strong>Binary install</strong> (<code>mesh-install-lizardfs &lt;role&gt;</code>): dnf-first (F43), then the<br>
+  bundled fc43 RPMs (F44 / offline), then a pinned fetch manifest, then a loud<br>
+  non-fatal warning. Best-effort — a miss never aborts the overlay join.</li>
+<li><strong>Fail-loud runtime check:</strong> <code>run_serve</code> asserts at startup that<br>
+<code>/mnt/mesh-storage</code> is a real FUSE mount; if not, it logs an ERROR (the<br>
+  shared-state plane is down) instead of degrading silently — the ONBOARD-6<br>
+  failure class. The <code>mesh-health</code> watchdog then restarts <code>qnm-shared.service</code>.</li>
+<li>Flag policy is unit-tested (<code>qnm_setup_flags</code>); <code>tests/mesh_shared_state.rs</code><br>
+  (the multi-node gate) and <code>install-helpers/lint-shared-substrate.sh</code> remain.</li>
+</ul>
+<p>Air-gapped build still needs network once to stage the blobs (<code>build-rpm-
+fedora43.sh</code> runs both vendor scripts); the install target is fully offline.</p>

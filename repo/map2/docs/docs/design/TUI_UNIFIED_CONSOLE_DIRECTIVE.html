@@ -1,0 +1,1026 @@
+<h1 id="tui-unified-console-directive-ibm-carbon-terminal-experience">TUI Unified Console Directive — IBM Carbon Terminal Experience</h1>
+<p><strong>Date:</strong> 2026-03-11<br>
+<strong>Status:</strong> Approved — Ready for implementation<br>
+<strong>Scope:</strong> Full refactoring of MAP2 Audio Platform terminal experience into a single unified Textual host application governed by IBM Design Language / Carbon design system principles.</p>
+<hr>
+<h2 id="executive-summary">Executive Summary</h2>
+<p>The MAP2 Audio Platform currently ships 3 separate Textual TUI applications, 5+ interactive shell scripts with <code>read -p</code> prompts, 2 overlapping shell welcome systems, a whiptail-based installer, and 10 bespoke color themes — none aligned to any design system. The terminal experience is fragmented across 152 Python files (62,674 lines), 81 screen/tab/pane classes, a 2,618-line monolithic API client, and 982 notification calls with inconsistent severity and timeout behavior.</p>
+<p>This directive consolidates everything into <strong>one unified Textual host application</strong> built on <code>MAP2AudioTUI</code> (tui/app.py), governed by IBM Design Language / Carbon design tokens, using Textual's native APIs (Theme, CommandProvider, workers) instead of custom reimplementations.</p>
+<hr>
+<h2 id="decision-record-35-decisions">Decision Record (35 Decisions)</h2>
+<h3 id="welcome-shell-q1q10">Welcome &amp; Shell (Q1–Q10)</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Q1</td>
+<td>Compact welcome — banner + Node Status Grid + service status only; details behind <code>map2-info</code></td>
+</tr>
+<tr>
+<td>Q2</td>
+<td>Numbered action menu at bottom with exact commands</td>
+</tr>
+<tr>
+<td>Q3</td>
+<td>Single source of truth in <code>/etc/profile.d/map2-welcome.sh</code></td>
+</tr>
+<tr>
+<td>Q4</td>
+<td>Remove Shell Customization section — custom prompt is purpose-built</td>
+</tr>
+<tr>
+<td>Q5</td>
+<td>Dark theme override matching IBM Carbon dark palette</td>
+</tr>
+<tr>
+<td>Q6</td>
+<td>Single-line styled title + thin <code>───</code> rule (no ASCII art banner)</td>
+</tr>
+<tr>
+<td>Q7</td>
+<td><code>bind -x</code> hotkey for always-available action menu</td>
+</tr>
+<tr>
+<td>Q8</td>
+<td>Keep all 7 fields in Node Status Grid</td>
+</tr>
+<tr>
+<td>Q9</td>
+<td><code>map2-info</code> = alias to <code>map2-tui</code> (Textual Node Console, live dashboard)</td>
+</tr>
+<tr>
+<td>Q10</td>
+<td>Version from <code>git describe --tags</code> or <code>version.json</code> file</td>
+</tr>
+</tbody>
+</table>
+<h3 id="architecture-q11q15">Architecture (Q11–Q15)</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Q11</td>
+<td><code>MAP2AudioTUI</code> is foundation — absorb NodeConsole and ClusterManagement as screens/modes</td>
+</tr>
+<tr>
+<td>Q12</td>
+<td>Convert all interactive shell scripts to Python-native — eliminate shell for system operations</td>
+</tr>
+<tr>
+<td>Q13</td>
+<td>Keep <code>__map2_prompt_command</code> as fallback for bare SSH sessions</td>
+</tr>
+<tr>
+<td>Q14</td>
+<td>No embedded shell — Textual handles everything; <code>Ctrl+Z</code> suspends to bash, <code>fg</code> resumes</td>
+</tr>
+<tr>
+<td>Q15</td>
+<td>Replace 10 themes with 2 Carbon themes (dark + high-contrast). Map all variables to Carbon tokens</td>
+</tr>
+</tbody>
+</table>
+<h3 id="navigation-ux-q16q20">Navigation &amp; UX (Q16–Q20)</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Q16</td>
+<td>Remap Undo to <code>Ctrl+U</code> — free <code>Ctrl+Z</code> for suspend-to-shell</td>
+</tr>
+<tr>
+<td>Q17</td>
+<td>Grouped navigation — 4 top-level sections with sub-screens via sidebar</td>
+</tr>
+<tr>
+<td>Q18</td>
+<td>Rewrite <code>install-node.sh</code> in Python/Textual — ship minimal <code>map2-install</code> bootstrap</td>
+</tr>
+<tr>
+<td>Q19</td>
+<td>Split API client into domain modules: <code>api/audio.py</code>, <code>api/chains.py</code>, etc.</td>
+</tr>
+<tr>
+<td>Q20</td>
+<td>Auto-detect first run and launch onboarding wizard; subsequent launches go to dashboard</td>
+</tr>
+</tbody>
+</table>
+<h3 id="interaction-data-q21q25">Interaction &amp; Data (Q21–Q25)</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Q21</td>
+<td>Merge each duplicate screen pair — diff, combine best features, delete alternates</td>
+</tr>
+<tr>
+<td>Q22</td>
+<td>Nav groups: <code>Dashboard</code> (standalone) · <code>Audio</code> (Chains, Effects, MIDI, Guitar, Stage) · <code>Platform</code> (Cluster, Monitor, Network, AVB, LCD) · <code>Settings</code> (Config, Mode, Workflow, Backup, Updates, Diagnostics)</td>
+</tr>
+<tr>
+<td>Q23</td>
+<td>Text with Carbon-approved Unicode indicators — <code>·</code> or <code>▸</code> as active/section markers, no emoji</td>
+</tr>
+<tr>
+<td>Q24</td>
+<td>Increase LRU screen cache to 8 screens</td>
+</tr>
+<tr>
+<td>Q25</td>
+<td>Keep Textual <code>notify()</code> but enforce style guide: info=3s, success=3s, warning=5s, error=10s</td>
+</tr>
+</tbody>
+</table>
+<h3 id="systems-patterns-q26q30">Systems &amp; Patterns (Q26–Q30)</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Q26</td>
+<td>Remove per-screen BINDINGS — all actions via command palette (<code>Ctrl+K</code>) or on-screen buttons. Footer shows only global nav keys</td>
+</tr>
+<tr>
+<td>Q27</td>
+<td>Centralized polling manager: one 1s timer, screens register interest via <code>get_subscriptions()</code>, only visible screen triggers API calls</td>
+</tr>
+<tr>
+<td>Q28</td>
+<td>Error deduplication: same error within 30s → suppress, show count badge</td>
+</tr>
+<tr>
+<td>Q29</td>
+<td>Mandate <code>@work</code> for all API calls and system operations</td>
+</tr>
+<tr>
+<td>Q30</td>
+<td>Layered testing: unit tests for API modules + theme tokens, integration for nav/lifecycle, smoke snapshots for 4 group landing screens</td>
+</tr>
+</tbody>
+</table>
+<h3 id="platform-rollout-q31q35">Platform &amp; Rollout (Q31–Q35)</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Q31</td>
+<td>Delete <code>command_palette.py</code> and <code>theme_engine.py</code> — replace with Textual's native <code>App.COMMANDS</code> + <code>Provider</code> and <code>App.register_theme()</code> + <code>Theme()</code></td>
+</tr>
+<tr>
+<td>Q32</td>
+<td>Command palette categories mirror nav groups: <code>Dashboard</code>, <code>Audio</code>, <code>Platform</code>, <code>Settings</code> + <code>System</code> for global actions</td>
+</tr>
+<tr>
+<td>Q33</td>
+<td>Carbon dark = <code>background=#000000</code>, <code>foreground=#ffffff</code>, <code>surface=#1a1a1a</code>, <code>panel=#2a2a2a</code>, <code>primary=#0f62fe</code>, <code>error=#da1e28</code>, <code>warning=#f1c21b</code>, <code>success=#42be65</code>. High-contrast variant with same values</td>
+</tr>
+<tr>
+<td>Q34</td>
+<td>Screens implement <code>get_subscriptions() -&gt; list[str]</code> returning data domain keys. Poll manager calls registered fetchers and pushes results via Textual messages</td>
+</tr>
+<tr>
+<td>Q35</td>
+<td>Big bang: build full unified app in feature branch <code>tui-carbon-unification</code>, swap when ready</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="ibm-design-language-carbon-rules-for-terminal-ui">IBM Design Language / Carbon Rules for Terminal UI</h2>
+<h3 id="mandatory-color-tokens">Mandatory Color Tokens</h3>
+<p>All widgets, screens, and CSS must use these semantic tokens. <strong>No hardcoded hex colors anywhere</strong> except in the theme registration file.</p>
+<table>
+<thead>
+<tr>
+<th>Semantic Role</th>
+<th>Carbon Token</th>
+<th>Hex Value</th>
+<th>Textual Variable</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Canvas background</td>
+<td><code>$cds-background</code></td>
+<td><code>#000000</code></td>
+<td><code>$background</code></td>
+</tr>
+<tr>
+<td>Panel background</td>
+<td><code>$cds-layer-01</code></td>
+<td><code>#1a1a1a</code></td>
+<td><code>$surface</code></td>
+</tr>
+<tr>
+<td>Elevated panel</td>
+<td><code>$cds-layer-02</code></td>
+<td><code>#2a2a2a</code></td>
+<td><code>$panel</code></td>
+</tr>
+<tr>
+<td>Primary action</td>
+<td><code>$cds-interactive-01</code></td>
+<td><code>#0f62fe</code></td>
+<td><code>$primary</code></td>
+</tr>
+<tr>
+<td>Secondary action</td>
+<td><code>$cds-interactive-02</code></td>
+<td><code>#393939</code></td>
+<td><code>$secondary</code></td>
+</tr>
+<tr>
+<td>Text primary</td>
+<td><code>$cds-text-primary</code></td>
+<td><code>#ffffff</code></td>
+<td><code>$foreground</code> (mapped to <code>$text</code>)</td>
+</tr>
+<tr>
+<td>Text secondary</td>
+<td><code>$cds-text-secondary</code></td>
+<td><code>#c6c6c6</code></td>
+<td><code>$text-muted</code></td>
+</tr>
+<tr>
+<td>Border subtle</td>
+<td><code>$cds-border-subtle</code></td>
+<td><code>#393939</code></td>
+<td><code>$panel</code> borders</td>
+</tr>
+<tr>
+<td>Border strong</td>
+<td><code>$cds-border-strong</code></td>
+<td><code>#6f6f6f</code></td>
+<td><code>$accent</code> borders</td>
+</tr>
+<tr>
+<td>Support success</td>
+<td><code>$cds-support-success</code></td>
+<td><code>#42be65</code></td>
+<td><code>$success</code></td>
+</tr>
+<tr>
+<td>Support warning</td>
+<td><code>$cds-support-warning</code></td>
+<td><code>#f1c21b</code></td>
+<td><code>$warning</code></td>
+</tr>
+<tr>
+<td>Support error</td>
+<td><code>$cds-support-error</code></td>
+<td><code>#da1e28</code></td>
+<td><code>$error</code></td>
+</tr>
+<tr>
+<td>Focus</td>
+<td><code>$cds-focus</code></td>
+<td><code>#ffffff</code></td>
+<td>Focus ring</td>
+</tr>
+<tr>
+<td>Selected state</td>
+<td><code>$cds-interactive-01</code></td>
+<td><code>#0f62fe</code></td>
+<td>Active selection</td>
+</tr>
+<tr>
+<td>Disabled state</td>
+<td><code>$cds-text-disabled</code></td>
+<td><code>#525252</code></td>
+<td>Disabled text</td>
+</tr>
+</tbody>
+</table>
+<h3 id="typography-rules">Typography Rules</h3>
+<ul>
+<li><strong>Sentence case</strong> for all UI text: "Chain manager", not "Chain Manager" or "CHAIN MANAGER"</li>
+<li><strong>No emoji</strong> in UI labels, tab names, notifications, or status text</li>
+<li>Use <code>·</code> (middle dot) or <code>▸</code> (right-pointing triangle) as active/section markers</li>
+<li>Use clear, explicit labels — avoid icon-only controls</li>
+<li>Use IBM Plex Mono where terminal font configuration allows</li>
+</ul>
+<h3 id="layout-rules">Layout Rules</h3>
+<ul>
+<li>Gray-dominant surfaces with blue as the primary action signal</li>
+<li>Purposeful use of support colors (green/yellow/red) — never decorative</li>
+<li>Status must be communicated via <strong>icon + text + color</strong> (triple redundancy for accessibility)</li>
+<li>Breathing room: blank lines between logical groups in formatted output</li>
+<li>No decorative clutter — every visual element must earn its place</li>
+</ul>
+<h3 id="notification-style-guide">Notification Style Guide</h3>
+<table>
+<thead>
+<tr>
+<th>Severity</th>
+<th>Textual severity</th>
+<th>Timeout</th>
+<th>When to use</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Info</td>
+<td><code>"information"</code></td>
+<td>3s</td>
+<td>Confirmations, state changes</td>
+</tr>
+<tr>
+<td>Success</td>
+<td><code>"information"</code></td>
+<td>3s</td>
+<td>Completed operations (green tint via message prefix)</td>
+</tr>
+<tr>
+<td>Warning</td>
+<td><code>"warning"</code></td>
+<td>5s</td>
+<td>Degraded state, non-critical failures</td>
+</tr>
+<tr>
+<td>Error</td>
+<td><code>"error"</code></td>
+<td>10s</td>
+<td>Operation failures, connectivity loss</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Deduplication rule:</strong> If the same error message fires within 30 seconds, suppress the duplicate. Append count: <code>"Chain fetch failed (x3)"</code>.</p>
+<hr>
+<h2 id="current-to-target-architecture-map">Current-to-Target Architecture Map</h2>
+<h3 id="before-fragmented">Before (Fragmented)</h3>
+<pre><code>Entry Points:
+  ├── python -m tui.app          → MAP2AudioTUI (14 flat tabs, 50+ screens)
+  ├── python -m tui.node_console → NodeConsoleApp (6 tabs, separate theme)
+  ├── tui/apps/cluster_management_app.py → ClusterManagementApp (standalone)
+  ├── branding/welcome.sh        → 525-line shell welcome + functions
+  ├── /etc/profile.d/map2-welcome.sh → 354-line duplicate welcome
+  ├── map2.sh                    → Master CLI (interactive output)
+  ├── m2.sh                      → Quick CLI (pass-through)
+  ├── scripts/setup_realtime.sh  → Interactive `read -p` wizard (11 phases)
+  ├── scripts/setup_avb.sh       → Interactive `read -p` wizard
+  ├── scripts/install-node.sh    → whiptail installer
+  └── scripts/map2-mode.sh       → Mode manager with rich output
+
+Custom Reimplementations:
+  ├── tui/command_palette.py     → 228 lines reimplementing Textual's Provider
+  ├── tui/theme_engine.py        → 306 lines, 10 themes, reimplementing Theme()
+  ├── tui/keybindings_system.py  → 246 lines (vim/emacs profiles)
+  └── tui/api_client.py          → 2618 lines, 288 methods, monolithic
+
+Fragmentation:
+  ├── 6 duplicate screen files (_enhanced, _v2, _refactored variants)
+  ├── 26 screens with their own BINDINGS (overlapping with app-level)
+  ├── 44 set_interval timers (0.25s to 30s, running when not visible)
+  ├── 982 notification calls (inconsistent severity/timeout)
+  ├── 30+ hardcoded hex colors in monitoring widgets
+  └── 2 TCSS files + inline CSS in app.py (no shared token system)
+</code></pre>
+<h3 id="after-unified">After (Unified)</h3>
+<pre><code>Entry Points:
+  ├── python -m tui.app          → MAP2ConsoleApp (unified, Carbon-themed)
+  │   ├── Dashboard (standalone landing)
+  │   ├── Audio group (Chains, Effects, MIDI, Guitar, Stage)
+  │   ├── Platform group (Cluster, Monitor, Network, AVB, LCD)
+  │   ├── Settings group (Config, Mode, Workflow, Backup, Updates, Diagnostics)
+  │   ├── Onboarding wizard (first-run auto-detect)
+  │   ├── RT setup wizard (native Python, replaces setup_realtime.sh)
+  │   ├── AVB setup wizard (native Python, replaces setup_avb.sh)
+  │   ├── Mode manager (native Python, replaces map2-mode.sh)
+  │   └── Installer flow (replaces install-node.sh whiptail)
+  ├── /etc/profile.d/map2-welcome.sh → Compact welcome (single source)
+  │   ├── Single-line title + thin rule
+  │   ├── Node Status Grid (7 fields)
+  │   ├── Service status (3 lines)
+  │   ├── &quot;Type map2-tui or press F1-F4&quot; hint
+  │   └── Fallback PS1 prompt for bare SSH
+  └── map2.sh / m2.sh             → Thin CLI wrappers (non-interactive)
+
+Textual-Native APIs:
+  ├── Theme(&quot;carbon-dark&quot;, ...) + Theme(&quot;carbon-dark-hc&quot;, ...)
+  ├── App.COMMANDS with Provider subclasses (5 categories)
+  ├── @work decorator on all API calls
+  └── PollManager (centralized 1s tick, subscription-based)
+
+Clean Structure:
+  ├── tui/api/audio.py, chains.py, midi.py, cluster.py, plugins.py, system.py
+  ├── tui/theme/carbon.py (Theme registration, single file)
+  ├── tui/poll_manager.py (centralized polling)
+  ├── tui/commands/ (Provider subclasses per nav group)
+  ├── tui/screens/ (deduplicated, no _enhanced/_v2/_refactored variants)
+  ├── tui/styles/carbon.tcss (single shared stylesheet)
+  └── No per-screen BINDINGS (all actions via command palette or buttons)
+</code></pre>
+<hr>
+<h2 id="fragmentation-findings-by-severity">Fragmentation Findings by Severity</h2>
+<h3 id="critical-must-fix">Critical (Must Fix)</h3>
+<ol>
+<li>
+<p><strong>Custom <code>command_palette.py</code> shows a notification instead of opening a searchable UI</strong> — Textual 7.3.0's native <code>App.COMMANDS</code> + <code>Provider</code> provides a real fuzzy-search palette out of the box. The custom implementation is 228 lines of dead weight.</p>
+</li>
+<li>
+<p><strong>Custom <code>theme_engine.py</code> with 10 non-Carbon themes</strong> — Textual's <code>Theme()</code> constructor takes exactly the tokens we need (<code>primary</code>, <code>surface</code>, <code>panel</code>, <code>error</code>, <code>warning</code>, <code>success</code>, etc.). The 306-line reimplementation adds no value.</p>
+</li>
+<li>
+<p><strong>26 screens define BINDINGS that shadow app-level keys</strong> — <code>r</code> means "refresh" at app level and in 15 screens. <code>d</code> means "goto Developer tab" at app level but "diagnostics" in DashboardScreen. <code>p</code> means "show progress" at app level but "ping all" in ClusterModeScreen.</p>
+</li>
+<li>
+<p><strong>44 <code>set_interval</code> timers with no lifecycle management</strong> — screens that aren't visible continue polling. <code>chains_refactored.py</code> alone registers 4 timers (0.5s, 5s, 5s, 10s). This wastes bandwidth and CPU.</p>
+</li>
+<li>
+<p><strong>6 duplicate screen files totaling 300KB</strong> — <code>chains_refactored.py</code> alone is 228KB (5,940 lines). Enhanced/v2 variants coexist with originals.</p>
+</li>
+</ol>
+<h3 id="high-should-fix">High (Should Fix)</h3>
+<ol start="6">
+<li>
+<p><strong>2 overlapping welcome systems</strong> — <code>branding/welcome.sh</code> (525 lines) and <code>/etc/profile.d/map2-welcome.sh</code> (354 lines) define different versions of the same functions and aliases.</p>
+</li>
+<li>
+<p><strong>Monolithic <code>api_client.py</code></strong> (2,618 lines, 288 methods) — every screen imports the entire client. No domain separation.</p>
+</li>
+<li>
+<p><strong><code>@work</code> underused</strong> (25 instances vs hundreds of inline <code>await</code>) — long operations can block the Textual event loop.</p>
+</li>
+<li>
+<p><strong>Notification chaos</strong> — 387 error notifications, many from repeated polling failures. Timeout values range from 1s to 15s with no pattern.</p>
+</li>
+<li>
+<p><strong>30+ hardcoded hex colors</strong> in monitoring widgets bypass any theme system.</p>
+</li>
+</ol>
+<h3 id="medium-should-fix-during-refactor">Medium (Should Fix During Refactor)</h3>
+<ol start="11">
+<li>
+<p><strong><code>Ctrl+Z</code> bound to Undo</strong> — conflicts with POSIX suspend-to-shell convention.</p>
+</li>
+<li>
+<p><strong>Flat 14-tab navigation</strong> — too many tabs for discoverability. Users can't find screens.</p>
+</li>
+<li>
+<p><strong>LRU cache of 4</strong> — too small for grouped navigation where users traverse more screens.</p>
+</li>
+<li>
+<p><strong>No first-run detection</strong> — app launches to dashboard whether it's the first time or the hundredth.</p>
+</li>
+<li>
+<p><strong><code>install-node.sh</code> uses whiptail</strong> — visual and interaction model completely different from the Textual app.</p>
+</li>
+</ol>
+<hr>
+<h2 id="unified-screenmode-map">Unified Screen/Mode Map</h2>
+<h3 id="navigation-structure">Navigation Structure</h3>
+<pre><code>Dashboard (landing screen, standalone — key: 1)
+  └── Node status, service health, quick actions, version info
+
+Audio (group — key: 2)
+  ├── Chains          — Chain management, A/B mode, DSP load
+  ├── Effects         — Plugin browser, search, categories
+  ├── MIDI            — Device management, mappings, learn mode
+  ├── Guitar          — Signal chain, NAM models, Cabinet/Reverb IRs
+  └── Stage           — Stage view, performance mode
+
+Platform (group — key: 3)
+  ├── Cluster         — Node dashboard, peer discovery, SSH trust
+  ├── Monitor         — 13-service health grid, circuit breakers, alerts
+  ├── Network         — Network configuration, firewall
+  ├── AVB             — AVB/TSN status, PTP sync, streams
+  └── LCD             — LCD display management, I2C hardware
+
+Settings (group — key: 4)
+  ├── Configuration   — Audio device settings, PipeDAL
+  ├── Mode            — Mode switching (audio/all-in-one/management)
+  ├── Workflow        — Workflow automation settings
+  ├── Backup          — Backup and restore
+  ├── Updates         — System update management
+  └── Diagnostics     — System diagnostics, troubleshooting
+
+Global (command palette only — Ctrl+K)
+  ├── RT setup wizard
+  ├── AVB setup wizard
+  ├── Onboarding wizard
+  ├── About
+  ├── Help
+  └── Developer tools
+</code></pre>
+<h3 id="global-keybindings-footer-visible">Global Keybindings (Footer-Visible)</h3>
+<table>
+<thead>
+<tr>
+<th>Key</th>
+<th>Action</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Ctrl+K</code></td>
+<td>Command palette</td>
+<td>Replaces <code>Ctrl+Shift+P</code> — shorter, standard</td>
+</tr>
+<tr>
+<td><code>Ctrl+U</code></td>
+<td>Undo</td>
+<td>Replaces <code>Ctrl+Z</code></td>
+</tr>
+<tr>
+<td><code>Ctrl+Z</code></td>
+<td>Suspend to shell</td>
+<td>POSIX standard, resume with <code>fg</code></td>
+</tr>
+<tr>
+<td><code>1</code></td>
+<td>Dashboard</td>
+<td>Direct jump</td>
+</tr>
+<tr>
+<td><code>2</code></td>
+<td>Audio group</td>
+<td>Shows sub-nav</td>
+</tr>
+<tr>
+<td><code>3</code></td>
+<td>Platform group</td>
+<td>Shows sub-nav</td>
+</tr>
+<tr>
+<td><code>4</code></td>
+<td>Settings group</td>
+<td>Shows sub-nav</td>
+</tr>
+<tr>
+<td><code>r</code></td>
+<td>Refresh active screen</td>
+<td>Universal</td>
+</tr>
+<tr>
+<td><code>Escape</code></td>
+<td>Back / close modal</td>
+<td>Universal</td>
+</tr>
+<tr>
+<td><code>q</code></td>
+<td>Quit app</td>
+<td>With confirmation if services running</td>
+</tr>
+<tr>
+<td><code>F1</code></td>
+<td>Help</td>
+<td>Contextual</td>
+</tr>
+</tbody>
+</table>
+<h3 id="command-palette-categories">Command Palette Categories</h3>
+<table>
+<thead>
+<tr>
+<th>Category</th>
+<th>Example Commands</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Dashboard</code></td>
+<td>"Go to dashboard", "Show version", "View system health"</td>
+</tr>
+<tr>
+<td><code>Audio</code></td>
+<td>"Go to chains", "Go to effects", "Go to MIDI", "Go to guitar", "Go to stage"</td>
+</tr>
+<tr>
+<td><code>Platform</code></td>
+<td>"Go to cluster", "Go to monitor", "Go to network", "Go to AVB", "Go to LCD"</td>
+</tr>
+<tr>
+<td><code>Settings</code></td>
+<td>"Go to configuration", "Go to mode", "Go to backup", "Go to updates", "Go to diagnostics"</td>
+</tr>
+<tr>
+<td><code>System</code></td>
+<td>"Quit", "Suspend to shell", "Switch theme", "Run RT setup", "Run onboarding", "Show about", "Show help"</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="themetoken-plan">Theme/Token Plan</h2>
+<h3 id="file-tuithemecarbonpy">File: <code>tui/theme/carbon.py</code></h3>
+<p>Register two themes using Textual's native <code>Theme()</code>:</p>
+<pre><code class="language-python">from textual.theme import Theme
+
+CARBON_DARK = Theme(
+    name=&quot;carbon-dark&quot;,
+    primary=&quot;#0f62fe&quot;,      # IBM Blue 60 — interactive/action
+    secondary=&quot;#393939&quot;,    # Gray 80 — secondary action
+    warning=&quot;#f1c21b&quot;,      # Yellow 30 — support warning
+    error=&quot;#da1e28&quot;,        # Red 60 — support error
+    success=&quot;#42be65&quot;,      # Green 40 — support success
+    accent=&quot;#0f62fe&quot;,       # Same as primary for consistency
+    foreground=&quot;#ffffff&quot;,   # White — text primary
+    background=&quot;#000000&quot;,   # Black — canvas background
+    surface=&quot;#1a1a1a&quot;,      # Gray 100-ish — panel background
+    panel=&quot;#2a2a2a&quot;,        # Gray 90-ish — elevated panel
+    dark=True,
+)
+
+CARBON_DARK_HC = Theme(
+    name=&quot;carbon-dark-hc&quot;,
+    primary=&quot;#0f62fe&quot;,
+    secondary=&quot;#525252&quot;,
+    warning=&quot;#f1c21b&quot;,
+    error=&quot;#da1e28&quot;,
+    success=&quot;#42be65&quot;,
+    accent=&quot;#0f62fe&quot;,
+    foreground=&quot;#ffffff&quot;,
+    background=&quot;#000000&quot;,
+    surface=&quot;#1a1a1a&quot;,
+    panel=&quot;#2a2a2a&quot;,
+    dark=True,
+    luminosity_spread=0.25,  # Higher contrast spread
+)
+</code></pre>
+<h3 id="migration-existing-color-references">Migration: Existing Color References</h3>
+<p>Every hardcoded hex in the codebase must be replaced:</p>
+<table>
+<thead>
+<tr>
+<th>Current Pattern</th>
+<th>Replacement</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>#10B981</code> (monitoring green)</td>
+<td><code>$success</code></td>
+</tr>
+<tr>
+<td><code>#F59E0B</code> (monitoring yellow)</td>
+<td><code>$warning</code></td>
+</tr>
+<tr>
+<td><code>#EF4444</code> (monitoring red)</td>
+<td><code>$error</code></td>
+</tr>
+<tr>
+<td><code>#6B7280</code> (monitoring gray)</td>
+<td><code>$text-muted</code></td>
+</tr>
+<tr>
+<td><code>#1E272E</code> (API log background)</td>
+<td><code>$surface</code></td>
+</tr>
+<tr>
+<td><code>#0F172A</code> (node console surface)</td>
+<td><code>$background</code></td>
+</tr>
+<tr>
+<td><code>#6366F1</code> (node console primary)</td>
+<td><code>$primary</code></td>
+</tr>
+<tr>
+<td><code>#EC4899</code> (node console accent)</td>
+<td><code>$accent</code></td>
+</tr>
+<tr>
+<td><code>color: green</code> / <code>[green]</code> Rich markup</td>
+<td><code>$success</code> or <code>color: $success</code></td>
+</tr>
+<tr>
+<td><code>color: yellow</code> / <code>[yellow]</code> Rich markup</td>
+<td><code>$warning</code> or <code>color: $warning</code></td>
+</tr>
+<tr>
+<td><code>color: red</code> / <code>[red]</code> Rich markup</td>
+<td><code>$error</code> or <code>color: $error</code></td>
+</tr>
+<tr>
+<td><code>color: cyan</code> / <code>[cyan]</code> Rich markup</td>
+<td><code>$primary</code> or <code>color: $primary</code></td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="refactor-plan-phased-steps">Refactor Plan — Phased Steps</h2>
+<h3 id="phase-0-branch-foundation-t119">Phase 0: Branch &amp; Foundation (T119)</h3>
+<ol>
+<li>Create feature branch <code>tui-carbon-unification</code></li>
+<li>Create <code>version.json</code> at repo root</li>
+<li>Register Carbon themes via Textual's native <code>Theme()</code></li>
+<li>Delete <code>tui/theme_engine.py</code></li>
+<li>Delete <code>tui/command_palette.py</code></li>
+<li>Create <code>tui/theme/carbon.py</code> with theme registration</li>
+<li>Create <code>tui/commands/</code> directory with <code>Provider</code> subclasses</li>
+<li>Wire <code>App.COMMANDS</code> and set default theme to <code>carbon-dark</code></li>
+</ol>
+<h3 id="phase-1-api-client-split-t120">Phase 1: API Client Split (T120)</h3>
+<ol>
+<li>Split <code>tui/api_client.py</code> (2,618 lines) into domain modules</li>
+<li>Create <code>tui/api/__init__.py</code> with facade re-exports</li>
+<li>Modules: <code>audio.py</code>, <code>chains.py</code>, <code>midi.py</code>, <code>cluster.py</code>, <code>plugins.py</code>, <code>system.py</code>, <code>base.py</code></li>
+<li>Update all screen imports</li>
+<li>Unit tests for each module</li>
+</ol>
+<h3 id="phase-2-poll-manager-t121">Phase 2: Poll Manager (T121)</h3>
+<ol>
+<li>Create <code>tui/poll_manager.py</code> with centralized 1s tick</li>
+<li>Define subscription interface: <code>get_subscriptions() -&gt; list[str]</code></li>
+<li>Define data domain keys and registered fetcher functions</li>
+<li>Only fetch for visible screen's subscriptions</li>
+<li>Push results via Textual messages</li>
+<li>Remove all 44 <code>set_interval</code> calls from screens</li>
+<li>Integration tests for subscription lifecycle</li>
+</ol>
+<h3 id="phase-3-screen-deduplication-t122">Phase 3: Screen Deduplication (T122)</h3>
+<ol>
+<li>Merge <code>dashboard_screen.py</code> + <code>dashboard_screen_enhanced.py</code> → single <code>dashboard_screen.py</code></li>
+<li>Merge <code>chains_manager_screen.py</code> + <code>chains_manager_enhanced.py</code> → single <code>chains_screen.py</code></li>
+<li>Merge <code>effects_manager_screen.py</code> + <code>effects_manager_enhanced.py</code> → single <code>effects_screen.py</code></li>
+<li>Merge <code>midi.py</code> + <code>midi_v2.py</code> + <code>midi_enhanced_tab.py</code> → single <code>midi_screen.py</code></li>
+<li>Audit <code>chains_refactored.py</code> (228KB) — extract live features, delete the file</li>
+<li>Delete all <code>_enhanced</code>, <code>_v2</code>, <code>_refactored</code> files after merge</li>
+<li>Verify 210 existing tests still pass</li>
+</ol>
+<h3 id="phase-4-navigation-restructure-t123">Phase 4: Navigation Restructure (T123)</h3>
+<ol>
+<li>Replace flat 14-tab <code>TabbedNavigation</code> with grouped sidebar</li>
+<li>Implement 4 groups: Dashboard, Audio, Platform, Settings</li>
+<li>Each group expands to show sub-screens with <code>▸</code> active marker</li>
+<li>Remove all emoji from <code>TAB_NAMES</code></li>
+<li>Apply sentence case to all labels</li>
+<li>Increase LRU cache to 8</li>
+<li>Remove all per-screen <code>BINDINGS</code> arrays (26 files)</li>
+<li>Wire all former binding actions as command palette commands</li>
+<li>Update <code>Ctrl+Z</code> → suspend, <code>Ctrl+U</code> → undo</li>
+<li>Set <code>COMMAND_PALETTE_BINDING</code> to <code>"ctrl+k"</code></li>
+</ol>
+<h3 id="phase-5-work-migration-t124">Phase 5: @work Migration (T124)</h3>
+<ol>
+<li>Audit all <code>await self.api_client.*</code> calls in event handlers</li>
+<li>Wrap each in <code>@work</code> decorator</li>
+<li>Add error deduplication (30s window, count badge)</li>
+<li>Standardize notification timeouts: info=3s, success=3s, warning=5s, error=10s</li>
+<li>Grep for all <code>self.app.notify</code> / <code>self.notify</code> calls and fix timeouts/severities</li>
+</ol>
+<h3 id="phase-6-carbon-css-migration-t125">Phase 6: Carbon CSS Migration (T125)</h3>
+<ol>
+<li>Create <code>tui/styles/carbon.tcss</code> — single shared stylesheet</li>
+<li>Replace all hardcoded hex colors in <code>monitoring.tcss</code></li>
+<li>Replace all hardcoded hex in <code>node_console/theme.tcss</code></li>
+<li>Replace inline CSS in <code>app.py</code> with <code>carbon.tcss</code> import</li>
+<li>Replace Rich markup colors (<code>[green]</code>, <code>[red]</code>, etc.) with theme-aware alternatives</li>
+<li>Delete <code>tui/styles/monitoring.tcss</code> and <code>tui/node_console/theme.tcss</code></li>
+<li>Visual smoke test all 4 nav group landing screens</li>
+</ol>
+<h3 id="phase-7-shell-script-elimination-t126">Phase 7: Shell Script Elimination (T126)</h3>
+<ol>
+<li>Convert <code>scripts/setup_realtime.sh</code> (11 phases) → Python wizard screen</li>
+<li>Convert <code>scripts/setup_avb.sh</code> → Python wizard screen</li>
+<li>Convert <code>scripts/map2-mode.sh status/set/verify/chart</code> → Python mode screen</li>
+<li>Convert <code>scripts/install-node.sh</code> → <code>map2-install</code> Textual bootstrap</li>
+<li>Ensure all Python replacements call the same system commands (systemctl, pw-metadata, etc.)</li>
+<li>Keep shell scripts on disk but mark deprecated</li>
+</ol>
+<h3 id="phase-8-welcome-system-consolidation-t127">Phase 8: Welcome System Consolidation (T127)</h3>
+<ol>
+<li>Rewrite <code>/etc/profile.d/map2-welcome.sh</code> as compact single source</li>
+<li>Single-line title: <code>MAP2 Audio Platform</code> + thin <code>───</code> rule</li>
+<li>Node Status Grid (7 fields) with Carbon dark ANSI colors</li>
+<li>Service status (compact 1-line per service)</li>
+<li>Action hint: <code>Type map2-tui to launch console · F1-F4 for quick access</code></li>
+<li>Version from <code>version.json</code></li>
+<li>Set terminal colors: <code>\e]11;#000000\e\\</code> (bg) + <code>\e]10;#ffffff\e\\</code> (fg)</li>
+<li>Delete duplicate block from <code>.bashrc</code> (lines 27-60)</li>
+<li>Delete <code>/etc/profile.d/map2-welcome.sh</code> old version</li>
+<li>Simplify <code>.bashrc</code> to source only <code>branding/welcome.sh</code></li>
+<li>Keep <code>__map2_prompt_command</code> for bare SSH fallback but update colors to Carbon tokens</li>
+</ol>
+<h3 id="phase-9-nodeconsole-clusterapp-absorption-t128">Phase 9: NodeConsole &amp; ClusterApp Absorption (T128)</h3>
+<ol>
+<li>Migrate <code>NodeConsoleApp</code> 6 panes into MAP2AudioTUI screens</li>
+<li>Map: Dashboard→Dashboard, Audio→Audio group, Cluster→Platform group, Mode→Settings group, Logs→command palette action, Help→Help</li>
+<li>Migrate <code>ClusterManagementApp</code> screens into Platform group</li>
+<li>Delete <code>tui/node_console/</code> directory</li>
+<li>Delete <code>tui/apps/cluster_management_app.py</code></li>
+<li>Update <code>tui.sh</code> and <code>map2.sh tui</code> to launch unified app</li>
+<li>Update <code>python -m tui.node_console</code> entry point to redirect</li>
+</ol>
+<h3 id="phase-10-testing-validation-t129">Phase 10: Testing &amp; Validation (T129)</h3>
+<ol>
+<li>Unit tests for <code>tui/api/</code> domain modules (one test file per module)</li>
+<li>Unit tests for <code>tui/theme/carbon.py</code> (verify token values, theme registration)</li>
+<li>Integration tests for app shell lifecycle: mount, navigate between groups, first-run detection, onboarding trigger</li>
+<li>Integration tests for suspend/resume (<code>Ctrl+Z</code> / <code>fg</code>)</li>
+<li>Integration tests for command palette: search, category filtering, action execution</li>
+<li>Smoke-test snapshots for 4 nav group landing screens</li>
+<li>Integration tests for poll manager: subscribe, unsubscribe, visibility gating</li>
+<li>Verify all 210 pre-existing tests still pass</li>
+<li>Notification audit: grep all notify calls, verify severity and timeout compliance</li>
+</ol>
+<hr>
+<h2 id="file-inventory-files-to-create">File Inventory — Files to Create</h2>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>version.json</code></td>
+<td><code>{"version": "3.1.0", "build": "...", "date": "2026-03-11"}</code></td>
+</tr>
+<tr>
+<td><code>tui/theme/__init__.py</code></td>
+<td>Package init</td>
+</tr>
+<tr>
+<td><code>tui/theme/carbon.py</code></td>
+<td>Carbon dark + high-contrast theme registration</td>
+</tr>
+<tr>
+<td><code>tui/api/__init__.py</code></td>
+<td>Facade re-exports</td>
+</tr>
+<tr>
+<td><code>tui/api/base.py</code></td>
+<td>Base HTTP client with error handling</td>
+</tr>
+<tr>
+<td><code>tui/api/audio.py</code></td>
+<td>Audio engine API methods</td>
+</tr>
+<tr>
+<td><code>tui/api/chains.py</code></td>
+<td>Chain management API methods</td>
+</tr>
+<tr>
+<td><code>tui/api/midi.py</code></td>
+<td>MIDI API methods</td>
+</tr>
+<tr>
+<td><code>tui/api/cluster.py</code></td>
+<td>Cluster API methods</td>
+</tr>
+<tr>
+<td><code>tui/api/plugins.py</code></td>
+<td>Plugin API methods</td>
+</tr>
+<tr>
+<td><code>tui/api/system.py</code></td>
+<td>System/health/config API methods</td>
+</tr>
+<tr>
+<td><code>tui/poll_manager.py</code></td>
+<td>Centralized polling with subscriptions</td>
+</tr>
+<tr>
+<td><code>tui/commands/__init__.py</code></td>
+<td>Package init</td>
+</tr>
+<tr>
+<td><code>tui/commands/dashboard.py</code></td>
+<td>Dashboard CommandProvider</td>
+</tr>
+<tr>
+<td><code>tui/commands/audio.py</code></td>
+<td>Audio group CommandProvider</td>
+</tr>
+<tr>
+<td><code>tui/commands/platform.py</code></td>
+<td>Platform group CommandProvider</td>
+</tr>
+<tr>
+<td><code>tui/commands/settings.py</code></td>
+<td>Settings group CommandProvider</td>
+</tr>
+<tr>
+<td><code>tui/commands/system.py</code></td>
+<td>System global CommandProvider</td>
+</tr>
+<tr>
+<td><code>tui/styles/carbon.tcss</code></td>
+<td>Single shared Carbon stylesheet</td>
+</tr>
+<tr>
+<td><code>tui/screens/rt_setup_wizard.py</code></td>
+<td>RT audio setup wizard (replaces shell script)</td>
+</tr>
+<tr>
+<td><code>tui/screens/avb_setup_wizard.py</code></td>
+<td>AVB setup wizard (replaces shell script)</td>
+</tr>
+<tr>
+<td><code>tui/screens/mode_manager_screen.py</code></td>
+<td>Mode management (replaces shell script)</td>
+</tr>
+</tbody>
+</table>
+<h2 id="file-inventory-files-to-delete">File Inventory — Files to Delete</h2>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>Reason</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>tui/theme_engine.py</code></td>
+<td>Replaced by Textual native <code>Theme()</code></td>
+</tr>
+<tr>
+<td><code>tui/command_palette.py</code></td>
+<td>Replaced by Textual native <code>Provider</code></td>
+</tr>
+<tr>
+<td><code>tui/screens/dashboard_screen_enhanced.py</code></td>
+<td>Merged into <code>dashboard_screen.py</code></td>
+</tr>
+<tr>
+<td><code>tui/screens/chains_manager_enhanced.py</code></td>
+<td>Merged into <code>chains_screen.py</code></td>
+</tr>
+<tr>
+<td><code>tui/screens/effects_manager_enhanced.py</code></td>
+<td>Merged into <code>effects_screen.py</code></td>
+</tr>
+<tr>
+<td><code>tui/screens/chains_refactored.py</code></td>
+<td>Merged/deleted (228KB cruft)</td>
+</tr>
+<tr>
+<td><code>tui/screens/midi_v2.py</code></td>
+<td>Merged into <code>midi_screen.py</code></td>
+</tr>
+<tr>
+<td><code>tui/screens/midi_enhanced_tab.py</code></td>
+<td>Merged into <code>midi_screen.py</code></td>
+</tr>
+<tr>
+<td><code>tui/styles/monitoring.tcss</code></td>
+<td>Replaced by <code>carbon.tcss</code></td>
+</tr>
+<tr>
+<td><code>tui/node_console/theme.tcss</code></td>
+<td>Replaced by <code>carbon.tcss</code></td>
+</tr>
+<tr>
+<td><code>tui/node_console/</code> (entire directory)</td>
+<td>Absorbed into main app</td>
+</tr>
+<tr>
+<td><code>tui/apps/cluster_management_app.py</code></td>
+<td>Absorbed into main app</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="remaining-exceptions-and-rationale">Remaining Exceptions and Rationale</h2>
+<ol>
+<li>
+<p><strong><code>branding/welcome.sh</code> shell functions remain</strong> — <code>map2_restart()</code>, <code>map2_stop()</code>, etc. are needed for bare SSH sessions where the Textual app is not running. These are the fallback, not the primary interface.</p>
+</li>
+<li>
+<p><strong><code>__map2_prompt_command</code> remains</strong> — The multi-line PS1 prompt is needed for interactive bash sessions when the Textual app is suspended via <code>Ctrl+Z</code>. It provides mode, git, and venv context.</p>
+</li>
+<li>
+<p><strong><code>map2.sh</code> and <code>m2.sh</code> remain</strong> — Thin CLI wrappers for scriptable/CI use. They become non-interactive (no formatted output beyond simple status lines). They delegate to the Python backend, not to shell functions.</p>
+</li>
+<li>
+<p><strong><code>scripts/setup_realtime.sh</code> and <code>scripts/setup_avb.sh</code> remain on disk</strong> — Marked deprecated with a header comment redirecting to the Textual wizard. Kept for emergency use if Python/Textual is broken.</p>
+</li>
+<li>
+<p><strong><code>keybindings_system.py</code> can be removed later</strong> — The vim/emacs keybinding profiles are low-priority. The refactor removes per-screen bindings first. The profile system can be revisited post-launch.</p>
+</li>
+<li>
+<p><strong>Rich markup colors in API client log output</strong> — Some <code>[green]</code>, <code>[red]</code> markup in log/debug strings is acceptable since these are developer-facing, not user-facing UI.</p>
+</li>
+</ol>

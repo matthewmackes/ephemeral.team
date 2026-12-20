@@ -1,0 +1,93 @@
+<h1 id="workloads-self-service-local-vms-services-and-images">Workloads self-service — local VMs, services, and images</h1>
+<p>Construct's <strong>Workloads</strong> surface is the provider-neutral control point for<br>
+machines and services on the mesh. It drives local libvirt/QEMU-KVM through<br>
+OpenTofu, configures targets with Ansible, stages Podman/Quadlet services, and<br>
+manages bootc/osbuild images. There is no separate cloud login or web portal.</p>
+<h2 id="safety-model">Safety model</h2>
+<p>The shipped root DRM shell collects exact typed confirmation and mints one<br>
+30-second, single-use HMAC capability. It publishes that capability with a typed<br>
+<code>action/cloud/&lt;verb&gt;</code> request; <code>mackesd</code> validates the exact verb, placement node,<br>
+workload/image target, expiry, signature, and durable replay claim. The HMAC key<br>
+is never published on the world-readable Bus. A mutation without valid authority<br>
+is staged or reported as gated—it must never be shown as applied.</p>
+<p>Fleet's Datacenter controls and the local-VM Chooser use the same credential,<br>
+full-request digest, and durable nonce ledger for their direct-libvirt actions.<br>
+Their read-only roster refresh remains available without a capability; every<br>
+request that can reach <code>virsh</code> or <code>qemu-img</code> is authorized first.</p>
+<p>Windowed/user-session shell launches cannot mint. This is intentional: live<br>
+mutation and desired-state publication are restricted to the root-owned<br>
+physical-seat service. Read, status, and dry-run plan/check operations remain<br>
+available without mint authority; a draft can be edited elsewhere, but it is<br>
+not published as desired state until an authorized seat confirms it.</p>
+<h3 id="provision-live-mutation-authority-operators">Provision live-mutation authority (operators)</h3>
+<p>The RPM ships <code>/usr/libexec/mackesd/provision-cloud-arm-credential</code>. On one<br>
+already enrolled node, initialize the whole-mesh sealed secret and install its<br>
+host-bound credential:</p>
+<pre><code class="language-console">sudo /usr/libexec/mackesd/provision-cloud-arm-credential --init --restart
+</code></pre>
+<p>After every new node has run <code>mcnf-secret.sh init-self</code>, an existing secret holder<br>
+must reseal the store to the new recipient. Then run this on the new node:</p>
+<pre><code class="language-console">sudo /usr/libexec/mackesd/provision-cloud-arm-credential --restart
+</code></pre>
+<p>The helper decrypts the existing <code>cloud-arm-key</code> only into a root-only temporary<br>
+directory, encrypts it with <code>systemd-creds</code>, and installs<br>
+<code>/etc/credstore.encrypted/cloud-arm-key</code> mode 0600, then installs<br>
+<code>LoadCredentialEncrypted</code> drop-ins for <code>mackesd.service</code> and<br>
+<code>mde-shell-egui.service</code>. systemd exposes the plaintext only in each unit's<br>
+private read-only <code>$CREDENTIALS_DIRECTORY</code>. The boot-time <code>--refresh</code> mode<br>
+stages the drop-ins and reloads systemd without restarting a live daemon or<br>
+seat; use the explicit <code>--restart</code> form when you have scheduled a controlled<br>
+restart. Missing, malformed, unsealed, or non-root access fails closed; it<br>
+never falls back to an environment variable.</p>
+<p>Always check the operation result:</p>
+<ul>
+<li><strong>Applied</strong> means the daemon completed the requested backend operation.</li>
+<li><strong>Staged</strong> means desired state or a plan exists, but no live mutation ran.</li>
+<li><strong>Gated</strong> names a missing tool, authority, placement node, or backend.</li>
+<li><strong>Error</strong> is a real failure; retry only after addressing the reported cause.</li>
+</ul>
+<h2 id="provision-a-vm">Provision a VM</h2>
+<ol>
+<li>Open <strong>Workloads</strong> and choose <strong>Provision</strong>.</li>
+<li>Select an explicit mesh node. Blank placement is invalid.</li>
+<li>Choose the VM delivery type and enter its name, CPU, memory, disk, image,<br>
+   and network settings.</li>
+<li>Review the OpenTofu plan.</li>
+<li>Arm the request and apply it. Unarmed requests remain dry runs.</li>
+</ol>
+<p>The daemon stores one desired document per workload and placement node. OpenTofu<br>
+renders only that node's slice and provisions against its local libvirt URI.</p>
+<h2 id="configure-a-workload">Configure a workload</h2>
+<p>Use <strong>Configure</strong> after the workload exists. Ansible inventory is derived from<br>
+the live mesh roster rather than a static host list. Configuration requests use<br>
+the same explicit placement and mutation-authority rules as provisioning.<br>
+Secrets resolve through <code>mde-seal</code>; do not paste credentials into forms, command<br>
+arguments, or repository files.</p>
+<h2 id="containers-and-service-workloads">Containers and service workloads</h2>
+<p>The <strong>Containers</strong> view stages a Quadlet unit for a named placement node. The<br>
+container name and node must be ordinary path-safe identifiers. Rootless units<br>
+are the default; rootful deployment must be an explicit choice. The daemon<br>
+reports whether the unit was merely staged or installed by Ansible.</p>
+<h2 id="images">Images</h2>
+<p>The <strong>Images</strong> view builds bootc/osbuild artifacts, verifies the produced hash,<br>
+and records promoted versions in the mesh image store. Build and promotion are<br>
+authorized mutations. Image names and versions are path-safe identifiers, not<br>
+filesystem paths.</p>
+<h2 id="networks-and-status">Networks and status</h2>
+<p>Nebula remains the mesh transport. Workload networks are local libvirt networks<br>
+managed through NetworkManager/nmstate; they do not replace the overlay or<br>
+automatically make a guest a trusted mesh peer. The <strong>Status</strong> view reports the<br>
+real provider roster, drift, plans, and backend/tool availability.</p>
+<h2 id="console-and-lifecycle">Console and lifecycle</h2>
+<p>Console attach returns a typed SPICE, VNC, or RDP endpoint only for a workload<br>
+that actually exposes one. Start, stop, reboot, and destroy requests must target<br>
+one named workload on one selected node. A response that reports no endpoint or<br>
+an unavailable backend is an honest gate, not a successful attachment.</p>
+<h2 id="current-hardening-status">Current hardening status</h2>
+<p><code>WL-ARCH-007</code> tracks end-to-end request-contract, placement, replay protection,<br>
+and target-scoped destroy verification. Until that item is archived with live<br>
+evidence, operators should treat Workloads mutation paths as pre-release and<br>
+confirm the daemon reply plus the real libvirt/Podman state after each action.</p>
+<p>The former OpenStack-based Cloud plane was removed on 2026-07-22. Historical<br>
+OpenStack runbooks are retained only as superseded design records and are not<br>
+valid operating instructions.</p>

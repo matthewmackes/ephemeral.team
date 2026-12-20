@@ -1,0 +1,31 @@
+<h1 id="wl-arch-010-migration-actuator-authority-2026-08-08">WL-ARCH-010 migration actuator authority — 2026-08-08</h1>
+<p>Cold migration requests no longer instantiate the libvirt actuator or execute<br>
+<code>virsh</code> from <code>compute_migrate</code>. They cross a bounded in-process command/reply<br>
+channel through <code>WorkloadMigrationClient</code>; only the running<br>
+<code>WorkloadComputeWorker</code> registers the executor and drains commands through its<br>
+owned <code>WorkloadActuator</code>. Constructing unrelated workers cannot replace the<br>
+global executor.</p>
+<p><code>lint-workload-authority.sh</code> rejects a production <code>Command::new("virsh")</code> or<br>
+<code>SystemWorkloadActuator</code> in <code>compute_migrate</code>, and requires both the client and<br>
+reconciler drain boundary. Its hostile self-test proves those regressions are<br>
+detected.</p>
+<h2 id="verification">Verification</h2>
+<ul>
+<li>Local authority lint self-test and repository scan: passed.</li>
+<li>Host <code>.50</code>, slot <code>func016-s3-mesh-r1</code>:<br>
+<code>cargo test --locked -p mackesd migration_command_executes_only_when_workload_reconciler_drains -- --nocapture</code><br>
+  — 1 passed, 0 failed.</li>
+<li>The focused test proves no actuator call occurs before the Workload<br>
+  reconciler drains the request, then returns the exact actuator result.</li>
+</ul>
+<h2 id="source-hashes">Source hashes</h2>
+<pre><code class="language-text">2790a0b917649fa10005791875c0a28835b677cd887659a0d0fc2831451099dc  crates/mesh/mackesd/src/workers/compute_migrate.rs
+8462cd668c87d790416673ef49455f01344540fe9e24af675b7e56e406d5239d  crates/mesh/mackesd/src/workers/workload_compute.rs
+53ef2b3b4df631efa73ad9361c2b03245cbce1638c3238bb04548e954446363c  install-helpers/lint-workload-authority.sh
+d715ad9ae79f3183071fb1bb3ef2b9cacacaf84fbe13c8aa6ab9a75d996f533f  docs/platform/workload-authority-inventory.md
+</code></pre>
+<h2 id="remaining-acceptance-gap">Remaining acceptance gap</h2>
+<p>The bounded migration queue is in-process and not journaled. A daemon crash can<br>
+lose an accepted-but-undrained request, so restart-safe migration recovery and<br>
+live libvirt migration proof remain open; this checkpoint does not close<br>
+ARCH-010.</p>

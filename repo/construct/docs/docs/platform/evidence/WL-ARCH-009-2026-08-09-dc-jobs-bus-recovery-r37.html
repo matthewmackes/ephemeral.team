@@ -1,0 +1,31 @@
+<h1 id="wl-arch-009-datacenter-job-ledger-bus-recovery-r37">WL-ARCH-009 — datacenter job-ledger Bus recovery (r37)</h1>
+<p>Date: 2026-08-09</p>
+<h2 id="scope">Scope</h2>
+<p>The passive <code>dc_jobs</code> projection no longer exits permanently when shared Bus<br>
+storage starts late. It uses the canonical system spool fallback and retries in<br>
+the same worker with shutdown-aware exponential backoff bounded from 10 ms to<br>
+2 s. Retained registered action and reply lanes are durable job history, so<br>
+they deliberately fold from the beginning after activation rather than being<br>
+tail-skipped as transient commands.</p>
+<p>Each sweep now reads every registered request and exact reply lane before<br>
+publishing or remembering any transition. A failed reply read is unavailable<br>
+state, not <code>None</code>: it cannot regress an <code>ok</code>/<code>error</code> job to a fabricated<br>
+<code>pending</code> status. Status publication uses the same activated <code>Persist</code> handle,<br>
+and the in-memory transition is committed only after its Bus write succeeds.<br>
+The dead default-root re-open helper and its helper-only test were removed.</p>
+<h2 id="focused-farm-proof">Focused farm proof</h2>
+<p>Host: machine 196 (<code>172.20.0.196</code>)</p>
+<p>Slot: <code>dc-jobs-bus-r37</code></p>
+<p>Three exact tests each passed with <code>1 passed; 0 failed; 4,465 filtered out</code>:</p>
+<pre><code class="language-text">workers::dc_jobs::tests::retained_job_history_folds_pending_then_terminal_reply
+workers::dc_jobs::tests::late_bus_is_opened_by_the_same_worker
+workers::dc_jobs::tests::service_bus_root_falls_back_to_the_shared_system_spool
+</code></pre>
+<p>They prove retained request/reply history produces an honest pending-to-ok<br>
+sequence, one worker opens a path that becomes usable after startup, and root<br>
+selection preserves explicit paths while falling back to the system spool.</p>
+<p>The final source passed farm single-file <code>rustfmt --edition 2021 --check</code> and<br>
+local scoped <code>git diff --check</code>.</p>
+<h2 id="artifact-identity">Artifact identity</h2>
+<pre><code class="language-text">ac1d91c848e5a6f7dc97e957c83b7605b49fda868e4f7b8a74ff6a722a229db9  crates/mesh/mackesd/src/workers/dc_jobs.rs
+</code></pre>

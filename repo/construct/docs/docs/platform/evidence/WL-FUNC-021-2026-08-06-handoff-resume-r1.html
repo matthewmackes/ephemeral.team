@@ -1,0 +1,45 @@
+<h1 id="wl-func-021-music-target-side-handoff-resume-2026-08-06">WL-FUNC-021 — Music target-side handoff resume (2026-08-06)</h1>
+<p>Status: implementation slice complete; WL-FUNC-021 remains <code>Remaining</code> because<br>
+live cpal/seat proof, external-provider/DLNA acceptance, and the complete GUI<br>
+Bus-parity migration are still open.</p>
+<h2 id="invariant">Invariant</h2>
+<p>The yielding daemon remains the sole writer of its authoritative paused state.<br>
+Only after that state write succeeds does it publish one bounded completion<br>
+record for the requesting peer and clear the original intent. The requesting<br>
+daemon consumes only completions addressed to its local identity, reuses the<br>
+shared queue and admitted source/cache selection, queues the finite-track seek<br>
+before the decoder's first packet, writes local ownership, and removes the<br>
+completion after one admitted engine start. No second playback or queue<br>
+authority is introduced.</p>
+<h2 id="implementation">Implementation</h2>
+<ul>
+<li><code>crates/services/mde-musicd/src/state.rs</code> adds validated, newest-first,<br>
+  newest-64 bounded completion records with safe write/clear paths.</li>
+<li><code>crates/services/mde-musicd/src/bus_responder.rs</code> writes completion after the<br>
+  owner-yield state, then consumes target-addressed completions in the serve<br>
+  loop. Queue identity mismatches and unavailable source/cache paths retain the<br>
+  completion instead of claiming success.</li>
+<li><code>crates/services/mde-musicd/src/engine.rs</code> adds an initial-position playback<br>
+  seam. Finite sources receive the handoff position before decoding; live or<br>
+  unseekable sources fail closed to their normal position-zero behavior.</li>
+</ul>
+<h2 id="farm-verification">Farm verification</h2>
+<ul>
+<li><code>.50</code> focused <code>cargo test -p mde-musicd handoff -- --nocapture</code>: <strong>5 passed,<br>
+  0 failed</strong>.</li>
+<li>BigBoy <code>.130</code> full <code>cargo test -p mde-musicd -- --nocapture</code>: <strong>157 passed,<br>
+  0 failed</strong>; doctests: <strong>0 passed, 0 failed</strong>.</li>
+<li><code>.90</code> exact touched-file <code>rustfmt --edition 2021 --check</code>: passed.</li>
+<li>Local <code>git diff --check</code> for the three touched Music service files: passed.</li>
+</ul>
+<p>Source SHA-256:</p>
+<pre><code class="language-text">8d84ed6383b9167225720493c3fa42af232e3a343c75480cc76cba9fed3762d2  crates/services/mde-musicd/src/state.rs
+5bcdcdee34580f314054b05f71e7d4eaf9b50da9bd2c0f69bb3e8c846bf0536e  crates/services/mde-musicd/src/engine.rs
+344a13dfe966c75ae9e021a67e9ffdee819c83b97c7364592e01088f047637c6  crates/services/mde-musicd/src/bus_responder.rs
+</code></pre>
+<h2 id="open-acceptance">Open acceptance</h2>
+<p>The farm suite proves bounded completion persistence and the reachable daemon<br>
+resume path, but it does not prove audible output or cross-seat timing. Live<br>
+cpal playback, two-seat position continuity, DLNA/provider playback, and Dell<br>
+hardware acceptance remain required. A missing local queue song or admitted<br>
+source/cache intentionally retains the completion for review/retry.</p>

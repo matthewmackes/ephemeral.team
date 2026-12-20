@@ -1,0 +1,127 @@
+<h1 id="map2-api-quality-and-integration-surface-evaluation">MAP2 API Quality and Integration Surface Evaluation</h1>
+<h2 id="executive-assessment">Executive assessment</h2>
+<p>MAP2 exposes a very large control plane and does generate an OpenAPI spec, but it is not yet an integration-grade API. The current surface is broad enough to power most of the product, yet it is inconsistent in style, weakly secured, under-documented on failures and events, and too RPC-heavy for serious third-party automation.</p>
+<h2 id="evidence-baseline">Evidence baseline</h2>
+<p>This review uses the generated inventory from <code>scripts/generate_api_inventory.py</code> and the live FastAPI app state.</p>
+<ul>
+<li>OpenAPI paths: <code>1106</code></li>
+<li>HTTP operations: <code>1227</code></li>
+<li>WebSocket routes: <code>9</code></li>
+<li>Source-inferred event/message types: <code>29</code></li>
+<li>Duplicate operation-ID warnings: <code>5</code></li>
+<li>Untagged HTTP operations: <code>14</code></li>
+<li>Operations with documented responses only <code>200</code> + <code>422</code>: <code>688</code></li>
+<li>Operations with documented response only <code>200</code>: <code>539</code></li>
+<li>Operations with documented <code>500</code> response: <code>0</code></li>
+<li>Operations with request examples: <code>0</code></li>
+<li>Operations with response examples: <code>0</code></li>
+</ul>
+<p>Largest API domains by <code>/api/&lt;subsystem&gt;</code> operation count:</p>
+<ul>
+<li><code>engine</code>: <code>188</code></li>
+<li><code>midi</code>: <code>123</code></li>
+<li><code>tesira</code>: <code>78</code></li>
+<li><code>cluster</code>: <code>71</code></li>
+<li><code>audio</code>: <code>45</code></li>
+<li><code>mpx1</code>: <code>45</code></li>
+<li><code>v2</code>: <code>41</code></li>
+<li><code>avb</code>: <code>37</code></li>
+</ul>
+<h2 id="what-is-genuinely-good">What is genuinely good</h2>
+<ul>
+<li>MAP2 does expose a live OpenAPI document instead of forcing integrators to reverse-engineer route files.</li>
+<li>Operation summary coverage is strong: the inventory found <code>0</code> operations missing a summary.</li>
+<li>Path-parameter naming is internally consistent: parameter names are snake_case and the inventory found <code>0</code> camelCase parameter names.</li>
+<li>The API already covers many serious domains, especially engine control, MIDI, Tesira, cluster management, AVB, and diagnostics.</li>
+<li>The <code>/api/v2/midi/*</code> surface shows that the codebase can support explicit versioning when discipline is applied.</li>
+</ul>
+<h2 id="major-findings">Major findings</h2>
+<h3 id="1-the-api-is-too-rpc-heavy-for-a-platform-this-large">1. The API is too RPC-heavy for a platform this large</h3>
+<p>The route inventory found <code>174</code> action-oriented paths such as:</p>
+<ul>
+<li><code>POST /api/audio/start</code></li>
+<li><code>POST /api/audio/stop</code></li>
+<li><code>POST /api/audio/restart</code></li>
+<li><code>POST /api/avb/router/connect</code></li>
+<li><code>POST /api/avb/router/disconnect</code></li>
+<li><code>POST /api/cluster/nodes/{node_id}/reboot</code></li>
+<li><code>POST /api/cluster/update/validate</code></li>
+</ul>
+<p>This style is workable internally, but it scales poorly for external integrators. It makes idempotency, replay safety, capability discovery, and client generation harder than a more resource-oriented contract would.</p>
+<h3 id="2-versioning-is-inconsistent">2. Versioning is inconsistent</h3>
+<p>MAP2 does have a versioned island, but it is narrow. The live surface currently shows <code>35</code> unique versioned paths, almost entirely under <code>/api/v2/midi/*</code>, plus <code>/api/version</code>, while the other ~<code>1000+</code> paths remain unversioned.</p>
+<p>That creates two incompatible integration stories inside one platform:</p>
+<ul>
+<li>one part of the API signals contract evolution explicitly</li>
+<li>most of the API has no version boundary at all</li>
+</ul>
+<p>For serious integrations, that is not enough. A client cannot tell which contract is stable, experimental, or subject to silent breakage.</p>
+<h3 id="3-error-contracts-are-badly-under-specified">3. Error contracts are badly under-specified</h3>
+<p>The OpenAPI spec under-describes runtime failures.</p>
+<ul>
+<li><code>688</code> operations advertise only <code>200</code> and FastAPI's automatic <code>422</code></li>
+<li><code>539</code> operations advertise only <code>200</code></li>
+<li><code>0</code> operations advertise a <code>500</code> response</li>
+</ul>
+<p>But route code clearly raises many runtime errors. For example, <a href="/home/mm/map2-audio/app/routes/auth.py:80">auth.py</a> raises <code>HTTPException(500, ...)</code>, and <a href="/home/mm/map2-audio/app/routes/tesira.py:544">tesira.py</a> and nearby endpoints raise <code>502</code>, <code>503</code>, <code>409</code>, <code>404</code>, and <code>500</code> failures using ad-hoc <code>detail</code> strings.</p>
+<p>The result is an API that may be operable by the web UI, but is hostile to external automation because failure handling cannot be modeled reliably from the published contract.</p>
+<h3 id="4-authentication-and-authorization-are-not-platform-grade">4. Authentication and authorization are not platform-grade</h3>
+<p>The generated inventory found <code>0</code> operations with an authorization header parameter in the OpenAPI contract. The only obvious authentication route in the reviewed surface is <a href="/home/mm/map2-audio/app/routes/auth.py:16">auth.py</a>, which exposes <code>/api/auth/special-backdoor</code> and falls back to the default password <code>backdoor</code> when <code>SPECIAL_MODE_PASSWORD</code> is unset.</p>
+<p>That is not a real control-plane security model. There is no evidence here of a consistent API-wide authentication dependency, token scheme, or role-based authorization boundary. For a platform that exposes cluster management, device control, reboot/shutdown flows, and system mutation, this is a critical gap.</p>
+<h3 id="5-eventing-exists-but-the-event-contract-is-not-formalized">5. Eventing exists, but the event contract is not formalized</h3>
+<p>MAP2 does support push-style realtime behavior.</p>
+<ul>
+<li>WebSocket routes: <code>9</code></li>
+<li>Source-inferred event/message types: <code>29</code></li>
+<li>Representative event/message types: <code>meter_update</code>, <code>pipewire_metrics</code>, <code>mpx1:state</code>, <code>heartbeat</code>, <code>flow_snapshot_loaded</code>, <code>scan_complete</code></li>
+</ul>
+<p>That is useful, but the event surface is not documented like a first-class contract. The WebSocket routes are not described in OpenAPI, event payload schemas are not published, and there are no request or response examples to anchor client implementations. The inventory also found <code>0</code> subscribe-style REST paths, which means external clients must infer the realtime model from source or trial-and-error.</p>
+<h3 id="6-documentation-is-present-but-not-integration-friendly">6. Documentation is present, but not integration-friendly</h3>
+<p>The spec is available, summaries are present, and tags exist for most operations, but the integration ergonomics are still weak.</p>
+<ul>
+<li>request examples: <code>0</code></li>
+<li>response examples: <code>0</code></li>
+<li>duplicate operation-ID warnings: <code>5</code></li>
+<li>untagged operations: <code>14</code></li>
+</ul>
+<p>The duplicate operation-ID warnings are especially important because client generation often depends on stable unique operation identifiers. The current warnings are:</p>
+<ul>
+<li><code>upload_nam_model_api_nam_upload_post</code></li>
+<li><code>list_snapshots_api_engine_snapshots_get</code></li>
+<li><code>get_node_health_api_cluster_health__node_id__get</code></li>
+<li><code>get_update_schedule_api_cluster_update_schedule_get</code></li>
+<li><code>get_update_history_api_cluster_update_history_get</code></li>
+</ul>
+<p>Even if the UI tolerates this, downstream SDK generators and API diff tooling often do not.</p>
+<h3 id="7-bulk-automation-support-is-thin-relative-to-surface-area">7. Bulk automation support is thin relative to surface area</h3>
+<p>The inventory found only a small number of explicit bulk or batch routes across the full platform.</p>
+<ul>
+<li>bulk routes: <code>5</code></li>
+<li>batch routes: <code>2</code></li>
+</ul>
+<p>Examples include Tesira DSP bulk get/set, NAM bulk rename, plugin-tag bulk actions, and upload batch handling. That is not much for a <code>1227</code>-operation platform. Integrators trying to orchestrate many nodes, channels, presets, or control points will end up making chatty multi-call sequences that are harder to keep consistent.</p>
+<h2 id="integration-grade-redesign-priorities">Integration-grade redesign priorities</h2>
+<h3 id="immediate">Immediate</h3>
+<ul>
+<li>Introduce a mandatory API-wide authentication and authorization model.</li>
+<li>Remove the implicit <code>backdoor</code> fallback behavior from special-mode authentication.</li>
+<li>Standardize an error envelope and document non-<code>200</code> responses in OpenAPI.</li>
+<li>Eliminate duplicate operation-ID warnings so client generators get stable output.</li>
+</ul>
+<h3 id="near-term">Near term</h3>
+<ul>
+<li>Publish a first-class event contract for each WebSocket route: message types, payload schemas, cadence, and backpressure expectations.</li>
+<li>Move the broad unversioned control plane toward explicit contract versioning.</li>
+<li>Add request and response examples for the highest-value domains: engine, midi, tesira, cluster, avb.</li>
+<li>Reduce RPC-style verbs where resource/state endpoints would be clearer and more automatable.</li>
+</ul>
+<h3 id="structural">Structural</h3>
+<ul>
+<li>Define a canonical external API surface distinct from internal UI convenience routes.</li>
+<li>Add bulk and transactional operations for common orchestration workflows.</li>
+<li>Establish stability tiers for endpoints so integrators can distinguish stable contracts from experimental surfaces.</li>
+<li>Generate SDK-safe contract artifacts as part of CI, with duplicate-ID, undocumented-error, and missing-example checks.</li>
+</ul>
+<h2 id="final-verdict">Final verdict</h2>
+<p>MAP2's API is powerful, but it is still an internal-product control plane masquerading as a polished public integration surface. It has the breadth needed for serious automation, yet not the contract discipline, security model, failure modeling, or realtime documentation that serious integrators will expect.</p>
+<p>In its current state, the API is useful for MAP2 itself and for expert operators willing to read source code. It is not yet a professional external platform contract.</p>

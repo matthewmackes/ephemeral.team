@@ -1,0 +1,39 @@
+<h1 id="wl-arch-010-compute-firewall-outcome-boundary-r18-2026-08-09">WL-ARCH-010 compute firewall outcome boundary r18 — 2026-08-09</h1>
+<p>The compute exposure worker now verifies the exact signed body before writing a<br>
+root-worker-local action reservation, consuming the one-use capability, or<br>
+touching firewalld. The bounded journal lives at<br>
+<code>/var/lib/mackesd/compute-expose/action-journal.json</code>; it is mode-0600,<br>
+owner-checked, size/schema/invariant checked, and replaced with the existing<br>
+fsync-plus-rename atomic sealed-file helper. It contains typed action/rule facts<br>
+and bounded results, never the armed token, raw command, or stderr.</p>
+<p>An authorized action is cursor-acknowledged only after its ULID-correlated<br>
+<code>reply/&lt;request-ulid&gt;</code> result is published. A crash after capability consumption<br>
+recovers a terminal record directly, or reconciles a prepared record against the<br>
+startup-seeded active firewalld shadow without reauthorizing or rerunning the<br>
+mutation. Applied, partial, and failed counts mean active projection changes:<br>
+reload failure is partial with <code>applied=0</code> and every attempted change counted as<br>
+failed-to-activate. Failed additions and removals do not fabricate active-state<br>
+changes. Mesh unexpose now uses the same local Nebula destination address as<br>
+expose, so its exact rich-rule removal body matches the prior addition.</p>
+<h2 id="focused-farm-verification">Focused farm verification</h2>
+<p>Machine 194 (<code>172.20.0.170</code>), slot <code>arch010-firewall-outcome-r18</code>, clean tracked<br>
+HEAD plus only <code>compute_expose.rs</code> because unrelated shared-worktree<br>
+<code>node_grade.rs</code> edits did not compile:</p>
+<pre><code class="language-text">cargo test -p mackesd \
+  workers::compute_expose::tests::failed_expose_reply_retry_and_reload_counts_are_honest \
+  -- --exact
+</code></pre>
+<p>Result: <strong>1 passed, 0 failed, 4,398 filtered out</strong>. The regression recreates the<br>
+worker after an exact-reply failure, proves durable terminal replay, simulates a<br>
+crash with only the prepared reservation after nonce consumption, proves no<br>
+mutation rerun, checks failed and reload-partial counts, rejects fabricated<br>
+active rules, and compares the Mesh add/remove rich-rule bodies exactly.</p>
+<p>Source SHA-256:<br>
+<code>5146c06162733a5e2d229de456033dd6ad96494e25a747e7b26889655e469e2e</code>.</p>
+<h2 id="remaining-limitations">Remaining limitations</h2>
+<p>This focused checkpoint does not claim package or installed-seat firewalld<br>
+proof. Prepared-action restart classification depends on the worker startup<br>
+seed having read the real active firewalld rules before polling, as the<br>
+production run path does. The journal retains at most 1,024 action records;<br>
+older exact replies remain in Bus persistence but cannot be reconstructed from<br>
+the local journal after that bounded retention window.</p>

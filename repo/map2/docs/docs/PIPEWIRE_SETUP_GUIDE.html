@@ -1,0 +1,342 @@
+<h1 id="pipewire-and-jack-integration-setup-guide">PipeWire and JACK Integration Setup Guide</h1>
+<p><strong>Platform:</strong> MAP2 Audio Engine v2.0 with PipeWire<br>
+<strong>Date:</strong> February 8, 2026</p>
+<hr>
+<h2 id="architecture-overview">Architecture Overview</h2>
+<p>The MAP2 audio platform now uses <strong>PipeWire</strong> as the primary audio server, with <strong>JACK compatibility layer</strong> for application routing:</p>
+<pre><code>┌─────────────────────────────────────────────────────────────┐
+│                    Audio Applications                        │
+│                                                              │
+│  MAP2 Engine  │  DAW  │  Media Player  │  Video Editor     │
+└────────────────┬──────────┬────────────┬────────────────────┘
+                 │          │            │
+                 └──────────┴────────────┘
+                          │
+        ┌─────────────────▼─────────────────┐
+        │    PipeWire Graph Engine          │
+        │  - Session Management             │
+        │  - Automatic Routing              │
+        │  - Plugin Discovery               │
+        │  - JACK Compatibility Layer       │
+        └──────────────┬──────────────────┘
+                       │
+        ┌──────────────▼──────────────────┐
+        │   Audio Hardware Drivers         │
+        │  - ALSA (kernel)                 │
+        │  - JACK (optional)               │
+        │  - USB Audio Interfaces          │
+        └─────────────────────────────────┘
+</code></pre>
+<hr>
+<h2 id="key-improvements">Key Improvements</h2>
+<h3 id="1-automatic-device-discovery">1. Automatic Device Discovery</h3>
+<ul>
+<li>PipeWire automatically detects USB audio interfaces</li>
+<li>No hardcoded device names needed</li>
+<li>Works with any ALSA-compatible interface</li>
+</ul>
+<h3 id="2-hot-plugging">2. Hot-Plugging</h3>
+<ul>
+<li>USB audio devices can be connected/disconnected without restart</li>
+<li>PipeWire automatically routes to new device</li>
+<li>No application restart required</li>
+</ul>
+<h3 id="3-latency-management">3. Latency Management</h3>
+<ul>
+<li>Configurable quantum (buffer size) at PipeWire level</li>
+<li>Automatic latency compensation between applications</li>
+<li>Lower latency than pure ALSA</li>
+</ul>
+<h3 id="4-jack-compatibility">4. JACK Compatibility</h3>
+<ul>
+<li>JACK applications work transparently via PipeWire</li>
+<li>No separate JACK server needed</li>
+<li>Can mix JACK and native PipeWire applications</li>
+</ul>
+<hr>
+<h2 id="configuration">Configuration</h2>
+<h3 id="environment-variables">Environment Variables</h3>
+<pre><code class="language-bash"># Enable PipeWire backend (default)
+export MAP2_AUDIO_BACKEND=pipewire
+
+# Use PipeWire's JACK compatibility (recommended)
+export MAP2_PIPEWIRE_USE_JACK=1
+
+# Let PipeWire choose device (recommended)
+export MAP2_AUDIO_DEVICE=
+
+# Or specify explicit device
+export MAP2_AUDIO_DEVICE=&quot;hw:Scarlett2i2&quot;
+
+# Audio parameters
+export MAP2_SAMPLE_RATE=48000
+export MAP2_BUFFER_SIZE=256
+</code></pre>
+<h3 id="configuration-file">Configuration File</h3>
+<p>Edit <code>/etc/map2/audio_config.json</code>:</p>
+<pre><code class="language-json">{
+  &quot;audio&quot;: {
+    &quot;engine&quot;: &quot;juce&quot;,
+    &quot;backend&quot;: &quot;pipewire&quot;,
+    &quot;pipewire_use_jack&quot;: true,
+    &quot;device&quot;: null,
+    &quot;sample_rate&quot;: 48000,
+    &quot;buffer_size&quot;: 256,
+    &quot;channels&quot;: 2,
+    &quot;latency_compensation&quot;: 0.0
+  }
+}
+</code></pre>
+<hr>
+<h2 id="pipewire-system-configuration">PipeWire System Configuration</h2>
+<h3 id="1-install-pipewire">1. Install PipeWire</h3>
+<p><strong>Fedora/RHEL:</strong></p>
+<pre><code class="language-bash">sudo dnf install pipewire pipewire-alsa pipewire-jack pipewire-jack-audio-connection-kit
+sudo dnf install wireplumber  # Audio policy manager
+</code></pre>
+<p><strong>Ubuntu/Debian:</strong></p>
+<pre><code class="language-bash">sudo apt install pipewire pipewire-alsa pipewire-jack-mono pipewire-audio-client-libraries
+sudo apt install wireplumber  # Audio policy manager
+</code></pre>
+<h3 id="2-enable-pipewire-user-session">2. Enable PipeWire User Session</h3>
+<pre><code class="language-bash"># Start PipeWire for current user
+systemctl --user start pipewire
+systemctl --user enable pipewire
+
+# Start WireContext (session manager)
+systemctl --user start wireplumber
+systemctl --user enable wireplumber
+</code></pre>
+<h3 id="3-verify-installation">3. Verify Installation</h3>
+<pre><code class="language-bash"># Check PipeWire is running
+pgrep -a pipewire
+
+# Check available devices
+pw-dump | grep &quot;alsa.card&quot;
+
+# Check JACK compatibility
+pw-jack jack_lsp
+</code></pre>
+<hr>
+<h2 id="alsa-bridge-configuration">ALSA Bridge Configuration</h2>
+<p>PipeWire provides transparent ALSA compatibility. For better control, configure <code>~/.config/pipewire/pipewire.conf.d/99-alsa.conf</code>:</p>
+<pre><code class="language-conf"># ALSA configuration for MAP2
+
+context.modules = [
+  {
+    name = libpipewire-module-alsa-card
+    args = {
+      device.profile = stereo  # or &quot;iec958-stereo&quot; for S/PDIF
+      alsa.format = S24_3LE
+      alsa.rate = 48000
+    }
+  }
+]
+</code></pre>
+<hr>
+<h2 id="usb-audio-interface-setup">USB Audio Interface Setup</h2>
+<h3 id="supported-interfaces">Supported Interfaces</h3>
+<p>The platform has been tested with:<br>
+- <strong>Hotone Jogg</strong> (2in/2out, USB)<br>
+- <strong>Edirol UA-1000</strong> (10in/10out, USB 2.0)<br>
+- <strong>Scarlett 2i2</strong> (2in/2out, USB)<br>
+- <strong>Presonus Quantum</strong> (8in/8out, Thunderbolt)</p>
+<h3 id="usb-rules-udev">USB Rules (udev)</h3>
+<p>Create <code>/etc/udev/rules.d/99-map2-audio.rules</code>:</p>
+<pre><code class="language-bash"># Hotone Jogg
+SUBSYSTEMS==&quot;usb&quot;, ATTRS{idVendor}==&quot;84ef&quot;, ATTRS{idProduct}==&quot;0014&quot;, MODE=&quot;0666&quot;
+
+# Edirol UA-1000
+SUBSYSTEMS==&quot;usb&quot;, ATTRS{idVendor}==&quot;0582&quot;, ATTRS{idProduct}==&quot;0044&quot;, MODE=&quot;0666&quot;
+
+# Scarlett 2i2
+SUBSYSTEMS==&quot;usb&quot;, ATTRS{idVendor}==&quot;154e&quot;, ATTRS{idProduct}==&quot;1203&quot;, MODE=&quot;0666&quot;
+</code></pre>
+<p>Then reload:</p>
+<pre><code class="language-bash">sudo udevadm control --reload-rules
+sudo udevadm trigger
+</code></pre>
+<h3 id="prevent-autosuspend">Prevent Autosuspend</h3>
+<p>Create <code>/etc/udev/rules.d/99-usb-autosuspend.rules</code>:</p>
+<pre><code class="language-bash"># Disable autosuspend for audio interfaces
+SUBSYSTEMS==&quot;usb&quot;, ATTRS{idVendor}==&quot;84ef&quot;, ATTRS{idProduct}==&quot;0014&quot;, \
+  RUN+=&quot;/bin/sh -c 'echo -1 &gt; /sys/bus/usb/devices/$DEVPATH/power/autosuspend_delay_ms'&quot;
+
+SUBSYSTEMS==&quot;usb&quot;, ATTRS{idVendor}==&quot;0582&quot;, ATTRS{idProduct}==&quot;0044&quot;, \
+  RUN+=&quot;/bin/sh -c 'echo -1 &gt; /sys/bus/usb/devices/$DEVPATH/power/autosuspend_delay_ms'&quot;
+</code></pre>
+<hr>
+<h2 id="real-time-optimization">Real-Time Optimization</h2>
+<h3 id="cpu-affinity">CPU Affinity</h3>
+<p>Configure systemd service for real-time priority (<code>/etc/systemd/system/map2-backend.service</code>):</p>
+<pre><code class="language-ini">[Service]
+Type=notify
+Nice=-10
+CPUAffinity=1-4
+ProtectSystem=strict
+
+# Real-time priority (if running as root)
+RLimit=RT_PRI
+RLimit_RTPRIO=95
+</code></pre>
+<h3 id="pipewire-quantum">PipeWire Quantum</h3>
+<p>Configure quantum (buffer size) in <code>~/.config/pipewire/pipewire.conf</code>:</p>
+<pre><code class="language-conf"># Latency settings
+default.clock.rate = 48000
+default.clock.quantum = 256  # Must be power of 2
+default.clock.min-quantum = 64
+default.clock.max-quantum = 8192
+</code></pre>
+<p>Smaller quantum = lower latency but higher CPU usage.</p>
+<hr>
+<h2 id="jack-integration">JACK Integration</h2>
+<h3 id="running-as-jack-server-alternative">Running as JACK Server Alternative</h3>
+<p>If you need true JACK compatibility (bridging non-PipeWire JACK apps):</p>
+<pre><code class="language-bash"># Start PipeWire JACK server
+pw-jack jackd -d dummy
+</code></pre>
+<h3 id="connect-jack-applications-to-pipewire">Connect JACK Applications to PipeWire</h3>
+<pre><code class="language-bash"># List available ports
+pw-jack jack_lsp
+
+# Connect MAP2 output to system playback
+pw-jack jack_connect map2:out_l system:playback_1
+pw-jack jack_connect map2:out_r system:playback_2
+</code></pre>
+<hr>
+<h2 id="troubleshooting">Troubleshooting</h2>
+<h3 id="1-no-audio-output">1. No Audio Output</h3>
+<p><strong>Check PipeWire status:</strong></p>
+<pre><code class="language-bash">systemctl --user status pipewire
+</code></pre>
+<p><strong>Check devices visible:</strong></p>
+<pre><code class="language-bash">pw-dump -N | grep &quot;audio.device&quot;
+</code></pre>
+<p><strong>Restart PipeWire:</strong></p>
+<pre><code class="language-bash">systemctl --user restart pipewire wireplumber
+</code></pre>
+<h3 id="2-audio-cracklingdropouts">2. Audio Crackling/Dropouts</h3>
+<p><strong>Increase quantum (buffer size):</strong></p>
+<pre><code class="language-bash"># In ~/.config/pipewire/pipewire.conf
+default.clock.quantum = 512  # Instead of 256
+</code></pre>
+<p><strong>Check CPU usage:</strong></p>
+<pre><code class="language-bash"># Monitor in real-time
+top -p $(pgrep -f &quot;map2-backend&quot;)
+</code></pre>
+<h3 id="3-usb-device-not-detected">3. USB Device Not Detected</h3>
+<p><strong>Check USB connection:</strong></p>
+<pre><code class="language-bash">lsusb | grep -i audio
+arecord -l  # ALSA devices
+</code></pre>
+<p><strong>Manually add to PipeWire:</strong></p>
+<pre><code class="language-bash"># In ~/.config/pipewire/pipewire.conf.d/alsa.conf
+context.modules = [
+  {
+    name = libpipewire-module-alsa-card
+    args = {
+      device = &quot;hw:CARD=Jogg,DEV=0&quot;
+    }
+  }
+]
+</code></pre>
+<h3 id="4-jack-apps-not-working">4. JACK Apps Not Working</h3>
+<p><strong>Enable JACK support:</strong></p>
+<pre><code class="language-bash">pw-jack -s jack_connect APP_NAME:out system:playback
+</code></pre>
+<p><strong>Or configure jack bridge:</strong></p>
+<pre><code class="language-bash">pw-jack jackd -d alsa -d hw:0
+</code></pre>
+<hr>
+<h2 id="performance-monitoring">Performance Monitoring</h2>
+<h3 id="monitor-pipewire-graph">Monitor PipeWire Graph</h3>
+<pre><code class="language-bash"># Real-time graph visualization
+qpwgraph
+
+# Command-line graph dump
+pw-dump | grep -E &quot;node|port|link&quot;
+
+# Monitor CPU usage per plugin
+pw-dump | grep cpu-load
+</code></pre>
+<h3 id="monitor-map2-engine">Monitor MAP2 Engine</h3>
+<pre><code class="language-bash"># Check engine metrics via API
+curl http://localhost:8080/api/engine/metrics
+
+# Response:
+{
+  &quot;cpu_usage_percent&quot;: 12.5,
+  &quot;total_latency_ms&quot;: 11.2,
+  &quot;active_plugins&quot;: 8,
+  &quot;sample_rate&quot;: 48000,
+  &quot;buffer_size&quot;: 256
+}
+</code></pre>
+<h3 id="system-audio-analysis">System Audio Analysis</h3>
+<pre><code class="language-bash"># Record 10 seconds of audio
+arecord -f S24_3LE -r 48000 -c 2 -d 10 test.wav
+
+# Analyze for dropouts/issues
+audacity test.wav
+</code></pre>
+<hr>
+<h2 id="advanced-configuration">Advanced Configuration</h2>
+<h3 id="custom-alsa-configuration">Custom ALSA Configuration</h3>
+<p>Create <code>~/.asoundrc</code>:</p>
+<pre><code class="language-conf">pcm.!default {
+  type hw
+  card 0
+  device 0
+  format S24_3LE
+  rate 48000
+}
+
+ctl.!default {
+  type hw
+  card 0
+}
+</code></pre>
+<h3 id="pipewire-node-properties">PipeWire Node Properties</h3>
+<p>Configure in <code>/etc/pipewire/pipewire.conf</code>:</p>
+<pre><code class="language-conf"># For MAP2 specifically
+contexts.0.objects = [
+  {
+    factory = adapter
+    args = {
+      factory.name = support.null-audio-sink
+      node.name = &quot;MAP2 Engine&quot;
+      node.description = &quot;MAP2 Audio Processing&quot;
+      audio.channels = 2
+      audio.rate = 48000
+      audio.format = &quot;S24_3LE&quot;
+    }
+  }
+]
+</code></pre>
+<hr>
+<h2 id="verification-checklist">Verification Checklist</h2>
+<ul>
+<li>[ ] PipeWire running: <code>systemctl --user status pipewire</code></li>
+<li>[ ] WireContext running: <code>systemctl --user status wireplumber</code></li>
+<li>[ ] USB device detected: <code>pw-dump | grep usb</code></li>
+<li>[ ] MAP2 backend started: <code>systemctl status map2-backend</code></li>
+<li>[ ] Audio flowing: <code>pw-dump | grep "state: \"RUNNING\""</code></li>
+<li>[ ] No XRUN errors: <code>dmesg | grep xrun</code></li>
+<li>[ ] CPU usage reasonable: <code>top -p $(pgrep map2)</code></li>
+<li>[ ] Latency acceptable: <code>curl .../metrics | jq .total_latency_ms</code></li>
+</ul>
+<hr>
+<h2 id="references">References</h2>
+<ul>
+<li><strong>PipeWire Documentation:</strong> https://pipewire.org/</li>
+<li><strong>JACK Compatibility:</strong> https://pipewire.org/module-jack</li>
+<li><strong>WireContext (WirePlumber):</strong> https://gitlab.freedesktop.org/pipewire/wireplumber</li>
+<li><strong>ALSA Configuration:</strong> https://www.alsa-project.org/</li>
+</ul>
+<hr>
+<h2 id="support">Support</h2>
+<p>For audio issues:<br>
+1. Check logs: <code>journalctl --user -u pipewire -f</code><br>
+2. Check metrics: <code>curl http://localhost:8080/api/engine/metrics</code><br>
+3. Verify device: <code>pw-dump | grep audio</code><br>
+4. Run diagnostics: <code>systemctl --user restart pipewire wireplumber</code></p>

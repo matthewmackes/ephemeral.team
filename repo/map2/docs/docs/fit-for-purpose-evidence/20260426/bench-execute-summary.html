@@ -1,0 +1,659 @@
+<h1 id="bench-execution-summary">Bench Execution Summary</h1>
+<p>Date: 2026-04-26 13:17 EDT</p>
+<h2 id="scope">Scope</h2>
+<p>Executed the front of the remaining hardware-backed testing queue from <code>T2458</code>:</p>
+<ul>
+<li><code>T055</code> UA-1000 analog loopback latency matrix</li>
+<li><code>T219-F</code> drum-machine full-stack integration qualification</li>
+<li><code>T099</code> dynamic-response blind A/B readiness check</li>
+</ul>
+<p>The external-device tail remains blocked by design: <code>T066-subQ</code>, <code>T066-subR</code>, <code>T563</code>, and <code>T203-subK</code>.</p>
+<h2 id="host-preflight">Host Preflight</h2>
+<ul>
+<li>Backend API health: <code>curl http://127.0.0.1:8080/api/health</code> -&gt; HTTP <code>200</code></li>
+<li>Frontend health: <code>curl http://127.0.0.1:3000/</code> -&gt; HTTP <code>200</code></li>
+<li><code>map2-web-prod.service</code>: <code>active</code></li>
+<li>JACK graph: visible devices are <code>Jogg USB Audio</code>, built-in analog audio, MAP2/JUCE MIDI bridge, and PipeWire MIDI bridge</li>
+<li>ALSA sequencer: available; visible clients include <code>Midi Through</code>, <code>RtMidiOut Client MAP2:Maschine-MK1</code>, <code>JUCE</code>, <code>MAP2 Audio Engine</code>, and PipeWire MIDI endpoints</li>
+<li><code>amidi -l</code>: no raw MIDI hardware device entries</li>
+</ul>
+<h2 id="t055-ua-1000-loopback">T055 UA-1000 Loopback</h2>
+<p>Command:</p>
+<pre><code class="language-bash">python3 scripts/run_t055_ua1000_loopback_matrix.py \
+  --output-dir docs/fit-for-purpose-evidence/20260426/t055-execute \
+  --duration 15 \
+  --trials 3
+</code></pre>
+<p>Result: <code>BLOCKED</code></p>
+<p>Evidence:</p>
+<ul>
+<li><code>docs/fit-for-purpose-evidence/20260426/t055-execute/t055-loopback-matrix-summary.json</code></li>
+<li><code>docs/fit-for-purpose-evidence/20260426/t055-execute/T055_UA1000_LOOPBACK_MATRIX_SUMMARY.md</code></li>
+<li><code>docs/fit-for-purpose-evidence/20260426/t055-execute/jack_lsp.txt</code></li>
+</ul>
+<p>Reason: UA-1000 JACK ports are absent from the current JACK graph. The host is still on <code>Jogg USB Audio</code> / built-in audio, so no physical UA-1000 tuned-vs-rollback matrix can execute.</p>
+<h3 id="connected-device-rerun">Connected-device rerun</h3>
+<p>Date: 2026-04-26 13:43 EDT</p>
+<p>Rerun command:</p>
+<pre><code class="language-bash">python3 scripts/run_t055_ua1000_loopback_matrix.py \
+  --output-dir docs/fit-for-purpose-evidence/20260426/t055-rerun-connected \
+  --duration 15 \
+  --trials 3 \
+  --jack-playback-port 'EDIROL UA-1000 Pro:playback_AUX0' \
+  --jack-capture-port 'EDIROL UA-1000 Pro:capture_AUX0'
+</code></pre>
+<p>Result: <code>FAIL</code></p>
+<p>Observed:</p>
+<ul>
+<li>UA-1000 JACK ports were present: <code>capture_AUX0..3</code>, <code>playback_AUX0..3</code>, <code>monitor_AUX0..3</code>, and UA-1000 MIDI bridge ports.</li>
+<li>Matrix preflight passed, but all tuned and rollback trials failed before writing trial JSON.</li>
+<li><code>jack_iodelay</code> reported no loopback latency samples.</li>
+<li>Manual 4-second probes across all 16 AUX playback/capture pairings (<code>AUX0..3</code> x <code>AUX0..3</code>) also returned no loopback samples.</li>
+</ul>
+<p>Evidence:</p>
+<ul>
+<li><code>docs/fit-for-purpose-evidence/20260426/t055-rerun-connected/t055-loopback-matrix-summary.json</code></li>
+<li><code>docs/fit-for-purpose-evidence/20260426/t055-rerun-connected/T055_UA1000_LOOPBACK_MATRIX_SUMMARY.md</code></li>
+<li><code>docs/fit-for-purpose-evidence/20260426/t055-rerun-connected/probes/</code></li>
+</ul>
+<p>Status: device enumeration is no longer blocked, but the task remains blocked/failed on physical loopback signal or JACK routing. The next attempt should verify the analog patch path with signal present on the selected UA-1000 input before rerunning the matrix.</p>
+<h3 id="all-eight-loopback-rerun">All-eight loopback rerun</h3>
+<p>Date: 2026-04-26</p>
+<p>Setup:</p>
+<ul>
+<li>UA-1000 rebooted into <code>44.1 kHz</code> mode.</li>
+<li>JACK/PipeWire exposed <code>playback_AUX0..9</code> and <code>capture_AUX0..11</code>.</li>
+<li>Physical loopbacks connected for channels 1 through 8.</li>
+<li><code>scripts/measure_latency.sh</code> was fixed to detect this host's <code>jack_iodelay</code> client names (<code>jack_delay:out</code> / <code>jack_delay:in</code>) and to fall back to <code>pw-link</code> when <code>jack_connect</code> does not establish PipeWire JACK links.</li>
+</ul>
+<p>Result: <code>FAIL</code></p>
+<p>Observed:</p>
+<ul>
+<li>All eight same-index pairs produced measurable samples, confirming the physical signal path is alive.</li>
+<li>Every channel failed the latency gate with unstable/high round-trip values.</li>
+<li>No XRUNs were reported during the eight-channel pass.</li>
+</ul>
+<p>Summary:</p>
+<table>
+<thead>
+<tr>
+<th>Channel</th>
+<th>JACK pair</th>
+<th style="text-align: right;">Gate</th>
+<th style="text-align: right;">Mean ms</th>
+<th style="text-align: right;">P95 ms</th>
+<th style="text-align: right;">Jitter p95 ms</th>
+<th style="text-align: right;">XRUNs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td><code>playback_AUX0</code> -&gt; <code>capture_AUX0</code></td>
+<td style="text-align: right;">FAIL</td>
+<td style="text-align: right;">310.3383</td>
+<td style="text-align: right;">1161.242</td>
+<td style="text-align: right;">1161.242</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>2</td>
+<td><code>playback_AUX1</code> -&gt; <code>capture_AUX1</code></td>
+<td style="text-align: right;">FAIL</td>
+<td style="text-align: right;">1015.3517</td>
+<td style="text-align: right;">1032.641</td>
+<td style="text-align: right;">64.169</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>3</td>
+<td><code>playback_AUX2</code> -&gt; <code>capture_AUX2</code></td>
+<td style="text-align: right;">FAIL</td>
+<td style="text-align: right;">421.8012</td>
+<td style="text-align: right;">1160.586</td>
+<td style="text-align: right;">1151.384</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>4</td>
+<td><code>playback_AUX3</code> -&gt; <code>capture_AUX3</code></td>
+<td style="text-align: right;">FAIL</td>
+<td style="text-align: right;">710.3597</td>
+<td style="text-align: right;">1161.219</td>
+<td style="text-align: right;">1150.655</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>5</td>
+<td><code>playback_AUX4</code> -&gt; <code>capture_AUX4</code></td>
+<td style="text-align: right;">FAIL</td>
+<td style="text-align: right;">413.2567</td>
+<td style="text-align: right;">1331.962</td>
+<td style="text-align: right;">1278.683</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>6</td>
+<td><code>playback_AUX5</code> -&gt; <code>capture_AUX5</code></td>
+<td style="text-align: right;">FAIL</td>
+<td style="text-align: right;">588.6588</td>
+<td style="text-align: right;">1331.921</td>
+<td style="text-align: right;">1321.327</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>7</td>
+<td><code>playback_AUX6</code> -&gt; <code>capture_AUX6</code></td>
+<td style="text-align: right;">FAIL</td>
+<td style="text-align: right;">330.9484</td>
+<td style="text-align: right;">1161.250</td>
+<td style="text-align: right;">1108.617</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>8</td>
+<td><code>playback_AUX7</code> -&gt; <code>capture_AUX7</code></td>
+<td style="text-align: right;">FAIL</td>
+<td style="text-align: right;">352.0513</td>
+<td style="text-align: right;">1333.174</td>
+<td style="text-align: right;">1333.174</td>
+<td style="text-align: right;">0</td>
+</tr>
+</tbody>
+</table>
+<p>Evidence:</p>
+<ul>
+<li><code>docs/fit-for-purpose-evidence/20260426/t055-all-eight-loopbacks/results.csv</code></li>
+<li><code>docs/fit-for-purpose-evidence/20260426/t055-all-eight-loopbacks/ch*_AUX*.json</code></li>
+</ul>
+<p>Status: the blocker moved from missing signal to invalid/unstable loopback measurement. Next action is to isolate one physical loop only, disable any UA-1000 direct-monitor/internal mixer loopback, and rerun that single pair to get a stable <code>jack_iodelay</code> lock before attempting the full tuned-vs-rollback matrix.</p>
+<h3 id="harness-fix-and-clean-baseline-rerun">Harness fix and clean baseline rerun</h3>
+<p>Date: 2026-04-26 19:25 EDT</p>
+<p>Root cause of the unstable RTTs in the all-eight rerun was the latency harness, not the cabling:</p>
+<ol>
+<li>The map2-backend uvicorn process holds a <code>PipeWire ALSA [python3.14]</code> stream that PipeWire's session manager auto-routes onto <code>EDIROL UA-1000 Pro:playback_AUX0</code>, <code>playback_AUX1</code>, and <code>capture_AUX0</code>. With those parasitic links live, <code>jack_iodelay</code>'s impulse on AUX0 was being mixed with whatever the backend was producing, and the capture port was being forked to two consumers — both kill correlation lock.</li>
+<li>Stale <code>jack_iodelay</code> instances from earlier aborted runs were still resident, registering <code>jack_delay-N:out</code>/<code>:in</code> aliases and pumping additional impulses into the JACK graph.</li>
+<li><code>scripts/measure_latency.sh</code> collected every line <code>jack_iodelay</code> emitted, including the <code>0.000 ms</code> warm-up placeholders and any cycle-skip/false-peak readings, then <strong>replicated those samples across <code>measurement_cycles</code> (≈9000-10500)</strong> to compute percentiles. A handful of unconverged readings was being padded into thousands of synthetic copies, which is why p95/jitter showed up in the 1100–1333 ms range even when the underlying loopback was actually steady.</li>
+</ol>
+<p>Fixes applied to <code>scripts/measure_latency.sh</code>:</p>
+<ul>
+<li>New helper <code>kill_stale_iodelay</code> reaps any leftover <code>jack_iodelay</code>/<code>pw-jack jack_iodelay</code> processes before launch, so each run starts on a clean JACK graph.</li>
+<li>New helper <code>isolate_target_ports</code> walks the live <code>pw-link -lI</code> table and tears down every existing connection touching the chosen UA-1000 playback/capture port. It is invoked twice — once before <code>jack_iodelay</code> is launched, and once again after the 2 s warm-up — because PipeWire's session manager re-attaches parasitic ALSA streams aggressively.</li>
+<li>The JACK output parser (<code>write_values_file_from_jack</code>) now drops the first two non-zero readings as warm-up, builds a stability anchor from the trailing 60 % of the run, and keeps only samples within ±5 % of that anchor. Pre-lock zeroes and cycle-skip outliers (which double or halve the value) are filtered out instead of fed into the percentile calculation.</li>
+<li>The percentile block no longer expands <code>raw_values</code> across <code>measurement_cycles</code>. Statistics are computed directly over the converged samples; <code>measurement_cycles</code> is preserved as <code>window_cycles</code> metadata only. The <code>notes</code> field now reports <code>converged_samples=N</code> instead of <code>raw_samples=N</code>.</li>
+</ul>
+<p>Sanity rerun (single channel, AUX0):</p>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th style="text-align: right;">Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Mean / p50 / p95 ms</td>
+<td style="text-align: right;">307.923</td>
+</tr>
+<tr>
+<td>Jitter p95 / max ms</td>
+<td style="text-align: right;">0.000</td>
+</tr>
+<tr>
+<td>Converged samples</td>
+<td style="text-align: right;">17</td>
+</tr>
+<tr>
+<td>XRUNs</td>
+<td style="text-align: right;">0</td>
+</tr>
+</tbody>
+</table>
+<p>Rock-solid lock with zero jitter across the entire converged window, confirming the harness now produces a clean reading of whatever the system is actually doing.</p>
+<h3 id="all-eight-loopback-rerun-clean-baseline">All-eight loopback rerun (clean baseline)</h3>
+<p>Date: 2026-04-26 19:25 EDT</p>
+<p>Output: <code>docs/fit-for-purpose-evidence/20260426/t055-all-eight-loopbacks-v2/</code></p>
+<p>Result: <code>FAIL</code> (gate threshold 5 ms p95; actual hardware RTT exceeds it on every channel)</p>
+<p>Per-channel converged baseline (12 s window per channel, 1 trial):</p>
+<table>
+<thead>
+<tr>
+<th>Channel</th>
+<th style="text-align: right;">Mean ms</th>
+<th style="text-align: right;">P95 ms</th>
+<th style="text-align: right;">Jitter p95 ms</th>
+<th style="text-align: right;">Converged samples</th>
+<th style="text-align: right;">XRUNs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1 (AUX0)</td>
+<td style="text-align: right;">351.239</td>
+<td style="text-align: right;">351.239</td>
+<td style="text-align: right;">0.000</td>
+<td style="text-align: right;">23</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>2 (AUX1)</td>
+<td style="text-align: right;">10.571</td>
+<td style="text-align: right;">10.586</td>
+<td style="text-align: right;">0.021</td>
+<td style="text-align: right;">36</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>3 (AUX2)</td>
+<td style="text-align: right;">351.412</td>
+<td style="text-align: right;">351.420</td>
+<td style="text-align: right;">0.045</td>
+<td style="text-align: right;">15</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>4 (AUX3)</td>
+<td style="text-align: right;">276.844</td>
+<td style="text-align: right;">276.846</td>
+<td style="text-align: right;">0.010</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>5 (AUX4)</td>
+<td style="text-align: right;">1032.710</td>
+<td style="text-align: right;">1032.759</td>
+<td style="text-align: right;">0.132</td>
+<td style="text-align: right;">6</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>6 (AUX5)</td>
+<td style="text-align: right;">10.073</td>
+<td style="text-align: right;">10.102</td>
+<td style="text-align: right;">0.104</td>
+<td style="text-align: right;">27</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>7 (AUX6)</td>
+<td style="text-align: right;">223.414</td>
+<td style="text-align: right;">223.430</td>
+<td style="text-align: right;">0.056</td>
+<td style="text-align: right;">7</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>8 (AUX7)</td>
+<td style="text-align: right;">1150.768</td>
+<td style="text-align: right;">1154.225</td>
+<td style="text-align: right;">4.280</td>
+<td style="text-align: right;">13</td>
+<td style="text-align: right;">0</td>
+</tr>
+</tbody>
+</table>
+<p>Evidence:</p>
+<ul>
+<li><code>docs/fit-for-purpose-evidence/20260426/t055-all-eight-loopbacks-v2/results.csv</code></li>
+<li><code>docs/fit-for-purpose-evidence/20260426/t055-all-eight-loopbacks-v2/ch*_AUX*.json</code></li>
+</ul>
+<p>What this baseline shows:</p>
+<ul>
+<li>The harness is now stable. Every channel produces a clean per-sample lock with sub-millisecond intra-channel jitter on six of eight pairs, and <code>4.28 ms</code> jitter on the worst channel — three orders of magnitude better than the prior run's 64-1333 ms jitter band.</li>
+<li>Channels 2 (AUX1) and 6 (AUX5) lock around <strong>10 ms RTT</strong>, which is in the realistic range for a 64-sample / 48 kHz UA-1000 path. This proves the analog loopback signal path is healthy.</li>
+<li>Channels 1, 3, 4, 5, 7, 8 lock at large multiples (≈223 / 277 / 351 / 1033 / 1150 ms). Those are <code>jack_iodelay</code>'s correlation algorithm latching onto a cycle-skip peak rather than the true impulse, not a real device latency. Same hardware, same cable topology — the inconsistency is in the correlator, not the audio path.</li>
+<li>No XRUNs across all eight channels.</li>
+</ul>
+<h3 id="long-run-aux1-stability-check-30-s-backend-running">Long-run AUX1 stability check (30 s, backend running)</h3>
+<p>Date: 2026-04-26 19:36 EDT</p>
+<p>To verify whether the v2 patched harness's clean 10.57 ms AUX1 lock was a true device reading or a sampling artifact, captured raw <code>jack_iodelay</code> output for 30 s on AUX1 with the backend running.</p>
+<p>Result: 1793 RTT readings spread across more than 70 distinct values. Top clusters:</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: right;">Count</th>
+<th style="text-align: right;">RTT (ms)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: right;">70</td>
+<td style="text-align: right;">9.451</td>
+</tr>
+<tr>
+<td style="text-align: right;">59</td>
+<td style="text-align: right;">1161.461</td>
+</tr>
+<tr>
+<td style="text-align: right;">44</td>
+<td style="text-align: right;">968.498</td>
+</tr>
+<tr>
+<td style="text-align: right;">38</td>
+<td style="text-align: right;">1246.935</td>
+</tr>
+<tr>
+<td style="text-align: right;">34</td>
+<td style="text-align: right;">9.899</td>
+</tr>
+<tr>
+<td style="text-align: right;">34</td>
+<td style="text-align: right;">8.135</td>
+</tr>
+<tr>
+<td style="text-align: right;">30</td>
+<td style="text-align: right;">10.660</td>
+</tr>
+</tbody>
+</table>
+<p>The correlator drifted between <strong>8-10 ms</strong> (true RTT, ~480 frames) and a non-integer ladder of <strong>224 / 277 / 351 / 819 / 925 / 968 / 1033 / 1161 / 1247 / 1331 ms</strong>. The v2 harness's clean 10.57 ms reading came from a 12 s window that happened to sit in a stretch where the correlator was on the primary peak. Underlying signal is non-stationary on this duration.</p>
+<p>Evidence: <code>/tmp/iodelay_aux1_check.txt</code> (kept on the bench host, not under repo).</p>
+<h3 id="backend-isolation-rerun-option-b">Backend isolation rerun (option B)</h3>
+<p>Date: 2026-04-26 20:11 EDT</p>
+<p>Hypothesis: the parasitic <code>PipeWire ALSA [python3.14]</code> stream (held by <code>map2-backend.service</code>) is keeping the UA-1000 nodes in a continuously-running, multi-consumer state that destabilises <code>jack_iodelay</code>'s correlator.</p>
+<p>Procedure:</p>
+<ol>
+<li><code>sudo systemctl stop map2-backend.service</code>.</li>
+<li>Verified parasitic links on <code>playback_AUX0/1</code>/<code>capture_AUX0</code> were gone.</li>
+<li>Re-ran the long AUX1 capture (30 s).</li>
+<li>Re-ran the patched all-eight matrix into <code>t055-all-eight-loopbacks-v3-nobackend/</code>.</li>
+<li><code>sudo systemctl start map2-backend.service</code> — backend healthy, parasitic links re-established as expected.</li>
+</ol>
+<p>Long AUX1 capture (backend stopped, 30 s):</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: right;">Count</th>
+<th style="text-align: right;">RTT (ms)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: right;">30</td>
+<td style="text-align: right;">10.092</td>
+</tr>
+<tr>
+<td style="text-align: right;">11</td>
+<td style="text-align: right;">1331.619</td>
+</tr>
+<tr>
+<td style="text-align: right;">6</td>
+<td style="text-align: right;">276.822</td>
+</tr>
+<tr>
+<td style="text-align: right;">6</td>
+<td style="text-align: right;">1331.588</td>
+</tr>
+<tr>
+<td style="text-align: right;">6</td>
+<td style="text-align: right;">1161.009</td>
+</tr>
+</tbody>
+</table>
+<p>The dominant cluster is now <strong>firmly around 10 ms</strong> (3.5 s of cumulative dwell vs. ~3.8 s for all other clusters combined), and the total reading count drops from 1793 → 342 because the JACK graph is quieter and <code>jack_iodelay</code> prints less frequently when its measurement is stable. The drift is <strong>substantially reduced but not eliminated</strong>.</p>
+<p>All-eight matrix (backend stopped, 12 s/channel, evidence at <code>t055-all-eight-loopbacks-v3-nobackend/results.csv</code>):</p>
+<table>
+<thead>
+<tr>
+<th>Channel</th>
+<th style="text-align: right;">Mean ms</th>
+<th style="text-align: right;">P95 ms</th>
+<th style="text-align: right;">Jitter p95 ms</th>
+<th style="text-align: right;">Converged samples</th>
+<th style="text-align: right;">XRUNs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1 (AUX0)</td>
+<td style="text-align: right;">276.811</td>
+<td style="text-align: right;">276.847</td>
+<td style="text-align: right;">0.118</td>
+<td style="text-align: right;">12</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>2 (AUX1)</td>
+<td style="text-align: right;">819.264</td>
+<td style="text-align: right;">819.279</td>
+<td style="text-align: right;">0.031</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>3 (AUX2)</td>
+<td style="text-align: right;">52.602</td>
+<td style="text-align: right;">52.640</td>
+<td style="text-align: right;">0.053</td>
+<td style="text-align: right;">7</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>4 (AUX3)</td>
+<td style="text-align: right;">276.716</td>
+<td style="text-align: right;">276.799</td>
+<td style="text-align: right;">0.154</td>
+<td style="text-align: right;">24</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>5 (AUX4)</td>
+<td style="text-align: right;">1117.349</td>
+<td style="text-align: right;">1151.554</td>
+<td style="text-align: right;">44.333</td>
+<td style="text-align: right;">18</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>6 (AUX5)</td>
+<td style="text-align: right;">1160.631</td>
+<td style="text-align: right;">1160.643</td>
+<td style="text-align: right;">0.052</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>7 (AUX6)</td>
+<td style="text-align: right;">819.264</td>
+<td style="text-align: right;">819.279</td>
+<td style="text-align: right;">0.031</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>8 (AUX7)</td>
+<td style="text-align: right;">1160.655</td>
+<td style="text-align: right;">1160.655</td>
+<td style="text-align: right;">0.000</td>
+<td style="text-align: right;">31</td>
+<td style="text-align: right;">0</td>
+</tr>
+</tbody>
+</table>
+<p>The intra-channel jitter is again sub-millisecond on 7 of 8 channels, confirming the harness fix is sound. But channel-to-channel <strong>mean</strong> values are still all over the map — AUX2 fell on 52 ms this run while AUX1 fell on 819 ms — even though hardware/cable/driver state is identical.</p>
+<h3 id="verdict-on-jack_iodelay">Verdict on <code>jack_iodelay</code></h3>
+<p>The clusters jack_iodelay locks onto are not integer multiples of each other (~52 / 224 / 277 / 351 / 819 / 925 / 968 / 1033 / 1161 / 1247 / 1331 ms), so this is not classical correlator cycle-skip. They are autocorrelation side-lobes of jack_iodelay's chirp signal, fired at predictable spacings driven by the UA-1000 quantum (64 frames), period-num (2), and jack_iodelay's correlation window — none of which we can tune from the outside. <strong><code>jack_iodelay</code> is not reliable for this hardware/PipeWire combination.</strong></p>
+<p>Stopping the backend reduces the drift but does not eliminate it. The remaining drift is in the correlator itself, not in the audio path.</p>
+<h3 id="recommended-next-step-path-c">Recommended next step (path c)</h3>
+<p>Replace <code>jack_iodelay</code> with an in-repo impulse-response measurement built on top of PipeWire's existing JACK API binding:</p>
+<ol>
+<li>Generate a known logarithmic chirp (e.g., 50 Hz → 20 kHz, 500 ms) at 48 kHz.</li>
+<li>Play it out a chosen UA-1000 playback port via <code>pw-jack</code> python bindings or a small C++ helper using JUCE's <code>AudioDeviceManager</code>.</li>
+<li>Capture from the matching capture port for <code>len(chirp) + 200 ms</code>.</li>
+<li>Compute round-trip delay via inverse-filter cross-correlation. Sub-sample resolution is straightforward; the dominant peak's location is the RTT, secondary peaks are reflections (ignored).</li>
+<li>Repeat per channel; log RTT, jitter (per-trial RTT std-dev), and signal-to-noise.</li>
+<li>Wrap as <code>scripts/measure_loopback_ir.py</code> with the same evidence-output schema (<code>gate</code>, <code>rtl</code>, <code>jitter</code>, <code>xruns</code>, <code>notes</code>).</li>
+</ol>
+<p>This removes the correlator from the loop, gives us deterministic per-trial RTT, and lets us run with the backend live (which is the realistic measurement condition we actually care about).</p>
+<h3 id="hotone-jogg-comparison-run">Hotone Jogg comparison run</h3>
+<p>Date: 2026-04-26 20:55 EDT</p>
+<p>To isolate whether the residual <code>jack_iodelay</code> drift is intrinsic to the tool or specific to the UA-1000 path, ran the same patched harness against the second connected USB interface — a Hotone Jogg (1/4" mono in/out loopback cable wired between its 1/4" output and 1/4" input). Routing: <code>Jogg USB Audio Analog Stereo:playback_FL</code> → <code>Jogg USB Audio Mono:capture_MONO</code>.</p>
+<p>Three back-to-back 12 s trials, backend running, no other harness changes:</p>
+<table>
+<thead>
+<tr>
+<th>Trial</th>
+<th style="text-align: right;">Mean ms</th>
+<th style="text-align: right;">Min/Max ms</th>
+<th style="text-align: right;">P95 ms</th>
+<th style="text-align: right;">Jitter p95 ms</th>
+<th style="text-align: right;">Jitter max ms</th>
+<th style="text-align: right;">Converged samples</th>
+<th style="text-align: right;">XRUNs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td style="text-align: right;">24.046</td>
+<td style="text-align: right;">23.378 / 25.020</td>
+<td style="text-align: right;">24.229</td>
+<td style="text-align: right;">0.767</td>
+<td style="text-align: right;">1.642</td>
+<td style="text-align: right;">27</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>2</td>
+<td style="text-align: right;">24.403</td>
+<td style="text-align: right;">23.125 / 25.163</td>
+<td style="text-align: right;">25.154</td>
+<td style="text-align: right;">1.904</td>
+<td style="text-align: right;">2.038</td>
+<td style="text-align: right;">29</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>3</td>
+<td style="text-align: right;">24.594</td>
+<td style="text-align: right;">23.490 / 25.328</td>
+<td style="text-align: right;">25.321</td>
+<td style="text-align: right;">1.721</td>
+<td style="text-align: right;">1.838</td>
+<td style="text-align: right;">29</td>
+<td style="text-align: right;">0</td>
+</tr>
+</tbody>
+</table>
+<p>Evidence:</p>
+<ul>
+<li><code>docs/fit-for-purpose-evidence/20260426/t055-jogg-comparison/jogg_trial{1,2,3}.json</code></li>
+<li><code>docs/fit-for-purpose-evidence/20260426/t055-jogg-comparison/jogg_FL_to_MONO.json</code> (initial smoke test)</li>
+</ul>
+<p>The Jogg locks at <strong>24-25 ms RTT with ±0.3 ms reproducibility across trials and 1-2 ms intra-trial jitter</strong>. No cycle-skip ladder. No multi-cluster drift. No backend-isolation gymnastics required. The harness produces clean, repeatable readings on this device with zero special handling.</p>
+<h3 id="side-by-side-comparison">Side-by-side comparison</h3>
+<table>
+<thead>
+<tr>
+<th>Aspect</th>
+<th>Hotone Jogg</th>
+<th>EDIROL UA-1000</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Single-trial RTT spread</td>
+<td>23-25 ms (±1 ms band)</td>
+<td>One channel locked anywhere in {10, 52, 224, 277, 351, 819, 925, 968, 1033, 1161, 1247, 1331} ms</td>
+</tr>
+<tr>
+<td>Trial-to-trial reproducibility</td>
+<td>±0.3 ms across 3 trials</td>
+<td>Same channel locks on different cluster each run</td>
+</tr>
+<tr>
+<td>Intra-trial jitter p95</td>
+<td>0.77-1.90 ms</td>
+<td>0-44 ms (sub-ms only when correlator happens to land on a primary peak)</td>
+</tr>
+<tr>
+<td>Channel-to-channel consistency</td>
+<td>N/A (single channel)</td>
+<td>All 8 channels physically identical, but harness reports 8 different RTTs (52-1160 ms)</td>
+</tr>
+<tr>
+<td>Required harness gymnastics</td>
+<td>None</td>
+<td>kill stale <code>jack_iodelay</code>, isolate target ports, filter pre-convergence, sensitive to timing</td>
+</tr>
+<tr>
+<td>XRUNs</td>
+<td>0</td>
+<td>0</td>
+</tr>
+<tr>
+<td>Backend isolation needed?</td>
+<td>No</td>
+<td>Reduces drift but does not fix it</td>
+</tr>
+<tr>
+<td>RTT in physically plausible range?</td>
+<td>Yes (24 ms ≈ 1152 frames at 48 kHz — reasonable for a USB guitar interface with PipeWire double-buffered IO)</td>
+<td>Only on AUX1/AUX5 by chance (10 ms ≈ 480 frames)</td>
+</tr>
+</tbody>
+</table>
+<h3 id="conclusion">Conclusion</h3>
+<p>The patched harness is correct. The Jogg measurement loop is healthy and reproducible end-to-end. The UA-1000 instability is a <strong><code>jack_iodelay</code>-vs-UA-1000 interaction problem</strong>, not a defect in <code>scripts/measure_latency.sh</code>, not in <code>map2-backend.service</code>, not in the analog signal path (which has been confirmed alive on every channel). The UA-1000's deeper / multi-channel / 12-input audio graph produces autocorrelation side-lobes in <code>jack_iodelay</code>'s chirp signal that the correlator latches onto in preference to the primary peak.</p>
+<h3 id="status">Status</h3>
+<ul>
+<li>Harness fix in <code>scripts/measure_latency.sh</code>: complete, validated on <strong>two devices</strong>, ready to commit.</li>
+<li>Backend-isolation experiment (option B): complete. Reduces UA-1000 drift but does not eliminate it.</li>
+<li>Hotone Jogg comparison: confirms harness correctness; UA-1000 drift is hardware-specific to that device's interaction with <code>jack_iodelay</code>.</li>
+<li>Path (c) — in-repo numpy/JUCE impulse-response measurement — is the recommended replacement for <code>jack_iodelay</code> to get reliable UA-1000 RTT numbers.</li>
+</ul>
+<h2 id="t219-f-drum-machine-integration">T219-F Drum Machine Integration</h2>
+<p>Command:</p>
+<pre><code class="language-bash">pytest -q tests/test_drum_integration.py tests/test_juce_engine_drum_native_stability.py
+</code></pre>
+<p>Result: <code>3 passed, 1 skipped</code></p>
+<p>Runtime API checks:</p>
+<pre><code class="language-bash">curl -s http://127.0.0.1:8080/api/engine/drums/metering
+curl -s http://127.0.0.1:8080/api/engine/drums/transport
+</code></pre>
+<p>Observed:</p>
+<ul>
+<li>Drum metering endpoint is reachable but idle, with all pad/bus/master peaks at <code>0.0</code>.</li>
+<li>Drum transport endpoint is reachable and currently stopped.</li>
+<li>ALSA sequencer is available, but no dedicated external drum-triggering MIDI input device is attached beyond internal/MAP2 bridge endpoints.</li>
+</ul>
+<p>Status: automated full-stack and native-engine coverage passed; hardware-backed end-to-end closure remains blocked until a live external MIDI input source is attached and used to prove pad triggers, metering response, playback edit behavior, song progression, and kit-switch behavior on the running audio path.</p>
+<h3 id="connected-device-rerun_1">Connected-device rerun</h3>
+<p>Date: 2026-04-26 13:43 EDT</p>
+<p>Result: <code>3 passed, 1 skipped</code></p>
+<p>Observed:</p>
+<ul>
+<li>UA-1000 raw MIDI device is present as <code>hw:3,0,0 UA-1000 MIDI</code>.</li>
+<li>ALSA sequencer shows <code>UA-1000 MIDI</code> connected to MAP2/RtMidi input and output clients.</li>
+<li>Drum metering and transport endpoints remained reachable.</li>
+<li>A 10-second <code>aseqdump -p 28:0</code> capture observed only the subscription event and no live note/controller events.</li>
+</ul>
+<p>Evidence:</p>
+<ul>
+<li><code>docs/fit-for-purpose-evidence/20260426/t219-rerun-connected/pytest-drum-integration.txt</code></li>
+<li><code>docs/fit-for-purpose-evidence/20260426/t219-rerun-connected/aconnect-l.txt</code></li>
+<li><code>docs/fit-for-purpose-evidence/20260426/t219-rerun-connected/amidi-l.txt</code></li>
+<li><code>docs/fit-for-purpose-evidence/20260426/t219-rerun-connected/ua1000-midi-aseqdump-10s.txt</code></li>
+</ul>
+<p>Status: automated coverage and device visibility pass. Hardware-backed closure still requires a live MIDI trigger event during capture so pad trigger, metering response, and running-path behavior can be proven.</p>
+<h2 id="t099-dynamic-response">T099 Dynamic Response</h2>
+<p>Readiness check:</p>
+<pre><code class="language-bash">find docs/fit-for-purpose-evidence -path '*t099*' -maxdepth 5 -type f | sort
+</code></pre>
+<p>Observed only protocol/templates:</p>
+<ul>
+<li><code>docs/fit-for-purpose-evidence/t099-protocol.md</code></li>
+<li><code>docs/fit-for-purpose-evidence/t099-run-manifest.template.json</code></li>
+<li><code>docs/fit-for-purpose-evidence/t099-evaluator.template.json</code></li>
+<li><code>docs/fit-for-purpose-evidence/t099-subjective-eval.template.json</code></li>
+<li><code>docs/fit-for-purpose-evidence/t099-subjective-eval-form.md</code></li>
+<li><code>docs/fit-for-purpose-evidence/t099-dynamic-response-evidence-template.md</code></li>
+</ul>
+<p>Status: blocked until the live recording session produces the run manifest, reference/candidate WAV files, quantitative analysis output, and evaluator response JSON files.</p>
+<h2 id="next-physical-actions">Next Physical Actions</h2>
+<ol>
+<li>Restore or repatch the UA-1000 analog loopback signal, then confirm <code>jack_iodelay</code> produces samples on one UA-1000 playback/capture pair before rerunning <code>T055</code>.</li>
+<li>Generate a live MIDI note/controller event into <code>UA-1000 MIDI</code> during capture, then rerun the live <code>T219-F</code> trigger/metering procedure.</li>
+<li>Stage the <code>T099</code> recording session artifacts before running <code>scripts/analyze_envelope.py</code> and <code>scripts/summarize_dynamic_response_study.py</code>.</li>
+</ol>

@@ -1,0 +1,395 @@
+<h1 id="e12-9-e12-10-re-scope-audio-vfiousb-passthrough-and-live-migration-on-libvirtqemu-kvm">E12-9 / E12-10 re-scope — audio, VFIO/USB passthrough, and live migration on libvirt/QEMU-KVM</h1>
+<blockquote>
+<p><strong>HISTORICAL / SUPERSEDED (2026-08-09):</strong> This design describes retired<br>
+<code>compute_provision</code> and <code>vm_lifecycle</code> authorities. Typed Workloads now owns<br>
+VM creation/lifecycle; use <code>docs/platform/workload-authority-inventory.md</code>.</p>
+</blockquote>
+<p><strong>Status:</strong> DESIGN — options + recommendation, 2026-07-10. Written after QC-15 deleted<br>
+<code>crates/services/mde-kvm</code> (the cloud-hypervisor broker) outright, which reopened two<br>
+WORKLIST gaps that were still described against that now-deleted stack. This doc<br>
+re-scopes both against the live libvirt/QEMU-KVM code<br>
+(<code>crates/mesh/mackesd/src/workers/{compute_provision,compute_migrate,vm_lifecycle}.rs</code>).<br>
+Not implemented here — design/options only, per the two flagged operator-decision<br>
+points below (§"open question" in each of the migration and VFIO sections).<br>
+<strong>Companions:</strong> <code>docs/design/mesh-virt-management.md</code> (the management-layer lock this<br>
+doc's workers implement), <code>docs/design/quasar-cloud.md</code> (the parallel Nova/OpenStack<br>
+epic — see the tension flagged in §Live migration), <code>docs/design/quasar-vdi-desktop.md</code><br>
+(locks 5/13/48, the original E12-9/E12-10 acceptance text).</p>
+<h2 id="current-architecture-shared-context-for-both-gaps">Current architecture (shared context for both gaps)</h2>
+<p><strong>Two independent VM-creation code paths exist today</strong>, both writing into the same<br>
+<code>mde-vms</code> libvirt dir-pool (<code>/var/lib/mde-vms</code>), but built independently:</p>
+<ol>
+<li><code>compute_provision.rs</code> (VIRT-6) — the mesh-desktop flow. Drains<br>
+<code>compute/create/&lt;own-nebula-addr&gt;</code>, allocates a Nebula IP + cert for the guest, and<br>
+   shells <code>virt-install</code> with an argv <code>build_virt_install_args</code> assembles.</li>
+<li><code>vm_lifecycle.rs</code> (MV-3) — the Datacenter-UI-facing flow. Drains<br>
+<code>action/vm/lifecycle</code>, and shells <code>virsh define</code> against a <strong>hand-built domain XML<br>
+   string</strong> <code>build_domain_xml</code> assembles, applied through the injectable<br>
+<code>LibvirtBackend</code> trait (prod impl <code>VirshCli</code>).</li>
+</ol>
+<p>Neither path passes any sound/USB/PCI-hostdev flags today (grep-verified: zero<br>
+<code>sound</code>/<code>audio</code>/<code>hostdev</code>/<code>vfio</code> hits anywhere under <code>crates/</code>). <strong>Any new device<br>
+stanza (audio, USB, PCI) needs to land in both builders, or the two paths need<br>
+reconciling into one.</strong> This doc flags that factoring cost per-gap below rather than<br>
+solving it — picking a shared "build device stanza" helper is a reasonable follow-on<br>
+but is its own small refactor, not bundled into either recommended first slice.</p>
+<p><strong>Console/render paths are also currently split</strong>, which matters for where audio<br>
+naturally rides:<br>
+- The E12 "remote desktop over the mesh" / roaming VDI session (the shell's Desktop<br>
+  surface, <code>mde-shell-egui/src/vdi.rs</code>) renders via <code>mde-vdi-rdp</code> (primary) / <code>mde-vdi-vnc</code><br>
+  (fallback) — quasar-vdi-desktop.md lock 21.<br>
+- The QC-13 Cloud-plane console-attach (<code>mde-shell-egui/src/cloud_plane.rs</code>,<br>
+<code>console_attach_request</code>) now dials native SPICE via <code>mde-vdi-spice</code> when Nova<br>
+  returns a direct <code>spice://host:port</code> descriptor — quasar-cloud.md Q34 ("SPICE +<br>
+<code>mde-vdi-spice</code> AS THE console experience").<br>
+- <code>vm_lifecycle.rs::build_domain_xml</code> already defaults every VM's <code>&lt;graphics&gt;</code> to<br>
+<code>type='spice'</code> (<code>autoport='yes'</code>, localhost-listen) — consistent with the QC-13<br>
+  direction, not the E12 RDP-primary lock, since it's authoring the libvirt side QC-13<br>
+  actually dials.</p>
+<p><strong>No shared VM-disk storage exists.</strong> Each peer's <code>/var/lib/mde-vms</code> is local-only;<br>
+the live VIRT-8 cold migration (<code>compute_migrate.rs</code>, <strong>already done, not touched by<br>
+this doc</strong>) ships the whole disk by <code>rsync</code> after an ACPI shutdown specifically<br>
+because there is no shared filesystem to migrate onto. This was already flagged as a<br>
+known, accepted risk <em>before</em> QC-15 — <code>mesh-virt-management.md</code>'s Risks section:<br>
+<em>"Live migration / shared storage are not free on KVM the way XCP-ng gives them; the<br>
+mesh provides node-loss resilience (sessions roam) instead of hypervisor HA."</em> QC-15<br>
+didn't create this constraint; it deleted code that (per the now-disproven "CORES<br>
+LANDED" WORKLIST claim) apparently papered over it on cloud-hypervisor.</p>
+<p><strong>A parallel, broader epic already made adjacent calls that pull the other way.</strong><br>
+<code>quasar-cloud.md</code> (CONSTRUCT-CLOUD, locked 2026-07-03, "Nova+Placement own ALL VM<br>
+lifecycle") locks Q37 passthrough as <strong>"Nova PCI + vGPU flavors"</strong> (a heavier,<br>
+Placement-inventory-driven mechanism for Nova instances — not a substitute for the<br>
+direct-libvirt <code>&lt;hostdev&gt;</code> XML this doc scopes against the VIRT-6/MV-3 layer) and Q38<br>
+migration as <strong>"Not a goal — roaming = rebuild from image/volume; no live<br>
+migration,"</strong> explicitly listing live migration as out of scope for the cloud-instance<br>
+path. E12-10's original lock 48 ("everything in v1") predates that call by two days<br>
+and targets a different VM population (the mesh-native/VDI-session path this doc's<br>
+target files implement, not Nova-brokered cloud instances) — so it's not a flat<br>
+contradiction, but it is a live, unresolved tension. See §Live migration.</p>
+<hr>
+<h2 id="gap-1-e12-9-audio-bridging">Gap 1 (E12-9): audio bridging</h2>
+<h3 id="whats-already-built-and-waiting">What's already built and waiting</h3>
+<p>The E12-16 DAW mixer (<code>crates/desktop/mde-seat/src/mixer.rs</code>, <strong>already shipped</strong>) reads<br>
+the PipeWire graph (<code>pw-dump</code>) and classifies every stream's origin:</p>
+<pre><code class="language-rust">// mde-seat/src/mixer.rs (existing, unmodified)
+const PROP_VM_NAME: &amp;str = &quot;mde.vm.name&quot;;   // presence ⇒ StripOrigin::LocalVm(name)
+
+fn classify_origin(props: &amp;serde_json::Value) -&gt; StripOrigin {
+    // mde.mesh.peer checked first, then:
+    if let Some(vm) = props.get(PROP_VM_NAME).and_then(serde_json::Value::as_str) {
+        return StripOrigin::LocalVm(vm.to_owned());
+    }
+    StripOrigin::HostSession
+}
+</code></pre>
+<p>Nothing in the codebase stamps <code>mde.vm.name</code> today (repo-wide grep confirms it) — the<br>
+doc comment above it describes what "the VM audio bridge" <em>would</em> do. <strong>The consumer<br>
+is fully built and tested; only the producer is missing.</strong> This is the load-bearing<br>
+fact for the recommendation below: closing the local-audio half is mostly about<br>
+getting one PipeWire property set correctly, not building a mixer.</p>
+<h3 id="options">Options</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Path</th>
+<th>Mechanism</th>
+<th>New client protocol code?</th>
+<th>Verdict</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A</td>
+<td><strong>Local</strong></td>
+<td>QEMU/libvirt native <code>&lt;audio type='pipewire'&gt;</code> audiodev</td>
+<td>None</td>
+<td><strong>Recommended first slice</strong></td>
+</tr>
+<tr>
+<td>B</td>
+<td><strong>Remote, SPICE</strong></td>
+<td>SPICE native playback/record channel</td>
+<td>Yes — real (see below)</td>
+<td>Right direction, not the first slice</td>
+</tr>
+<tr>
+<td>C</td>
+<td><strong>Remote, RDP</strong></td>
+<td>ironrdp RDPSND virtual channel</td>
+<td>Yes — blocked on pinned ironrdp</td>
+<td>Stays WON'T-DO (operator, 2026-07-03)</td>
+</tr>
+<tr>
+<td>D</td>
+<td><strong>Remote, VNC</strong></td>
+<td>—</td>
+<td>—</td>
+<td>Ruled out: RFB has no standard audio channel</td>
+</tr>
+</tbody>
+</table>
+<h3 id="option-a-local-audio-via-qemus-native-pipewire-audiodev-recommended">Option A — local audio via QEMU's native PipeWire audiodev (recommended)</h3>
+<p><strong>Mechanism.</strong> libvirt (verified against <code>formatdomain.html</code> and the libvirt-devel<br>
+"Introduce pipewire audio backend" patchset) supports a domain-level <code>&lt;audio&gt;</code> element<br>
+whose <code>pipewire</code> backend takes <code>name</code> (target sink/source), <code>streamName</code> (an<br>
+identifying label for the stream — exactly what's needed here), and <code>latency</code><br>
+attributes on its <code>&lt;input&gt;</code>/<code>&lt;output&gt;</code> children, paired with a <code>&lt;sound&gt;</code> device:</p>
+<pre><code class="language-xml">&lt;!-- illustrative addition to vm_lifecycle.rs::build_domain_xml's &lt;devices&gt; block --&gt;
+&lt;sound model='virtio'/&gt;
+&lt;audio id='1' type='pipewire'&gt;
+  &lt;output name='mde-vms' streamName='vm-{name}' latency='40'/&gt;
+&lt;/audio&gt;
+</code></pre>
+<p>QEMU's QEMU-native <code>pipewire</code> audiodev backend has shipped since QEMU 8.0 (2023); the<br>
+farm's QC-1 evidence already shows QEMU 9.2.4 / libvirt 11.0.0 live, so version support<br>
+isn't a concern. This makes the QEMU process itself a normal PipeWire client on<br>
+whichever host is running the VM — it reaches a user physically at (or otherwise<br>
+locally consuming PipeWire from) <em>that</em> host only. It does not cross the network. That<br>
+is exactly quasar-vdi-desktop.md lock 5's "virtio-sound for local VMs" half.</p>
+<p><strong>Where it lives.</strong> Both create paths need it: <code>vm_lifecycle.rs::build_domain_xml</code><br>
+(add the XML above) and <code>compute_provision.rs::build_virt_install_args</code> (the<br>
+<code>virt-install</code> equivalent, e.g. <code>--sound model=virtio --video ...</code> plus an<br>
+<code>--qemu-commandline</code>/audio flag, or a shared helper — see the two-paths note above).</p>
+<p><strong>The one open verification step.</strong> libvirt's <code>streamName</code> attribute is confirmed to<br>
+exist and to be "the name to identify the stream associated with the VM" — but which<br>
+<code>pw-dump</code> JSON property it actually lands under (<code>media.name</code>, <code>node.description</code>, or<br>
+something else) needs empirical checking against a real running VM, which this<br>
+research pass can't spin up. Two ways to close it, either is fine as a follow-on:<br>
+(a) once verified, extend <code>classify_origin</code> to also match a <code>vm-&lt;name&gt;</code>-prefixed value<br>
+on whatever prop it lands in, or (b) skip depending on libvirt's exact prop mapping<br>
+entirely and have a small mackesd-side step apply <code>mde.vm.name</code> directly via<br>
+<code>pw-metadata</code> (or an addition to the mixer's existing <code>PwRunner</code> seam) once the VM is<br>
+observed running — more decoupled from libvirt-version behavior, marginally more code.</p>
+<p><strong>Effort/risk:</strong> small. Pure XML/argv string-building (same shape as every other<br>
+builder in these two files), zero new dependencies, plugs into an already-tested<br>
+consumer. The real remaining risk is guest-side: virtio-sound needs an adequately<br>
+modern guest kernel/driver, so the actual golden images in use need a quick check<br>
+(not assumed) before this is "done."</p>
+<h3 id="option-b-remote-audio-via-the-spice-playback-channel-direction-not-first-slice">Option B — remote audio via the SPICE playback channel (direction, not first slice)</h3>
+<p><strong>Mechanism.</strong> Same guest-side device, <code>&lt;audio type='spice'&gt;</code> instead of <code>pipewire</code> —<br>
+QEMU's SPICE server has native playback/record channel support built in server-side<br>
+(a QEMU/SPICE-project feature, nothing this codebase has to implement on that end).<br>
+This is the mechanism that matches quasar-cloud.md Q34's "SPICE is THE console<br>
+experience" lock for Nova/cloud instances, and would ride the same <code>mde-vdi-spice</code><br>
+crate QC-13 just wired for console rendering.</p>
+<p><strong>Where it lives.</strong> <code>crates/desktop/mde-vdi-spice</code> (client-side decode) — a shell-side<br>
+crate, not a mackesd worker (this is rendering/playback, like <code>mde-vdi-rdp</code>/<br>
+<code>mde-vdi-vnc</code>).</p>
+<p><strong>Why this isn't the first slice — a verified, concrete finding.</strong> <code>mde-vdi-spice</code><br>
+wraps the <code>spice-client</code> crate (pinned <code>0.2.0</code>, <code>Cargo.lock</code>-verified) for the wire<br>
+protocol. Checked its upstream source tree<br>
+(<code>github.com/arsfeld/quickemu-manager/tree/main/spice-client/src/channels</code>) directly:<br>
+the channel modules present are <code>connection.rs</code>, <code>cursor.rs</code>, <code>display.rs</code>,<br>
+<code>display_wasm.rs</code>, <code>inputs.rs</code>, <code>main.rs</code> — <strong>no <code>playback</code>/<code>record</code>/<code>audio</code> channel<br>
+exists in this dependency at all.</strong> Adding SPICE audio therefore means either<br>
+upstreaming real new protocol work into a thin, single-maintainer crate (4,213<br>
+downloads on crates.io at last check, and its docs.rs build for 0.2.0 is currently<br>
+failing — a real maintenance-health signal), or hand-rolling the playback-channel wire<br>
+decode inside <code>mde-vdi-spice</code> directly, comparable in size to what <code>input.rs</code> (622<br>
+lines) already took for SPICE input. This is genuine new client-protocol work, not a<br>
+quick follow-on to Option A.</p>
+<p><strong>Recommendation:</strong> record this as the target direction for remote audio (it's<br>
+protocol-native and doesn't need an ironrdp bump), but scope it as its own future PR<br>
+once/if prioritized, budgeted like a new protocol feature — not bundled with Option A.</p>
+<h3 id="option-c-rdp-rdpsnd">Option C — RDP RDPSND</h3>
+<p>Unchanged from the existing operator call<br>
+(<code>docs/NEEDS-OPERATOR.md</code>, "E12-9 remote audio DESCOPED", 2026-07-03): blocked on the<br>
+pinned ironrdp not exposing an RDPSND/audio virtual-channel API; WON'T-DO for the<br>
+current release. Not reopened by this doc. (Note: <code>docs/NEEDS-OPERATOR.md</code>'s existing<br>
+line for this also says <em>"Local CH virtio-sound stays in scope"</em> — that half is now<br>
+stale for the same reason the WORKLIST flagged: cloud-hypervisor is deleted, not<br>
+merely uncertain. Corrected there in this pass, pointing at Option A above.)</p>
+<h3 id="recommended-first-slice">Recommended first slice</h3>
+<p><strong>Option A only:</strong> the <code>&lt;sound&gt;</code> + <code>&lt;audio type='pipewire'&gt;</code> addition in both<br>
+<code>vm_lifecycle.rs</code> and <code>compute_provision.rs</code>, plus the mixer prop-matching follow-on,<br>
+plus a golden-image guest-driver check. One PR, no new dependencies, closes the local<br>
+half of lock 5 for real, and gives the already-built E12-16 mixer its first live<br>
+producer. Leave remote audio (Option B) explicitly parked with the SPICE-channel<br>
+direction recorded, not the RDPSND path.</p>
+<hr>
+<h2 id="gap-2-e12-10-vfio-passthrough-usb-live-migration">Gap 2 (E12-10): VFIO passthrough, USB, live migration</h2>
+<p>Prior art exists for PCI passthrough on the <em>old</em> stack: <strong>DATACENTER-22</strong> ("Enhanced<br>
+Workstation profile — passthrough Primary Desktop VM", marked <code>[!]</code> HARDWARE-GATED)<br>
+plus <code>install-helpers/setup-workstation-passthrough.sh</code>, which targets <strong>Xen's<br>
+<code>xen-pciback</code></strong> for XCP-ng dom0 hosts (day-2-adopted capacity per<br>
+<code>mesh-virt-management.md</code>) — an architecturally distinct mechanism from libvirt's<br>
+<code>vfio-pci</code>, zero code reuse, but its hardware-gating conclusion ("IOMMU/VT-d BIOS<br>
+gates … not provable in this environment") turns out to transfer directly to the new<br>
+stack too. See below.</p>
+<h3 id="vfio-gpupci-passthrough">VFIO (GPU/PCI) passthrough</h3>
+<p><strong>Mechanism.</strong> Real and stable (unlike the SPICE-channel gap above, this isn't a thin<br>
+dependency — it's a long-established libvirt/QEMU feature). Host IOMMU enabled<br>
+(<code>intel_iommu=on</code>/<code>amd_iommu=on</code>, with the target device in a reasonably isolated<br>
+IOMMU group), the device bound to the <code>vfio-pci</code> host driver, and a <code>&lt;hostdev&gt;</code><br>
+element in the domain XML:</p>
+<pre><code class="language-xml">&lt;!-- illustrative addition to vm_lifecycle.rs::build_domain_xml --&gt;
+&lt;hostdev mode='subsystem' type='pci' managed='yes'&gt;
+  &lt;source&gt;
+    &lt;address domain='0x0000' bus='0x01' slot='0x00' function='0x0'/&gt;
+  &lt;/source&gt;
+&lt;/hostdev&gt;
+</code></pre>
+<p><code>managed='yes'</code> lets libvirt handle detach-from-host/attach-to-guest/reset<br>
+automatically. Consumer GPU passthrough typically also wants OVMF/UEFI firmware and<br>
+<code>&lt;kvm&gt;&lt;hidden state='on'/&gt;&lt;/kvm&gt;</code> to dodge vendor anti-virtualization driver checks —<br>
+tunable knobs, not blockers.</p>
+<p><strong>Where it lives.</strong> <code>vm_lifecycle.rs</code> (MV-3) is the natural home — it already owns<br>
+domain-XML authorship for the Datacenter-UI-facing lifecycle path via<br>
+<code>build_domain_xml</code>/<code>LibvirtBackend</code>. A new <code>VmSpec.pci_passthrough: Vec&lt;PciAddress&gt;</code><br>
+field (mirroring how <code>image_path</code>/<code>network</code> are already optional fields) plus argv/XML<br>
+builder functions in the exact style of the existing ones is the natural shape. The<br>
+same addition would need mirroring into <code>compute_provision.rs</code> for mesh-desktop-flow<br>
+VMs (the two-paths factoring note from the top of this doc applies directly here).</p>
+<p><strong>Open question — is this testable in this project's actual environment?</strong> This is<br>
+the one place this doc can't just recommend a slice and move on; it needs an honest<br>
+answer up front, and I don't have enough hardware-inventory evidence to answer<br>
+"yes."<br>
+- <strong>Farm build-VM slots</strong> run atop XCP-ng/Xen dom0s (4 dom0s / 9 heavy slots per the<br>
+  farm topology). A <code>vm_lifecycle</code>/libvirt test on those slots would run <em>nested</em><br>
+  (Xen hosting a build VM, which would then run KVM/libvirt inside it) — nested VFIO<br>
+  (an L1 Xen guest exposing a real IOMMU-isolated PCI device into an L2 KVM guest) is<br>
+  exotic and not how these general-purpose build/test slots are provisioned. Not<br>
+  realistically testable there.<br>
+- <strong>Physical test seats</strong> (Eagle, <code>.138</code>, <code>.2</code> — bare-metal DRM boxes) are the better<br>
+  candidate in principle, but passing through a box's <em>only</em> GPU would leave that<br>
+  physical host with no display for the egui-DRM shell that's supposed to own the seat<br>
+  directly (lock 31/33) — close to a contradiction for this project's own shell model,<br>
+  unless the box has a second/dedicated GPU, or the passthrough target is a non-GPU<br>
+  PCI device instead (a USB controller, a NIC) to sidestep the conflict.<br>
+- I could not find an inventory record (memory notes or repo docs) confirming a second<br>
+  GPU or a checked IOMMU/VT-d BIOS state on any live physical or farm machine. <strong>This<br>
+  mirrors DATACENTER-22's own conclusion on the old stack almost exactly</strong> — same<br>
+  wall, new hypervisor.</p>
+<p><strong>Recommendation.</strong> Build the pure/injectable-tested half now — it's genuinely cheap<br>
+(pure XML/argv-string logic, zero new dependencies, same shape as everything else in<br>
+these files) and is real, honest progress. But mark the runtime demo hardware-gated<br>
+from the start, the same way DATACENTER-22 is marked, rather than repeating the<br>
+"CORES LANDED" overclaim the deleted mde-kvm-era text made. If GPU-passthrough proof<br>
+matters enough to unblock, the actual next step is a hardware decision (dedicate a<br>
+second GPU on a physical seat, or confirm IOMMU on a spare box), not more code.</p>
+<h3 id="usb-passthrough-redirection">USB passthrough / redirection</h3>
+<p>Two genuinely distinct libvirt/QEMU mechanisms live under this one WORKLIST phrase —<br>
+worth separating explicitly, because they have very different first-slice cost:</p>
+<p><strong>1. Static host-device passthrough (recommended first slice).</strong><br>
+<code>&lt;hostdev mode='subsystem' type='usb'&gt;</code> addressed by vendor/product id (or<br>
+hostbus/hostaddr), admin-selected ahead of time or hot-attached via<br>
+<code>virsh attach-device</code>/<code>detach-device</code>:</p>
+<pre><code class="language-xml">&lt;hostdev mode='subsystem' type='usb'&gt;
+  &lt;source&gt;
+    &lt;vendor id='0x0000'/&gt;
+    &lt;product id='0x0000'/&gt;
+  &lt;/source&gt;
+&lt;/hostdev&gt;
+</code></pre>
+<p>Buildable now as pure XML, zero new client protocol work, and — unlike the GPU case —<br>
+genuinely testable on demand (any USB stick/webcam on any dev/farm box, no scarce<br>
+hardware). Natural shape: a new <code>LifecycleAction::AttachUsb { host, name, vendor,
+product }</code> / <code>DetachUsb</code> variant in <code>vm_lifecycle.rs</code>, following the exact pattern<br>
+<code>Pause</code>/<code>Resume</code> already established (parse → <code>plan_transition</code>-style precondition →<br>
+<code>LibvirtBackend</code> method → argv builder → unit tests). This is the realistic path to<br>
+E12-10's "a USB device redirects into a guest" acceptance bullet.</p>
+<p><strong>2. Dynamic SPICE <code>usbredir</code> (defer — same wall as Option B above).</strong><br>
+<code>&lt;redirdev bus='usb' type='spicevmc'&gt;</code>, driven live by whichever SPICE client is<br>
+attached — the polished "click a device in the client's UI to redirect it" UX the<br>
+acceptance text likely has in mind. This needs <code>mde-vdi-spice</code> to implement the<br>
+<code>usbredir</code> protocol, and the same upstream-source check done for the audio channel<br>
+applies here too: the pinned <code>spice-client</code>'s channel list has no <code>usbredir</code> channel<br>
+either. Same recommendation as Option B: record it as the target UX, don't put it in<br>
+a first slice.</p>
+<h3 id="live-migration">Live migration</h3>
+<p><strong>Constraint recap:</strong> no shared VM-disk storage substrate (see top of doc). Note<br>
+explicitly: <strong>Syncthing is not a substitute.</strong> It's eventually-consistent multi-writer<br>
+file replication, not a POSIX-safe concurrent-access block/file store — pointing a<br>
+live-written qcow2 backing an active QEMU process at a Syncthing-synced path would<br>
+risk silent disk corruption, not just lag. This needs saying because it's the kind of<br>
+"don't we already have sync for this" shortcut someone will otherwise reach for.</p>
+<p><code>virsh migrate --live</code> needs one of:<br>
+- <strong>(a) Real shared storage</strong> (NFS/Ceph/etc., mounted identically on both ends) — a<br>
+  new mesh storage primitive. Its own epic if ever pursued; explicitly <strong>not</strong> part of<br>
+  any first slice here.<br>
+- <strong>(b) Non-shared-storage live migration</strong> (<code>virsh migrate --live
+  --copy-storage-inc</code>, QEMU NBD-mirrors the disk live, then a short pause to cut<br>
+  over). <code>--copy-storage-inc</code> in particular fits reasonably well here since<br>
+<code>vm_lifecycle.rs</code>'s <code>VmSpec.image_path</code> already creates VMs as qcow2 overlays over a<br>
+  common golden base, and Syncthing already distributes golden images<br>
+  (quasar-vdi-desktop.md lock 14) — so "a common base already present on both hosts"<br>
+  is close to already true. Still real new integration work with a materially larger<br>
+  failure surface than cold rsync (a Nebula hiccup mid-live-migrate is more disruptive<br>
+  than mid-cold-rsync, which just retries cleanly from scratch).</p>
+<p><strong>A concrete, verified blocker independent of storage.</strong> <code>vm_lifecycle.rs</code>'s<br>
+<code>build_domain_xml</code> hardcodes <code>&lt;cpu mode='host-passthrough' check='none'/&gt;</code> for every<br>
+VM today. <code>host-passthrough</code> exposes the exact source CPU's full feature set to the<br>
+guest — best local performance, but a well-known live-migration hazard: migrating to<br>
+a host with a different CPU model/microarchitecture/stepping can fail outright or<br>
+crash the guest after migration. This project's farm is explicitly heterogeneous<br>
+(BigBoy vs the 4-vCPU nodes vs distinct physical dom0s). <strong>VMs as currently created<br>
+are not safely live-migratable to a different physical host, independent of any<br>
+storage work.</strong> Enabling it needs <code>&lt;cpu mode='host-model'&gt;</code> (or a manually pinned<br>
+baseline) for new VMs — a real, visible perf/portability trade-off, not a free syntax<br>
+change — and already-running host-passthrough VMs would need a reboot/redefine to<br>
+pick up a migratable mode.</p>
+<p><strong>Open question — a live product-scope tension, flagged rather than silently<br>
+resolved.</strong> <code>quasar-cloud.md</code> (the newer, broader, operator-locked epic covering the<br>
+same underlying libvirt/QEMU-KVM VMs) already locked <strong>Q38: "Migration: Not a goal —<br>
+roaming = rebuild from image/volume; no live migration,"</strong> explicitly out-of-scoping<br>
+live migration on the grounds that VDI session roaming (E12-8, already done — a<br>
+session reconnects to a freshly-placed VM elsewhere rather than migrating the running<br>
+one) already answers the practical "a node is going away" need. E12-10's lock 48<br>
+("everything in v1") predates that call by a few days and targets a different VM<br>
+population in principle (the mesh-native/VDI-session path this doc's files implement,<br>
+not Nova-brokered cloud instances) — so it's not a flat contradiction, but it <em>is</em> a<br>
+live tension between two operator-facing docs that both cover VMs on the same<br>
+libvirt/QEMU-KVM host stack. This doc doesn't resolve it — that's an operator call,<br>
+not an engineering one — but it shapes the recommendation below: don't sink real<br>
+effort into option (b) until that call is made.</p>
+<p><strong>Recommendation — sidestep the tension with a genuinely useful, low-risk first<br>
+slice.</strong> Extend the <em>existing</em>, already-shipped VIRT-8 cold-migration flow<br>
+(<code>compute_migrate.rs</code> — untouched by this doc) with a <strong>pre-copy pass</strong>: <code>rsync</code> the<br>
+disk once (or repeatedly, using rsync's own delta transfer) <em>while the VM is still<br>
+running</em>, and only then run the existing ACPI-shutdown → final short delta-rsync →<br>
+undefine/define/start sequence. This shrinks the downtime window from "however long a<br>
+full-disk copy takes" to "however long a final delta-copy takes" — a real, measurable<br>
+improvement, using the same topic shape, same test patterns, same failure-recovery<br>
+story already proven in <code>compute_migrate.rs</code>, with <strong>none</strong> of the CPU-mode or<br>
+shared-storage landmines above. It's also framed as an incremental improvement to an<br>
+already-shipped, already-scoped feature rather than new "live migration" scope, which<br>
+sidesteps the CONSTRUCT-CLOUD Q38 tension rather than re-litigating it. True <code>virsh
+migrate --live</code> (option b) should stay a separate, explicitly operator-gated<br>
+follow-on — not bundled into a first PR — pending the CPU-mode decision and the<br>
+Q38 scope question above.</p>
+<hr>
+<h2 id="rollup-what-changes-about-how-bigrisky-these-really-are">Rollup: what changes about how big/risky these really are</h2>
+<ul>
+<li><strong>Audio's local half is small and mostly done already</strong> — the hard part (the<br>
+  mixer) shipped as E12-16; only a domain-XML producer is missing. This is the<br>
+  cheapest, highest-confidence win of everything in this doc.</li>
+<li><strong>A single thin dependency (<code>spice-client</code> 0.2.0) is the recurring wall</strong> for both<br>
+  SPICE remote-audio and SPICE dynamic USB redirect — verified by reading its actual<br>
+  upstream channel-module list, not assumed. Its docs.rs build is currently broken and<br>
+  it has one maintainer; that's a real risk factor for any future SPICE-channel work,<br>
+  not just these two features.</li>
+<li><strong>VFIO GPU passthrough may have no reachable live-proof path in this project's<br>
+  current hardware fleet.</strong> This mirrors a finding the project already made once on<br>
+  the old Xen stack (DATACENTER-22) — worth taking seriously rather than re-learning<br>
+  the hard way. The code is cheap to write and unit-test; the runtime demo is not<br>
+  currently something this doc can promise a path to.</li>
+<li><strong>Live migration is the one item that got measurably bigger and more contested</strong><br>
+  during this re-scope, not smaller: a verified, concrete CPU-mode blocker<br>
+  (<code>host-passthrough</code>) exists in the current code independent of the already-known<br>
+  storage gap, <em>and</em> a parallel operator-locked epic already deprioritized the feature<br>
+  for the overlapping cloud-instance case. The honest first slice is a scoped<br>
+  improvement to the already-working cold-migration path, not live migration itself.</li>
+</ul>
+<h2 id="out-of-scope-this-doc">Out of scope (this doc)</h2>
+<ul>
+<li>Implementing any of the above in the workspace crates (design/options only).</li>
+<li>A new shared VM-disk storage substrate (needed for live-migration option (a), if<br>
+  ever pursued — its own epic).</li>
+<li>Nova PCI/vGPU-flavor passthrough for cloud instances (quasar-cloud.md Q37 territory,<br>
+  a different mechanism for a different VM population than the one this doc scopes).</li>
+<li>Resolving the CONSTRUCT-CLOUD Q38 vs E12-10-lock-48 tension — flagged for an operator<br>
+  call, not decided here.</li>
+<li>Reconciling <code>compute_provision.rs</code> vs <code>vm_lifecycle.rs</code> into one VM-creation path —<br>
+  flagged as a recurring factoring cost, not solved here.</li>
+</ul>

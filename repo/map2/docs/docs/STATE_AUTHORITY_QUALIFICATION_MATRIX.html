@@ -1,0 +1,76 @@
+<h1 id="map2-state-authority-qualification-matrix">MAP2 State Authority Qualification Matrix</h1>
+<p>This document is the canonical <code>T778-subA</code> runbook for the locked MAP2 State Authority phase-verification matrix.</p>
+<h2 id="purpose">Purpose</h2>
+<p><code>T778</code> is not a single code change. It is the qualification and cutover gate for the State Authority redesign across the already-landed phases <code>T771</code> through <code>T777</code>. The matrix runner added in <code>scripts/run_t778_state_authority_qualification.py</code> converts that gate into a restart-safe artifact bundle instead of relying on scattered test names and worklist notes.</p>
+<h2 id="default-runner">Default Runner</h2>
+<pre><code class="language-bash">python3 scripts/run_t778_state_authority_qualification.py \
+  --output-dir /tmp/map2-state-authority-qualification
+</code></pre>
+<p>Artifacts:</p>
+<ul>
+<li><code>t778-state-authority-qualification-summary.json</code></li>
+<li><code>T778_STATE_AUTHORITY_QUALIFICATION_SUMMARY.md</code></li>
+<li><code>phase*/stdout.txt</code></li>
+<li><code>phase*/stderr.txt</code></li>
+</ul>
+<p>Exit codes:</p>
+<ul>
+<li><code>0</code>: all phases passed</li>
+<li><code>1</code>: at least one phase failed</li>
+<li><code>2</code>: no phases failed, but at least one phase was blocked by host/tooling conditions</li>
+</ul>
+<p>Runtime behavior:</p>
+<ul>
+<li>The runner executes each phase under a bounded timeout and disables external pytest plugin autoload for the subprocess environment.</li>
+<li>If a phase prints a passing pytest summary and then leaves a lingering process behind, the runner records that as a pass with a timeout note instead of stalling the whole matrix indefinitely.</li>
+</ul>
+<h2 id="locked-matrix">Locked Matrix</h2>
+<table>
+<thead>
+<tr>
+<th>Phase</th>
+<th>Scope</th>
+<th>Default evidence command</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Graph foundation, validation, asset registry</td>
+<td><code>python3 -m pytest -q tests/test_state_authority_graph.py tests/test_state_authority_snapshot_workflows.py -k 'persists_and_reads_state_authority_document or rejects_invalid_state_authority_document_write or restores_asset_paths_from_state_authority_registry'</code></td>
+</tr>
+<tr>
+<td>2</td>
+<td>Direct sub-services and route wiring</td>
+<td><code>python3 -m pytest -q tests/test_state_authority_activation_service.py tests/test_snapshot_routes.py -k 'apply_graph_document_to_engine_builds_document_and_uses_crossfade or apply_graph_document_to_engine_reuses_snapshot_document_when_present or revision_routes_call_state_authority_revision_service_directly or activation_routes_call_state_authority_activation_service_directly'</code></td>
+</tr>
+<tr>
+<td>3</td>
+<td>Native engine graph import/export/morph</td>
+<td><code>python3 -m pytest -q tests/test_juce_engine_graph_document.py</code></td>
+</tr>
+<tr>
+<td>4</td>
+<td>Activation state machine, preflight, hooks, preload</td>
+<td><code>python3 -m pytest -q tests/test_state_authority_activation_service.py tests/test_state_authority_snapshot_workflows.py tests/test_snapshot_routes.py tests/test_snapshot_runtime_state_progress.py -k 'activate_snapshot_marks_validating_phase_before_preflight_failure or run_activation_hooks_uses_configured_order or snapshot_activation_preflight_blocks_broken_assets_and_preserves_live_snapshot or plan_preload_candidates_for_snapshot_returns_top_three_candidates or get_snapshot_preload_plan_route_returns_top_candidates or tracks_activation_phase_progress or marks_current_phase_failed'</code></td>
+</tr>
+<tr>
+<td>5</td>
+<td>Reconciliation, live health, observability</td>
+<td><code>python3 -m pytest -q tests/test_state_authority_reconciliation_service.py tests/test_snapshot_runtime_state_progress.py tests/test_snapshot_routes.py tests/test_observability_policy.py -k 'marks_healthy_when_runtime_matches or applies_targeted_parameter_and_bypass_corrections or requires_reactivation_for_topology_drift or flags_missing_assets or refresh_live_snapshot_health_records_reconciliation_metrics or refresh_live_snapshot_health_skips_reconciliation_within_interval or refresh_live_snapshot_health_reruns_reconciliation_after_interval or cluster_reconciliation_report_summarizes_node_statuses or runtime_reconciliation_routes_delegate_to_runtime_state_service or prometheus_route_exports_state_authority_reconciliation_metrics'</code></td>
+</tr>
+<tr>
+<td>6</td>
+<td>Templates, live links, portability</td>
+<td><code>python3 -m pytest -q tests/test_state_authority_snapshot_workflows.py tests/test_snapshot_routes.py -k 'template_crud_and_portability or template_live_link_cascade_preserves_local_overrides or template_bundle_and_community_workflows or template_routes_delegate_to_snapshot_service or template_export_import_bundle_and_community_routes'</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="host-notes">Host Notes</h2>
+<ul>
+<li>Phase 3 is intentionally native-engine-specific. If the local JUCE build output is missing, the pytest file can report skipped rows while the runner still records a passing command with skip hints. That condition must still be written into <code>docs/PROJECT_WORKLIST.md</code> during <code>T778-subC</code>.</li>
+<li>If a phase summary records a timeout note, that means the evidence command completed logically but required process reaping on this host. Preserve that note in the <code>T778-subC</code> evidence.</li>
+<li><code>T778-subA</code> only codifies the executable matrix and runbook. Fresh-start database cutover proof and legacy-table retirement are handled in later <code>T778</code> subtasks.</li>
+<li>Fresh-start database cutover and table-retirement posture now live in <code>docs/STATE_AUTHORITY_CUTOVER_RUNBOOK.md</code> and <code>scripts/run_t778_state_authority_cutover_audit.py</code>.</li>
+<li>Any blocked or failed phase result must be preserved in the worklist before claiming the parent epic complete.</li>
+</ul>

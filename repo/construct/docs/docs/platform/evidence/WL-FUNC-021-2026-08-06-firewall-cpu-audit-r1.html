@@ -1,0 +1,46 @@
+<h1 id="wl-func-021-firewall-monitor-common-seat-cpu-audit">WL-FUNC-021 — firewall monitor common-seat CPU audit</h1>
+<p>Date: 2026-08-06<br>
+Scope: source audit of <code>crates/mesh/mackesd/src/workers/firewall_monitor.rs</code>.</p>
+<h2 id="finding">Finding</h2>
+<p>The worker was a credible common-seat CPU contributor, although this source<br>
+audit does not claim live attribution. Every five-second tick ran synchronous<br>
+work on the Tokio worker: it forked <code>journalctl --version</code>, forked a second<br>
+<code>journalctl</code> to read the kernel journal, read/wrote the cursor file, and<br>
+rewrote and reparsed the complete seven-day firewall JSONL file even when no<br>
+new denial existed. The retention rewrite was especially avoidable: the<br>
+worker's own comment called it cheap, but it was only cheap when the file was<br>
+absent.</p>
+<h2 id="source-mitigation">Source mitigation</h2>
+<p>Only <code>firewall_monitor.rs</code> was changed:</p>
+<ul>
+<li>the real journal read now doubles as the availability check, removing one<br>
+  process launch per pass;</li>
+<li>the synchronous observation pass runs inside Tokio's blocking section rather<br>
+  than pinning the scheduler worker;</li>
+<li>empty or failed passes back off from the normal five-second cadence to a<br>
+  bounded 60-second ceiling, while a newly accepted denial resets the cadence<br>
+  to five seconds;</li>
+<li>seven-day retention maintenance runs at most hourly instead of rereading and<br>
+  rewriting the complete JSONL file every tick.</li>
+</ul>
+<p>The active five-second cadence is retained after actual firewall activity, so<br>
+the mitigation bounds quiet/unavailable-host overhead without weakening the<br>
+normal observation response window.</p>
+<h2 id="verification">Verification</h2>
+<ul>
+<li>BigBoy <code>172.20.0.130</code>, slot <code>firewall-cpu-test-r1</code>: the feature-gated<br>
+<code>mackesd</code> firewall-monitor test filter passed <code>20/20</code>, including the new<br>
+  bounded-backoff regression.</li>
+<li>Target-only rustfmt passed on the synced BigBoy workspace.</li>
+<li>A crate-wide <code>cargo fmt -p mackesd -- --check</code> attempt on <code>.90</code>, slot<br>
+<code>firewall-cpu-fmt-r1</code>, was not a useful source verdict because the dirty tree<br>
+  contains unrelated pre-existing formatting diffs across <code>mackesd</code>; the<br>
+  target-only check passed.</li>
+<li>No live seat was mutated, and no post-install CPU improvement is claimed<br>
+  here.</li>
+</ul>
+<h2 id="scope-and-blockers">Scope and blockers</h2>
+<p>No worklist, consolidated evidence, <code>boot_readiness.rs</code>, or unrelated file was<br>
+edited. Live attribution and post-install CPU sampling remain open because<br>
+this audit was source-only and the installed seat payload may differ from the<br>
+current dirty tree.</p>

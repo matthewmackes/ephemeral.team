@@ -1,0 +1,43 @@
+<h1 id="wl-func-016-bounded-rdp-file-lock-ownership-r529">WL-FUNC-016 — bounded RDP file-lock ownership (r529)</h1>
+<p>Date: 2026-08-13</p>
+<h2 id="production-gap">Production gap</h2>
+<p>The live IronRDP CLIPRDR backend retained one <code>LocalFileOffer</code> for every<br>
+peer-selected <code>LockDataId</code>. The map had no capacity bound and did not sweep<br>
+expired snapshots when a new lock arrived. A connected guest could therefore<br>
+retain unbounded references to permission-approved delayed-rendering bytes.</p>
+<h2 id="change">Change</h2>
+<p><code>crates/desktop/mde-vdi-rdp/src/clipboard.rs</code> now caps concurrent locked local<br>
+file snapshots at 16. Lock admission first removes snapshots older than the<br>
+existing serving TTL. At capacity, a new peer-selected ID retains no bytes and<br>
+subsequent SIZE/RANGE requests fail closed. Existing admitted transfers are not<br>
+revoked by overflow, and an explicit unlock immediately releases capacity.</p>
+<p>This is transport-layer ownership cleanup only. It does not claim live guest or<br>
+post-release hardware proof.</p>
+<h2 id="farm-evidence">Farm evidence</h2>
+<ul>
+<li><code>.130</code>, slot <code>func016-rdp-lock-test-r529</code>:<br>
+<code>cargo test -p mde-vdi-rdp --features live-connect clipboard::tests::host_file_lock_ownership_is_bounded_and_released -- --exact --nocapture</code><br>
+  passed 1/1.</li>
+<li><code>.170</code>, slot <code>func016-rdp-lock-clippy-r529</code>:<br>
+<code>cargo clippy -p mde-vdi-rdp --features live-connect --lib -- -D warnings</code><br>
+  passed.</li>
+<li><code>.50</code>, slot <code>func016-rdp-lock-fmt-r529</code>:<br>
+<code>rustfmt --edition 2024 --check crates/desktop/mde-vdi-rdp/src/clipboard.rs</code><br>
+  passed.</li>
+<li>Local <code>git diff --check</code> passed.</li>
+</ul>
+<p>An additional <code>cargo clippy -p mde-vdi-rdp --features live-connect
+--all-targets -- -D warnings</code> attempt compiled the changed library but stopped<br>
+on the pre-existing <code>clippy::case_sensitive_file_extension_comparisons</code> warning<br>
+in unowned <code>crates/desktop/mde-vdi-rdp/tests/live_rdp.rs:125</code>. That unrelated<br>
+test file was intentionally not changed under this slice's clipboard-only<br>
+ownership.</p>
+<h2 id="remaining-epic-acceptance">Remaining epic acceptance</h2>
+<ul>
+<li>Connect and prove rich clipboard behavior on the post-release one-node live<br>
+  DRM/mesh/VDI stack.</li>
+<li>Exercise permission, revocation, reconnect, and cleanup against real guest<br>
+  adapters after the first full release.</li>
+<li>Retain the first-release artifact and runtime evidence required by the active<br>
+  worklist; this slice does not close WL-FUNC-016.</li>
+</ul>

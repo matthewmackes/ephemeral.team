@@ -1,0 +1,52 @@
+<h1 id="wl-arch-009-runtime-status-aggregate-ownership-2026-08-09">WL-ARCH-009 — runtime-status aggregate ownership (2026-08-09)</h1>
+<h2 id="root-cause">Root cause</h2>
+<p>Each of the six isolated <code>mackesd serve --group</code> processes constructs its own<br>
+<code>WorkerStatusMap</code>, but every process unconditionally started the same raw<br>
+<code>worker-runtime-status</code> thread. Those six threads wrote their group-local,<br>
+partial maps to the same <code>/run/mde/mackesd-status.json</code> file and<br>
+<code>state/mackesd/&lt;node&gt;</code> Bus topic. Last-writer wins therefore mislabeled one<br>
+group's partial view as the node aggregate.</p>
+<h2 id="correction">Correction</h2>
+<ul>
+<li>The canonical worker registry now owns six distinct group publication<br>
+  identities and one aggregate identity.</li>
+<li>Each process can start only its registered group publisher. It writes an<br>
+  atomic, bounded file under <code>/run/mde/mackesd-status-groups/&lt;group&gt;.json</code> and<br>
+  only its already group-scoped per-worker Bus rows.</li>
+<li>Observation is the sole registered owner of the node-global aggregate. It<br>
+  reads exactly one regular bounded file for all six closed groups and replaces<br>
+  the global file/Bus topic only after the complete fold is admitted.</li>
+<li>Missing, duplicated, cross-node, or foreign-group inputs reject the whole<br>
+  fold and preserve the prior global projection. Source observation clocks are<br>
+  retained, so the aggregate owner cannot make a stale group look fresh.</li>
+<li>The registry inventory is pinned at 152 rows with digest<br>
+<code>160560f2ca1712cdc685ab2a646892c38267b0ba83e17cd5fe47b36dc85b77a6</code>.</li>
+</ul>
+<h2 id="focused-farm-verification">Focused farm verification</h2>
+<p>Verification used machine <code>.90</code>, slot <code>arch009-runtime-status-owner-r98</code>, from<br>
+a detached <code>8a24dd07</code> proof worktree containing only the four owned source-file<br>
+changes. This avoided unrelated concurrent Cloud edits in the main worktree.</p>
+<pre><code class="language-text">cargo test -p mackesd --lib workers::worker_runtime_status::tests -- --nocapture
+17 passed; 0 failed; 4613 filtered out
+
+cargo test -p mackesd --bin mackesd process_group_thread_admission_tests -- --nocapture
+5 passed; 0 failed; 56 filtered out
+
+cargo test -p mackesd --lib worker_role::tests -- --nocapture
+28 passed; 0 failed; 4602 filtered out
+</code></pre>
+<p>The hostile regressions prove disjoint group paths, bounded/symlink-refusing<br>
+reads, exact six-group admission, preservation of source clocks, rejection of<br>
+foreign ownership, and refusal of aggregate ownership by the other five<br>
+process groups. Registry digest/drift tests were also run after pinning the<br>
+final digest.</p>
+<h2 id="remaining-gaps">Remaining gaps</h2>
+<ul>
+<li>Package/live proof must show all six group files and one complete global<br>
+  projection across six cgroups, including group-process loss and recovery.</li>
+<li><code>WorkerSpec</code> publication/subscription/dependency/action descriptors remain<br>
+  incomplete.</li>
+<li>Other process-local infrastructure (service-key retry, etcd startup probe,<br>
+  watchdog, and signal handling) still needs an explicit census policy and<br>
+  ownership drift coverage.</li>
+</ul>

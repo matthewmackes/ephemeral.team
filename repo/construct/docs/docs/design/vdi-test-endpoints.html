@@ -1,0 +1,123 @@
+<h1 id="testvm-spice-vnc-rdp-test-endpoints-for-the-vdi-bed">TESTVM — Spice / VNC / RDP test endpoints for the VDI bed</h1>
+<p>Operator-locked 2026-07-03 (<code>/plan</code>, 1-round survey). A <strong>series of small throwaway<br>
+XCP-ng VMs</strong> that each expose a remote-desktop endpoint (Spice, VNC, RDP) so the<br>
+"Construct" shell's <strong>Desktop / VDI surface</strong> (the desktop chooser + the ironrdp / VNC /<br>
+spice viewers, E12-4/5/6/7 + OW-8) has real targets to connect to. <strong>Only basic<br>
+connection is required</strong> — the guests just need to accept a session; no rich desktop,<br>
+no persistence, no auth hardening.</p>
+<h2 id="locked-decisions">Locked decisions</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Host / hypervisor</td>
+<td><strong>XCP-ng VMs on a dom0</strong> — native to the farm, <code>xe</code> / tofu-managed (<code>infra/tofu/xen-xapi</code>). VNC is free via the XAPI console; Spice + RDP are in-guest servers.</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Layout</td>
+<td><strong>2 VMs</strong> — a <strong>Linux</strong> guest serving <strong>Spice + VNC</strong>, and a <strong>Windows</strong> guest serving <strong>RDP</strong> (authentic Windows RDP, not xrdp).</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Linux guest OS</td>
+<td><strong>Minimal Alpine</strong> — tiny, fast-booting; runs the Spice server (<code>spice-vdagent</code> + a QEMU/XAPI spice channel or <code>Xspice</code>) + <code>x11vnc</code>.</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Reachability</td>
+<td><strong>dom0 LAN bridge</strong> — endpoints live on <code>172.20.x</code>, reached by <code>IP:port</code>. Simplest path for a pure "does it connect" check; no Nebula overlay for v1.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="endpoints-what-each-vm-exposes">Endpoints (what each VM exposes)</h2>
+<table>
+<thead>
+<tr>
+<th>VM</th>
+<th>OS</th>
+<th>Endpoint(s)</th>
+<th>How served</th>
+<th>Default port</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>testvm-lin</code></td>
+<td>Alpine</td>
+<td><strong>VNC</strong></td>
+<td><code>x11vnc</code> on a minimal X (or the XAPI console VNC)</td>
+<td>5900</td>
+</tr>
+<tr>
+<td><code>testvm-lin</code></td>
+<td>Alpine</td>
+<td><strong>Spice</strong></td>
+<td>Spice server (Xspice / spice channel)</td>
+<td>5930</td>
+</tr>
+<tr>
+<td><code>testvm-win</code></td>
+<td>Windows</td>
+<td><strong>RDP</strong></td>
+<td>native Windows Remote Desktop (<code>mstsc</code>-compatible)</td>
+<td>3389</td>
+</tr>
+</tbody>
+</table>
+<p>The shell connects via its existing viewers: RDP → <code>mde-vdi-rdp</code> (ironrdp), VNC →<br>
+<code>mde-vdi-vnc</code>, Spice → the spice viewer path. "Basic connection" DoD = each viewer<br>
+opens the endpoint and shows the guest's framebuffer / login.</p>
+<h2 id="architecture">Architecture</h2>
+<ul>
+<li><strong>Provisioning:</strong> an <code>xe</code>/tofu bringup on a chosen dom0 (default a farm dom0 with<br>
+  headroom — <code>.193 KVM-XCP1</code> or <code>.9 XEN-HOME-SERVICES</code>; pick by live capacity at<br>
+  bringup). Reuse <code>infra/tofu/xen-xapi</code> where it fits; a thin <code>install-helpers</code><br>
+  bring-up script is acceptable for throwaway VMs (they are not fleet infra).</li>
+<li><strong>Linux guest (<code>testvm-lin</code>):</strong> boot a <strong>locally-mirrored Alpine</strong> ISO/image (airgap<br>
+  — must be reachable from the build env; if absent, mirror it first). Cloud-init /<br>
+  an answer file installs <code>x11vnc</code> + a spice server + a minimal X, opens 5900/5930 on<br>
+  the LAN, no password (or a trivial documented one) — basic connection only.</li>
+<li><strong>Windows guest (<code>testvm-win</code>):</strong> boot a <strong>locally-available Windows ISO/template</strong><br>
+  and enable Remote Desktop (3389). ⚠️ <strong>OPEN ITEM:</strong> the airgapped farm may not have a<br>
+  Windows image — if none exists, <strong>fall back to Alpine + <code>xrdp</code></strong> on 3389 (documented<br>
+  degradation; still exercises the ironrdp path) and surface the gap to the operator.</li>
+<li><strong>Networking:</strong> attach each VM to the dom0's LAN bridge so it gets a <code>172.20.x</code><br>
+  address; verify the endpoint port is reachable from the shell host.</li>
+</ul>
+<h2 id="acceptance-runtime-observable">Acceptance (runtime-observable)</h2>
+<ul>
+<li><code>testvm-lin</code> boots on the dom0, is reachable at <code>172.20.x</code>, and <strong>accepts a VNC<br>
+  connection</strong> (a viewer shows its framebuffer) <strong>and a Spice connection</strong>.</li>
+<li><code>testvm-win</code> (or the Alpine+xrdp fallback) boots, is reachable, and <strong>accepts an RDP<br>
+  connection</strong> (ironrdp / <code>mde-vdi-rdp</code> shows the login/desktop).</li>
+<li>The shell's <strong>Desktop chooser</strong> lists / can be pointed at each endpoint and connects<br>
+  (basic session — no rich-desktop requirement).</li>
+<li>The VMs are clearly throwaway (documented teardown: <code>xe vm-shutdown</code> + <code>vm-destroy</code>).</li>
+</ul>
+<h2 id="risks-open-items">Risks / open items</h2>
+<ul>
+<li><strong>Windows image on the airgap</strong> (#2) — no local Windows ISO ⇒ RDP falls back to<br>
+  Alpine+xrdp. Confirm with the operator whether a Windows image is available or the<br>
+  fallback is acceptable.</li>
+<li><strong>Spice on XCP-ng</strong> — XCP-ng doesn't serve Spice host-side; it runs <em>in-guest</em><br>
+  (Xspice / spice-server). Slightly more guest setup than VNC.</li>
+<li><strong>Alpine mirror on the airgap</strong> — the Alpine ISO/packages must be locally reachable;<br>
+  mirror first if absent.</li>
+<li><strong>No overlay (#4)</strong> — LAN-only for v1; a later task can join them to Nebula to test<br>
+  the production mesh path (out of scope now).</li>
+</ul>
+<h2 id="out-of-scope">Out of scope</h2>
+<ul>
+<li>Nebula-overlay reachability (v1 is LAN-only).</li>
+<li>Rich/persistent desktops, real auth, multi-user, GPU.</li>
+<li>Fleet management / autoscale of these VMs (throwaway, hand-torn-down).</li>
+</ul>
+<h2 id="tasks-see-docsworklistmd-testvm-14">Tasks → see <code>docs/WORKLIST.md</code> TESTVM-1..4.</h2>

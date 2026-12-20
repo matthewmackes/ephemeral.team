@@ -1,0 +1,442 @@
+<h1 id="maps-location-live-data-overlay-catalog-overlay">Maps &amp; Location — live-data overlay catalog (OVERLAY)</h1>
+<p><strong>Status:</strong> locked 2026-07-22 via operator scoping survey + 3-agent codebase recon +<br>
+a 14-candidate live-verification workflow (<code>wf_6731d411-455</code>; every keyless API was<br>
+actually fetched from the control host and sample payloads inspected). Operator<br>
+rulings this session: <strong>external public feeds emphasized</strong>, <strong>vehicle/MG90 rolling-node<br>
+lens first</strong>, <strong>zero-cost only</strong> ("remove items that incur a cost" — no paid tiers, no<br>
+non-commercial license locks that become pay-or-rip-out items if Construct ships).</p>
+<p>This is the design catalog for <code>WL-FUNC-012</code> (Maps live-data overlays). No overlay<br>
+code lands with this doc.</p>
+<hr>
+<h2 id="0-scope-and-operator-rulings">0. Scope and operator rulings</h2>
+<ul>
+<li>The Maps &amp; Location cockpit (<code>crates/desktop/mde-maps-location-egui</code>) grows real<br>
+  live-data overlays fed by external public APIs, painted on the map scene and<br>
+  toggled from the existing Map-tab layer checkboxes.</li>
+<li>Primary lens: the vehicle in motion (MG90 rolling node) — driver situational<br>
+  awareness: what is on the road ahead, weather, hazards.</li>
+<li><strong>Zero-cost constraint (operator, 2026-07-22):</strong> every feed in the catalog must be<br>
+  free of charge now AND at commercial shipping time. That means US-government<br>
+  public-domain data, free government developer keys, or free open-data standards.<br>
+  Feeds with paid tiers or non-commercial-only free tiers were removed (§4).</li>
+<li>The cockpit's existing fake overlays (cyan "weather" rect, single orange "traffic"<br>
+  line in <code>paint_map_scene</code>) are replaced by real data as part of this epic.</li>
+</ul>
+<h2 id="1-current-surface-grounded-recon-2026-07-22">1. Current surface (grounded recon, 2026-07-22)</h2>
+<ul>
+<li><strong>The map is synthetic, not geographic.</strong> <code>paint_map_scene</code><br>
+  (<code>crates/desktop/mde-maps-location-egui/src/view.rs:2069</code>) draws a hand-painted<br>
+  perspective scene in normalized <code>(u,v)</code> space via <code>scene_point</code> (<code>view.rs:2058</code>).<br>
+  There is no tile system and no lat/lon→screen projection anywhere;<br>
+<code>LocationSample.latitude/longitude</code> (<code>model.rs:1975</code>) feeds only text readouts and<br>
+  the chevron heading.</li>
+<li><strong>Overlay toggles already exist as stubs.</strong> <code>MapViewState</code> (<code>model.rs:759</code>) carries<br>
+<code>route_visible / traffic_overlay / weather_overlay / dead_zone_overlay /
+  gnss_overlay</code>, checkboxes in <code>show_map</code> (<code>view.rs:2936</code>), gated paint blocks at<br>
+<code>view.rs:2115-2176</code>. <code>LocalNavigationState</code> already declares <code>ProviderContract</code><br>
+  seams for <code>traffic</code> / <code>weather</code> / <code>satellite</code> as <code>graceful_unavailable</code>.</li>
+<li><strong>The live-adapter recipe is proven</strong> by the MG90 vehicle worker<br>
+  (<code>crates/mesh/mackesd/src/workers/vehicle.rs</code>): injectable probe trait<br>
+  (<code>VehicleProbe</code>, <code>:74</code>) → tolerant fold with honest <code>gaps</code> (<code>build_state</code>, <code>:316</code>)<br>
+  → <code>bus_publish::publish_json</code> to a latest-wins topic (<code>state/vehicle/&lt;node&gt;</code>),<br>
+  ~5 s poll doubling as heartbeat, unset env ⇒ no-op idle. The cockpit polls<br>
+<code>Persist::read_latest</code> throttled to 2 Hz (<code>refresh_from_bus</code>, <code>model.rs:466</code>),<br>
+  fail-soft to the simulated seed. Every overlay adapter clones this shape.</li>
+<li><strong>Style/test conventions:</strong> colors from <code>mde-egui</code> <code>Style::*</code> tokens or a<br>
+<code>// style-leak-ok: map-content-color</code> const (<code>view.rs:22-46</code>); icons via<br>
+<code>paint_carbon(...)</code> with procedural fallback; crash-safety idioms (<code>finite_or</code>,<br>
+<code>safe_rect</code>); headless tessellation smoke tests (<code>view.rs:4949</code>); <code>FakeProbe</code><br>
+  fixture tests for adapters.</li>
+<li>Only the vehicle carries real lat/lon today. Mesh-node geo placement<br>
+  (peers' <code>external_addr</code> GeoIP, lighthouse <code>public_ip</code>, DO region slugs) is a<br>
+  separate future "mesh on map" overlay, out of scope here.</li>
+</ul>
+<h2 id="2-overlay-0-the-shared-prerequisite-vehicle-centered-projection">2. OVERLAY-0 — the shared prerequisite: vehicle-centered projection</h2>
+<p>All ten feeds return real lat/lon geometry; none can be painted until the scene<br>
+gains a projection. Design:</p>
+<ul>
+<li>A <strong>local-tangent-plane transform</strong> <code>geo_to_uv(fix: &amp;GpsFix, lat, lon) -&gt; (u, v)</code>:<br>
+  meters-from-vehicle via equirectangular approximation<br>
+  (<code>x = dlon * cos(lat) * 111_320</code>, <code>y = dlat * 110_540</code>), scaled by a per-zoom<br>
+  meters-per-UV factor, rotated by heading in Drive mode (track-up), then fed to the<br>
+  existing <code>scene_point</code>. Error is well under 1% at a &lt;=50 km radius — exactly the<br>
+  vehicle-cockpit regime. No mercator/tile stack required for vector overlays.</li>
+<li>Raster-tile overlays (radar, §3.2) need slippy-tile math (Web Mercator z/x/y →<br>
+  scene quad) and an LRU tile cache; the nine vector feeds do NOT need it.<br>
+<strong>Coordination (2026-07-22):</strong> the parallel Maps workstream<br>
+  (<code>docs/design/maps-worldclass-plan.md</code>) builds this exact lane as its P2 raster<br>
+  basemap unit, and it established the decisive render constraint: the DRM seat<br>
+  runs <code>egui_glow</code> (GLES), windowed runs wgpu, so tiles MUST land as<br>
+  raster→egui-texture quads (the <code>carbon_texture</code> cache pattern,<br>
+<code>mde-egui/src/carbon.rs:316</code>), never a wgpu paint callback. OVERLAY-2 REUSES that<br>
+  tile lane rather than duplicating it — if radar lands first, it builds the lane<br>
+  under the same constraint and the basemap inherits it.</li>
+<li>Feeds are fetched by bounding box around the vehicle fix (or along the route<br>
+  polyline), so fetch and projection share the same locality assumption.</li>
+<li>Entities beyond the scene radius clamp to edge-of-scene direction chips (the<br>
+  Airspace radar's bearing math, <code>airspace.rs:641</code>, is the in-repo precedent).</li>
+<li>NaN/pole/date-line guards follow the existing <code>finite_or</code> idiom; a fix older than<br>
+  the staleness threshold freezes the projection origin rather than jumping.</li>
+</ul>
+<h2 id="3-the-catalog-ten-zero-cost-live-feeds-ranked-live-verified">3. The catalog — ten zero-cost live feeds (ranked, live-verified)</h2>
+<p>Rank order is the vehicle lens: driver value first, then feed quality, integration<br>
+cost, and license safety. Every entry was verified 2026-07-22; "verified" lines<br>
+describe what actually came back.</p>
+<h3 id="31-nws-severe-weather-alerts-apiweathergov-rank-1">3.1 NWS severe-weather alerts — <code>api.weather.gov</code> (rank 1)</h3>
+<ul>
+<li><strong>Paints:</strong> severity-tinted translucent warning polygons (red Tornado, orange<br>
+  SvrTstm, green Flood…), tap-for-headline card, and an alert banner when the<br>
+  vehicle fix is inside a Warning polygon. Upgrades <code>weather_overlay</code>.</li>
+<li><strong>Verified:</strong> point query returned an active alert with full CAP properties;<br>
+  nationwide <code>/alerts/active</code> returned 541 features, 64 with inline polygons,<br>
+  including a Severe Thunderstorm Warning minutes-fresh (sent 06:09, expires 06:19).</li>
+<li><strong>Endpoints:</strong> <code>GET /alerts/active?point={lat},{lon}</code> (vehicle position);<br>
+<code>?area={ST}</code> for state-wide look-ahead; <code>GET /zones/{type}/{id}</code> to resolve the<br>
+  ~88% of alerts whose inline geometry is null (zone shapes are static — cache<br>
+  forever). Filters: <code>?severity=</code>, <code>?urgency=</code>, <code>?event=</code>.</li>
+<li><strong>Format/cadence:</strong> GeoJSON CAP FeatureCollection; warnings appear within<br>
+  seconds-to-1-minute of issuance. ETag/If-Modified-Since honored (most polls 304).</li>
+<li><strong>Poll:</strong> 30-60 s on the point query; refresh on &gt;5-10 km movement.</li>
+<li><strong>License:</strong> US-gov public domain. Keyless. <strong>A descriptive User-Agent is<br>
+  mandatory — NWS silently blocks without one.</strong></li>
+<li><strong>Risks:</strong> must implement the affectedZones fallback or the layer looks empty;<br>
+  5xx spikes during major outbreaks (retry/backoff + stale-tolerance);<br>
+  severity can be "Unknown" — style for it.</li>
+</ul>
+<h3 id="32-precipitation-radar-tiles-iem-noaa-nexrad-rank-2">3.2 Precipitation radar tiles — IEM NOAA NEXRAD (rank 2)</h3>
+<ul>
+<li><strong>Paints:</strong> alpha-blended radar raster (~40-60% opacity) under the vehicle marker,<br>
+  6-12 frame animation/scrub, on-map age badge. Replaces the fake cyan weather rect.<br>
+  Upgrades <code>weather_overlay</code>.</li>
+<li><strong>Verified:</strong> IEM <code>nexrad-n0q-900913</code> z6 tile returned 200 <code>image/png</code> 7.4 KB with<br>
+  actual reflectivity paint; <code>-m05m..-m55m</code> history layers give 5-min-step animation.</li>
+<li><strong>Endpoints:</strong><br>
+<code>https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/nexrad-n0q-900913/{z}/{x}/{y}.png</code><br>
+  (+ <code>-m{05..55}m</code> frames). Slippy XYZ Web-Mercator PNG, transparent background.</li>
+<li><strong>Format/cadence:</strong> raster tiles; mosaic ~5 min behind radar volume scans, 5-min<br>
+  cache headers. A moving map at one zoom pulls only ~4-12 tiles per refresh.</li>
+<li><strong>Poll:</strong> check the frame clock every 60 s; fetch tiles only when a new frame<br>
+  lands; LRU cache keyed by frame+z/x/y. Radar latency (5-10 min) must be surfaced<br>
+  in the UI (age badge) or drivers over-trust it.</li>
+<li><strong>License:</strong> NEXRAD data is US-gov public domain; IEM tiles are a free university<br>
+  courtesy service (stable 15+ years, no SLA) — cache hard, set a real User-Agent,<br>
+  courtesy attribution "IEM/NWS". CONUS+AK/HI/PR coverage.</li>
+<li><strong>Removed alternative:</strong> RainViewer (global composite) is mid-sunset and its free<br>
+  tier is personal/educational-only — excluded by the zero-cost rule (§4).</li>
+</ul>
+<h3 id="33-state-511-dot-traffic-events-closures-roadwork-rank-3">3.3 State-511 DOT traffic events, closures, roadwork (rank 3)</h3>
+<ul>
+<li><strong>Paints:</strong> incident/closure/roadwork Carbon-icon markers with severity tint and<br>
+  tap-for-description card; closure segments where <code>MapEncodedPolyline</code> is present.<br>
+  Makes <code>traffic_overlay</code> real.</li>
+<li><strong>Verified:</strong> <code>https://511ny.org/api/getevents?format=json</code> returned 200, 2.8 MB,<br>
+  2,290 statewide events (1,653 roadwork, 283 closures, 15 accidents/incidents…)<br>
+  with lat/lon, EventType/SubType, Severity, RoadwayName, LanesStatus; freshest<br>
+  incident stamps within ~5 min (TRANSCOM-sourced).</li>
+<li><strong>Endpoints:</strong> <code>511ny.org/api/getevents|getalerts|getwinterroadconditions</code> (free<br>
+  developer key; the same TravelIQ/Castle-Rock API shape covers many states —<br>
+  511GA, 511WI, FL511…); state ArcGIS FeatureServer portals offer true bbox GeoJSON;<br>
+  FHWA WZDx work-zone feeds are a standards-based supplement.</li>
+<li><strong>Format/cadence:</strong> plain JSON point arrays (occasional encoded polyline);<br>
+  incidents minutes-fresh, roadwork hourly-to-daily. Statewide blob → poll whole +<br>
+  client-side bbox filter.</li>
+<li><strong>Poll:</strong> 120 s per state feed (511NY documents ~10 calls/min); adapter selects<br>
+  the state feed from the vehicle GPS.</li>
+<li><strong>License:</strong> free public-sector feeds under a developer access agreement;<br>
+  attribution customary. <strong>Honest trade-off of the zero-cost rule:</strong> no<br>
+  probe-derived live <em>flow</em> coloring (that was TomTom, §4) — this layer shows<br>
+  events/closures/roadwork, not green/amber/red congestion lines.</li>
+<li><strong>Risks:</strong> keyless 511NY access is undocumented behavior — register the free key;<br>
+  DD/MM/YYYY date strings and stringified-JSON <code>LanesStatus</code> are parse traps;<br>
+  per-state fragmentation = a config-table entry per state (start with 2-3 states).</li>
+</ul>
+<h3 id="34-nws-gridpoint-drive-ahead-route-forecast-rank-4">3.4 NWS gridpoint drive-ahead route forecast (rank 4)</h3>
+<ul>
+<li><strong>Paints:</strong> severity glyphs (rain/fog/gust icons) at 8-12 points sampled along the<br>
+  route polyline (or projected heading, 50-100 km ahead), sized by ETA proximity;<br>
+  optional weather ribbon along the route. Upgrades <code>weather_overlay</code>.</li>
+<li><strong>Basis:</strong> replaces Open-Meteo (removed — non-commercial free tier, §4) with the<br>
+  NWS forecast API the research named as its natural keyless companion:<br>
+<code>GET /points/{lat},{lon}</code> → cached gridpoint URL → <code>forecastHourly</code> (2.5 km grid).<br>
+  Public domain, keyless, same User-Agent rule and 5xx caveats as §3.1.</li>
+<li><strong>Format/cadence:</strong> GeoJSON properties with hourly periods; underlying grids<br>
+  refresh ~hourly. <code>/points</code> lookups are static per 2.5 km cell — cache them.</li>
+<li><strong>Poll:</strong> one pass over the sampled route points every 5-10 min, spread out to<br>
+  stay polite; re-sample on route change or ~5 km of travel.</li>
+<li><strong>Trade-off vs the removed feed:</strong> no 15-minutely nowcast granularity — hourly<br>
+  steps only, US-only coverage. Radar (§3.2) carries the "next 30 minutes" story.</li>
+</ul>
+<h3 id="35-dot-traffic-cameras-caltrans-keyless-pilot-511-family-rank-5">3.5 DOT traffic cameras — Caltrans keyless pilot + 511 family (rank 5)</h3>
+<ul>
+<li><strong>Paints:</strong> clustered camera pins; auto-surfaced thumbnail cards for the next 2-3<br>
+  route-ahead cameras with age badges; tap for full view. New toggle.</li>
+<li><strong>Verified:</strong> Caltrans D3 <code>cctvStatusD03.json</code> (838 KB, keyless): per-camera<br>
+  lat/lon, route/postmile, <code>inService</code>, snapshot JPEG (Last-Modified 38 s old at<br>
+  fetch) + HLS <code>playlist.m3u8</code>; 511NY <code>getcameras</code>: 2,926 point records.</li>
+<li><strong>Endpoints:</strong> <code>cwwp2.dot.ca.gov/data/d{1..12}/cctv/cctvStatusD{01..12}.json</code><br>
+  (keyless); <code>511ny.org/api/getcameras</code> (free key; Castle-Rock family); WSDOT<br>
+  REST (free AccessCode); state ArcGIS portals (bbox GeoJSON).</li>
+<li><strong>Cadence/poll:</strong> camera list every 10-15 min; corridor snapshot JPEGs 30-60 s for<br>
+  &lt;=10 cameras within ~5 mi of the route ahead; streams only on user tap.</li>
+<li><strong>License:</strong> free government data; attribution per state ToS; some states restrict<br>
+  video rebroadcast more than stills (cockpit display is fine).</li>
+<li><strong>Risks:</strong> fragmentation is the real cost — one adapter table entry per state,<br>
+  3-4 API dialects; endpoints churn when states re-let 511 vendor contracts; filter<br>
+  zombie/disabled cameras; trust the image Last-Modified, not record metadata.</li>
+</ul>
+<h3 id="36-wildfire-perimeters-hotspots-nifc-wfigs-nasa-firms-rank-6">3.6 Wildfire perimeters + hotspots — NIFC WFIGS + NASA FIRMS (rank 6)</h3>
+<ul>
+<li><strong>Paints:</strong> translucent red-orange perimeter polygons with containment-tinted<br>
+  outline; FRP-sized, age-faded heat dots; staleness badge. New toggle.</li>
+<li><strong>Verified:</strong> NIFC WFIGS Current Perimeters keyless bbox query with <code>f=geojson</code><br>
+  returned genuine MultiPolygon rings (e.g. "Morrill" 642,029 acres, 100%<br>
+  contained). FIRMS docs confirmed URL grammar + 5,000 transactions/10 min budget<br>
+  (key required for row samples — free, email-only signup).</li>
+<li><strong>Endpoints:</strong> NIFC<br>
+<code>services3.arcgis.com/T4QMspbfLg3qTGWY/.../WFIGS_Interagency_Perimeters_Current/FeatureServer/0/query</code><br>
+  (bbox envelope, <code>f=geojson</code>; sibling incident-points layer); FIRMS<br>
+<code>/api/area/csv/{MAP_KEY}/{SOURCE}/{bbox}/{days}</code> with SOURCE from<br>
+<code>data_availability</code> (VIIRS/MODIS ~2-6 h effective per-location refresh;<br>
+<code>GOES_NRT</code> ~10 min but coarse).</li>
+<li><strong>Poll:</strong> FIRMS 5 min (optional 60 s GOES fast lane); NIFC perimeters 10-15 min;<br>
+  bbox ~100-200 km around the vehicle.</li>
+<li><strong>License:</strong> NASA open data (any use incl. commercial; cite "NASA FIRMS"; show the<br>
+  NRT "not for safety-of-life decisions" disclaimer in UI copy); NIFC/WFIGS<br>
+  US-gov open data. Free key only.</li>
+<li><strong>Risks:</strong> ArcGIS layer names have churned — keep the layer name configurable;<br>
+  FIRMS sources rotate as satellites retire — query <code>data_availability</code> at startup;<br>
+  hotspots are thermal anomalies (flares/industrial false positives — filter by<br>
+  confidence); request server-side geometry simplification for megafire polygons.</li>
+</ul>
+<h3 id="37-air-quality-stations-airnow-rank-7">3.7 Air quality stations — AirNow (rank 7)</h3>
+<ul>
+<li><strong>Paints:</strong> EPA-palette circle markers (green→maroon), optional coarse IDW tint<br>
+  wash, and a banner chip promoted only when a nearby station is &gt;=150 AQI (smoke<br>
+  season is when this layer earns its pixels). New toggle.</li>
+<li><strong>Verified:</strong> live AirNow reporting-area probe returned same-morning PM2.5/Ozone<br>
+  observations for a metro area; official API confirmed key-gated (free EPA key,<br>
+  immediate email issue).</li>
+<li><strong>Endpoints:</strong> <code>airnowapi.org/aq/data/?BBOX=...&amp;parameters=PM25,OZONE&amp;dataType=A</code><br>
+  (key); point query <code>/aq/observation/latLong/current/</code>. OpenAQ v3 (CC-BY, free<br>
+  key) only if operation ever leaves the US.</li>
+<li><strong>Cadence/poll:</strong> hourly observations posting 30-90 min after the hour → poll<br>
+  10-15 min, re-fetch on &gt;50 km movement. Hard cap 500 req/hr per key — ample; issue<br>
+  per-deployment keys so vehicles never share one.</li>
+<li><strong>License:</strong> US EPA / public domain; attribution "US EPA AirNow"; data flagged<br>
+  preliminary — occasional single-monitor spikes.</li>
+<li><strong>Risks:</strong> AirNow servers are slow exactly during major wildfire events — build<br>
+  timeouts + last-good-value caching; grey markers past 2 h, drop past 6 h.</li>
+<li><strong>Credential/runtime contract (implemented 2026-07-22):</strong> the free deployment<br>
+  key is read only from mde-seal ref <code>airnow-api-key</code> (<code>mackesd secret put
+  airnow-api-key</code> reads it from stdin). The producer is present by default;<br>
+<code>MDE_OVERLAY_AIRNOW_AQI=0|false|no|off</code> disables it. With the seal ref absent<br>
+  it publishes explicit <code>unconfigured</code> state with no fetch timestamp and<br>
+  performs no request. Store faults remain distinct from a missing key; 401/403<br>
+  causes a sealed-key reload, and request errors are stripped of their URL so the<br>
+  query-string credential cannot enter logs. The station-BBOX service is the<br>
+  current non-retiring service listed by AirNow; legacy current-observation<br>
+  lat/long services marked for fall-2026 retirement are not used.</li>
+</ul>
+<h3 id="38-ads-b-live-aircraft-adsblol-rank-8">3.8 ADS-B live aircraft — adsb.lol (rank 8)</h3>
+<ul>
+<li><strong>Paints:</strong> heading-rotated, altitude-tinted aircraft icons with optional callsign<br>
+  labels, dead-reckoned between polls from <code>gs</code>+<code>track</code> so motion stays smooth at<br>
+  the 2 Hz repaint. Ship a "low-altitude only" filter (&lt;3,000 ft AGL, 10 nm) as the<br>
+  one driver-relevant view (helicopter-overhead ≈ incident proxy). New toggle.</li>
+<li><strong>Verified:</strong> <code>api.adsb.lol/v2/point/40.7128/-74.0060/50</code> returned 90 aircraft,<br>
+<code>seen_pos</code> mostly 0.0-0.2 s — genuinely ~1 s fresh, keyless, no UA tricks.</li>
+<li><strong>Endpoints:</strong> <code>/v2/point/{lat}/{lon}/{radius_nm}</code> (readsb/tar1090 <code>aircraft.json</code><br>
+  schema; plain JSON points).</li>
+<li><strong>Poll:</strong> every 3 s at 30-50 nm radius (community guidance ~1 req/s max — never<br>
+  the cockpit's 2 Hz); back off to 15-30 s when the layer is hidden.</li>
+<li><strong>License:</strong> ODbL open data (attribution line; share-alike only for derived<br>
+  databases — a cockpit overlay is fine). Community-run, no SLA.</li>
+<li><strong>Fallbacks (zero-cost rule):</strong> airplanes.live and OpenSky both carry<br>
+  non-commercial clauses — NOT ship-safe fallbacks. The honest mitigation is the<br>
+  shared readsb schema: any tar1090 host is schema-identical, and a $30 RTL-SDR<br>
+  dongle on the vehicle gives zero-internet local ADS-B with the same JSON — a<br>
+  natural future MG90 lane for this offline-first platform.</li>
+<li><strong>Risks:</strong> <code>alt_baro</code> can be the string <code>"ground"</code>; MLAT/TISB positions are<br>
+  coarser; markers age out (fade &gt;30 s, drop &gt;60 s) — no stale-cache hazard.</li>
+</ul>
+<h3 id="39-gtfs-realtime-transit-vehicle-positions-rank-9">3.9 GTFS-Realtime transit vehicle positions (rank 9)</h3>
+<ul>
+<li><strong>Paints:</strong> route-colored bearing-rotated chevrons with occupancy tint, greyed<br>
+  past 60 s, layer empties on TTL. Off by default; per-region config. New toggle.</li>
+<li><strong>Verified:</strong> MBTA <code>VehiclePositions.pb</code> = 626 vehicles, header 25 s old,<br>
+  per-vehicle stamps 7-36 s old, keyless; MTA NYCT bus feed same-minute fresh.</li>
+<li><strong>Endpoints:</strong> per-agency protobuf snapshots (no bbox anywhere — whole-fleet<br>
+  download, 70-230 KB, filter client-side), e.g.<br>
+<code>cdn.mbta.com/realtime/VehiclePositions.pb</code>, <code>gtfsrt.prod.obanyc.com/vehiclePositions</code>;<br>
+  the Mobility Database catalogs ~2,500 agency URLs. Decode via <code>prost</code> /<br>
+<code>gtfs-realtime</code> crate.</li>
+<li><strong>Poll:</strong> 15-30 s per configured agency (data regenerates ~15 s).</li>
+<li><strong>License:</strong> open-data terms per agency (MBTA/MTA free, attribution); the config<br>
+  table records each agency's terms.</li>
+<li><strong>Risks:</strong> whole-fleet payloads on a cellular link — enable per-region agencies<br>
+  only, and run the fetch workstation-side (§6); URL churn per agency; proto v1.0<br>
+  and v2.0 both live; static-GTFS join needed for route names/colors.</li>
+</ul>
+<h3 id="310-usgs-earthquakes-rank-10">3.10 USGS earthquakes (rank 10)</h3>
+<ul>
+<li><strong>Paints:</strong> magnitude-scaled circles colored by PAGER alert, fading over 24 h;<br>
+  optional toast for M5+ within N km of route. Ambient layer — sits empty for<br>
+  months outside CA/NV/AK/HI/OK. New toggle. (Promoted from runners-up when the<br>
+  lightning slot was removed for licensing, §4.)</li>
+<li><strong>Verified:</strong> <code>all_hour.geojson</code> fetched live: 200, 3.8 KB, generated &lt;60 s before<br>
+  fetch, 6 events; fdsnws bbox query verified keyless; <code>cache-control: max-age=60</code>.</li>
+<li><strong>Endpoints:</strong> canned summaries<br>
+<code>earthquake.usgs.gov/earthquakes/feed/v1.0/summary/{mag}_{window}.geojson</code>;<br>
+<code>fdsnws/event/1/query?format=geojson&amp;min/maxlat/lon=...&amp;updatedafter=</code> for bbox.</li>
+<li><strong>Poll:</strong> 60 s (matches server cache; faster returns the same cached body).</li>
+<li><strong>License:</strong> US-gov public domain; the intended usage pattern IS a 1/min poller.</li>
+<li><strong>Risks:</strong> lowest-risk API in the catalog (v1.0 unchanged a decade+). Handle<br>
+  event revisions/deletes by keying on <code>id</code> + <code>updated</code>; third GeoJSON coordinate<br>
+  is depth-km (trips naive parsers).</li>
+</ul>
+<h2 id="4-removed-for-cost-operator-rule-2026-07-22">4. Removed for cost (operator rule, 2026-07-22)</h2>
+<table>
+<thead>
+<tr>
+<th>Feed</th>
+<th>Why removed</th>
+<th>What replaces it</th>
+<th>What would re-enable it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>TomTom / HERE traffic flow + incidents</td>
+<td>Paid product; free tier capped 2,500 req/day and pricing revision effective July 2026</td>
+<td>State-511 events/closures (§3.3) — accepting the loss of probe-derived flow coloring</td>
+<td>A paid TomTom/HERE contract at shipping time</td>
+</tr>
+<tr>
+<td>Open-Meteo route forecast</td>
+<td>Free tier is explicitly NON-COMMERCIAL (verified on terms page) → forced paid plan if Construct ships</td>
+<td>NWS gridpoint hourly forecast (§3.4), public domain</td>
+<td>Paying Open-Meteo, or accepting non-commercial status</td>
+</tr>
+<tr>
+<td>Blitzortung lightning</td>
+<td>Free of charge but non-commercial community lock + reverse-engineered protocol → pay-Vaisala-or-rip-out on shipping</td>
+<td>No direct replacement in the 10; radar (§3.2) + NWS alerts (§3.1) carry the storm story. Future free lane: NOAA GOES-GLM gridded lightning (public domain) if we render it ourselves</td>
+<td>Vaisala/ENTLN contract, or a self-rendered GLM lane</td>
+</tr>
+<tr>
+<td>RainViewer radar (as primary)</td>
+<td>Free tier personal/educational-only + announced API sunset (nowcast already dead on live fetch)</td>
+<td>IEM NEXRAD tiles (§3.2), public domain</td>
+<td>n/a — IEM is strictly better for US operation</td>
+</tr>
+</tbody>
+</table>
+<p>Also excluded on the same rule when picking fallbacks: airplanes.live and OpenSky<br>
+(non-commercial clauses — see §3.8), Amtraker (informal licensing; and GTFS-RT<br>
+covers transit), aisstream.io (key-gated hobby beta, no ToS/SLA).</p>
+<h2 id="5-runners-up-cataloged-not-in-the-10">5. Runners-up (cataloged, not in the 10)</h2>
+<ul>
+<li><strong>NOAA SWPC aurora/Kp</strong> — flawless keyless public-domain API, but scenic garnish;<br>
+  the useful piece is a tiny Kp/G-scale chip as a GPS-degradation caveat for the<br>
+  MG90's own fix — that belongs on the Location Sources tab as a status badge, not<br>
+  an overlay slot.</li>
+<li><strong>Amtrak (Amtraker v3)</strong> — keyless and fresh (~68 s median) but a community rehost<br>
+  with informal licensing; intercity-rail garnish behind GTFS-RT.</li>
+<li><strong>NOAA GOES-GLM lightning</strong> — the future zero-cost lightning lane (public domain)<br>
+  if we ever invest in rendering gridded products ourselves.</li>
+</ul>
+<h2 id="6-shared-adapter-architecture-and-cross-cutting-rules">6. Shared adapter architecture and cross-cutting rules</h2>
+<pre><code>external API ──HTTP poll / stream──▶ mackesd overlay worker (one module per feed)
+                                      │ bbox around state/vehicle/&lt;node&gt; fix
+                                      │ honest gaps; backoff; no-op when unconfigured
+                                      ▼
+                      state/overlay/&lt;feed&gt;/&lt;node&gt;   (latest-wins JSON snapshot,
+                                      │              normalized geometry + fetched_at)
+                                      ▼
+              cockpit fold: throttled read_latest → per-feed model (2 Hz)
+                                      ▼
+              paint_map_scene block gated on MapViewState.&lt;feed&gt;_overlay
+                                      + checkbox in show_map
+</code></pre>
+<p>Rules every unit follows (from the cross-cutting synthesis):</p>
+<ol>
+<li><strong>Poll at the feed's cadence, never the cockpit's.</strong> 2 Hz is bus-repaint cadence.<br>
+   Feed cadences range 3 s (ADS-B) to 15 min (camera lists). Every snapshot carries<br>
+<code>fetched_at</code>; the paint layer derives age from it.</li>
+<li><strong>One staleness pattern, shared:</strong> keep painting the last snapshot with a growing<br>
+   age badge; grey/fade past a per-feed threshold (radar ~20 min, traffic ~10 min,<br>
+   forecast ~60 min, cameras ~5 min); never render stale data as live. Snapshot<br>
+   (latest-wins) topics make reconnect resync free.</li>
+<li><strong>License tier is a config field</strong> on every feed entry (<code>public-domain</code>,<br>
+<code>free-key-gov</code>, <code>open-data-attribution</code>) so a future <code>/release</code> audit is a grep.<br>
+   The §4 table is the precedent for what fails the audit.</li>
+<li><strong>Shared plumbing:</strong> descriptive User-Agent everywhere (NWS blocks silently<br>
+   without it); If-Modified-Since/ETag conditional GETs; exponential backoff;<br>
+   free keys (FIRMS, AirNow, 511 states) in mde-seal, scrubbed from logs; LRU<br>
+   tile/blob cache for the radar and camera-image lanes.</li>
+<li><strong>Bandwidth lives workstation-side.</strong> Heavyweight pulls (2.8 MB 511 blobs,<br>
+   200 KB GTFS snapshots, camera JPEG fans) run on the workstation adapter and<br>
+   publish trimmed bus snapshots — never on the MG90 cellular WAN.</li>
+<li><strong>Fail-soft like the vehicle worker:</strong> unset config ⇒ idle no-op; fetch failure ⇒<br>
+   keep last mirror + <code>gaps</code> note; the cockpit keeps its simulated seed when no<br>
+   mirror exists.</li>
+</ol>
+<h2 id="7-layer-toggle-ux">7. Layer-toggle UX</h2>
+<ul>
+<li>The Map tab's <code>horizontal_wrapped</code> checkbox row (<code>show_map</code>, <code>view.rs:2936</code>) grows<br>
+  one checkbox per feed, same <code>MapViewState</code> bool pattern. With ~13 toggles the row<br>
+  wraps into a grouped "Layers" popover (Weather / Road / Hazards / Ambient groups)<br>
+  — a small UX unit, not a framework.</li>
+<li>Drive HUD shows at most the safety-relevant layers by default (alerts, radar,<br>
+  511 events, route weather); ambient layers (ADS-B, transit, quakes, AQI) default<br>
+  off in Drive, remembered per mode.</li>
+<li>Each active layer contributes an attribution line to the existing map attribution<br>
+  string (<code>MapViewState.attribution</code>) — NWS/IEM/NIFC/EPA/ODbL courtesy strings.</li>
+</ul>
+<h2 id="8-implementation-units-tracked-as-wl-func-012">8. Implementation units (tracked as WL-FUNC-012)</h2>
+<ul>
+<li><strong>OVERLAY-0</strong> — <code>geo_to_uv</code> projection + edge-chip clamping + tests (prereq for all).</li>
+<li><strong>OVERLAY-1</strong> — NWS alerts adapter + polygon paint + in-warning banner.</li>
+<li><strong>OVERLAY-2</strong> — radar tile lane: slippy math + LRU cache + frame animation (the<br>
+  one raster unit; heaviest).</li>
+<li><strong>OVERLAY-3</strong> — 511 events adapter (state table, NY first) + incident markers.</li>
+<li><strong>OVERLAY-4</strong> — NWS gridpoint route-forecast sampler + route glyphs.</li>
+<li><strong>OVERLAY-5</strong> — camera pins + corridor thumbnail lane (Caltrans first).</li>
+<li><strong>OVERLAY-6</strong> — wildfire (NIFC + FIRMS) merged layer.</li>
+<li><strong>OVERLAY-7</strong> — AirNow stations + &gt;=150 banner.</li>
+<li><strong>OVERLAY-8</strong> — ADS-B layer + dead-reckoning + low-altitude filter.</li>
+<li><strong>OVERLAY-9</strong> — GTFS-RT layer + per-region agency config.</li>
+<li><strong>OVERLAY-10</strong> — USGS quakes ambient layer.</li>
+<li><strong>OVERLAY-11</strong> — layers popover UX + per-mode defaults + attribution lines.</li>
+</ul>
+<p>Units 1-10 are independent after OVERLAY-0 — natural farm fan-out, one worker per<br>
+unit, disjoint files per the serialize-same-file rule (all touch<br>
+<code>MapViewState</code>/<code>show_map</code>/<code>paint_map_scene</code> at merge points — land those three-line<br>
+hooks serially on the integration branch, bodies in per-feed modules).<br>
+OVERLAY-2 additionally coordinates with the world-class plan's P2 raster-basemap<br>
+unit (shared tile lane, §2); and the whole hook-landing pipeline serializes behind<br>
+the in-flight <code>maps-worldclass-plan.md</code> P0/P1 units, which are already queued on<br>
+the same <code>view.rs</code>/<code>model.rs</code> files.</p>
+<h2 id="9-verification">9. Verification</h2>
+<ul>
+<li>Per-adapter: <code>FakeProbe</code>-style fixture tests with captured live payloads (the<br>
+  research's verified samples define the fixtures), including malformed/partial<br>
+  cases folding to <code>gaps</code>.</li>
+<li>Per-layer: tessellation smoke tests (every layer on, NaN fix, tiny viewport) per<br>
+  the existing <code>view.rs</code> pattern.</li>
+<li>Live: deploy to a seat (.15/.138) with real feeds and SSH-verify the<br>
+<code>state/overlay/*</code> mirrors carry fresh <code>fetched_at</code> stamps + visually confirm<br>
+  paint — green unit tests are not "fixed" (live-verify-deploys rule).</li>
+<li>Proof helper: <code>install-helpers/verify-live-mirrors.py --require-ready</code> must<br>
+  fail closed when <code>fetched_at_ms</code> is stale or future-dated; a mirror may report<br>
+  provider availability, but the verifier must not label it ready unless the<br>
+  feed timestamp is fresh for the selected acceptance window.</li>
+<li>Installed-seat catalog proof: run<br>
+<code>install-helpers/verify-live-mirrors.py --catalog-overlay-node &lt;node&gt; --require-installed-overlay-catalog</code>.<br>
+  It must fail unless every locked default-on <code>state/overlay/&lt;feed&gt;/&lt;node&gt;</code> topic<br>
+  has a current installed-seat mirror. This proves topic/worker presence only:<br>
+  explicit status-only mirrors can pass installed presence while still reporting<br>
+<code>ready=false</code> until fresh <code>fetched_at_ms</code> feed evidence exists; combine with<br>
+<code>--require-ready</code> for live provider acceptance.</li>
+<li>License audit: grep the feed config for license tiers; §4 documents the failures.</li>
+</ul>

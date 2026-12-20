@@ -1,0 +1,57 @@
+<h1 id="wl-func-011-wl-arch-009-federation-bus-startup-recovery-r15">WL-FUNC-011 / WL-ARCH-009 — federation Bus startup recovery (r15)</h1>
+<p>Date: 2026-08-09</p>
+<p>Base commit: <code>c5f4f232d5973c9244ea09d46ef4d3ed13bf0d47</code></p>
+<p>Production source: <code>crates/mesh/mackesd/src/workers/federation_enforcer.rs</code></p>
+<p>Source SHA-256: <code>8fd81a9bf3ae07af3d4af352384a28f8033c9375b26ff3fd1b936dfd7272f769</code></p>
+<h2 id="correction">Correction</h2>
+<p><code>FederationEnforcerWorker</code> no longer exits successfully when Bus resolution or<br>
+<code>Persist::open</code> is temporarily unavailable. Startup retries at the configured<br>
+poll cadence clamped to 10 ms–2 s, and every retry wait is interrupted by<br>
+shutdown. Explicit roots remain authoritative; otherwise the normal mde-bus<br>
+data-root resolver is honored, with <code>mde_bus::SYSTEM_BUS_ROOT</code> as the daemon<br>
+fallback when no user root resolves.</p>
+<p>No trust directory or enforcement tick is initialized before Bus open. After<br>
+the first successful open, trust resolution occurs once and the unchanged tick<br>
+order remains action drain, grant reload, ingress enforcement, then status<br>
+publication. Action cursors intentionally retain their historical <code>None</code><br>
+startup semantics: a valid accept/revoke/refuse intent queued during the Bus<br>
+startup race is processed instead of dropped. The existing durable<br>
+<code>ActionAuthorizer</code> ledger and token lifetime remain the replay/staleness guard.</p>
+<h2 id="focused-farm-proof">Focused farm proof</h2>
+<p>Host: machine 194 (<code>172.20.0.170</code>)</p>
+<p>Slot: <code>federation-bus-recovery-r15</code></p>
+<pre><code class="language-text">cargo test -p mackesd --features async-services --lib \
+  workers::federation_enforcer::tests::federation_bus_root_preserves_override_and_has_system_fallback \
+  -- --exact --nocapture
+</code></pre>
+<p>Result: <code>1 passed; 0 failed; 4,419 filtered out</code>. Explicit-root preservation<br>
+and the system-daemon fallback are exact assertions.</p>
+<pre><code class="language-text">cargo test -p mackesd --features async-services --lib \
+  workers::federation_enforcer::tests::bus_absence_wait_is_alive_and_shutdown_prompt \
+  -- --exact --nocapture
+</code></pre>
+<p>Result: <code>1 passed; 0 failed; 4,419 filtered out</code>. The worker remains alive<br>
+without a resolved Bus and shutdown interrupts the bounded retry wait.</p>
+<p>After critical review removed an incorrect action-tail priming attempt, only<br>
+the affected recovery test was rerun:</p>
+<pre><code class="language-text">cargo test -p mackesd --features async-services --lib \
+  workers::federation_enforcer::tests::bus_open_retry_recovers_and_processes_queued_action_once \
+  -- --exact --nocapture
+</code></pre>
+<p>Result: <code>1 passed; 0 failed; 4,419 filtered out</code>. One worker survives an<br>
+unresolved-root result and an injected open failure, then opens once, processes<br>
+a valid refuse-mint action that was already queued, emits exactly one success<br>
+audit, remains active, and does not re-enter Bus opening.</p>
+<pre><code class="language-text">rustfmt --edition 2021 --check \
+  crates/mesh/mackesd/src/workers/federation_enforcer.rs
+</code></pre>
+<p>Result: passed on machine 194. Local scoped <code>git diff --check</code> also passed.</p>
+<p>The synced dirty tree contained unrelated in-progress <code>action.rs</code> work that had<br>
+renamed its root helper while leaving one old call site. It prevented the crate<br>
+test binary from compiling. A disposable farm-slot-only substitution restored<br>
+that call to <code>mde_bus::default_data_dir</code>; no local unrelated source was edited,<br>
+and the shim does not touch federation code or its tests.</p>
+<h2 id="scope">Scope</h2>
+<p>No broad suite, package build, installed-node mount-race proof, or unrelated<br>
+test was run. This checkpoint is limited to startup recovery, shutdown, root<br>
+selection, queued-action delivery, and exact-once enforcement boundaries.</p>

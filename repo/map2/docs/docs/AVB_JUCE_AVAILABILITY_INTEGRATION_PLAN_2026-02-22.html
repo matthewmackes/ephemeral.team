@@ -1,0 +1,165 @@
+<h1 id="avb-juce-availability-and-channel-integration-plan">AVB + JUCE Availability and Channel Integration Plan</h1>
+<p>Date: 2026-02-22<br>
+Owner: MAP2 AVB Engine + Backend + Web + Ops</p>
+<h2 id="objective">Objective</h2>
+<p>Resolve AVB "not available" behavior and missing JUCE AVB input/output channel visibility by unifying runtime readiness checks, channel capability modeling, and web/backend integration.</p>
+<h2 id="investigation-summary-as-built">Investigation Summary (As Built)</h2>
+<ol>
+<li>AVB routing web hooks call <code>response.json()</code> directly on successful HTTP responses.<br>
+   - <code>web/src/app/components/AvbRouting/hooks/useAvbApi.ts:123</code><br>
+   - <code>web/src/app/components/AvbRouting/hooks/useNodeApi.ts:417</code></li>
+<li>Web port behavior was documented inconsistently across frontend docs and config, which increased proxy confusion:<br>
+   - <code>web/PORTS.md</code><br>
+   - <code>web/vite.config.ts</code></li>
+<li>Web startup script previously mixed local edit assumptions with the production access path:<br>
+   - <code>scripts/start-web.sh:86</code></li>
+<li>AVB readiness is checked differently in Python and C++:<br>
+   - Python (<code>config + interface + ptp4l binary</code>): <code>app/services/avb/__init__.py:17</code><br>
+   - JUCE (<code>env/marker + MAP2_AVB_INTERFACE env + /run/ptp4l.pid</code>): <code>juce-engine/Source/Map2AudioEngine.cpp:414</code></li>
+<li>Setup paths persist AVB marker/config, but JUCE readiness relies heavily on env naming:<br>
+   - Marker/config writes: <code>scripts/setup_avb.sh:848</code>, <code>scripts/setup_avb.sh:874</code><br>
+   - Marker with interface key in alternate setup path: <code>scripts/setup_avb_ptp.sh:260</code></li>
+<li>AVB devices endpoint uses JUCE-facing availability path (<code>AvbService.is_available()</code>):<br>
+   - <code>app/routes/avb.py:2045</code><br>
+   - <code>app/services/avb/avb_service.py:144</code></li>
+<li>AVB router has async start/cleanup loops, but startup is not centrally wired in lifecycle orchestration:<br>
+   - Router start method exists: <code>app/services/avb/avb_router.py:182</code><br>
+   - Singleton getter instantiates router but does not auto-start loops: <code>app/services/avb/avb_router.py:2109</code></li>
+<li>MAP2 endpoint discovery can fall back to synthetic <code>2ch/48k</code> stream metadata:<br>
+   - <code>app/services/avb/avb_router.py:810</code></li>
+<li>Audio ports API is local-engine-centric and independent from AVB endpoint inventory:<br>
+   - <code>app/routes/audio.py:1019</code><br>
+   - Uses <code>alsa_device</code> key while JUCE system info emits <code>audio_device</code>: <code>app/routes/audio.py:1040</code>, <code>juce-engine/Source/PythonBindings.cpp:1771</code></li>
+</ol>
+<h2 id="root-causes">Root Causes</h2>
+<ol>
+<li>Control-plane transport ambiguity:<br>
+   - Static frontend deployment paths can return HTML for <code>/api/*</code>, which is parsed as JSON by AVB hooks.</li>
+<li>Readiness-model drift:<br>
+   - AVB status surfaces rely on different prerequisites and can disagree in the same runtime.</li>
+<li>Config-to-runtime propagation gap:<br>
+   - AVB interface/enablement are not uniformly propagated to the JUCE AVB readiness contract.</li>
+<li>Discovery lifecycle gap:<br>
+   - AVB router discovery/start lifecycle is not explicitly managed at backend startup.</li>
+<li>Channel capability fragmentation:<br>
+   - JUCE local I/O channels, AVB endpoints, and AVDECC stream descriptors are not unified into one capability model.</li>
+</ol>
+<h2 id="industry-standard-target-state">Industry-Standard Target State</h2>
+<p>Follow a single capability contract aligned to IEEE 802.1AS / 1722 / 1722.1 operations:</p>
+<ol>
+<li>One canonical AVB readiness model:<br>
+   - <code>enabled</code>: config intent<br>
+   - <code>configured</code>: interface + daemon config present<br>
+   - <code>operational</code>: gPTP lock + transport ready<br>
+   - <code>degraded</code>: partial but non-fatal</li>
+<li>One channel capability model:<br>
+   - local JUCE inputs/outputs<br>
+   - AVB talker/listener endpoints<br>
+   - AVDECC descriptor-derived stream channel counts</li>
+<li>Deterministic API error semantics:<br>
+   - JSON-only error envelopes (RFC 7807-style structure)<br>
+   - explicit "proxy/static misroute" diagnostics when non-JSON detected</li>
+<li>Explicit lifecycle orchestration:<br>
+   - AVB router/discovery start/stop bound to FastAPI lifespan and health endpoints.</li>
+</ol>
+<h2 id="execution-plan">Execution Plan</h2>
+<h2 id="phase-0-immediate-containment-0-1-day">Phase 0: Immediate Containment (0-1 day)</h2>
+<ul>
+<li>Standardize deployment runbook:</li>
+<li>single production web path on port 3000</li>
+<li>backend/reverse-proxy path with API forwarding</li>
+<li>Add operator check: verify <code>/api/avb/status</code> and <code>/api/avb/devices</code> consistency before opening <code>/avb-routing</code>.</li>
+</ul>
+<p>Deliverables:<br>
+- Updated runbook entry and troubleshooting table<br>
+- Quick diagnostics command list</p>
+<h2 id="phase-1-readiness-contract-unification-1-2-days">Phase 1: Readiness Contract Unification (1-2 days)</h2>
+<ul>
+<li>Implement shared AVB readiness evaluator used by:</li>
+<li><code>/api/avb/status</code></li>
+<li><code>/api/avb/devices</code></li>
+<li>JUCE readiness bridge</li>
+<li>Align interface source precedence:</li>
+<li>config store</li>
+<li><code>/etc/map2/avb-enabled</code> metadata</li>
+<li><code>MAP2_AVB_INTERFACE</code> env override</li>
+<li>Replace PID-file-only readiness checks with service/process-status aware check.</li>
+</ul>
+<p>Deliverables:<br>
+- Shared readiness module<br>
+- Refactored AVB route/service consumers<br>
+- Unit tests for cross-surface parity</p>
+<h2 id="phase-2-channel-capability-integration-2-3-days">Phase 2: Channel Capability Integration (2-3 days)</h2>
+<ul>
+<li>Define canonical channel capability schema:</li>
+<li><code>local_inputs[]</code>, <code>local_outputs[]</code></li>
+<li><code>avb_talkers[]</code>, <code>avb_listeners[]</code></li>
+<li><code>sample_rate</code>, <code>format</code>, <code>direction</code>, <code>source</code></li>
+<li>Implement endpoint:</li>
+<li><code>GET /api/avb/capabilities/channels</code></li>
+<li>Remove synthetic defaults when descriptor/engine data exists; mark unknown explicitly instead of forcing <code>2</code>.</li>
+<li>Bridge <code>/api/audio/ports</code> to canonical capability model (or expose stable adapter).</li>
+</ul>
+<p>Deliverables:<br>
+- Backend schema + route + tests<br>
+- AVB UI and audio-port UI integration<br>
+- Updated docs (<code>AVB_ENDPOINT_SCHEMA.md</code> and audio route docs)</p>
+<h2 id="phase-3-router-discovery-lifecycle-wiring-1-day">Phase 3: Router Discovery Lifecycle Wiring (1 day)</h2>
+<ul>
+<li>Start AVB router discovery/cleanup loops during app startup.</li>
+<li>Stop loops on shutdown.</li>
+<li>Add health/metrics counters:</li>
+<li>discovery loop running</li>
+<li>endpoint count by source</li>
+<li>stale-removal counters</li>
+</ul>
+<p>Deliverables:<br>
+- Lifecycle wiring in app startup<br>
+- Health route extension and tests</p>
+<h2 id="phase-4-webapi-contract-hardening-05-1-day">Phase 4: Web/API Contract Hardening (0.5-1 day)</h2>
+<ul>
+<li>Introduce shared safe JSON fetch helper in AVB hooks:</li>
+<li>content-type validation</li>
+<li>bounded response preview in errors</li>
+<li>actionable remediation text for proxy/static mismatch</li>
+<li>Add tests for HTML/plaintext API responses and non-JSON success payloads.</li>
+</ul>
+<p>Deliverables:<br>
+- Hook-level resilient fetch implementation<br>
+- Error contract tests</p>
+<h2 id="phase-5-qualification-and-rollout-hardware-stage">Phase 5: Qualification and Rollout (hardware stage)</h2>
+<ul>
+<li>Run AVB qualification matrix (<code>Q04-Q06</code>) after phases 1-4.</li>
+<li>Confirm:</li>
+<li>no AVB availability contradictions across endpoints/UI</li>
+<li>expected local and network channel inventory visible</li>
+<li>AVB routing page loads without JSON parser errors</li>
+<li>router discovery continuously updates endpoint inventory</li>
+</ul>
+<p>Deliverables:<br>
+- Updated <code>docs/AVB_QUALIFICATION_MATRIX.md</code><br>
+- Updated rollout/backout runbook evidence</p>
+<h2 id="acceptance-criteria">Acceptance Criteria</h2>
+<ol>
+<li><code>/api/avb/status.available</code> and <code>/api/avb/devices.available</code> are consistent under the same runtime conditions.</li>
+<li>UI shows explicit actionable error text for proxy/static misrouting; no raw JSON parser exceptions.</li>
+<li>JUCE local input/output channels and AVB endpoint channels are visible through one canonical capability contract.</li>
+<li>AVB router discovery loops are active and observable after backend startup.</li>
+<li>Existing AVB route/connect/disconnect contracts remain backward-compatible.</li>
+</ol>
+<h2 id="risks-and-controls">Risks and Controls</h2>
+<ol>
+<li>Risk: Contract changes break existing UI assumptions.<br>
+   - Control: compatibility adapter + contract tests.</li>
+<li>Risk: Hardware-dependent readiness checks vary across hosts.<br>
+   - Control: degrade-state reporting, not binary pass/fail only.</li>
+<li>Risk: Startup ordering race with AVB services.<br>
+   - Control: explicit lifecycle state machine and retry/backoff.</li>
+</ol>
+<h2 id="backout-strategy">Backout Strategy</h2>
+<ol>
+<li>Keep current endpoints active during migration (additive rollout).</li>
+<li>Feature-flag canonical capability endpoint consumption in web UI.</li>
+<li>Revert UI to legacy endpoint paths if integration regressions appear.</li>
+<li>Preserve current AVB scripts and runbook commands as fallback.</li>
+</ol>

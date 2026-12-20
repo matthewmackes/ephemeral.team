@@ -1,0 +1,170 @@
+<h1 id="mcnf-architecture">MCNF — Architecture</h1>
+<p>A secure, <strong>no-fixed-center</strong> workgroup mesh and the <strong>egui-native, DRM-native<br>
+thin-client VDI desktop</strong> that runs on top of it (the E12 "Construct" epoch). This<br>
+is the system map; the binding rules live in<br>
+<a href="../AI_GOVERNANCE.md"><code>AI_GOVERNANCE.md</code></a>, the operator view in<br>
+<a href="../ADMIN.md"><code>ADMIN.md</code></a> + <a href="help/"><code>docs/help/</code></a>.</p>
+<h2 id="the-three-tiers">The three tiers</h2>
+<p>The dependency graph is <strong>three lint-gated tiers</strong>; dependencies point only<br>
+inward (shell → services → mesh), so an outward edge is a CI failure and the<br>
+substrate stays headless-capable (§6).</p>
+<pre><code>┌─ Desktop-shell tier (one egui shell owns the DRM/KMS seat — no compositor) ────┐
+│  mde-shell-egui: the chrome bar + the five-plane Workbench + surface panels    │
+│    surfaces: mde-{files,music,media,voice,term,editor,bookmarks,panel}-egui,   │
+│              mde-mesh-view; VDI clients mde-vdi-{rdp,vnc,spice}                 │
+│    browser (excluded workspaces): mde-web-cef (Chromium/CEF) + mde-web-preview │
+│              (sandboxed Servo), driven via mde-web-preview-client              │
+│    harness/look: mde-egui (eframe/wgpu + smithay DRM/GBM + libinput);          │
+│                  mde-theme (the brand module — QBRAND); shared Style (§4)      │
+├─ Platform-services tier ───────────────────────────────────────────────────────┤
+│  mackesd: SQLite store · worker supervisor (ENT-6 breaker) · reconcile loop ·  │
+│    Nebula CA · enrollment · the session-broker / vm-lifecycle / cloud /         │
+│    container / chat workers · healthz/metrics/alerts                           │
+│  mde-bus: file-backed pub/sub + RPC (action/&lt;p&gt;/&lt;verb&gt; → reply/&lt;ulid&gt;);        │
+│           D-Bus only for FDO interop (notifications, MPRIS) — §2               │
+│  magic-fleet: the no-fixed-center desired-state engine (ansible-backed)        │
+├─ Mesh-substrate tier (§1–§3 locks) ────────────────────────────────────────────┤
+│  Nebula overlay (Ed25519 identity, AES-256-GCM/ChaCha20) — the wire            │
+│  etcd (coordination) + Syncthing (files, &quot;/mnt/mesh-storage&quot;) — §1             │
+│  rustls everywhere; RSA-4096 own KDC identity; no OpenSSL                      │
+└────────────────────────────────────────────────────────────────────────────────┘
+</code></pre>
+<p><strong>No fixed center:</strong> any node can author fleet revisions; peers replicate them<br>
+over Syncthing and each node elects + applies the head itself (<code>magic-fleet
+reconcile</code>, FPG-8). The Lighthouse is a <em>relay + CA + control plane</em>, not a<br>
+controller — losing it is a recoverable event<br>
+(<a href="help/mesh-recovery.md">mesh-recovery</a>), not a head decapitation.</p>
+<h2 id="the-desktop-model-e12">The desktop model (E12)</h2>
+<p>The host is an <strong>egui thin client, not a general desktop</strong>. There are no native<br>
+host apps: a browser / office suite / game runs <strong>inside a VM guest</strong>. A<br>
+Workstation <strong>brokers and displays full OS desktops</strong> that run locally on<br>
+<strong>libvirt/QEMU-KVM through the Workloads plane</strong> or <strong>remotely on any mesh peer</strong>,<br>
+rendered egui-native (ironrdp/VNC/Spice → an egui texture) over Nebula. A<br>
+"session" is a fullscreen VM desktop; sessions <strong>roam</strong> per-peer via<br>
+etcd/Syncthing. VM desktop guests are <strong>first-class, dual-homed mesh members</strong>.</p>
+<p><strong>Two roles, one image.</strong> One immutable bootc/ostree image ships for every role;<br>
+<strong>role is a configuration flag, not a build</strong>. <strong>Lighthouse</strong> (rank 0 — relay +<br>
+CA/signer + leader + media server, no display) and <strong>Workstation</strong> (rank 1 — the<br>
+full egui thin client + libvirt/QEMU-KVM + Podman). A <strong>headless machine is a<br>
+Workstation without a local display</strong>. (The pre-E12 Server/XCP-NG roles folded<br>
+into Workstation; an external XCP-ng host is adopted day-2, never produced.)</p>
+<h2 id="the-five-planes">The five planes</h2>
+<p>The Workbench IA is <strong>five scope-first planes</strong>, ordered by blast radius, with<br>
+the <strong>Peers directory as the Front Door</strong> (§9; source doc<br>
+<a href="design/planes.md"><code>design/planes.md</code></a>). The live enum is exactly<br>
+<code>Plane::{ThisNode, Cloud, Network, Fleet, Provisioning}</code><br>
+(<code>crates/desktop/mde-shell-egui/src/workbench.rs</code>):</p>
+<ul>
+<li><strong>This Node</strong> — this host's hardware, seat, node-local services + health.</li>
+<li><strong>Cloud</strong> — provider-neutral Workloads: local libvirt VMs, Podman/Quadlet<br>
+  services, images, networks, configuration, and lifecycle through typed verbs.</li>
+<li><strong>Network</strong> — the Nebula overlay, lighthouses, routes, reachability, nmstate.</li>
+<li><strong>Fleet</strong> — every peer and the VM desktops they serve (a rollup lens + per-node<br>
+  KVM reality off the Bus).</li>
+<li><strong>Provisioning</strong> — golden images, enrollment, bringing new peers online.</li>
+</ul>
+<p>Doctrine (§9): <strong>no RBAC</strong> (a valid mesh cert is the authorization) · GUIs<br>
+<strong>render</strong>, they are never authorities · <strong>one-state doctrine</strong> (etcd + TOML/YAML on<br>
+Syncthing + typed <code>mackesd</code> Bus verbs; CLI parity).</p>
+<h2 id="crates">Crates</h2>
+<p>One workspace of <strong>~40 crates</strong> grouped by directory, plus the two <strong>excluded</strong><br>
+browser-engine crates (<code>mde-web-cef</code>, <code>mde-web-preview</code>, each its own workspace +<br>
+<code>Cargo.lock</code>). The canonical member list is the workspace <code>Cargo.toml</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Group</th>
+<th>Representative crates</th>
+<th>Role</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>platform</td>
+<td><code>mde-bus</code>, <code>mde-role</code>, <code>mde-role-chooser</code></td>
+<td>pub/sub + RPC backbone · the 2-role model · first-run chooser</td>
+</tr>
+<tr>
+<td>mesh</td>
+<td><code>mackesd</code> (+<code>meshctl</code> bin), <code>mackes-{config,mesh-types,nebula-https-tunnel,transport,xcp}</code>, <code>mde-enroll</code>, <code>magic-fleet</code></td>
+<td>control-plane daemon · covert TCP/443 tunnel · types/config · transport scoring · enrollment · fleet engine</td>
+</tr>
+<tr>
+<td>services</td>
+<td><code>mde-files</code>, <code>mde-musicd</code>, <code>mde-voice-{hud,config}</code>, <code>mde-chat</code>, <code>mde-adblock</code>, <code>mde-bookmarks</code></td>
+<td>mesh file transport · music daemon · SIP · mesh-chat model · ad-filter · bookmark CRDT</td>
+</tr>
+<tr>
+<td>desktop</td>
+<td><code>mde-shell-egui</code>, <code>mde-{files,music,media,voice,term,editor,bookmarks,panel}-egui</code>, <code>mde-vdi-{rdp,vnc,spice}</code>, <code>mde-mesh-view</code>, <code>mde-seat</code>, <code>mde-media-core</code>, <code>mde-jellyfin</code>, <code>mde-web-preview-client</code></td>
+<td>the one egui/DRM shell + surfaces · VDI clients · seat hardware access · media core</td>
+</tr>
+<tr>
+<td>shared</td>
+<td><code>mde-egui</code>, <code>mde-theme</code>, <code>mde-disclaimer</code></td>
+<td>egui/DRM harness + shared <code>Style</code> · the <code>brand</code> module · runtime accept gate</td>
+</tr>
+<tr>
+<td>kdc</td>
+<td><code>mde-kdc-host</code>, <code>mde-kdc-proto</code></td>
+<td>KDE Connect host (phones) · wire protocol</td>
+</tr>
+</tbody>
+</table>
+<h2 id="key-mechanisms">Key mechanisms</h2>
+<p><strong>Bus RPC.</strong> A caller writes <code>action/&lt;prefix&gt;/&lt;verb&gt;</code> with a JSON body; the<br>
+responder polls (<code>list_since</code> + cursor), replies on <code>reply/&lt;ulid&gt;</code>. Bodies are<br>
+capped (64 KiB) before parse; reply/action topics reap on a 1 h ephemeral TTL;<br>
+<code>audit/*</code> is retention-forever. Responders catch panics and answer error<br>
+envelopes (the thread never dies).</p>
+<p><strong>Worker supervisor.</strong> <code>mackesd serve</code> spawns a large set of workers gated by the<br>
+pinned role (Lighthouse ⊂ Workstation, <code>worker_role::WORKER_TIERS</code>). Restart<br>
+policy with exponential back-off + a circuit breaker (ENT-6); panics are caught<br>
+and fed through the same path (EFF-4). A live <code>WorkerStatusMap</code> feeds the <code>ready</code><br>
+verdict on healthz and the exporter's gauges (EFF-24/26).</p>
+<p><strong>VM desktops &amp; the cloud.</strong> The <code>session_broker</code> + <code>vm_lifecycle</code> workers drive<br>
+VM desktops over libvirt/QEMU-KVM. The <code>cloud</code> worker owns typed<br>
+<code>action/cloud/*</code> verbs, renders OpenTofu for provisioning, and runs Ansible for<br>
+configuration against local libvirt, NetworkManager/nmstate, Podman/Quadlet,<br>
+and bootc/osbuild. The shell never speaks a provider API directly.</p>
+<p><strong>Mesh routing.</strong> <code>mesh_router</code> ticks 10 s: HTTPS-fallback activation<br>
+(UDP-failure threshold → TCP/443 TLS tunnel), then the scorer picks<br>
+primary/fallback per peer from the transport registry under the operator policy<br>
+(<code>/etc/mde/connect/policy.toml</code>) — including the CV-1 encryption floor. Every<br>
+path flip is a hash-chained audit event.</p>
+<p><strong>File transfer.</strong> Send-To copies into <code>&lt;qnm&gt;/inbox/&lt;peer&gt;/&lt;sender&gt;/</code> — Syncthing<br>
+replication <em>is</em> the wire; the receiving Inbox lists its directory. Sources are<br>
+confined to the operator share root (symlink-escape refused, EFF-2).</p>
+<p><strong>Fleet.</strong> A revision (YAML baseline + version) lands in the replicated revision<br>
+log; every node's <code>fleet_reconcile</code> worker shells <code>magic-fleet reconcile</code>, which<br>
+elects the newest head, converges host-local (no push-SSH), and writes an<br>
+apply-ack the author's FSM reads.</p>
+<p><strong>Notifications = Mesh Chat.</strong> The one notification surface is an ICQ-style mesh<br>
+chat: a <code>mackesd</code> <code>chat</code> worker subscribes every alert lane and folds each host's<br>
+alerts + clipboard copies into signed messages from that host's roster contact<br>
+(Bus-live + Syncthing-history, Ed25519-signed). This subsumed the retired<br>
+standalone Notifications and Clipboard surfaces (NOTIFY-CHAT).</p>
+<p><strong>Observability.</strong> <code>healthz</code> (CLI = store view; Bus = + live workers + <code>ready</code>),<br>
+the Prometheus textfile exporter (node health, CA-cert days-remaining, router<br>
+decision histogram, worker/breaker, disk headroom, backup posture), hash-chained<br>
+audit events with configurable <code>[[alert_hooks]]</code>, and severity-mapped journal<br>
+alerts (<code>target: mackesd::alert</code>) as the headless surface.</p>
+<p><strong>Security posture.</strong> Enrollment: single-use token (<code>--mesh-id</code>-scoped) → CSR →<br>
+CA sign under the active epoch; revocation is real (blocklist fingerprints,<br>
+Nebula refuses tunnels). CA rotation bumps the epoch and re-signs peers. Daily<br>
+encrypted state backup (<code>MDE_BACKUP_PASSPHRASE</code>, XChaCha20-Poly1305 + Argon2id)<br>
+to the replicated volume; restore via <code>mackesd state-restore &lt;bundle&gt;</code>. The trust<br>
+model (flat trust within a small workgroup, VM guests as full peers) is an<br>
+accepted, documented trade-off — <a href="../DISCLAIMER.md"><code>DISCLAIMER.md</code></a>.</p>
+<h2 id="what-is-deliberately-not-here">What is deliberately NOT here</h2>
+<ul>
+<li><strong>No Wayland compositor</strong> — the egui shell owns the DRM/KMS seat directly (E12).</li>
+<li><strong>No native host apps</strong> — a browser/office/game runs inside a VM guest.</li>
+<li><strong>No third-party desktop toolkit, no external design-token gate</strong> — egui-native,<br>
+  one shared <code>Style</code> module is the whole look discipline (§4).</li>
+<li>No <code>mde &lt;subcommand&gt;</code> dispatcher — separate binaries.</li>
+<li>No central server, no SaaS, no telemetry egress.</li>
+<li>No OpenSSL (rustls; <code>cargo deny</code> bans it), no Gluster/LizardFS/Ceph (etcd +<br>
+  Syncthing), no Tailscale/Headscale (Nebula).</li>
+<li>No i18n — en-US only, in-envelope decision (SUPPORT.md).</li>
+</ul>

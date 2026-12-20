@@ -1,0 +1,1052 @@
+<h1 id="avbtsn-network-audio-setup-guide">AVB/TSN Network Audio Setup Guide</h1>
+<p>Complete guide for installing, validating, and removing IEEE 1722 AVTP network audio with TSN capabilities on MAP2 Audio Platform.</p>
+<hr>
+<h2 id="table-of-contents">Table of Contents</h2>
+<ol>
+<li><a href="#overview">Overview</a></li>
+<li><a href="#hardware-requirements">Hardware Requirements</a></li>
+<li><a href="#software-dependencies">Software Dependencies</a></li>
+<li><a href="#quick-start">Quick Start</a></li>
+<li><a href="#detailed-setup">Detailed Setup</a></li>
+<li><a href="#configuration">Configuration</a></li>
+<li><a href="#testing--verification">Testing &amp; Verification</a></li>
+<li><a href="#troubleshooting">Troubleshooting</a></li>
+<li><a href="#uninstallation">Uninstallation</a></li>
+<li><a href="#failure-recovery">Failure Recovery</a></li>
+<li><a href="#advanced-topics">Advanced Topics</a></li>
+</ol>
+<hr>
+<h2 id="overview">Overview</h2>
+<h3 id="what-is-avbtsn">What is AVB/TSN?</h3>
+<p>AVB (Audio Video Bridging) / TSN (Time-Sensitive Networking) enables deterministic low-latency (&lt;2ms) audio streaming over Ethernet using IEEE standards:</p>
+<ul>
+<li><strong>IEEE 1722 (AVTP)</strong>: Audio Video Transport Protocol for Layer 2 streaming</li>
+<li><strong>IEEE 802.1AS (gPTP)</strong>: Precision time synchronization (&lt;1μs accuracy)</li>
+<li><strong>IEEE 802.1Qav (CBS)</strong>: Credit-Based Shaper for traffic priority</li>
+<li><strong>IEEE 802.1Qbv</strong>: Time-Aware Shaper for scheduled traffic</li>
+<li><strong>IEEE 802.1CB</strong>: Frame replication for redundancy</li>
+</ul>
+<h3 id="why-avb-for-map2">Why AVB for MAP2?</h3>
+<ul>
+<li><strong>Ultra-low latency</strong>: &lt;2ms end-to-end for multi-node audio routing</li>
+<li><strong>Deterministic</strong>: Guaranteed delivery with bounded latency/jitter</li>
+<li><strong>Scalable</strong>: N-to-M audio routing across cluster nodes</li>
+<li><strong>Synchronized</strong>: Sub-microsecond clock sync for phase-coherent audio</li>
+<li><strong>Professional</strong>: Industry standard for live sound, broadcast, recording</li>
+</ul>
+<h3 id="default-on-design-with-explicit-opt-out">Default-On Design With Explicit Opt-Out</h3>
+<p>AVB is installed by default in the host installer workflow:</p>
+<ul>
+<li><code>install_on_new_host.sh</code> now runs <code>scripts/setup_avb.sh --yes</code> by default.</li>
+<li>Skip AVB during installation with <code>--skip-avb</code>.</li>
+<li>Remove AVB after installation with <code>--uninstall-avb</code> or <code>scripts/uninstall_avb.sh</code>.</li>
+<li>AVB remains explicitly disable-able at build/runtime with <code>-DUSE_AVB=OFF</code> and <code>avb.enabled=false</code>.</li>
+<li>Graceful degradation remains: missing TSN hardware logs warnings and AVB reports unavailable without crashing core audio services.</li>
+</ul>
+<hr>
+<h2 id="hardware-requirements">Hardware Requirements</h2>
+<h3 id="critical-tsn-capable-network-interface">Critical: TSN-Capable Network Interface</h3>
+<p><strong>Required Features:</strong><br>
+- IEEE 802.1AS (gPTP) hardware timestamping<br>
+- IEEE 802.1Qav (CBS) traffic shaping offload<br>
+- ETF (Earliest TxTime First) qdisc support<br>
+- Hardware PHC (PTP Hardware Clock)</p>
+<p><strong>Recommended NICs:</strong></p>
+<table>
+<thead>
+<tr>
+<th>Model</th>
+<th>Chipset</th>
+<th>Link Speed</th>
+<th>Status</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Intel I210</strong></td>
+<td>I210-AT/IS</td>
+<td>1 Gbps</td>
+<td>✅ Recommended</td>
+<td>Best support, &lt;$40</td>
+</tr>
+<tr>
+<td><strong>Intel I225</strong></td>
+<td>I225-LM/IT</td>
+<td>2.5 Gbps</td>
+<td>✅ Excellent</td>
+<td>Newer, &lt;$50</td>
+</tr>
+<tr>
+<td>Intel I350</td>
+<td>I350-T4</td>
+<td>1 Gbps</td>
+<td>⚠️ Limited</td>
+<td>Older, basic TSN</td>
+</tr>
+<tr>
+<td>Marvell 88E6352</td>
+<td>(switch chip)</td>
+<td>1 Gbps</td>
+<td>⚠️ Switch only</td>
+<td>Embedded switches</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Budget Option:</strong><br>
+- Intel I210-AT PCIe card: ~$35-40 USD on eBay/Amazon<br>
+- Verify TSN support: <code>ethtool -T &lt;interface&gt;</code> must show <code>hardware-transmit</code></p>
+<h3 id="system-requirements">System Requirements</h3>
+<ul>
+<li><strong>OS</strong>: Linux kernel ≥5.10 (gPTP support)</li>
+<li>Tested: Fedora 43, Ubuntu 24.04, Debian 12</li>
+<li>Real-time kernel recommended (PREEMPT_RT patch)</li>
+<li><strong>CPU</strong>: Multi-core (≥4 cores for RT isolation)</li>
+<li><strong>RAM</strong>: ≥4 GB (8 GB for multi-stream)</li>
+<li><strong>Disk</strong>: ≥500 MB for dependencies</li>
+</ul>
+<h3 id="network-topology">Network Topology</h3>
+<p><strong>Minimum (2 nodes):</strong></p>
+<pre><code>[MAP2 Node A] &lt;---&gt; [MAP2 Node B]
+  (I210 NIC)   Cat6   (I210 NIC)
+</code></pre>
+<p><strong>Recommended (TSN switch):</strong></p>
+<pre><code>        [TSN-capable Switch]
+        (e.g., Marvell 88E6352)
+         /       |        \
+[Node A]     [Node B]    [Node C]
+</code></pre>
+<p><strong>TSN switches</strong> (optional, enhances reliability):<br>
+- Ensure multi-hop determinism<br>
+- IEEE 802.1Qbv scheduled traffic<br>
+- Redundant paths via 802.1CB</p>
+<hr>
+<h2 id="software-dependencies">Software Dependencies</h2>
+<h3 id="required-packages">Required Packages</h3>
+<table>
+<thead>
+<tr>
+<th>Package</th>
+<th>Purpose</th>
+<th>Install Command (Fedora)</th>
+<th>Install Command (Ubuntu)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>linuxptp</strong></td>
+<td>gPTP daemon (ptp4l, phc2sys)</td>
+<td><code>dnf install linuxptp</code></td>
+<td><code>apt install linuxptp</code></td>
+</tr>
+<tr>
+<td><strong>mrpd/msrpd</strong></td>
+<td>MSRP/SRP admission daemon</td>
+<td><code>dnf install mrpd</code> (or auto-build fallback)</td>
+<td><code>apt install msrpd</code> (or auto-build fallback)</td>
+</tr>
+<tr>
+<td><strong>libavtp</strong></td>
+<td>IEEE 1722 AVTP library</td>
+<td><code>dnf install libavtp-devel</code></td>
+<td><code>apt install libavtp-dev</code></td>
+</tr>
+<tr>
+<td><strong>iproute2-tc</strong></td>
+<td>Traffic control (tc)</td>
+<td><code>dnf install iproute-tc</code></td>
+<td>(included in iproute2)</td>
+</tr>
+<tr>
+<td><strong>ethtool</strong></td>
+<td>NIC feature detection</td>
+<td><code>dnf install ethtool</code></td>
+<td><code>apt install ethtool</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="build-dependencies-if-compiling-with-avb">Build Dependencies (if compiling with AVB)</h3>
+<pre><code class="language-bash"># C++ build deps
+cmake &gt;=3.18
+g++ &gt;=11 or clang &gt;=14
+pkg-config
+
+# JUCE deps
+libasound2-dev (ALSA)
+libjack-jackd2-dev (JACK)
+</code></pre>
+<h3 id="optional-for-developmentdebugging">Optional (for development/debugging)</h3>
+<pre><code class="language-bash"># Wireshark with AVTP dissector
+dnf install wireshark-cli tshark
+
+# Performance profiling
+dnf install perf bcc-tools
+
+# Thread/memory analysis
+dnf install valgrind clang-tools-extra  # ThreadSanitizer
+</code></pre>
+<hr>
+<h2 id="quick-start">Quick Start</h2>
+<h3 id="0-full-host-install-avb-enabled-by-default">0. Full Host Install (AVB Enabled by Default)</h3>
+<pre><code class="language-bash">sudo bash install_on_new_host.sh
+</code></pre>
+<p>Common AVB control flags:</p>
+<pre><code class="language-bash">sudo bash install_on_new_host.sh --skip-avb          # Install MAP2 without AVB setup
+sudo bash install_on_new_host.sh --uninstall-avb     # Remove AVB configuration after rebuild
+sudo bash install_on_new_host.sh --avb-interface enp2s0
+</code></pre>
+<h3 id="1-pre-flight-check-dry-run">1. Pre-flight Check (Dry Run)</h3>
+<p>Verify hardware compatibility <strong>without making system changes</strong>:</p>
+<pre><code class="language-bash">cd /path/to/map2-audio
+sudo scripts/setup_avb.sh --dry-run
+</code></pre>
+<p><strong>Expected Output:</strong></p>
+<pre><code>✓ TSN-capable NIC detected: enp2s0 (Intel I210)
+✓ Hardware timestamping: supported
+✓ Kernel version: 6.18.5 (OK)
+✓ All dependencies available
+→ Dry run complete. Run without --dry-run to install.
+</code></pre>
+<h3 id="2-automated-setup">2. Automated Setup</h3>
+<p>This is the same script the installer runs by default.</p>
+<p><strong>Interactive mode</strong> (prompts before changes):</p>
+<pre><code class="language-bash">sudo scripts/setup_avb.sh
+</code></pre>
+<p><strong>Unattended mode</strong> (auto-confirm, for scripts):</p>
+<pre><code class="language-bash">sudo scripts/setup_avb.sh --yes
+</code></pre>
+<p>This script will:<br>
+1. Install linuxptp and libavtp (if missing)<br>
+2. Configure PTP (ptp4l + phc2sys)<br>
+3. Apply TSN qdiscs (mqprio, CBS, ETF)<br>
+4. Create VLAN 2 for AVB traffic<br>
+5. Set up systemd services<br>
+6. Create <code>/etc/map2/avb-enabled</code> marker file</p>
+<h3 id="3-build-map2-with-avb-support">3. Build MAP2 with AVB Support</h3>
+<pre><code class="language-bash">cd juce-engine
+cmake -B build
+cmake --build build --config Release -j$(nproc)
+</code></pre>
+<p><code>USE_AVB</code> defaults to <code>ON</code>; pass <code>-DUSE_AVB=OFF</code> only when you intentionally want a non-AVB build.</p>
+<p>Verify AVB symbols present:</p>
+<pre><code class="language-bash">nm build/libMap2AudioEngine.so | grep -i avb
+# Should show AvbAudioIODevice, AvbStream, etc.
+</code></pre>
+<h3 id="4-enable-avb-in-config">4. Enable AVB in Config</h3>
+<p><code>setup_avb.sh</code> writes AVB runtime config automatically. Use manual edits only for overrides.</p>
+<p>Edit <code>~/.map2/config.json</code>:</p>
+<pre><code class="language-json">{
+  &quot;avb&quot;: {
+    &quot;enabled&quot;: true,
+    &quot;interface&quot;: &quot;enp2s0&quot;,
+    &quot;ptp_domain&quot;: 0,
+    &quot;ptp_priority1&quot;: 128,
+    &quot;max_streams&quot;: 8
+  }
+}
+</code></pre>
+<p>Or use environment variable:</p>
+<pre><code class="language-bash">export MAP2_AVB_ENABLED=true
+export MAP2_AVB_INTERFACE=enp2s0
+</code></pre>
+<h3 id="5-restart-map2-backend">5. Restart MAP2 Backend</h3>
+<pre><code class="language-bash">sudo systemctl restart map2-backend
+</code></pre>
+<h3 id="6-verify">6. Verify</h3>
+<p>Check AVB status:</p>
+<pre><code class="language-bash">curl http://localhost:8080/api/avb/status
+</code></pre>
+<p><strong>Expected JSON:</strong></p>
+<pre><code class="language-json">{
+  &quot;enabled&quot;: true,
+  &quot;available&quot;: true,
+  &quot;interface&quot;: &quot;enp2s0&quot;,
+  &quot;ptp&quot;: {
+    &quot;available&quot;: true,
+    &quot;state&quot;: &quot;SLAVE&quot;,
+    &quot;offset_ns&quot;: 42
+  }
+}
+</code></pre>
+<p>Check SRP daemon and admission pipeline:</p>
+<pre><code class="language-bash">curl http://localhost:8080/api/avb/srp/status
+curl &quot;http://localhost:8080/api/avb/srp/admissions?limit=20&quot;
+</code></pre>
+<p>If strict SRP mode is enabled (<code>avb.srp.enabled=true</code> and <code>avb.srp.required=true</code>), AVB connect paths return HTTP <code>409</code> when admission fails, with remediation hints in the response payload.</p>
+<hr>
+<h2 id="detailed-setup">Detailed Setup</h2>
+<h3 id="step-1-hardware-detection">Step 1: Hardware Detection</h3>
+<p>Identify TSN-capable NICs:</p>
+<pre><code class="language-bash">for iface in /sys/class/net/*; do
+    iface=$(basename &quot;$iface&quot;)
+    [[ &quot;$iface&quot; == &quot;lo&quot; ]] &amp;&amp; continue
+
+    echo &quot;=== $iface ===&quot;
+    ethtool -i &quot;$iface&quot; | grep driver
+    ethtool -T &quot;$iface&quot; 2&gt;/dev/null | grep -E &quot;hardware-transmit|hardware-receive&quot;
+
+    # Check for Intel I210/I225
+    lspci -vnn | grep -A5 &quot;Ethernet controller.*Intel.*I2[12]&quot;
+done
+</code></pre>
+<p><strong>Output for Intel I210:</strong></p>
+<pre><code>=== enp2s0 ===
+driver: igb
+hardware-transmit (phc0)
+hardware-receive (phc0)
+
+01:00.0 Ethernet controller [0200]: Intel Corporation I210 Gigabit Network Connection [8086:1533]
+    Capabilities: [A0] Express Endpoint, MSI 00
+</code></pre>
+<h3 id="step-2-install-dependencies">Step 2: Install Dependencies</h3>
+<p><strong>Fedora 43:</strong></p>
+<pre><code class="language-bash">sudo dnf install -y \
+    linuxptp \
+    libavtp-devel \
+    iproute-tc \
+    ethtool \
+    avahi-tools
+</code></pre>
+<p><strong>Ubuntu 24.04:</strong></p>
+<pre><code class="language-bash">sudo apt update
+sudo apt install -y \
+    linuxptp \
+    libavtp-dev \
+    iproute2 \
+    ethtool \
+    avahi-utils
+</code></pre>
+<p>Verify installations:</p>
+<pre><code class="language-bash">ptp4l -v        # Should show version ≥3.0
+tc -V           # Should show iproute2 ≥5.10
+</code></pre>
+<h3 id="step-3-configure-ptp-ieee-8021as-gptp">Step 3: Configure PTP (IEEE 802.1AS gPTP)</h3>
+<p>Create <code>/etc/ptp4l.conf</code>:</p>
+<pre><code class="language-ini"># IEEE 802.1AS gPTP profile
+[global]
+transportSpecific       0x1
+ptp_dst_mac             01:80:C2:00:00:0E
+network_transport       L2
+delay_mechanism         P2P
+time_stamping           hardware
+
+# gPTP specific
+priority1               128
+priority2               128
+domainNumber            0
+logAnnounceInterval     0
+logSyncInterval         -3
+syncReceiptTimeout      3
+
+# Interface (replace with your TSN NIC)
+[enp2s0]
+delay_filter_length     10
+</code></pre>
+<p><strong>Customize:</strong><br>
+- Replace <code>enp2s0</code> with your TSN interface<br>
+- Set <code>priority1</code> lower (e.g., 64) to make this node the grandmaster<br>
+- Increase <code>logSyncInterval</code> (e.g., -2) to reduce CPU load (less precision)</p>
+<h3 id="step-4-configure-systemd-services">Step 4: Configure Systemd Services</h3>
+<p><strong><code>/etc/systemd/system/map2-ptp4l.service</code>:</strong></p>
+<pre><code class="language-ini">[Unit]
+Description=PTP daemon for MAP2 AVB/TSN
+Documentation=man:ptp4l(8)
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/map2/avb-enabled
+PartOf=map2-avb.target
+
+[Service]
+Type=simple
+ExecStartPre=/bin/bash /path/to/setup_avb_qdiscs.sh
+ExecStart=/usr/sbin/ptp4l -f /etc/ptp4l.conf -i enp2s0 -m
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
+</code></pre>
+<p><strong><code>/etc/systemd/system/map2-phc2sys.service</code>:</strong></p>
+<pre><code class="language-ini">[Unit]
+Description=Synchronize system clock to PTP
+Documentation=man:phc2sys(8)
+After=map2-ptp4l.service
+Requires=map2-ptp4l.service
+ConditionPathExists=/etc/map2/avb-enabled
+PartOf=map2-avb.target
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/phc2sys -s enp2s0 -c CLOCK_REALTIME -w -m
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
+</code></pre>
+<p><strong><code>/etc/systemd/system/map2-avb.target</code>:</strong></p>
+<pre><code class="language-ini">[Unit]
+Description=MAP2 AVB/TSN Services
+Documentation=file:///path/to/docs/avb-setup.md
+
+[Install]
+WantedBy=multi-user.target
+</code></pre>
+<p>Enable services:</p>
+<pre><code class="language-bash">sudo systemctl daemon-reload
+sudo systemctl enable map2-ptp4l.service map2-phc2sys.service
+sudo systemctl start map2-avb.target
+</code></pre>
+<h3 id="step-5-apply-tsn-qdiscs">Step 5: Apply TSN Qdiscs</h3>
+<p>The <code>setup_avb.sh</code> script configures traffic shaping automatically. Manual commands:</p>
+<p><strong>Create VLAN 2 for AVB Class A:</strong></p>
+<pre><code class="language-bash">sudo ip link add link enp2s0 name enp2s0.2 type vlan id 2
+sudo ip link set enp2s0.2 up
+</code></pre>
+<p><strong>Configure mqprio (3 traffic classes):</strong></p>
+<pre><code class="language-bash">sudo tc qdisc add dev enp2s0 root handle 100: mqprio \
+    num_tc 3 \
+    map 2 2 1 0 2 2 2 2 2 2 2 2 2 2 2 2 \
+    queues 1@0 1@1 2@2 \
+    hw 0
+</code></pre>
+<p><strong>Apply CBS to Class A (TC0):</strong></p>
+<pre><code class="language-bash"># Calculate parameters (example for 48kHz stereo 24-bit)
+# Bandwidth = 48000 * 2 * 3 * 120% = 345.6 kbps
+# idleslope = 691200 bps (2x safety margin)
+# sendslope = -(1000000000 - 691200) = -999308800 bps
+# hicredit = 12 bytes
+# locredit = -18 bytes
+
+sudo tc qdisc add dev enp2s0 parent 100:1 cbs \
+    idleslope 691200 \
+    sendslope -999308800 \
+    hicredit 12 \
+    locredit -18 \
+    offload 1
+</code></pre>
+<p><strong>Apply ETF (Earliest TxTime First) if supported:</strong></p>
+<pre><code class="language-bash">sudo tc qdisc add dev enp2s0 parent 100:1 etf \
+    clockid CLOCK_TAI \
+    delta 500000 \
+    offload
+</code></pre>
+<p><strong>Verify qdiscs:</strong></p>
+<pre><code class="language-bash">tc -s qdisc show dev enp2s0
+</code></pre>
+<h3 id="step-6-update-map2-backend-service">Step 6: Update MAP2 Backend Service</h3>
+<p>Modify <code>/etc/systemd/system/map2-backend.service</code>:</p>
+<pre><code class="language-ini">[Service]
+# Add AVB capabilities (only used if AVB enabled)
+AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN CAP_SYS_NICE
+
+# Environment
+Environment=&quot;MAP2_AVB_ENABLED=true&quot;
+Environment=&quot;MAP2_AVB_INTERFACE=enp2s0&quot;
+
+# Optionally depend on AVB services
+Wants=map2-avb.target
+After=map2-avb.target
+</code></pre>
+<p>Reload and restart:</p>
+<pre><code class="language-bash">sudo systemctl daemon-reload
+sudo systemctl restart map2-backend
+</code></pre>
+<hr>
+<h2 id="configuration">Configuration</h2>
+<h3 id="map2-config-file">MAP2 Config File</h3>
+<p>Full AVB configuration in <code>~/.map2/config.json</code>:</p>
+<pre><code class="language-json">{
+  &quot;avb&quot;: {
+    &quot;enabled&quot;: true,
+    &quot;interface&quot;: &quot;enp2s0&quot;,
+
+    &quot;ptp&quot;: {
+      &quot;domain&quot;: 0,
+      &quot;priority1&quot;: 128,
+      &quot;priority2&quot;: 128,
+      &quot;sync_interval_log&quot;: -3
+    },
+
+    &quot;tsn&quot;: {
+      &quot;vlan_id&quot;: 2,
+      &quot;pcp&quot;: 5,
+      &quot;cbs_enabled&quot;: true,
+      &quot;etf_enabled&quot;: true
+    },
+
+    &quot;streams&quot;: {
+      &quot;max_streams&quot;: 8,
+      &quot;default_channels&quot;: 2,
+      &quot;default_sample_rate&quot;: 48000,
+      &quot;presentation_time_offset_us&quot;: 2000
+    },
+
+    &quot;discovery&quot;: {
+      &quot;mdns_enabled&quot;: true,
+      &quot;mdns_service_type&quot;: &quot;_map2-avb._tcp&quot;,
+      &quot;avdecc_enabled&quot;: false
+    }
+  }
+}
+</code></pre>
+<p><strong>Key Parameters:</strong></p>
+<ul>
+<li><code>interface</code>: TSN NIC name (get from <code>ip link show</code>)</li>
+<li><code>ptp.domain</code>: 0-255, must match across nodes (default 0)</li>
+<li><code>ptp.priority1</code>: Lower = higher priority (64 = grandmaster candidate)</li>
+<li><code>tsn.vlan_id</code>: VLAN for AVB traffic (standard: 2 for Class A)</li>
+<li><code>tsn.pcp</code>: Priority Code Point (standard: 5 for Class A)</li>
+<li><code>streams.presentation_time_offset_us</code>: Buffer time before playback (2000μs typical)</li>
+<li><code>avb.failover_policy</code>: Interface failover mode (<code>none</code>, <code>prefer_primary</code>, <code>round_robin</code>, <code>manual</code>)</li>
+<li><code>avb.failover_interfaces</code>: Ordered fallback interface candidates (comma or JSON list)</li>
+<li><code>avb.avdecc_enabled</code>: Set <code>true</code> for third-party AVB device interop (Phase 8)</li>
+</ul>
+<h3 id="environment-variables">Environment Variables</h3>
+<p>Override config via environment:</p>
+<pre><code class="language-bash">export MAP2_AVB_ENABLED=true
+export MAP2_AVB_INTERFACE=enp2s0
+export MAP2_AVB_PTP_DOMAIN=0
+export MAP2_AVB_MAX_STREAMS=16
+export MAP2_AVB_FAILOVER_POLICY=prefer_primary
+export MAP2_AVB_FAILOVER_INTERFACES='[&quot;enp2s0&quot;,&quot;enp5s0&quot;]'
+</code></pre>
+<h3 id="configuration-compatibility-matrix">Configuration Compatibility Matrix</h3>
+<p>Use this matrix to align runtime behavior with deployment goals:</p>
+<table>
+<thead>
+<tr>
+<th>Profile</th>
+<th>Required flags</th>
+<th>Typical use</th>
+<th>Key checks</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>default</code></td>
+<td><code>avb.srp.required=false</code>, <code>avb.avdecc_enabled=false</code></td>
+<td>MAP2-only AVB deployments</td>
+<td><code>GET /api/avb/status</code>, <code>GET /api/avb/streams</code></td>
+</tr>
+<tr>
+<td><code>strict_srp</code></td>
+<td><code>avb.srp.enabled=true</code>, <code>avb.srp.required=true</code></td>
+<td>Deterministic admission-controlled transport</td>
+<td><code>GET /api/avb/srp/status</code>, stream create/start includes SRP metadata</td>
+</tr>
+<tr>
+<td><code>avdecc_enabled</code></td>
+<td><code>avb.avdecc_enabled=true</code></td>
+<td>Third-party AVDECC endpoint interop</td>
+<td><code>GET /api/avb/avdecc/entities</code>, AVDECC connect/disconnect routes</td>
+</tr>
+<tr>
+<td><code>strict_srp_avdecc</code></td>
+<td>strict SRP + AVDECC enabled</td>
+<td>Mixed-vendor fabrics with strict reservation policy</td>
+<td>SRP + AVDECC checks above plus diagnostics endpoint</td>
+</tr>
+</tbody>
+</table>
+<p>Runtime introspection:</p>
+<pre><code class="language-bash">curl -s http://localhost:8080/api/avb/config/compatibility | jq
+</code></pre>
+<p>The response includes:<br>
+- <code>active_profile</code><br>
+- resolved failover policy/interface list<br>
+- profile matrix with required feature flags</p>
+<h3 id="kernel-parameters">Kernel Parameters</h3>
+<p><strong>Real-time kernel tuning</strong> (<code>/etc/sysctl.d/99-map2-avb.conf</code>):</p>
+<pre><code class="language-ini"># Increase real-time scheduling limits
+kernel.sched_rt_runtime_us = -1
+
+# Reduce network latency
+net.core.netdev_max_backlog = 5000
+net.core.rmem_max = 134217728
+net.core.wmem_max = 134217728
+
+# Disable reverse path filtering (required for AVB)
+net.ipv4.conf.all.rp_filter = 0
+net.ipv4.conf.enp2s0.rp_filter = 0
+</code></pre>
+<p>Apply:</p>
+<pre><code class="language-bash">sudo sysctl -p /etc/sysctl.d/99-map2-avb.conf
+</code></pre>
+<hr>
+<h2 id="testing-verification">Testing &amp; Verification</h2>
+<h3 id="1-ptp-synchronization">1. PTP Synchronization</h3>
+<p>Check ptp4l status:</p>
+<pre><code class="language-bash">sudo journalctl -u map2-ptp4l -f
+</code></pre>
+<p><strong>Good output:</strong></p>
+<pre><code>ptp4l[1234]: selected /dev/ptp0 as PTP clock
+ptp4l[1234]: port 1: LISTENING to MASTER on ANNOUNCE_RECEIPT_TIMEOUT_EXPIRES
+ptp4l[1234]: selected best master clock 001122.fffe.334455
+ptp4l[1234]: port 1: delay   mean    42ns  std dev    15ns
+</code></pre>
+<p><strong>Key metrics:</strong><br>
+- State: <code>SLAVE</code> (synced to grandmaster) or <code>MASTER</code> (this is grandmaster)<br>
+- Offset: &lt;1000ns (1μs) is excellent, &lt;10000ns acceptable<br>
+- Mean path delay: &lt;10μs on local network</p>
+<p>Check PHC sync:</p>
+<pre><code class="language-bash">sudo journalctl -u map2-phc2sys -f
+</code></pre>
+<p><strong>Good output:</strong></p>
+<pre><code>phc2sys[1235]: phc offset   -23 s2 freq  +1234 delay   8765
+</code></pre>
+<h3 id="2-avb-status-api">2. AVB Status API</h3>
+<pre><code class="language-bash">curl -s http://localhost:8080/api/avb/status | jq
+</code></pre>
+<p><strong>Expected:</strong></p>
+<pre><code class="language-json">{
+  &quot;enabled&quot;: true,
+  &quot;available&quot;: true,
+  &quot;interface&quot;: &quot;enp2s0&quot;,
+  &quot;ptp&quot;: {
+    &quot;available&quot;: true,
+    &quot;state&quot;: &quot;SLAVE&quot;,
+    &quot;offset_ns&quot;: 42,
+    &quot;mean_path_delay_ns&quot;: 1500,
+    &quot;grandmaster_id&quot;: &quot;001122fffe334455&quot;
+  },
+  &quot;tsn&quot;: {
+    &quot;available&quot;: true,
+    &quot;interface&quot;: &quot;enp2s0&quot;,
+    &quot;mqprio_configured&quot;: true,
+    &quot;cbs_configured&quot;: true,
+    &quot;etf_configured&quot;: true,
+    &quot;vlan_configured&quot;: true
+  }
+}
+</code></pre>
+<h3 id="25-installer-avb-branch-validation-dry-run">2.5 Installer AVB Branch Validation (Dry-Run)</h3>
+<p>Validate installer AVB branch controls (default/skip/uninstall/interface):</p>
+<pre><code class="language-bash">pytest tests/test_avb_ops_scripts.py -q
+</code></pre>
+<p>See <code>docs/AVB_ROLLOUT_BACKOUT_RUNBOOK.md</code> for staged rollout/backout and no-orphan checks.</p>
+<h3 id="3-create-test-stream">3. Create Test Stream</h3>
+<p><strong>Talker (source):</strong></p>
+<pre><code class="language-bash">curl -X POST http://localhost:8080/api/avb/streams \
+  -H &quot;Content-Type: application/json&quot; \
+  -d '{
+    &quot;stream_id&quot;: &quot;test-stream-1&quot;,
+    &quot;direction&quot;: &quot;talker&quot;,
+    &quot;interface&quot;: &quot;enp2s0&quot;,
+    &quot;channels&quot;: 2,
+    &quot;sample_rate&quot;: 48000,
+    &quot;dest_mac&quot;: &quot;91:e0:f0:00:fe:01&quot;
+  }'
+</code></pre>
+<p><strong>Listener (destination):</strong></p>
+<pre><code class="language-bash">curl -X POST http://localhost:8080/api/avb/streams \
+  -H &quot;Content-Type: application/json&quot; \
+  -d '{
+    &quot;stream_id&quot;: &quot;test-stream-2&quot;,
+    &quot;direction&quot;: &quot;listener&quot;,
+    &quot;interface&quot;: &quot;enp2s0&quot;,
+    &quot;channels&quot;: 2,
+    &quot;sample_rate&quot;: 48000
+  }'
+</code></pre>
+<p><strong>Monitor stream:</strong></p>
+<pre><code class="language-bash">curl -s http://localhost:8080/api/avb/streams/test-stream-1/stats | jq
+</code></pre>
+<p><strong>Inspect runtime diagnostics (effective config + PTP/TSN/SRP):</strong></p>
+<pre><code class="language-bash">curl -s http://localhost:8080/api/avb/streams/test-stream-1/diagnostics | jq
+</code></pre>
+<p><strong>Expected:</strong></p>
+<pre><code class="language-json">{
+  &quot;stream_id&quot;: &quot;test-stream-1&quot;,
+  &quot;state&quot;: &quot;running&quot;,
+  &quot;packets_sent&quot;: 125400,
+  &quot;packets_received&quot;: 125398,
+  &quot;packet_loss_percent&quot;: 0.0016,
+  &quot;latency_us&quot;: 1850,
+  &quot;jitter_us&quot;: 45,
+  &quot;cpu_percent&quot;: 2.3,
+  &quot;memory_bytes&quot;: 8192
+}
+</code></pre>
+<h3 id="4-packet-capture">4. Packet Capture</h3>
+<p>Capture AVTP traffic with Wireshark:</p>
+<pre><code class="language-bash">sudo tshark -i enp2s0 -f &quot;ether proto 0x22f0&quot; -w /tmp/avtp-capture.pcap
+</code></pre>
+<p>Analyze:</p>
+<pre><code class="language-bash">tshark -r /tmp/avtp-capture.pcap -Y &quot;avtp&quot; -T fields \
+    -e frame.time_delta \
+    -e avtp.stream_id \
+    -e avtp.timestamp
+</code></pre>
+<h3 id="5-run-test-suite">5. Run Test Suite</h3>
+<p><strong>Skip AVB tests</strong> (for CI without hardware):</p>
+<pre><code class="language-bash">pytest -m &quot;not avb&quot;
+</code></pre>
+<p><strong>Run only AVB tests</strong> (requires hardware):</p>
+<pre><code class="language-bash">pytest -m avb -v
+</code></pre>
+<p><strong>Run integration tests:</strong></p>
+<pre><code class="language-bash">pytest tests/test_avb_integration.py -v
+</code></pre>
+<p><strong>Run RT safety tests</strong> (requires debug build):</p>
+<pre><code class="language-bash">HAS_AVB_RT_INSTRUMENTATION=1 pytest tests/test_avb_rt_safety.py -v
+</code></pre>
+<hr>
+<h2 id="troubleshooting">Troubleshooting</h2>
+<h3 id="ptp-not-syncing">PTP Not Syncing</h3>
+<p><strong>Symptom:</strong> <code>ptp4l</code> shows <code>LISTENING</code> state, never transitions to <code>SLAVE</code></p>
+<p><strong>Causes:</strong><br>
+1. No PTP grandmaster on network<br>
+2. Wrong PTP profile (not gPTP/802.1AS)<br>
+3. Firewall blocking multicast</p>
+<p><strong>Fixes:</strong></p>
+<pre><code class="language-bash"># Check for PTP traffic
+sudo tcpdump -i enp2s0 ether proto 0x88f7
+
+# Verify hardware timestamping
+ethtool -T enp2s0 | grep hardware-transmit
+
+# Force this node as grandmaster
+sudo nano /etc/ptp4l.conf
+# Set: priority1 = 64
+sudo systemctl restart map2-ptp4l
+
+# Check journal for errors
+sudo journalctl -u map2-ptp4l -n 100
+</code></pre>
+<h3 id="high-ptp-offset">High PTP Offset</h3>
+<p><strong>Symptom:</strong> Offset &gt;10μs, unstable</p>
+<p><strong>Causes:</strong><br>
+1. Network congestion<br>
+2. Non-TSN switch in path<br>
+3. CPU overload</p>
+<p><strong>Fixes:</strong></p>
+<pre><code class="language-bash"># Check network load
+iftop -i enp2s0
+
+# Reduce PTP sync rate
+sudo nano /etc/ptp4l.conf
+# Change: logSyncInterval -3 → -2
+
+# Check CPU isolation
+taskset -c -p $(pgrep ptp4l)
+
+# Verify no CPU frequency scaling
+cat /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor
+# Should be &quot;performance&quot;, not &quot;powersave&quot;
+</code></pre>
+<h3 id="cbs-qdisc-errors">CBS Qdisc Errors</h3>
+<p><strong>Symptom:</strong> <code>tc qdisc add ... cbs</code> fails with "Operation not supported"</p>
+<p><strong>Causes:</strong><br>
+1. NIC doesn't support CBS offload<br>
+2. Wrong kernel driver<br>
+3. Kernel too old</p>
+<p><strong>Fixes:</strong></p>
+<pre><code class="language-bash"># Check driver support
+ethtool -k enp2s0 | grep -i tx-sched
+
+# Try without offload (software CBS)
+sudo tc qdisc add dev enp2s0 parent 100:1 cbs \
+    idleslope 691200 \
+    sendslope -999308800 \
+    hicredit 12 \
+    locredit -18 \
+    offload 0  # Software mode
+
+# Check kernel version
+uname -r  # Need ≥5.10
+</code></pre>
+<h3 id="avb-streams-not-discovered">AVB Streams Not Discovered</h3>
+<p><strong>Symptom:</strong> <code>/api/avb/discovery</code> shows no nodes</p>
+<p><strong>Causes:</strong><br>
+1. Avahi not running<br>
+2. Firewall blocking mDNS (UDP 5353)<br>
+3. AVB disabled on other nodes</p>
+<p><strong>Fixes:</strong></p>
+<pre><code class="language-bash"># Check Avahi
+sudo systemctl status avahi-daemon
+
+# Test mDNS manually
+avahi-browse -a -t -r
+
+# Open firewall (Fedora)
+sudo firewall-cmd --add-service=mdns --permanent
+sudo firewall-cmd --reload
+
+# Check remote nodes
+curl http://&lt;remote-node-ip&gt;:8080/api/avb/status
+</code></pre>
+<h3 id="audio-dropouts-xruns">Audio Dropouts / Xruns</h3>
+<p><strong>Symptom:</strong> Clicks, pops, or silence in AVB streams</p>
+<p><strong>Causes:</strong><br>
+1. CPU overload (&gt;80% usage)<br>
+2. Insufficient buffer size<br>
+3. Network jitter<br>
+4. RT priority too low</p>
+<p><strong>Fixes:</strong></p>
+<pre><code class="language-bash"># Increase buffer size
+curl -X PATCH http://localhost:8080/api/avb/streams/test-stream-1 \
+  -d '{&quot;presentation_time_offset_us&quot;: 4000}'
+
+# Check CPU affinity
+taskset -c -p $(pgrep uvicorn)
+
+# Verify RT priority
+chrt -p $(pgrep uvicorn)  # Should be SCHED_FIFO:60
+
+# Check for IRQ conflicts
+cat /proc/interrupts | grep enp2s0
+
+# Monitor RT metrics
+curl http://localhost:8080/api/avb/streams/test-stream-1/stats | jq '.latency_us, .jitter_us'
+</code></pre>
+<h3 id="permission-denied-errors">Permission Denied Errors</h3>
+<p><strong>Symptom:</strong> <code>CAP_NET_RAW: Operation not permitted</code></p>
+<p><strong>Causes:</strong><br>
+1. systemd AmbientCapabilities not set<br>
+2. User not in <code>realtime</code> group<br>
+3. SELinux blocking</p>
+<p><strong>Fixes:</strong></p>
+<pre><code class="language-bash"># Add capabilities to systemd service
+sudo nano /etc/systemd/system/map2-backend.service
+# Add under [Service]:
+#   AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN
+sudo systemctl daemon-reload
+sudo systemctl restart map2-backend
+
+# Add user to realtime group
+sudo usermod -aG realtime $USER
+
+# Check SELinux (if enabled)
+sudo ausearch -m avc -ts recent
+# If blocked, create policy or set permissive
+</code></pre>
+<hr>
+<h2 id="uninstallation">Uninstallation</h2>
+<h3 id="clean-removal-script">Clean Removal Script</h3>
+<pre><code class="language-bash">sudo bash scripts/uninstall_avb.sh
+</code></pre>
+<p>Or use the host installer entrypoint:</p>
+<pre><code class="language-bash">sudo bash install_on_new_host.sh --uninstall-avb
+</code></pre>
+<p>This script:<br>
+1. Stops all AVB systemd services<br>
+2. Removes qdiscs and VLAN interfaces<br>
+3. Deletes systemd service files<br>
+4. Removes <code>/etc/map2/avb-enabled</code><br>
+5. <strong>Preserves</strong> backups in <code>/var/lib/map2/avb-backup/</code><br>
+6. Removes SRP source-installed artifacts only when paths match the uninstall allowlist (defaults: <code>/usr/local/</code>, <code>/etc/</code>)</p>
+<p><strong>Preserve MAP2 config:</strong></p>
+<pre><code class="language-bash">sudo bash scripts/uninstall_avb.sh --preserve-config
+</code></pre>
+<p><strong>Advanced override (restricted test/sandbox environments):</strong></p>
+<pre><code class="language-bash">MAP2_SRPD_UNINSTALL_ALLOW_PREFIXES=&quot;/tmp/my-lab/&quot; \
+  sudo bash scripts/uninstall_avb.sh --yes
+</code></pre>
+<p>Use this only when you intentionally install SRP artifacts outside standard system prefixes.</p>
+<h3 id="manual-uninstallation">Manual Uninstallation</h3>
+<pre><code class="language-bash"># Stop services
+sudo systemctl stop map2-avb.target
+sudo systemctl disable map2-ptp4l.service map2-phc2sys.service
+
+# Remove systemd units
+sudo rm /etc/systemd/system/map2-ptp4l.service
+sudo rm /etc/systemd/system/map2-phc2sys.service
+sudo rm /etc/systemd/system/map2-avb.target
+sudo systemctl daemon-reload
+
+# Remove qdiscs
+sudo tc qdisc del dev enp2s0 root
+
+# Remove VLAN
+sudo ip link delete dev enp2s0.2
+
+# Remove marker file
+sudo rm /etc/map2/avb-enabled
+
+# Optional: Remove packages
+sudo dnf remove linuxptp libavtp-devel
+</code></pre>
+<h3 id="rebuild-without-avb">Rebuild Without AVB</h3>
+<pre><code class="language-bash">cd juce-engine
+rm -rf build
+cmake -B build -DUSE_AVB=OFF
+cmake --build build --config Release -j$(nproc)
+
+# Reinstall Python module
+cd ..
+pip install -e .
+
+# Restart
+sudo systemctl restart map2-backend
+</code></pre>
+<hr>
+<h2 id="failure-recovery">Failure Recovery</h2>
+<h3 id="scenario-avb-services-wont-start">Scenario: AVB Services Won't Start</h3>
+<p><strong>Diagnosis:</strong></p>
+<pre><code class="language-bash">sudo systemctl status map2-ptp4l.service
+sudo journalctl -xeu map2-ptp4l.service
+</code></pre>
+<p><strong>Recovery:</strong></p>
+<pre><code class="language-bash"># Check marker file exists
+ls -la /etc/map2/avb-enabled
+
+# Re-run setup
+sudo scripts/setup_avb.sh --yes
+
+# Force restart
+sudo systemctl restart map2-avb.target
+</code></pre>
+<h3 id="scenario-network-broken-after-setup">Scenario: Network Broken After Setup</h3>
+<p><strong>Diagnosis:</strong></p>
+<pre><code class="language-bash">ip link show
+ip addr show
+tc -s qdisc show
+</code></pre>
+<p><strong>Recovery:</strong></p>
+<pre><code class="language-bash"># Restore qdiscs from backup
+sudo /var/lib/map2/avb-backup/restore_qdiscs.sh
+
+# Remove VLAN if corrupted
+sudo ip link delete dev enp2s0.2
+sudo ip link add link enp2s0 name enp2s0.2 type vlan id 2
+sudo ip link set enp2s0.2 up
+
+# Restart networking
+sudo systemctl restart NetworkManager
+</code></pre>
+<h3 id="scenario-audio-engine-wont-start">Scenario: Audio Engine Won't Start</h3>
+<p><strong>Diagnosis:</strong></p>
+<pre><code class="language-bash">sudo systemctl status map2-backend
+sudo journalctl -u map2-backend -n 100
+</code></pre>
+<p><strong>Recovery:</strong></p>
+<pre><code class="language-bash"># Check AVB availability
+curl http://localhost:8080/api/avb/status
+
+# Disable AVB temporarily
+nano ~/.map2/config.json
+# Set: &quot;avb&quot;: {&quot;enabled&quot;: false}
+sudo systemctl restart map2-backend
+
+# Check for missing libraries
+ldd /path/to/libMap2AudioEngine.so | grep &quot;not found&quot;
+
+# Rebuild with AVB disabled
+cd juce-engine &amp;&amp; cmake -B build -DUSE_AVB=OFF
+</code></pre>
+<h3 id="scenario-ptp-clock-drift">Scenario: PTP Clock Drift</h3>
+<p><strong>Diagnosis:</strong></p>
+<pre><code class="language-bash">sudo pmc -u -b 0 'GET TIME_STATUS_NP'
+sudo pmc -u -b 0 'GET PORT_DATA_SET'
+</code></pre>
+<p><strong>Recovery:</strong></p>
+<pre><code class="language-bash"># Reset PHC
+sudo phc_ctl /dev/ptp0 set 0
+
+# Restart PTP stack
+sudo systemctl restart map2-ptp4l map2-phc2sys
+
+# Force re-sync
+sudo pmc -u -b 0 set PRIORITY1 64  # Temporary grandmaster boost
+sleep 10
+sudo pmc -u -b 0 set PRIORITY1 128  # Restore normal
+</code></pre>
+<hr>
+<h2 id="advanced-topics">Advanced Topics</h2>
+<h3 id="multi-node-setup">Multi-Node Setup</h3>
+<p><strong>Node A (Grandmaster):</strong></p>
+<pre><code class="language-json">{
+  &quot;avb&quot;: {
+    &quot;enabled&quot;: true,
+    &quot;interface&quot;: &quot;enp2s0&quot;,
+    &quot;ptp&quot;: {&quot;priority1&quot;: 64}
+  }
+}
+</code></pre>
+<p><strong>Nodes B, C, D (Slaves):</strong></p>
+<pre><code class="language-json">{
+  &quot;avb&quot;: {
+    &quot;enabled&quot;: true,
+    &quot;interface&quot;: &quot;enp2s0&quot;,
+    &quot;ptp&quot;: {&quot;priority1&quot;: 128}
+  }
+}
+</code></pre>
+<p><strong>Stream Routing (N-to-M):</strong></p>
+<pre><code class="language-bash"># Node A → Node B
+curl -X POST http://node-b:8080/api/avb/streams \
+  -d '{&quot;stream_id&quot;: &quot;a-to-b&quot;, &quot;direction&quot;: &quot;listener&quot;, &quot;source_mac&quot;: &quot;&lt;node-a-mac&gt;&quot;}'
+
+# Node A → Node C &amp; D (multicast)
+curl -X POST http://node-a:8080/api/avb/streams \
+  -d '{&quot;stream_id&quot;: &quot;a-to-all&quot;, &quot;direction&quot;: &quot;talker&quot;, &quot;destination_mac&quot;: &quot;91:e0:f0:00:00:01&quot;}'
+</code></pre>
+<h3 id="tsn-switch-configuration">TSN Switch Configuration</h3>
+<p>For production setups with TSN switches (e.g., Marvell 88E6352):</p>
+<ol>
+<li><strong>Configure 802.1Qbv (TAS)</strong> for time-slot scheduling</li>
+<li><strong>Enable frame preemption (802.1Qbu)</strong> for ultra-low latency</li>
+<li><strong>Set up redundancy (802.1CB)</strong> with dual paths</li>
+</ol>
+<p>Consult switch vendor docs (e.g., Marvell MDIO tools).</p>
+<h3 id="performance-tuning">Performance Tuning</h3>
+<p><strong>CPU Isolation:</strong></p>
+<pre><code class="language-bash"># Kernel cmdline (append to GRUB_CMDLINE_LINUX)
+isolcpus=2,3 nohz_full=2,3 rcu_nocbs=2,3
+
+# Pin MAP2 backend
+sudo systemctl edit map2-backend.service
+# Add: CPUAffinity=2 3
+</code></pre>
+<p><strong>IRQ Affinity:</strong></p>
+<pre><code class="language-bash"># Find NIC IRQ
+grep enp2s0 /proc/interrupts
+
+# Bind to isolated cores
+echo 0c &gt; /proc/irq/&lt;irq-num&gt;/smp_affinity  # Cores 2-3 (0x0c = 0b1100)
+</code></pre>
+<p><strong>Buffer Sizing:</strong></p>
+<pre><code class="language-bash"># Ring buffer (NIC)
+ethtool -G enp2s0 rx 4096 tx 4096
+
+# Socket buffers
+sysctl -w net.core.rmem_max=134217728
+sysctl -w net.core.wmem_max=134217728
+</code></pre>
+<h3 id="debugging-with-threadsanitizer">Debugging with ThreadSanitizer</h3>
+<p>Build with TSan to detect RT violations:</p>
+<pre><code class="language-bash">cd juce-engine
+cmake -B build-tsan \
+  -DUSE_AVB=ON \
+  -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_CXX_FLAGS=&quot;-fsanitize=thread -g&quot;
+cmake --build build-tsan
+</code></pre>
+<p>Run tests:</p>
+<pre><code class="language-bash">TSAN_OPTIONS=&quot;halt_on_error=1 history_size=7&quot; \
+  pytest tests/test_avb_rt_safety.py
+</code></pre>
+<hr>
+<h2 id="additional-resources">Additional Resources</h2>
+<ul>
+<li><strong>IEEE Standards</strong>: <a href="https://standards.ieee.org/">ieee.org</a></li>
+<li>IEEE 1722-2016 (AVTP)</li>
+<li>IEEE 802.1AS-2020 (gPTP)</li>
+<li>IEEE 802.1Qav-2009 (CBS)</li>
+<li><strong>linuxptp</strong>: <a href="http://linuxptp.sourceforge.net/">linuxptp.sourceforge.net</a></li>
+<li><strong>libavtp</strong>: <a href="https://github.com/Avnu/libavtp">github.com/Avnu/libavtp</a></li>
+<li><strong>Intel I210 Datasheet</strong>: <a href="https://www.intel.com/content/www/us/en/products/details/ethernet/gigabit-controllers/i210-controllers.html">intel.com/content/www/us/en/products/details/ethernet</a></li>
+</ul>
+<hr>
+<h2 id="support">Support</h2>
+<p>For issues specific to MAP2 AVB implementation:</p>
+<ul>
+<li><strong>GitHub Issues</strong>: <a href="https://github.com/matthewmackes/map2-audio/issues">github.com/matthewmackes/map2-audio/issues</a></li>
+<li><strong>Logs</strong>: <code>sudo journalctl -u map2-backend -u map2-ptp4l -u map2-phc2sys -f</code></li>
+<li><strong>API Docs</strong>: <a href="http://localhost:8080/docs">http://localhost:8080/docs</a></li>
+</ul>
+<hr>
+<p><strong>Last Updated:</strong> 2026-02-14<br>
+<strong>MAP2 Version:</strong> 1.24.25.1+<br>
+<strong>AVB Implementation:</strong> Phase 1-7 Complete</p>

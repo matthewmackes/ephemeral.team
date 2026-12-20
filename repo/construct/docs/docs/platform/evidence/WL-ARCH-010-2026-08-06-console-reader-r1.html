@@ -1,0 +1,48 @@
+<h1 id="wl-arch-010-evidence-bounded-vdi-console-reader-2026-08-06">WL-ARCH-010 evidence — bounded VDI console reader (2026-08-06)</h1>
+<p>Working-tree base revision: <code>e52322ec</code> (changes are intentionally uncommitted).</p>
+<h2 id="implemented-invariant">Implemented invariant</h2>
+<p>The shell's brokered-console resolver no longer scans the entire retained<br>
+<code>state/vdi/console</code> topic on every half-second poll. The topic is shared by<br>
+multiple sessions, so the reader uses the newest 64 messages rather than a<br>
+single global latest row; the existing typed resolver still filters by<br>
+<code>session_id</code> and keeps the newest matching record. This bounds retained-state<br>
+materialization while preserving the multi-session broker contract.</p>
+<p>Changed files:</p>
+<ul>
+<li><code>crates/desktop/mde-shell-egui/src/vdi/mod.rs</code></li>
+<li><code>crates/desktop/mde-shell-egui/src/vdi/tests.rs</code></li>
+</ul>
+<h2 id="farm-verification">Farm verification</h2>
+<p>All heavy verification ran on the explicit <code>.90</code> farm host in isolated slot<br>
+<code>vdiconsole-r1</code>:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.90 MCNF_BUILD_SLOT=vdiconsole-r1 \
+  install-helpers/xcp-build.sh \
+  cargo test -p mde-shell-egui --features live-vdi \
+  vdi::tests::console_reader_uses_a_bounded_tail_of_retained_state -- --exact
+result: 1 passed, 0 failed
+
+MCNF_BUILD_HOST=172.20.0.90 MCNF_BUILD_SLOT=vdiconsole-r1 \
+  install-helpers/xcp-build.sh \
+  cargo test -p mde-shell-egui --features live-vdi vdi::tests -- --nocapture
+result: 72 passed, 0 failed, 2 ignored live-console tests
+
+ssh mm@172.20.0.90 \
+  'rustfmt --edition 2021 --check \
+   crates/desktop/mde-shell-egui/src/vdi/mod.rs \
+   crates/desktop/mde-shell-egui/src/vdi/tests.rs'
+result: pass
+</code></pre>
+<p>The hostile regression seeds 65 retained console records, proves the reader<br>
+returns exactly the newest 64, excludes the oldest record, and retains the<br>
+newest record. Required stewardship gates also passed on BigBoy <code>.130</code> slot<br>
+<code>drain-gates-r6</code>: worklist self-test, worklist lint (17 active / 17 Remaining),<br>
+document supersession, and Workload authority. Local <code>git diff --check</code> passed.</p>
+<h2 id="runtime-and-remaining-proof">Runtime and remaining proof</h2>
+<p>The implementation does not change the installed Dell runtime, reboot a seat,<br>
+or claim an endpoint-dependent console result. Live RDP/VNC/SPICE targets,<br>
+Display1/KMS, Workload caller migration, restart/crash recovery, and Dell/<br>
+seat-15 acceptance remain open under WL-ARCH-010.</p>
+<h2 id="source-hashes-at-capture">Source hashes at capture</h2>
+<pre><code class="language-text">3c0e58ffe040272aaa70e4eecf32b069f0f8ea3515af603ee36ed3309fb01014  crates/desktop/mde-shell-egui/src/vdi/mod.rs
+7ab474a25e1c0acc7eab646b842454ffbc7a141d80acabc0e05bb5a07fef83dc  crates/desktop/mde-shell-egui/src/vdi/tests.rs
+</code></pre>

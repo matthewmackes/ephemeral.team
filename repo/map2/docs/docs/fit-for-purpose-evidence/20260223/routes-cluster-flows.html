@@ -1,0 +1,138 @@
+<pre>&quot;&quot;&quot;
+Cluster Flow Management Routes
+API endpoints for assigning flows to nodes and listing cluster state.
+&quot;&quot;&quot;
+
+try:
+    from fastapi import APIRouter, HTTPException
+    from pydantic import BaseModel
+    from typing import List
+
+    from app.services.flow_orchestrator import FlowOrchestrator
+    from app.services.cluster.registry import get_cluster_registry
+
+    router = APIRouter(prefix=&quot;/api/cluster&quot;, tags=[&quot;cluster-flows&quot;])
+
+    class FlowAssignRequest(BaseModel):
+        flow_id: str
+        chain_id: int
+        node_id: str
+        redundancy_enabled: bool = False
+
+    class FlowFailoverRequest(BaseModel):
+        flow_id: str
+
+    def _get_orchestrator():
+        try:
+            return FlowOrchestrator.get_instance()
+        except RuntimeError:
+            return FlowOrchestrator.initialize()
+
+    @router.get(&quot;/flows/assignments&quot;)
+    async def get_flow_assignments():
+        &quot;&quot;&quot;Get all current flow assignments.&quot;&quot;&quot;
+        orchestrator = _get_orchestrator()
+        assignments = await orchestrator.get_assignments()
+
+        return {
+            &quot;assignments&quot;: [
+                {
+                    &quot;flow_id&quot;: a.flow_id,
+                    &quot;chain_id&quot;: a.chain_id,
+                    &quot;assigned_node_id&quot;: a.assigned_node_id,
+                    &quot;assignment_type&quot;: a.assignment_type,
+                    &quot;assignment_strategy&quot;: a.assignment_strategy,
+                }
+                for a in assignments
+            ],
+            &quot;total&quot;: len(assignments),
+        }
+
+    @router.post(&quot;/flows/assign&quot;)
+    async def assign_flow_to_node(request: FlowAssignRequest):
+        &quot;&quot;&quot;Assign and deploy a flow to a specific node.&quot;&quot;&quot;
+        orchestrator = _get_orchestrator()
+
+        deployment = await orchestrator.assign_flow_to_node(
+            flow_id=request.flow_id,
+            chain_id=request.chain_id,
+            node_id=request.node_id,
+            redundancy_enabled=request.redundancy_enabled,
+            strategy=&quot;manual&quot;,
+        )
+
+        if deployment is None:
+            raise HTTPException(status_code=400, detail=&quot;Assignment failed&quot;)
+
+        # Resolve chain payload and push it to the assigned node(s).
+        from app.database import get_session
+        from app.services.chain_service import ChainService
+
+        async with get_session() as session:
+            chain_service = ChainService(session)
+            chain = await chain_service.get_chain(request.chain_id)
+
+        if chain is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f&quot;Chain {request.chain_id} not found for deployment&quot;,
+            )
+
+        deployed = await orchestrator.deploy_flow(deployment, chain)
+        if not deployed:
+            raise HTTPException(
+                status_code=502,
+                detail=(
+                    &quot;Flow assigned but deployment failed on target node. &quot;
+                    &quot;Check node reachability and /api/chains/deploy response.&quot;
+                ),
+            )
+
+        response = {
+            &quot;status&quot;: &quot;deployed&quot;,
+            &quot;flow_id&quot;: request.flow_id,
+            &quot;node_id&quot;: request.node_id,
+            &quot;chain_id&quot;: request.chain_id,
+            &quot;redundancy_enabled&quot;: request.redundancy_enabled,
+        }
+
+        if deployment.error_message:
+            response[&quot;degraded&quot;] = True
+            response[&quot;warning&quot;] = deployment.error_message
+        else:
+            response[&quot;degraded&quot;] = False
+
+        return response
+
+    @router.get(&quot;/nodes&quot;)
+    async def get_cluster_nodes():
+        &quot;&quot;&quot;List cluster nodes from registry.&quot;&quot;&quot;
+        registry = get_cluster_registry()
+        nodes = registry.get_all_nodes()
+        return {&quot;nodes&quot;: nodes, &quot;count&quot;: len(nodes)}
+
+    class MaintenanceRequest(BaseModel):
+        enabled: bool
+
+    @router.post(&quot;/nodes/{node_id}/maintenance&quot;)
+    async def set_node_maintenance(node_id: str, request: MaintenanceRequest):
+        &quot;&quot;&quot;Enable/disable maintenance mode on a node.&quot;&quot;&quot;
+        registry = get_cluster_registry()
+        status = &quot;maintenance&quot; if request.enabled else &quot;online&quot;
+        updated = registry.update_node_status(node_id, status)
+        if not updated:
+            raise HTTPException(status_code=404, detail=&quot;Node not found&quot;)
+        return {&quot;status&quot;: status, &quot;node_id&quot;: node_id}
+
+    @router.post(&quot;/flows/failover&quot;)
+    async def trigger_failover(request: FlowFailoverRequest):
+        &quot;&quot;&quot;Manually trigger failover for a flow.&quot;&quot;&quot;
+        orchestrator = _get_orchestrator()
+        success = await orchestrator.failover_flow(request.flow_id)
+        if not success:
+            raise HTTPException(status_code=400, detail=&quot;Failover failed&quot;)
+        return {&quot;status&quot;: &quot;failed_over&quot;, &quot;flow_id&quot;: request.flow_id}
+
+except Exception as e:
+    router = None
+</pre>

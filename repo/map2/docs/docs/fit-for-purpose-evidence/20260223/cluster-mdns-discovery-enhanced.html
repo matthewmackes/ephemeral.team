@@ -1,0 +1,286 @@
+<pre>&quot;&quot;&quot;
+Enhanced mDNS Discovery Service with Rich Capability Broadcasting
+
+Extends the basic mDNS service to broadcast detailed node capabilities:
+- CPU cores and model
+- Available RAM
+- Audio interfaces
+- Kernel version
+- Deployment mode
+- Management node status
+- Health score
+- Network connectivity status
+
+Nodes discover each other automatically on local network via Avahi/mDNS.
+&quot;&quot;&quot;
+
+import json
+import logging
+from typing import Dict, List, Optional, Tuple
+from dataclasses import dataclass, field, asdict
+from datetime import datetime, timedelta
+import socket
+import asyncio
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class MDNSCapabilities:
+    &quot;&quot;&quot;Hardware capabilities to broadcast via mDNS TXT records&quot;&quot;&quot;
+
+    cpu_cores: int
+    cpu_model: str
+    memory_gb: int
+    audio_interfaces: List[str] = field(default_factory=list)
+    storage_gb: int = 0
+    kernel_version: str = &quot;&quot;
+    has_gpu: bool = False
+
+    def to_txt_records(self) -&gt; Dict[str, str]:
+        &quot;&quot;&quot;Convert to mDNS TXT record dictionary (keep values short for TXT record limits)&quot;&quot;&quot;
+        # TXT records have size limits (~255 chars per record)
+        return {
+            &quot;cpu_cores&quot;: str(self.cpu_cores),
+            &quot;cpu_model&quot;: self.cpu_model[:30],  # Truncate long names
+            &quot;memory_gb&quot;: str(self.memory_gb),
+            &quot;audio&quot;: &quot;,&quot;.join(self.audio_interfaces[:3]),  # Up to 3 interfaces
+            &quot;storage_gb&quot;: str(self.storage_gb),
+            &quot;kernel&quot;: self.kernel_version[:20],
+            &quot;gpu&quot;: &quot;yes&quot; if self.has_gpu else &quot;no&quot;,
+        }
+
+
+@dataclass
+class MDNSNode:
+    &quot;&quot;&quot;Discovered node information from mDNS&quot;&quot;&quot;
+
+    node_id: str  # e.g., &quot;AUDIO-NODE-a1b2&quot;
+    hostname: str
+    service_type: str  # &quot;_map2-audio._tcp&quot; or similar
+    addresses: List[str] = field(default_factory=list)  # IPv4/IPv6 addresses
+    port: int = 8000
+    role: str = &quot;&quot;  # AUDIO-NODE, MANAGEMENT-NODE, etc
+    health_score: float = 50.0
+    is_manager: bool = False
+    capabilities: Optional[MDNSCapabilities] = None
+    last_seen: datetime = field(default_factory=datetime.utcnow)
+    txt_records: Dict[str, str] = field(default_factory=dict)
+
+    def is_online(self, timeout_seconds: int = 60) -&gt; bool:
+        &quot;&quot;&quot;Check if node is still online based on last_seen timestamp&quot;&quot;&quot;
+        age = datetime.utcnow() - self.last_seen
+        return age &lt; timedelta(seconds=timeout_seconds)
+
+    def to_dict(self) -&gt; Dict:
+        &quot;&quot;&quot;Convert to dictionary for JSON serialization&quot;&quot;&quot;
+        result = asdict(self)
+        result[&quot;last_seen&quot;] = self.last_seen.isoformat()
+        if self.capabilities:
+            result[&quot;capabilities&quot;] = asdict(self.capabilities)
+        return result
+
+
+class EnhancedMDNSDiscovery:
+    &quot;&quot;&quot;
+    Enhanced mDNS discovery with capability broadcasting.
+
+    Discovers other MAP2 nodes on the local network and maintains a cache
+    of discovered nodes with their capabilities.
+    &quot;&quot;&quot;
+
+    def __init__(
+        self,
+        service_type: str = &quot;_map2-audio._tcp.local.&quot;,
+        cache_timeout: int = 120,
+    ):
+        &quot;&quot;&quot;
+        Initialize enhanced mDNS discovery.
+
+        Args:
+            service_type: mDNS service type to advertise
+            cache_timeout: Cache timeout for discovered nodes (seconds)
+        &quot;&quot;&quot;
+        self.service_type = service_type
+        self.cache_timeout = cache_timeout
+        self.discovered_nodes: Dict[str, MDNSNode] = {}
+        self.logger = logging.getLogger(__name__)
+
+    def get_local_hostname(self) -&gt; str:
+        &quot;&quot;&quot;Get hostname for this machine&quot;&quot;&quot;
+        try:
+            return socket.gethostname()
+        except Exception:
+            return &quot;unknown&quot;
+
+    def get_local_addresses(self) -&gt; List[str]:
+        &quot;&quot;&quot;Get local IP addresses for this machine&quot;&quot;&quot;
+        addresses = []
+        try:
+            # Get hostname
+            hostname = socket.gethostname()
+            # Get all addresses
+            addr_info = socket.getaddrinfo(hostname, None)
+            for family, socktype, proto, canonname, sockaddr in addr_info:
+                address = sockaddr[0]
+                if address not in addresses and not address.startswith(&quot;127.&quot;):
+                    addresses.append(address)
+        except Exception as e:
+            self.logger.debug(f&quot;Failed to get local addresses: {e}&quot;)
+
+        # Fallback to localhost
+        if not addresses:
+            addresses.append(&quot;127.0.0.1&quot;)
+
+        return addresses
+
+    def add_discovered_node(
+        self,
+        node_id: str,
+        hostname: str,
+        addresses: List[str],
+        txt_records: Dict[str, str],
+        port: int = 8000,
+    ) -&gt; MDNSNode:
+        &quot;&quot;&quot;
+        Add or update a discovered node.
+
+        Args:
+            node_id: Node identifier
+            hostname: Hostname of the node
+            addresses: List of IP addresses
+            txt_records: mDNS TXT records with capabilities
+            port: Service port
+
+        Returns:
+            MDNSNode object
+        &quot;&quot;&quot;
+        try:
+            # Parse TXT records to extract capabilities
+            capabilities = self._parse_capabilities(txt_records)
+
+            # Create/update node
+            node = MDNSNode(
+                node_id=node_id,
+                hostname=hostname,
+                service_type=self.service_type,
+                addresses=addresses,
+                port=port,
+                role=txt_records.get(&quot;role&quot;, &quot;AUDIO-NODE&quot;),
+                health_score=float(txt_records.get(&quot;health&quot;, &quot;50.0&quot;)),
+                is_manager=txt_records.get(&quot;manager&quot;, &quot;false&quot;).lower() == &quot;true&quot;,
+                capabilities=capabilities,
+                last_seen=datetime.utcnow(),
+                txt_records=txt_records,
+            )
+
+            self.discovered_nodes[node_id] = node
+            self.logger.info(
+                f&quot;Discovered node: {node_id} at {addresses[0] if addresses else &#x27;unknown&#x27;}&quot;
+            )
+            return node
+
+        except Exception as e:
+            self.logger.error(f&quot;Failed to add discovered node {node_id}: {e}&quot;)
+            raise
+
+    def _parse_capabilities(self, txt_records: Dict[str, str]) -&gt; Optional[MDNSCapabilities]:
+        &quot;&quot;&quot;Parse TXT records to extract hardware capabilities&quot;&quot;&quot;
+        try:
+            return MDNSCapabilities(
+                cpu_cores=int(txt_records.get(&quot;cpu_cores&quot;, &quot;1&quot;)),
+                cpu_model=txt_records.get(&quot;cpu_model&quot;, &quot;Unknown&quot;),
+                memory_gb=int(txt_records.get(&quot;memory_gb&quot;, &quot;4&quot;)),
+                audio_interfaces=txt_records.get(&quot;audio&quot;, &quot;&quot;).split(&quot;,&quot;)
+                if txt_records.get(&quot;audio&quot;)
+                else [],
+                storage_gb=int(txt_records.get(&quot;storage_gb&quot;, &quot;0&quot;)),
+                kernel_version=txt_records.get(&quot;kernel&quot;, &quot;&quot;),
+                has_gpu=txt_records.get(&quot;gpu&quot;, &quot;no&quot;).lower() == &quot;yes&quot;,
+            )
+        except Exception as e:
+            self.logger.warning(f&quot;Failed to parse capabilities: {e}&quot;)
+            return None
+
+    def get_discovered_nodes(self, online_only: bool = True) -&gt; List[MDNSNode]:
+        &quot;&quot;&quot;
+        Get list of discovered nodes.
+
+        Args:
+            online_only: Only return nodes that are currently online
+
+        Returns:
+            List of MDNSNode objects
+        &quot;&quot;&quot;
+        nodes = list(self.discovered_nodes.values())
+
+        if online_only:
+            nodes = [n for n in nodes if n.is_online(self.cache_timeout)]
+
+        return nodes
+
+    def get_discovered_node(self, node_id: str) -&gt; Optional[MDNSNode]:
+        &quot;&quot;&quot;Get a specific discovered node by ID&quot;&quot;&quot;
+        node = self.discovered_nodes.get(node_id)
+        if node and node.is_online(self.cache_timeout):
+            return node
+        return None
+
+    def get_management_nodes(self) -&gt; List[MDNSNode]:
+        &quot;&quot;&quot;Get all discovered management nodes&quot;&quot;&quot;
+        return [n for n in self.get_discovered_nodes() if n.is_manager]
+
+    def get_audio_nodes(self) -&gt; List[MDNSNode]:
+        &quot;&quot;&quot;Get all discovered audio nodes&quot;&quot;&quot;
+        return [n for n in self.get_discovered_nodes() if not n.is_manager]
+
+    def cleanup_offline_nodes(self) -&gt; int:
+        &quot;&quot;&quot;
+        Remove offline nodes from cache.
+
+        Returns:
+            Number of nodes removed
+        &quot;&quot;&quot;
+        before_count = len(self.discovered_nodes)
+
+        # Keep only online nodes
+        self.discovered_nodes = {
+            node_id: node
+            for node_id, node in self.discovered_nodes.items()
+            if node.is_online(self.cache_timeout)
+        }
+
+        removed = before_count - len(self.discovered_nodes)
+        if removed &gt; 0:
+            self.logger.info(f&quot;Cleaned up {removed} offline nodes from cache&quot;)
+
+        return removed
+
+    def get_cluster_summary(self) -&gt; Dict:
+        &quot;&quot;&quot;Get summary statistics about discovered cluster&quot;&quot;&quot;
+        online_nodes = self.get_discovered_nodes()
+        return {
+            &quot;total_discovered&quot;: len(self.discovered_nodes),
+            &quot;online_nodes&quot;: len(online_nodes),
+            &quot;management_nodes&quot;: len(self.get_management_nodes()),
+            &quot;audio_nodes&quot;: len(self.get_audio_nodes()),
+            &quot;avg_health&quot;: (
+                sum(n.health_score for n in online_nodes) / len(online_nodes)
+                if online_nodes
+                else 0
+            ),
+            &quot;nodes&quot;: [n.to_dict() for n in online_nodes],
+        }
+
+
+# Global discovery instance
+_enhanced_mdns_discovery: Optional[EnhancedMDNSDiscovery] = None
+
+
+def get_enhanced_mdns_discovery() -&gt; EnhancedMDNSDiscovery:
+    &quot;&quot;&quot;Get or create the enhanced mDNS discovery singleton&quot;&quot;&quot;
+    global _enhanced_mdns_discovery
+    if _enhanced_mdns_discovery is None:
+        _enhanced_mdns_discovery = EnhancedMDNSDiscovery()
+    return _enhanced_mdns_discovery
+</pre>

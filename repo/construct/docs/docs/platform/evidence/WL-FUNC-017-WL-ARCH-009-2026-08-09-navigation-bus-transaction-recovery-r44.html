@@ -1,0 +1,88 @@
+<h1 id="navigation-bus-and-transaction-recovery-checkpoint-r44">Navigation Bus and transaction recovery checkpoint (R44)</h1>
+<p>Date: 2026-08-09<br>
+Worklist: <code>WL-FUNC-017</code>, <code>WL-ARCH-009</code><br>
+Base commit: <code>55df5cce39bebce729a390c5fb3a963e0e47d76f</code></p>
+<h2 id="runtime-semantics">Runtime semantics</h2>
+<p><code>NavigationWorker</code> now resolves the configured/user Bus root to a concrete<br>
+path, falling back to <code>mde_bus::SYSTEM_BUS_ROOT</code>. The supervised worker retries<br>
+late or unopenable startup in the same task with shutdown-aware exponential<br>
+backoff bounded from 10 ms to 2 s. Once active, it retains a mutable <code>Persist</code>,<br>
+calls <code>reopen_if_index_changed()</code> before each complete action snapshot, and<br>
+therefore follows replacement indexes and external post-activation writers.<br>
+Runtime Bus transaction failures are deferred with the same bounded retry<br>
+rather than terminating supervision.</p>
+<p>Every route, progress, and cancel lane is read into one sorted candidate set<br>
+before any authority mutation, provider call, state publication, or cursor<br>
+advance. A failure reading any lane rejects the complete pass. An unavailable<br>
+lane therefore cannot look empty and successful earlier lane reads cannot cause<br>
+partial effects.</p>
+<p>Route processing preserves the deliberate <code>Calculating</code> crash journal. A fresh<br>
+request first durably reserves generation/request identity and publishes the<br>
+calculating snapshot. If that publication fails, the worker restores both its<br>
+in-memory and durable pre-action authority, leaves the route cursor unchanged,<br>
+and safely retries in the same process. A real crash with a durable calculating<br>
+journal still follows the existing restart path: generation and replay<br>
+reservation are unwound to an explicit <code>InterruptedByRestart</code> authority.</p>
+<p>After provider completion, final authority is durably checkpointed without an<br>
+action cursor. The final snapshot is then published and only afterward is the<br>
+cursor durably committed. A failed final publication leaves the cursor pending;<br>
+the next pass republishes the durable final checkpoint without calling the<br>
+provider again. A cursor-store failure is also rolled back in memory, keeping<br>
+the action retryable. Thus no cursor acknowledges incomplete governed effects,<br>
+while completed provider effects are not repeated after final persistence.</p>
+<h2 id="focused-farm-verification">Focused farm verification</h2>
+<p>Requested host: machine9 <code>192.168.23.50</code><br>
+Reachable machine9 interface: <code>172.20.0.50</code><br>
+Slot: <code>navigation-bus-r44</code></p>
+<p>The requested address timed out on three SSH attempts. Machine9's interface<br>
+inventory, queried through its reachable address, reported only<br>
+<code>enX0 172.20.0.50/16</code>; <code>192.168.23.50</code> is not assigned. Verification therefore<br>
+ran on the same machine9 through <code>172.20.0.50</code> and the exact requested slot.</p>
+<p>The following exact tests ran:</p>
+<pre><code class="language-text">cargo test -q -p mackesd --features async-services --lib \
+  workers::navigation::tests::navigation_bus_root_falls_back_to_canonical_system_spool \
+  -- --exact --nocapture
+
+cargo test -q -p mackesd --features async-services --lib \
+  workers::navigation::tests::failed_calculating_publication_recovers_in_the_same_worker \
+  -- --exact --nocapture
+
+cargo test -q -p mackesd --features async-services --lib \
+  workers::navigation::tests::failed_final_publication_republishes_without_repeating_provider_effect \
+  -- --exact --nocapture
+
+cargo test -q -p mackesd --features async-services --lib \
+  workers::navigation::tests::incomplete_action_lane_read_defers_all_navigation_effects \
+  -- --exact --nocapture
+
+cargo test -q -p mackesd --features async-services --lib \
+  workers::navigation::tests::late_bus_recovers_and_observes_external_forward_write_until_shutdown \
+  -- --exact --nocapture
+
+cargo test -q -p mackesd --features async-services --lib \
+  workers::navigation::tests::stale_reroute_is_refused_and_restart_never_revives_calculating_route \
+  -- --exact --nocapture
+</code></pre>
+<p>Each command passed: <code>1 passed; 0 failed; 4,477 filtered out</code>. The late-Bus test<br>
+keeps one worker alive across not-found and permission-denied opens, folds a<br>
+retained route, observes a forward route written after activation through a<br>
+separate handle, and exits promptly on shutdown. The two publication tests<br>
+prove same-worker retry with no manual authority reset and no repeated provider<br>
+call after final persistence. The lane-read test injects failure after one<br>
+successful lane and observes unchanged authority, replay set, and cursors.</p>
+<p>Farm formatting passed:</p>
+<pre><code class="language-text">rustfmt --edition 2021 --check \
+  crates/mesh/mackesd/src/workers/navigation.rs
+</code></pre>
+<p>The first compile was blocked by an unrelated concurrent<br>
+<code>service_aggregator/mod.rs</code> refactor. Only that file's ephemeral R44 farm copy,<br>
+plus unrelated dirty <code>clock.rs</code> and <code>dc_snap_scheduler.rs</code>, was restored to<br>
+<code>HEAD</code>; no unrelated local file was changed. Compilation and all exact tests<br>
+then passed.</p>
+<p>Source SHA-256:<br>
+<code>4bab7df09c91739b1d4c67319fbb4c6bc583890af9d3748b8f70f5b0aa272c0e</code>.</p>
+<h2 id="scope">Scope</h2>
+<p>No broad suite, package build, live-seat proof, WORKLIST edit, commit, push, or<br>
+unrelated test was run. The only verification caveat is the unavailable<br>
+requested <code>192.168.23.50</code> transport; the specified physical machine and slot<br>
+were exercised through its assigned <code>172.20.0.50</code> interface.</p>

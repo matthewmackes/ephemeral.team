@@ -1,0 +1,35 @@
+<h1 id="adr-0014-coalesce-short-lived-read-bursts-at-the-web-boundary">ADR-0014: Coalesce short-lived read bursts at the web boundary</h1>
+<p>Status: Accepted (2026-09-08)</p>
+<h2 id="context">Context</h2>
+<p>The same-origin web adapter creates one local IPC exchange per incoming HTTP<br>
+request. A bounded soak of 100 Health, Novation, and Mappings requests exposed<br>
+the cost of that fan-out: the daemon stayed active but later Health requests<br>
+returned <code>503 Resource temporarily unavailable (os error 11)</code>, with broken-pipe<br>
+records from abandoned client sockets. The authoritative daemon projection and<br>
+the typed IPC protocol remain the source of truth; the browser does not need a<br>
+fresh identical read for every concurrent caller.</p>
+<h2 id="decision">Decision</h2>
+<p>Cache successful read responses for a bounded window, keyed by the control-socket<br>
+path and IPC command, before opening another daemon connection. Health uses 100 ms,<br>
+Snapshot 500 ms, and Mappings 2 seconds because mapping projection is the sustained<br>
+load hotspot. The bounded cache covers Health, Mappings, and complete Snapshot reads.<br>
+Mutations, assignment sessions,<br>
+configuration, and hardware operations are never cached. Entries expire by<br>
+monotonic time and are isolated across sockets and commands.</p>
+<h2 id="consequences">Consequences</h2>
+<p>This coalesces request bursts while preserving the daemon response contract and<br>
+limits bounded staleness to the command-specific windows above. A read-flight<br>
+mutex prevents simultaneous identical misses from stampeding the daemon. It does not claim hardware readback or<br>
+replace generation ordering. A live 100-request-per-endpoint soak after<br>
+deployment returned 100/100 successes for all three endpoints; a 1,000-cycle<br>
+Health probe returned zero failures. Injected slow-feature browser fixtures and<br>
+long-duration mixed-load qualification remain required before the reliability<br>
+worklist item is closed.</p>
+<h2 id="source-and-evidence">Source and evidence</h2>
+<ul>
+<li><code>apps/mackes-web/src/main.rs</code> read-cache implementation and regression test.</li>
+<li><code>crates/ipc/src/lib.rs</code> <code>LocalClient</code> bounded IPC policy.</li>
+<li><code>apps/mackesd/src/main.rs</code> nonblocking single-threaded control loop.</li>
+<li><code>scripts/probe-feature-isolation.sh</code> and <code>scripts/probe-health-stability.sh</code>.</li>
+<li>W160 in <code>WORKLIST.md</code> for exact commands, measurements, and remaining gaps.</li>
+</ul>

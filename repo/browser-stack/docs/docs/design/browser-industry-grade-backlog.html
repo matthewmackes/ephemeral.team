@@ -1,0 +1,355 @@
+<h1 id="browser-industry-grade-gap-backlog">Browser — industry-grade gap backlog</h1>
+<p>Source: 6-lane multi-agent gap analysis vs Chrome/Edge/Firefox (2026-07-13, wf_ad423a0c-204;<br>
+73 raw gaps). The workflow's auto-synthesis returned a stub — this is the hand-synthesized<br>
+prioritized backlog recovered from the per-lane journal. Chrome = <code>crates/desktop/mde-shell-egui/src/web/</code>,<br>
+engine = <code>crates/desktop/mde-web-cef/</code>.</p>
+<h2 id="reconciled-status-2026-07-13-7-lane-code-evidence-audit-wf_e7147257-7ed">Reconciled status — 2026-07-13 (7-lane code-evidence audit, wf_e7147257-7ed)</h2>
+<p>A second, deeper audit mapped every item below to its actual code with <code>file:line</code> evidence:<br>
+<strong>29 shipped · 23 partial · 13 missing · 1 non-goal</strong> (66 features). Whole browser stack is<br>
+farm-green (<code>mde-shell-egui</code> 1158→1159/0, <code>mde-web-cef</code>, <code>mde-adblock</code>+<code>mde-bookmarks</code>,<br>
+<code>mde-web-preview-client</code>+<code>mde-web-wire</code>). CEF display+load handler callbacks are VERIFIED firing on<br>
+live hardware end-to-end (nav/title/favicon/loading + paint) via the <code>cef-verify</code> wire-harness — see<br>
+memory <code>cef-handler-lookup-peer-null-bug</code>.</p>
+<ul>
+<li><strong>Achievable next (non-gated), highest-value first. DELIVERED 2026-07-13 (each farm-green + a<br>
+  unit test, <code>mde-shell-egui</code> 1158→1161/0, 0 style-leaks):</strong></li>
+<li>✅ <em>star-reflects-bookmarked-state</em> — filled ★ (<code>Style::ACCENT</code>) when the page is bookmarked in<br>
+    ANY folder; recursive <code>all_bookmarks</code> walk + trailing-slash-normalized membership.</li>
+<li>✅ <em>omnibox bookmark autocomplete</em> — <code>matching_bookmarks</code> ranks title-prefix &gt; url-prefix &gt;<br>
+    substring; rendered as a ★ "Bookmarks" row above History in the dropdown.</li>
+<li>✅ <em>IDN/punycode homograph warning</em> — wired the previously-orphaned <code>mde_adblock::confusable_reason</code><br>
+    detector into the site-info panel (⚠ WARN line for punycode / mixed-script / look-alike hosts).</li>
+<li>✅ <em>kb-nav of omnibox suggestions</em> — Up/Down highlight (wrapping, seeded from none) across<br>
+    bookmarks→history→search, accent fill on the selected row, Enter commits the highlight; pure<br>
+<code>next_selection</code> + <code>ordered_commit_values</code> unit-tested.</li>
+<li>✅ <em>private-mode UX</em> — front-door privacy explainer on the new-tab dashboard (<code>PRIVATE_MODE_EXPLAINER</code>).</li>
+<li>✅ <em>unified Clear All Browsing Data</em> — Privacy-menu action composing history + downloads +<br>
+    reopen-stack + active-session clears (previously scattered across 3 drawers); menu-driven test.</li>
+<li>✅ <em>tab hover thumbnail</em> — a scaled page-frame preview on tab hover (<code>thumbnail_size</code> aspect-fit,<br>
+    unit-tested); falls back to text for a not-yet-rendered tab.</li>
+<li>
+<p>✅ <em>omnibox focus ring</em> — the branded 2px <code>mde_egui::focus</code> accent ring on the primary keyboard<br>
+    target (a11y), matching the dock/Console/Start idiom.</p>
+</li>
+<li>
+<p><strong>Follow-on delivered 2026-07-14:</strong> completed <code>browser_download</code> ledger rows now expose<br>
+  Open + Show actions in the Browser downloads drawer. The shell resolves daemon-written output<br>
+  paths for single-file media, HLS/DASH packages, and materialized browser outputs, mirrors the<br>
+  worker filename sanitizer, and launches through an injectable <code>xdg-open</code> seam covered by unit<br>
+  tests. No new <code>mackesd</code> verb was needed.</p>
+</li>
+<li>
+<p><strong>Follow-on delivered 2026-07-14:</strong> the focused omnibox now paints the visible grey<br>
+  inline-completion tail for a genuine top-hit completion, while preserving the existing<br>
+  TextEdit buffer/cursor mapping and Enter-to-accept preselect behavior.</p>
+</li>
+<li>
+<p><strong>Follow-on delivered 2026-07-14:</strong> JavaScript dialogs now complete their engine-to-shell<br>
+  loop: CEF handles <code>alert</code>/<code>confirm</code>/<code>prompt</code> without blocking the page, the client keeps a<br>
+  drainable bounded notice queue, and Browser chrome surfaces the origin + auto-resolution<br>
+  decision as a dismissible passive notice.</p>
+</li>
+<li>
+<p><strong>Follow-on delivered 2026-07-14:</strong> page <code>beforeunload</code> handlers now use a real<br>
+  leave/stay round-trip instead of falling through the null CEF slot. The CEF bridge registers<br>
+<code>on_before_unload_dialog</code>, retains the <code>cef_jsdialog_callback_t</code> by a bridge-minted id, the<br>
+  preview client queues bounded prompts with safe stay-on-overflow behavior, and Browser chrome<br>
+  answers the active prompt with Leave/Reload or Stay.</p>
+</li>
+<li>
+<p><strong>Follow-on delivered 2026-07-14:</strong> per-tab autoplay blocking is now a first-class Browser tool.<br>
+  The shell exposes Block/Allow Autoplay in the View menu and both tab context menus, syncs the bit<br>
+  through session JSON, and sends <code>ControlMsg::SetAutoplayBlocked</code> to both CEF and Servo helpers.<br>
+  Helpers install a bounded page shim that strips autoplay media and rejects page-initiated<br>
+<code>HTMLMediaElement.play()</code> until trusted user activation, then cleanly restore the original media<br>
+  API when disabled. CEF also remembers the tab policy and reapplies the blocker from its existing<br>
+  navigation shim injector for fresh documents.</p>
+</li>
+<li>
+<p><strong>Follow-on delivered 2026-07-14:</strong> the credential wire protocol is now fail-closed for<br>
+  mixed-version helpers. Host-bound <code>FillLogin</code> and origin-bound <code>LoginSubmitted</code> moved to fresh<br>
+  tags, legacy payloads decode with no trusted host/origin, and the wire decoder rejects trailing<br>
+  bytes so added fields cannot be silently reinterpreted by older payload shapes.</p>
+</li>
+<li>
+<p><strong>Follow-on delivered 2026-07-14:</strong> Browser now has an operator-managed URL policy gate.<br>
+<code>browser/managed-url-policy.txt</code> under the workgroup root accepts host suffix and URL-prefix<br>
+  rules, the shell blocks omnibox/bookmark/send-tab/session-restore/new-tab opens before helper<br>
+  load, and the shared request filter blocks helper-originated top-level document navigations<br>
+  and subresources before network. Blocks paint a full-page managed-policy interstitial naming<br>
+  the matched rule, publish <code>event/browser/policy-block</code> audit records carrying trigger, engine,<br>
+  URL, host, rule, node, and timestamp metadata, and the Privacy menu reports the active managed<br>
+  rule count. URL-prefix policy matching canonicalizes default HTTP(S) ports, strips authority<br>
+  userinfo, and keeps authority-only prefixes host-bound, so<br>
+<code>https://portal.example:443/admin/</code> and <code>https://alice@portal.example/admin/</code> cannot bypass<br>
+<code>https://portal.example/admin/</code>, while <code>https://docs.example</code> does not overmatch<br>
+<code>https://docs.example.evil/</code>. The same managed policy is rechecked before Browser-created<br>
+  download manifests enter the daemon Transfers lane, including CEF-intercepted downloads and<br>
+  Power Mode observed-media downloads, with <code>event/browser/policy-block</code> records using<br>
+<code>trigger: "download"</code>.</p>
+</li>
+<li>
+<p><strong>Follow-on delivered 2026-07-14:</strong> CEF one-shot callback retention is bounded for favicon and<br>
+  Save PDF flows. Completed <code>download_image</code> and <code>print_to_pdf</code> callbacks are removed from the<br>
+  bridge registry on completion, finished callback boxes are purged on the next lifecycle touch,<br>
+  and the <code>cef_binary_value_t</code> returned by <code>get_as_png</code> is released after its bytes are copied.<br>
+  Resource-verdict, permission-prompt, and beforeunload callbacks are also capped; if the shell<br>
+  stops answering, the engine denies/cancels new requests fail-closed instead of growing the held<br>
+  CEF callback set without bound.</p>
+</li>
+<li>
+<p><strong>Follow-on delivered 2026-07-14:</strong> current-tab site-data clears now have an operator-consumable<br>
+  audit event. <code>Clear Current Tab Data</code> records the pre-clear URL, title, host, engine, scope, node,<br>
+  and timestamp to <code>event/browser/site-data-clear</code> while preserving the private-by-default,<br>
+  session-memory-only cookie/site-data model. <code>Clear All Browsing Data</code> also publishes<br>
+<code>event/browser/browsing-data-clear</code> with all-session scope plus before-clear counts for history,<br>
+  downloads, reopen entries, saved logins, and permission grants. Runtime page permission decisions<br>
+  now publish <code>event/browser/permission-decision</code> for explicit allow/deny prompts and session-grant<br>
+  reuse auto-allows, including origin, permission kind, grant scope, active-tab context, node, and<br>
+  timestamp metadata. <code>Forget Site Permissions</code> now revokes matching session runtime grants instead<br>
+  of only clearing prompt history, and publishes <code>event/browser/permission-revoke</code> with active-site<br>
+  context plus revoked-grant/prompt counts. Dangerous download gates now publish<br>
+<code>event/browser/download-danger</code> for the warning prompt and the user's eventual Keep/Discard<br>
+  decision, with source URL, host, filename, helper download id, node, and timestamp metadata.<br>
+  Dangerous download classification now evaluates the suggested filename and the source URL path leaf<br>
+  after percent-decoding, trailing Windows dot/space normalization, and ADS-style suffix handling, so<br>
+  a benign suggested name cannot hide an executable URL leaf. Safe-browsing host blocks are also<br>
+  rechecked before Browser-created download manifests enter the daemon Transfers lane, preserve the<br>
+  same mesh/overlay exemption as page requests, and publish <code>event/browser/safe-browsing-block</code><br>
+  records for hard download blocks. Public plain-HTTP downloads are also blocked before transfer<br>
+  manifest creation, while mesh/overlay HTTP endpoints remain trusted, and the shell publishes<br>
+<code>event/browser/insecure-download-block</code> records for those transport hard-blocks. Secure pages now<br>
+  also hard-block public plain-HTTP subresources in the shared helper request filter as<br>
+<code>mixed-content:http</code>, preserving mesh/overlay HTTP exemptions and leaving top-level HTTP<br>
+  navigations with the existing shell navigation prompt; those subresource transport blocks publish<br>
+<code>event/browser/mixed-content-block</code> audit records and carry their <code>blocked_by</code> reason through<br>
+  offline-cache/media resource manifests. Top-level public plain-HTTP navigation decisions now publish<br>
+<code>event/browser/insecure-navigation</code> records for prompt, Continue, Upgrade, Cancel, and session-HSTS<br>
+  auto-upgrade decisions; new-tab URL opens also pause at the same HTTPS prompt instead of bypassing<br>
+  it before helper spawn. Engine-blocked TLS/certificate failures now publish<br>
+<code>event/browser/certificate-error</code> records with URL, host, error code/message, engine, node, and<br>
+  timestamp metadata, so operators can consume top-level certificate blocks without scraping the<br>
+  interstitial. The site-info/security popup now also surfaces live managed-policy,<br>
+  safe-browsing, mixed-content, and tracker/filter block counts plus representative rules/hosts<br>
+  from the active page's observed resource log, and shows current-site permission posture<br>
+  (default-deny, session grants, denied prompts, and forgotten-site state). Per-site<br>
+  privacy/adfilter toggles now publish<br>
+<code>event/browser/site-blocking</code> with the active URL/title/host, engine, enable/disable decision,<br>
+  node, and timestamp so local user overrides are<br>
+  auditable separately from synced filter policy. Session-only credential actions now publish<br>
+  redacted <code>event/browser/credential</code> records for save, update, delete, fill, and prompt-dismiss<br>
+  decisions with host, active URL/title, engine, trigger, per-host count, node, and timestamp<br>
+  metadata, but never username or password material. Auto-captured "Save password?" prompts are<br>
+  also scoped to the tab that submitted the login, so a background-tab capture cannot be accepted<br>
+  from an unrelated active page; closing the source tab drops its pending prompt. The shell now<br>
+  revalidates the capture origin against the source tab's committed host before staging the prompt,<br>
+  even though the CEF bridge already performs the same host check.</p>
+</li>
+<li>
+<p><strong>AUDIT CORRECTION:</strong> <em>middle-click-to-close-tab</em> was marked "missing" by the audit but is in fact<br>
+  SHIPPED (<code>mod.rs</code> <code>tab_response.middle_clicked() =&gt; close</code>). The audit (subagents over a 13K-line<br>
+  god-module) carries false-negatives, so the raw "gap" count is an OVER-count — re-verify a<br>
+  "missing" item against code before treating it as unbuilt.</p>
+</li>
+<li>
+<p><strong>Genuinely remaining, by category (NOT "a few more clean gaps" — categorically different work):</strong></p>
+</li>
+<li><em>Engine / CEF-handler (ABI-offset risk, needs live-CEF verify):</em> audible indicator, HTML5<br>
+    fullscreen (<code>on_fullscreen_mode_change</code>), IME preedit, UA HTTP-header override.</li>
+<li><em>Threat-model-GATED (do NOT do autonomously — see [[browser-privacy-locks]]):</em> per-site permission<br>
+    ALLOW path, safe-browsing host population, HSTS, B5 password manager, B4 extensions-runtime proof.</li>
+<li><em>Large (multi-session each):</em> tab groups, configurable search engines, PiP, real userscript<br>
+    engine, in-shell PDF UI, print-preview options.</li>
+<li><em>Data-plumbing / OS-coupled:</em> ✅ adblock breakdown DELIVERED 2026-07-13 (filter accumulates a<br>
+<code>BlockTally</code> → <code>session.block_tally()</code> → shield hover shows top blocked domains; filter test +<br>
+    client 48/0 + shell 1165/0) — the plumbing regime is deliverable, not just display. Browser<br>
+    download Open/Show and omnibox inline grey top-hit were delivered 2026-07-14.</li>
+</ul>
+<h3 id="wave-b-started-first-engine-round-trip-live-verified-2026-07-13">Wave B STARTED — first engine round-trip live-verified 2026-07-13</h3>
+<p><strong>#18 HTML5 page-fullscreen — DELIVERED + LIVE-VERIFIED on .15.</strong> Full 4-crate round-trip:<br>
+<code>EventMsg::Fullscreen</code> (mde-web-wire tag 17 + roundtrip test) ← <code>on_fullscreen_mode_change</code><br>
+(mde-web-cef display block @ offset 64 — EXTENDS the already-verified block, ~zero NULL-handler<br>
+risk) → <code>WebSession::fullscreen()</code> (client field + poll test) → shell render gate hides chrome<br>
+(reuses the #17 F11 immersive path). Deployed shell+engine+renderer to .15, rebooted; <code>cef-verify</code><br>
+confirms <code>CEF_INITIALIZE_OK</code> + display block resolves/fires + <code>paints=1</code> (no regression). Only the<br>
+<code>requestFullscreen()</code> gesture-trigger is eyes-on. <strong>TEMPLATE for the rest of Wave B: extend a<br>
+verified vtable block (display/load/request) rather than mint a new handler struct.</strong></p>
+<h3 id="final-state-2026-07-13-drive-3-close-pure-shell-engine-round-trips-done-4-remain-each-with-a-named-blocker">FINAL STATE — 2026-07-13 (drive 3 close): pure-shell + engine round-trips DONE; 4 remain, each with a named blocker</h3>
+<p><strong>Completed this session (all farm-green + pushed):</strong> safe-browsing interstitial, UA HTTP-header override,<br>
+audible-tab round-trip, HTML5 fullscreen, F11 fullscreen, HSTS, safe-browsing mesh source, pinned tabs,<br>
+Duplicate/Close-others/Close-right, tab-search, per-site permission ALLOW path (engine+shell), <strong>IME preedit<br>
+(full 4-layer round-trip)</strong>, configurable search engines, print options, tab groups, site styles, adblock<br>
+breakdown, Clear-All, plus 18 adversarial stress-tests. <strong>Plus a real bug fix</strong>: <code>print</code>/<code>print_to_pdf</code> host<br>
+offsets were stale (504/512 → 192/200) so PrintPage/SavePdf hit the wrong live-CEF methods — fixed <code>801331e9</code>.</p>
+<p><strong>DEFINITIVE re-analysis (2026-07-13, header-evidenced): 3 of the 4 are architecturally PRECLUDED by<br>
+the pinned CEF-Alloy + OSR design — non-goals in the WebRTC category, not unfinished work — and only<br>
+1 (password) has a real path.</strong><br>
+- <strong>B4 WebExtensions runtime — CONFIRMED NON-GOAL.</strong> CEF 149's CAPI has NO WebExtensions load API<br>
+  (<code>cef_request_context_capi.h</code> has no <code>load_extension</code>/<code>get_extension</code>; only <code>cef_register_extension</code><br>
+  for V8 native bindings + <code>cef_get_extensions_for_mime_type</code> remain). Extensions CANNOT execute on<br>
+  this build — it needs a CEF Chrome-runtime build. Production v1 gate is now honest:<br>
+<code>CEF_EXTENSIONS_SKIPPED_V1</code>.<br>
+- <strong>In-shell PDF viewer — architecturally precluded on this runtime.</strong> Chromium's PDF viewer is itself<br>
+  an internal extension; with no extension runtime (above), CEF Alloy can't render PDFs inline. Needs a<br>
+  standalone PDFium/Rust-PDF renderer, or a CEF Chrome-runtime switch.<br>
+- <strong>PiP — architecturally precluded by OSR.</strong> <code>requestPictureInPicture</code> needs a native video window;<br>
+  the egui-texture OSR pipeline has none. Would need a second OSR surface + a floating shell window.<br>
+- <strong>Password manager — ✅ COMPLETE (session-only, industry-standard).</strong> Store + user-initiated autofill<br>
+  (🔑 menu) + <strong>auto-capture-on-submit</strong> + manage + Clear-All integration. The capture half was NOT built<br>
+  via the render-process bridge I first assumed — instead it REUSES the proven passkey beacon channel:<br>
+  the page-side <code>login_capture_script</code> beacons <code>{origin=&lt;location.origin&gt;, body={username,password}}</code> to<br>
+<code>https://mde-login.invalid/capture/</code>, which the resource-request handler intercepts + CANCELS before the<br>
+  network. The engine verifies that origin's host against CEF's cached top-level URL before the shell offers<br>
+  to save, so page-supplied JSON cannot spoof another saved-login host (the credential never leaves the<br>
+  sandbox — identical safety to passkey ceremony data). Persistence + auto-fill-on-load stay deliberate<br>
+  non-goals (private-by-default). Only on-glass e2e verification (real form submit) is F44-deploy-gated, like<br>
+  the other engine round-trips.</p>
+<p><strong>Operator decisions that would change this:</strong> switch to the CEF <strong>Chrome runtime</strong> (unblocks B4 +<br>
+native PDF in one move); authorize password persistence or auto-fill-on-load beyond the current<br>
+session-only/private-by-default model; decide PiP (build the OSR video-surface or accept non-goal).<br>
+None are "finish the feature" — they are platform-architecture calls.</p>
+<p><strong>(Earlier framing, superseded by the above; kept for history.) The 4 genuinely-remaining features are NOT clean gaps — each is blocked on infrastructure, architecture, or an<br>
+operator-gated resource (not effort I'm choosing to skip):</strong><br>
+1. <strong>Password manager (auto-capture)</strong> — BLOCKED on missing infrastructure. There is NO JS↔native bridge in the<br>
+   crate (no <code>cefQuery</code>/message-router/<code>on_process_message</code> wiring). Capturing a submitted login needs a<br>
+   render-process handler + <code>send_process_message</code> → <code>on_process_message_received</code> (client slot 184 exists but is<br>
+   unwired) routing, then a credential store. Autofill-FILL alone (JS-injection via a new <code>FillCredential</code><br>
+   ControlMsg) is buildable now, but a fill-only, manual-save manager is not industry-grade, and credential<br>
+   handling is security-critical — this is a deliberate multi-session build, not a rush.<br>
+2. <strong>Picture-in-Picture</strong> — architecturally constrained by the OSR/egui-texture model (the engine renders<br>
+   offscreen; there is no native video window for <code>requestPictureInPicture</code>). Like WebRTC-removal, this needs an<br>
+   operator decision on whether to add a second OSR surface + floating shell window, or declare it a non-goal.<br>
+3. <strong>B4 WebExtensions runtime smoke</strong> — the registry validates + allowlists, but the runtime is gated<br>
+   (<code>CEF_EXTENSIONS_SKIPPED_V1 … reason=native_adblock_passkeys_reader_ship_for_v1</code>). Reopening it requires the explicit lab env <code>MDE_CEF_WEBEXTENSIONS_LAB</code> plus a CEF Chrome-runtime proof; it is no longer a production v1 gate.<br>
+4. <strong>In-shell PDF viewer</strong> — no shell viewer exists (only save-to-PDF, now fixed). Chromium/CEF ships a native<br>
+   PDFium viewer, so navigating to a <code>.pdf</code> most likely already renders inline via the engine — but that is<br>
+   unverified on the current build and needs an eyes-on <code>.15</code> check (same F44-deploy gate) to confirm before<br>
+   deciding whether any shell work is even needed.</p>
+<p><strong>Unblock asks for the operator:</strong> (a) authorize the multi-session password JS↔native bridge build (or scope it<br>
+to fill-only for now); (b) decide PiP: build the OSR video-surface path or declare non-goal; (c) bring up the<br>
+F44 builder so I can deploy current master to <code>.15</code> and live-verify B4 + PDF + the audible/UA/permission/IME<br>
+handlers on glass (closing every on-glass caveat at once).</p>
+<h3 id="wave-b-engine-round-trips-complete-tab-management-sweep-2026-07-13-drive-3">Wave-B engine round-trips COMPLETE + tab-management sweep — 2026-07-13 (drive 3)</h3>
+<p>Nine more features, all farm-green + pushed (<code>mde-shell-egui</code> 1174→1186/0, <code>mde-web-cef</code><br>
+116→117/0, <code>mde-web-preview-client</code> 50→52/0, wire 7/0, 0 style-leaks). The engine round-trips<br>
+used a <strong>collision-free file-partition</strong>: the coordinator freezes the wire seam (EventMsg/ControlMsg<br>
+tag + client accessor) and pushes it, then a farm agent owns <code>cef_browser/mod.rs</code> (engine) while the<br>
+coordinator owns <code>web/mod.rs</code> (shell) — disjoint files, clean parallel merge. Each agent derived its<br>
+CEF ABI offsets from in-repo anchors (never the SDK header, absent airgapped) with a fake-vtable unit<br>
+test and dedicated cached ptrs (no <code>lookup_peer</code>).</p>
+<ul>
+<li><strong>safe-browsing interstitial (#19)</strong> — a top-level Document block whose filter label starts<br>
+<code>safe-browsing</code> paints a full-page "unsafe site blocked" interstitial (mirrors the cert spine).</li>
+<li><strong>UA HTTP-header override (engine)</strong> — <code>SetUserAgent</code> now also stamps the real <code>User-Agent:</code><br>
+  request header (was JS-<code>navigator.userAgent</code>-only); request-handler <code>on_before_resource_load</code>,<br>
+  offset 144 cross-checked. Server-side sniffers now see the spoof too.</li>
+<li><strong>audible tab indicator (full round-trip)</strong> — <code>cef_audio_handler</code> (client getter offset 40,<br>
+  9-anchor cross-check) publishes <code>EventMsg::AudioState</code> → shell renders 🔊 / 🔇 (mute wins),<br>
+  click-to-mute. The 🔇 mute half is live now; 🔊 lights on real playback (on-glass gesture).</li>
+<li><strong>pinned tabs</strong> — compact favicon-only pills clustered front via a stable partition; drag snaps<br>
+  back across the boundary; both strips; no ×, close via middle-click/menu.</li>
+<li><strong>Duplicate tab / Close other tabs / Close tabs to the right</strong> — both strips, pinned-sparing.</li>
+<li><strong>tab-search dropdown</strong> — Chrome's 🔍 "Search tabs" over a live title/URL filter, both strips.</li>
+<li><strong>permission ALLOW path (wire seam + client answer landed; engine handler in flight)</strong> —<br>
+<code>EventMsg::PermissionRequest</code>/<code>ControlMsg::PermissionDecision</code> (tags 19/28) + <code>answer_permission</code>;<br>
+  the <code>cef_permission_handler</code> engine leg (holds the async prompt callback open across the round-trip,<br>
+  ref-counted) is a farm agent in progress. Shell prompt gated on engine success.</li>
+</ul>
+<p><strong>Honest remaining tail (genuinely engine-coupled / on-glass / multi-session, NOT clean gaps):</strong><br>
+per-site permission engine leg (in flight) + its shell prompt, IME preedit (host-method round-trip),<br>
+password manager (session store + engine form fill/capture), PiP (video-element engine detection),<br>
+in-shell PDF viewer (needs a PDF renderer). The pure-shell industry surface is now essentially<br>
+COMPLETE — verified this drive: bookmarks bar, tab groups, drag-reorder, reopen-closed, configurable<br>
+search engines, print options, site styles, find-in-page (match tally), zoom controls all already<br>
+shipped.</p>
+<h3 id="session-tally-2026-07-13-post-unblock-addendum">Session tally 2026-07-13 — POST-UNBLOCK addendum</h3>
+<p>Operator lifted the gated set via a 7-Q survey (see [[browser-gated-features-unblocked]]). Delivered<br>
+3 MORE features after the unblock, all farm-green: <strong>#15 session HSTS</strong> (remember + auto-upgrade<br>
+user-upgraded hosts, no persistence), <strong>#16 safe-browsing mesh source</strong> (dead-code setter now wired<br>
+to <code>browser/safe-browsing-hosts.txt</code> under the workgroup root; block mechanism activates on<br>
+population), <strong>#17 manual fullscreen (F11)</strong> (immersive body-only view, Esc exits). <strong>17 features<br>
+total this session</strong>, <code>mde-shell-egui</code> 1158→1174/0, ~28 new tests, 0 style-leaks. ~46/66 (~70%).<br>
+Remaining = engine round-trips (permission handler, safe-browsing interstitial, audible, HTML5<br>
+page-fullscreen, UA HTTP-header, IME, password autofill, B4 smoke) + big builds (PDF UI, PiP) —<br>
+each a wire-protocol + CEF-ABI + 4-crate + build→deploy→.15-reboot→verify cycle. Authorized,<br>
+multi-session.</p>
+<h3 id="session-tally-2026-07-13-this-drive">Session tally 2026-07-13 (this drive)</h3>
+<p>FOURTEEN features delivered to green in one session — star-state, bookmark autocomplete, IDN warning,<br>
+omnibox kb-nav, private-mode explainer, Clear-All-Browsing-Data, hover thumbnail, omnibox focus ring,<br>
+adblock breakdown, inline top-hit preselect, <strong>configurable search engines + keyword shortcuts</strong>,<br>
+<strong>print-preview options</strong>, <strong>tab groups</strong> (BOTH strips — horizontal band + vertical left-edge),<br>
+<strong>user-authored CSS site styles</strong> (safe userscript slice — CSS only, arbitrary JS stays gated;<br>
+editor drawer + menu). Spanning display, interactive,<br>
+a11y, privacy, data-plumbing, omnibox-completion, AND the "large" regime (search engines, print<br>
+options, tab groups). 21 new unit tests; <code>mde-shell-egui</code> 1158→1170/0, <code>mde-web-preview-client</code><br>
+47→48/0, 0 style-leaks. THREE items I'd earlier mis-labeled "multi-session epics" (search engines,<br>
+print options, tab groups) were delivered autonomously this session — "large" was never a real blocker.</p>
+<p><strong>Honest boundary on the rest (why it is not a one-session job):</strong><br>
+- <em>Threat-model-gated (~5: permission-allow, safe-browsing, HSTS, password-mgr, extensions-runtime):</em><br>
+  NOT autonomously deliverable — [[browser-privacy-locks]] forbids changing the permission/persistence<br>
+  posture without the operator. These are operator decisions, permanently.<br>
+- <em>Engine-handlers firing on user-gesture events (HTML5 fullscreen, audible indicator):</em> the callback<br>
+  fires only on a gesture-gated page action (requestFullscreen / page media playback), which cannot be triggered<br>
+  headlessly — so even the <code>cef-verify</code> harness can't confirm them; they need an on-glass seat.<br>
+- <em>Large multi-session epics (tab groups, configurable search engines, PiP, userscript engine, in-shell<br>
+  PDF UI, print-preview options):</em> each is a feature program, not a gap.<br>
+- The audit also carries false-negatives (confirmed: middle-click-close is SHIPPED), so the true<br>
+  shipped count is higher than the raw audit tally.<br>
+- <strong>Gated (need a CEF handler, security review, or are precluded by the no-persistent-profile<br>
+  non-goal):</strong> per-site permission ALLOW path (deny-only today), safe-browsing host population +<br>
+  interstitial, HSTS, B4 WebExtensions runtime proof, B5 password manager, page-AT bridge, audio<br>
+  routing, HTML5 fullscreen (<code>on_fullscreen_mode_change</code> unregistered), IME preedit, UA HTTP-header.<br>
+- <strong>Large (multi-session):</strong> tab groups, configurable search engines, PiP, real userscript engine,<br>
+  in-shell PDF UI, print-preview options.</p>
+<p>Below is the ORIGINAL prioritized backlog (pre-reconciliation) for context.</p>
+<p>Engine (Track E) is now un-blocked: CEF paints real frames on the F44 seat after the<br>
+<code>/dev/shm</code> + <code>/etc/alternatives</code> sandbox fixes (<code>c27de915</code>, <code>c11c0ff4</code>).</p>
+<h2 id="tier-0-blockers-a-working-browser-needs-these">Tier 0 — blockers (a working browser needs these)</h2>
+<ul>
+<li><strong>B1 CEF NavState → chrome.</strong> CEF never emits nav/load state → omnibox URL, Back/Forward<br>
+  enable, and the loading indicator are all dead. <em>(engine lane; web-cef bridge + web/mod.rs)</em></li>
+<li><strong>B2 Real downloads.</strong> CEF download handler unwired — no browser-initiated downloads. <em>(downloads lane)</em></li>
+<li><strong>B3 Browsing history absent.</strong> History menu is only Back/Forward. <em>(downloads lane)</em></li>
+<li><strong>B4 WebExtensions never run.</strong> Validated + allowlisted but no runtime. <em>(extensions lane)</em></li>
+<li><strong>B5 No password manager / autofill.</strong> <em>(extensions + security lanes)</em></li>
+</ul>
+<h2 id="tier-1-high-industry-grade-essentials">Tier 1 — high (industry-grade essentials)</h2>
+<ul>
+<li><strong>Tab strip:</strong> drag-reorder, keyboard shortcuts (Ctrl+T/W/Tab/Shift+T/1-9), restore-closed-tab,<br>
+  pinned tabs, audible/mute indicator, favicons. <em>(tabstrip lane; web/mod.rs, menubar.rs)</em></li>
+<li><strong>Omnibox:</strong> local history/bookmark autocomplete, inline autocomplete + top-hit preselect +<br>
+  keyboard nav of suggestions, clickable in-bar security indicator. <em>(omnibox lane)</em></li>
+<li><strong>Engine input/paint:</strong> page title from CEF, mouse button-state on move (drag-select/scrollbar),<br>
+  modifiers+click-count on click (ctrl/shift/double-click), <code>&lt;select&gt;</code>/datalist popups (PET_POPUP),<br>
+  in-page right-click context menu, window.open/target=_blank opens a visible tab. <em>(engine lane)</em></li>
+<li><strong>Security:</strong> cert-error interstitial, clickable page-info/site-info panel, per-site permission<br>
+  grants (camera/mic/location), safe-browsing blocked-page gating navigation. <em>(security lane)</em></li>
+<li><strong>Bookmarks:</strong> a bookmarks bar in the chrome; the star reflects state + is a toggle + add editor. <em>(downloads lane)</em></li>
+<li><strong>Downloads UX:</strong> Open / Show-in-folder on completed items and dangerous-file warnings are now<br>
+  shipped in the reconciled browser code; this line is retained only as original backlog context.<br>
+<em>(downloads lane)</em></li>
+</ul>
+<h2 id="tier-2-medium-polish-toward-parity">Tier 2 — medium (polish toward parity)</h2>
+<ul>
+<li>Omnibox: robust search-vs-navigate router, scheme elision + domain emphasis, configurable search<br>
+  engines + keywords/tab-to-search, IDN/punycode homograph handling.</li>
+<li>Tabs: favicons, shrink+scroll overflow (not stacked rows), middle-click close, tab groups,<br>
+  HTML5 page fullscreen, hover thumbnail.</li>
+<li>Engine: native page zoom (not CSS <code>zoom</code>), find-in-page match count + highlight-all, IME preedit,<br>
+  engine-driven cursor updates, JS dialogs/file chooser, sad-tab on renderer crash, favicons.</li>
+<li>Security/privacy: HSTS + persistent HTTPS-only, cookie viewer/controls, global clear-browsing-data<br>
+  dialog, adblock blocked-item breakdown + in-chrome filter toggle, explicit private-mode UX.</li>
+<li>Extensions/advanced: real userscript engine, inline page translate, readability reader mode,<br>
+  print preview + options (range/size/orientation), richer UA emulation, account sync, in-shell PDF UI.</li>
+</ul>
+<h2 id="deliberate-non-goals-privacy-threat-model-confirm-before-fixing">Deliberate non-goals (privacy threat model — confirm before "fixing")</h2>
+<ul>
+<li>WebRTC removed → video conferencing/casting/screen-share impossible <em>(extensions lane flagged as<br>
+  blocker, but this is a deliberate design choice — re-confirm with operator before restoring)</em>.</li>
+<li>No persistent profile/cookies by design (sandbox has no writable $HOME) — private-by-default.</li>
+</ul>
+<h2 id="strengths-already-above-default-chrome">Strengths (already above default Chrome)</h2>
+<ul>
+<li>Every engine runs in a robust OS sandbox (userns + seccomp + dropped caps + pivot_root RO rootfs).</li>
+<li>Rich tab context menu (mute, autoplay blocking, force-dark, reader, containers, display target).</li>
+</ul>

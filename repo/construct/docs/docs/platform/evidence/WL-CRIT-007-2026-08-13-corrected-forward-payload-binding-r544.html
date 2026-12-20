@@ -1,0 +1,45 @@
+<h1 id="wl-crit-007-corrected-forward-payload-binding-2026-08-13">WL-CRIT-007 corrected-forward payload binding — 2026-08-13</h1>
+<ul>
+<li>Scope: bind corrected-forward recovery evidence to the exact SHA-256 RPM<br>
+  payload identities authorized by the signed release, rather than trusting<br>
+  package names alone.</li>
+<li>Production change: preflight and post-reboot snapshots now record the<br>
+  installed package's RPM <code>PAYLOADDIGEST</code>, require algorithm 8/SHA-256, and<br>
+  reject null or malformed values. <code>verify-forward</code> requires exact previous<br>
+  and forward payload digests and rejects an unchanged payload, retained old<br>
+  payload, or substituted payload even when package names look correct.</li>
+<li>Hostile boundary: malformed signed digest authority, same-payload rollback,<br>
+  retained old bytes, and a substituted forward digest all fail closed.</li>
+<li>Files: <code>install-helpers/verify-corrected-forward-recovery.py</code> and this record.</li>
+</ul>
+<h2 id="farm-gates">Farm gates</h2>
+<p>Capacity was checked immediately before use. Five of five farm nodes were<br>
+online. <code>.196</code> had its sole lane free and 4.8 GiB available. Because this was a<br>
+small script-only sync with no Cargo target or generated release artifacts, the<br>
+generic sync reserve was explicitly lowered to 1 GiB for this invocation only.</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.196 MCNF_BUILD_SLOT=1 \
+MCNF_BUILD_MIN_SYNC_FREE_KIB=1048576 \
+  install-helpers/xcp-build.sh sync
+ssh ... 172.20.0.196 \
+  'cd /home/mm/magic-mesh-farm-1 &amp;&amp; \
+   install-helpers/verify-corrected-forward-recovery.py self-test &amp;&amp; \
+   python3 -m py_compile install-helpers/verify-corrected-forward-recovery.py'
+</code></pre>
+<p>Result: <strong>PASS</strong>, hostile self-test 19/19 and Python compilation.</p>
+<pre><code class="language-text">ssh ... 172.20.0.196 \
+  'cd /home/mm/magic-mesh-farm-1 &amp;&amp; \
+   install-helpers/verify-rpm-payload.sh overlay-claims-package'
+</code></pre>
+<p>Result: <strong>PASS</strong>, all three RPM variant identity/recovery payload shapes and<br>
+runtime/activation/recovery contracts passed.</p>
+<p>Local <code>git diff --check</code> is the tiny source-tree whitespace gate because farm<br>
+sync workspaces intentionally omit <code>.git</code>.</p>
+<h2 id="remaining-acceptance">Remaining acceptance</h2>
+<ul>
+<li>Cut and sign the first complete seven-role release and feed its exact old/new<br>
+  workstation RPM payload digests into <code>verify-forward</code>.</li>
+<li>Execute one-node corrected-forward reboot/network-return evidence after that<br>
+  release; live acceptance remains deferred and non-blocking until then.</li>
+<li>Physical sleep/resume and any required lighthouse recovery rows remain<br>
+  post-release evidence, not pre-release coding blockers.</li>
+</ul>

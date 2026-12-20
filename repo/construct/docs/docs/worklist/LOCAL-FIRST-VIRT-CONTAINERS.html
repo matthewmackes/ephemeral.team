@@ -1,0 +1,165 @@
+<h1 id="historical-superseded-local-first-red-hat-virtualization-and-containers">HISTORICAL / SUPERSEDED — Local-First Red Hat Virtualization and Containers</h1>
+<p>This document is retained as design evidence only. The canonical active<br>
+direction is <a href="../platform/WORKLIST.md#wl-arch-010---make-workloads-the-sole-vmcontainer-runtime-readiness-and-presentation-authority"><code>WL-ARCH-010</code></a><br>
+in <code>docs/platform/WORKLIST.md</code>. Do not treat this file as an active tracker or<br>
+add new implementation status here.</p>
+<p><strong>Status:</strong> ACTIVE / HARD CUTOVER<br>
+<strong>Decision date:</strong> 2026-07-16<br>
+<strong>Supersedes:</strong> QUASAR-CLOUD and all OpenStack-based VM, storage, networking, identity, image, orchestration, packaging, test, documentation, and UI paths.<br>
+<strong>Primary product:</strong> a local workstation operating system with near-native local VMs, direct DRM/KMS shell integration, standard Red Hat virtualization and container components, and mesh-connected management.</p>
+<h2 id="governing-outcome">Governing outcome</h2>
+<p>A workstation must boot into the MCNF shell, create a local VM from an LVM thin snapshot, run it through libvirt/QEMU-KVM with pinned CPU and fixed memory, and display it through a direct virtio-gpu/DMA-BUF path with performance close to native. OpenStack must not be required for local VM, container, image, networking, update, or lifecycle operations.</p>
+<h2 id="epic-1-remove-openstack-and-restore-a-local-first-boundary">Epic 1 — Remove OpenStack and restore a local-first boundary</h2>
+<ul>
+<li>[ ] <strong>LOCAL-1 — Make the workstation the primary product.</strong> Local VM and container operation must remain available without any remote control plane.</li>
+<li>[ ] <strong>LOCAL-2 — Standardize virtualization on libvirt + QEMU/KVM.</strong> Remove alternate VM schedulers and direct all lifecycle operations through supported libvirt interfaces.</li>
+<li>[ ] <strong>LOCAL-3 — Use raw LVM logical volumes for VM disks.</strong> Do not use QCOW2 as the default runtime disk format.</li>
+<li>[ ] <strong>LOCAL-4 — Create one shared LVM thin pool per virtualization host.</strong> All managed VM disks and imported bases live in that pool.</li>
+<li>[ ] <strong>LOCAL-5 — Add automatic thin-pool cleanup.</strong> Delete expired snapshots and unused VM volumes before blocking growth; never silently overrun data or metadata space.</li>
+<li>[ ] <strong>LOCAL-6 — Retain automatic VM snapshots for 24 hours.</strong> Expire them automatically after the retention window.</li>
+<li>[ ] <strong>LOCAL-7 — Snapshot before guest updates and major configuration changes.</strong> Do not snapshot on every start or shutdown.</li>
+<li>[ ] <strong>LOCAL-8 — Do not create automatic VM backups.</strong> Snapshots are local recovery points; VM export remains explicit.</li>
+<li>[ ] <strong>LOCAL-9 — Make VM creation template-first.</strong> Users start from opinionated profiles rather than a raw libvirt form.</li>
+<li>[ ] <strong>LOCAL-10 — Ship the initial broad template set.</strong> Windows 11 Desktop, Fedora Workstation, Fedora Server, a RHEL-compatible server, Ubuntu Desktop, and Ubuntu Server.</li>
+</ul>
+<h2 id="epic-2-cpu-memory-numa-storage-and-near-native-performance">Epic 2 — CPU, memory, NUMA, storage, and near-native performance</h2>
+<ul>
+<li>[ ] <strong>PERF-11 — Pin dedicated physical CPU cores to VMs by default.</strong> Avoid shared-vCPU scheduling for managed local VMs.</li>
+<li>[ ] <strong>PERF-12 — Reserve two physical cores for the host.</strong> All remaining eligible cores may be dedicated to VMs.</li>
+<li>[ ] <strong>PERF-13 — Use fixed, non-overcommitted VM memory.</strong> Do not depend on ballooning for normal capacity.</li>
+<li>[ ] <strong>PERF-14 — Use transparent huge pages.</strong> Do not reserve static huge pages globally.</li>
+<li>[ ] <strong>PERF-15 — Configure two adapters on every standard VM.</strong> One adapter serves the local network and one serves the routed mesh-side VM network.</li>
+<li>[ ] <strong>PERF-16 — Route VM mesh traffic through the host’s Nebula connection.</strong> VMs do not receive Nebula certificates and do not become encrypted Nebula peers.</li>
+<li>[ ] <strong>PERF-17 — Give each host a fleet-allocated routed VM subnet.</strong> The host advertises and routes the subnet across the mesh.</li>
+<li>[ ] <strong>PERF-18 — Allocate VM subnets centrally from fleet state.</strong> Prevent overlap and retain allocation history.</li>
+<li>[ ] <strong>PERF-19 — Allocate a /24 VM subnet to each host.</strong> Reserve addressing and gateway conventions centrally.</li>
+<li>[ ] <strong>PERF-20 — Assign fixed VM addresses from fleet state.</strong> Do not use dynamic DHCP for managed VMs.</li>
+</ul>
+<h2 id="epic-3-vm-addressing-dns-lan-connectivity-and-firewall-behavior">Epic 3 — VM addressing, DNS, LAN connectivity, and firewall behavior</h2>
+<ul>
+<li>[ ] <strong>NET-21 — Readdress a VM when it moves hosts.</strong> Assign an address from the destination host’s /24 rather than preserving the old address.</li>
+<li>[ ] <strong>NET-22 — Give every VM a stable hostname.</strong> Back mesh DNS with the fleet service directory and update records automatically after movement.</li>
+<li>[ ] <strong>NET-23 — Use systemd-resolved for VM name resolution.</strong> Generate host and mesh routing domains from fleet state.</li>
+<li>[ ] <strong>NET-24 — Treat the authenticated mesh as trusted for VM-to-mesh communication.</strong> Keep the public boundary protected by the host firewall.</li>
+<li>[ ] <strong>NET-25 — Use direct macvtap for the VM’s local-network adapter.</strong> Favor near-native LAN performance.</li>
+<li>[ ] <strong>NET-26 — Fall back when macvtap is unavailable.</strong> Preserve connectivity rather than refusing to start the VM.</li>
+<li>[ ] <strong>NET-27 — Select fallback by interface type.</strong> Use a Linux bridge on Ethernet and routed NAT on Wi-Fi or cellular.</li>
+<li>[ ] <strong>NET-28 — Make direct virtio-gpu/DMA-BUF import the primary local display path.</strong> SPICE, VNC, or RDP may exist only as recovery or remote fallbacks.</li>
+<li>[ ] <strong>NET-29 — Implement tiered guest graphics.</strong> VirGL by default, Venus/Vulkan where supported, and full GPU passthrough for performance templates.</li>
+<li>[ ] <strong>NET-30 — Support dynamic detach of a single host GPU.</strong> The host yields the GPU to a VM and reclaims it safely after shutdown.</li>
+</ul>
+<h2 id="epic-4-passthrough-input-audio-and-latency-sensitive-workloads">Epic 4 — Passthrough, input, audio, and latency-sensitive workloads</h2>
+<ul>
+<li>[ ] <strong>DEVICE-31 — Let the passed-through GPU drive the physical display.</strong> Keep the host remotely manageable over the mesh while its local shell is unavailable.</li>
+<li>[ ] <strong>DEVICE-32 — Use tiered input passthrough.</strong> Prefer a whole USB controller, fall back to individual USB devices, then software forwarding.</li>
+<li>[ ] <strong>DEVICE-33 — Use tiered VM audio.</strong> PipeWire/virtio audio by default, USB passthrough for low latency, and PCIe audio passthrough for the highest-performance profile.</li>
+<li>[ ] <strong>DEVICE-34 — Give low-latency VM audio vCPUs bounded real-time scheduling.</strong> Protect the host from starvation with explicit limits.</li>
+<li>[ ] <strong>DEVICE-35 — Reserve two vCPUs for audio workloads.</strong> Keep those vCPUs dedicated inside the low-latency VM profile.</li>
+<li>[ ] <strong>DEVICE-36 — Benchmark host CPU topology for audio placement.</strong> Do not hard-code SMT sibling or separate-core placement.</li>
+<li>[ ] <strong>DEVICE-37 — Score candidate audio cores by jitter, DSP throughput, cache locality, and IRQ pressure.</strong> Persist the measured result per host.</li>
+<li>[ ] <strong>DEVICE-38 — Run persistent platform containers through system Podman and Quadlet.</strong> Do not introduce Kubernetes or OpenShift as a local dependency.</li>
+<li>[ ] <strong>DEVICE-39 — Run user containers through the same system Podman + Quadlet model.</strong> Keep one lifecycle and supervision path.</li>
+<li>[ ] <strong>DEVICE-40 — Permit images from any OCI-compatible registry.</strong> Do not restrict pulls to Red Hat or an allowlist.</li>
+</ul>
+<h2 id="epic-5-container-runtime-networking-storage-backup-and-updates">Epic 5 — Container runtime, networking, storage, backup, and updates</h2>
+<ul>
+<li>[ ] <strong>CTR-41 — Do not require image scanning before first run.</strong> Images may start immediately.</li>
+<li>[ ] <strong>CTR-42 — Use Podman bridge networking by default.</strong> Publish inbound ports explicitly.</li>
+<li>[ ] <strong>CTR-43 — Give each host a routed container subnet over Nebula.</strong> Containers ride the host tunnel rather than joining Nebula directly.</li>
+<li>[ ] <strong>CTR-44 — Allocate a /24 container subnet per host.</strong> Manage it separately from the VM subnet.</li>
+<li>[ ] <strong>CTR-45 — Assign fixed persistent-container IPs from fleet state.</strong> Record service ownership and current host.</li>
+<li>[ ] <strong>CTR-46 — Readdress containers after movement.</strong> Allocate from the destination host’s /24 and update DNS/service discovery.</li>
+<li>[ ] <strong>CTR-47 — Use Podman-managed named volumes for persistent container data.</strong> Avoid bespoke volume formats by default.</li>
+<li>[ ] <strong>CTR-48 — Mesh-replicate selected container-volume backups.</strong> Keep backup state and outcomes visible through the existing platform workspaces.</li>
+<li>[ ] <strong>CTR-49 — Select backup destinations automatically.</strong> Choose a healthy peer with sufficient capacity.</li>
+<li>[ ] <strong>CTR-50 — Back up selected container volumes before updates or major changes.</strong> Do not use a fixed hourly or daily schedule.</li>
+</ul>
+<h2 id="epic-6-container-update-validation-and-rollback">Epic 6 — Container update validation and rollback</h2>
+<ul>
+<li>[ ] <strong>CTR-51 — Implement automatic rolling container updates.</strong> Back up selected state, pull, restart, validate, and roll back on failure.</li>
+<li>[ ] <strong>CTR-52 — Treat OCI health checks as the primary success gate.</strong> Respect the image-defined check where present.</li>
+<li>[ ] <strong>CTR-53 — Treat sustained systemd/Quadlet activity as success when no OCI health check exists.</strong> Do not require a custom probe.</li>
+<li>[ ] <strong>CTR-54 — Use a two-minute stability window for containers without health checks.</strong> Reset the timer after process restarts.</li>
+<li>[ ] <strong>CTR-55 — Roll back only the container image.</strong> Do not automatically restore persistent volume data after a failed update.</li>
+<li>[ ] <strong>GUEST-56 — Orchestrate supported guest updates from the host.</strong> Track progress and completion in existing management workspaces.</li>
+<li>[ ] <strong>GUEST-57 — Use Red Hat Insights and Remote Host Configuration for supported RHEL-compatible guests.</strong> Keep this as the primary Red Hat guest-management integration.</li>
+<li>[ ] <strong>GUEST-58 — Use Ansible over the routed VM network for Windows, Fedora, and Ubuntu.</strong> Invoke each guest’s native update mechanism.</li>
+<li>[ ] <strong>GUEST-59 — Authenticate with SSH keys on Linux and WinRM certificates on Windows.</strong> Provision credentials per VM.</li>
+<li>[ ] <strong>GUEST-60 — Detect guest updates and require user approval.</strong> Do not apply them silently.</li>
+</ul>
+<h2 id="epic-7-golden-images-and-local-vm-provisioning">Epic 7 — Golden images and local VM provisioning</h2>
+<ul>
+<li>[ ] <strong>IMG-61 — Maintain one current golden image per OS and archive the previous image.</strong> Avoid an unbounded template catalog.</li>
+<li>[ ] <strong>IMG-62 — Build all golden images with Packer and Ansible.</strong> Use one cross-platform build pipeline.</li>
+<li>[ ] <strong>IMG-63 — Store the authoritative image library on a central image server.</strong> Hosts maintain local caches.</li>
+<li>[ ] <strong>IMG-64 — Allow VM creation from cached images when the image server is unavailable.</strong> Block only uncached image pulls and refreshes.</li>
+<li>[ ] <strong>IMG-65 — Use S3-compatible object storage for the image library.</strong> Store it in the same bucket used by the music server.</li>
+<li>[ ] <strong>IMG-66 — Separate bucket data with top-level prefixes and policies.</strong> At minimum use <code>music/</code> and <code>vm-images/</code> with separate credentials.</li>
+<li>[ ] <strong>IMG-67 — Verify golden images with SHA-256 before cache import or launch.</strong> Reject mismatches.</li>
+<li>[ ] <strong>IMG-68 — Import each base image once into the host thin pool.</strong> Create VM disks as LVM thin snapshots for rapid provisioning.</li>
+<li>[ ] <strong>IMG-69 — Flatten VM disks only before export or migration.</strong> Retain thin-snapshot efficiency while the VM remains local.</li>
+<li>[ ] <strong>MIG-70 — Make live migration a supported goal.</strong> Use standard libvirt/QEMU migration rather than a custom hypervisor protocol.</li>
+</ul>
+<h2 id="epic-8-migration-and-hardware-compatibility">Epic 8 — Migration and hardware compatibility</h2>
+<ul>
+<li>[ ] <strong>MIG-71 — Select migration mode using measured link quality.</strong> Use pre-copy block migration on fast stable mesh links and cold migration when thresholds are not met.</li>
+<li>[ ] <strong>MIG-72 — Remove passthrough devices before migration.</strong> Replace GPU, USB, PCI, and audio devices with virtual hardware.</li>
+<li>[ ] <strong>MIG-73 — Install virtio and expected passthrough drivers in every applicable template.</strong> Guests must remain bootable after hardware substitution.</li>
+<li>[ ] <strong>MIG-74 — Use a common named CPU baseline for migratable VMs.</strong> Do not expose host-passthrough CPU features to those VMs.</li>
+<li>[ ] <strong>MIG-75 — Select a stable Red Hat-recommended QEMU/libvirt CPU model.</strong> Record and validate the model in fleet policy.</li>
+<li>[ ] <strong>MIG-76 — Mark hosts that cannot support the baseline as local-only VM hosts.</strong> Their VMs are non-migratable.</li>
+<li>[ ] <strong>MIG-77 — Keep VM vCPUs, memory, and assigned devices NUMA-local whenever possible.</strong> Make placement NUMA-aware.</li>
+<li>[ ] <strong>MIG-78 — Reduce VM memory instead of spanning NUMA nodes.</strong> Preserve locality.</li>
+<li>[ ] <strong>MIG-79 — Permit at most a 25% automatic memory reduction.</strong> Refuse startup if more reduction would be required.</li>
+<li>[ ] <strong>MIG-80 — Use virtio-blk with direct I/O for managed VM disks.</strong> Optimize for low overhead and local performance.</li>
+</ul>
+<h2 id="epic-9-disk-io-shutdown-crash-recovery-permissions-and-desired-state">Epic 9 — Disk I/O, shutdown, crash recovery, permissions, and desired state</h2>
+<ul>
+<li>[ ] <strong>OPS-81 — Use <code>cache=none</code> with io_uring.</strong> Validate kernel, QEMU, and storage support during host qualification.</li>
+<li>[ ] <strong>OPS-82 — Enable continuous guest discard/TRIM.</strong> Return unused blocks to the thin pool.</li>
+<li>[ ] <strong>OPS-83 — Pause discard during heavy VM storage activity.</strong> Resume reclamation when load falls.</li>
+<li>[ ] <strong>OPS-84 — Rely on guest journaling, QEMU flush semantics, and storage recovery.</strong> Do not make UPS integration mandatory.</li>
+<li>[ ] <strong>OPS-85 — Gracefully shut down all running VMs before host shutdown.</strong> Block host poweroff while the grace period is active.</li>
+<li>[ ] <strong>OPS-86 — Force power-off after a two-minute guest shutdown timeout.</strong> Audit the forced action.</li>
+<li>[ ] <strong>OPS-87 — Automatically restart all VMs that were running before an unexpected host crash.</strong> Persist the prior running set.</li>
+<li>[ ] <strong>OPS-88 — Restart those VMs concurrently.</strong> Do not stagger recovery.</li>
+<li>[ ] <strong>OPS-89 — Permit any authenticated mesh user to manage any VM.</strong> Preserve the current flat workgroup authorization model.</li>
+<li>[ ] <strong>OPS-90 — Require typed VM-name confirmation for deletion.</strong> Prevent accidental destructive actions.</li>
+</ul>
+<h2 id="epic-10-reconciliation-host-updates-observability-and-hard-cutover">Epic 10 — Reconciliation, host updates, observability, and hard cutover</h2>
+<ul>
+<li>[ ] <strong>GOV-91 — Store VM definitions and policy as fleet-managed declarative YAML or TOML.</strong> Treat that state as authoritative.</li>
+<li>[ ] <strong>GOV-92 — Reconcile approved non-disruptive VM changes immediately.</strong> Generate and apply host libvirt configuration from fleet state.</li>
+<li>[ ] <strong>GOV-93 — Stage restart-required changes and wait for user approval.</strong> Do not reboot guests automatically for configuration changes.</li>
+<li>[ ] <strong>GOV-94 — Apply automatic transactional bootc/OSTree host updates.</strong> Reboot when required and preserve the previous deployment.</li>
+<li>[ ] <strong>GOV-95 — Require full post-update functional validation.</strong> Validate core services, networking, storage, Nebula, mackesd, libvirt, Podman, the DRM shell, a test VM, and a test container.</li>
+<li>[ ] <strong>GOV-96 — Roll back immediately when post-update validation fails.</strong> Boot the previous deployment without leaving the failed image active.</li>
+<li>[ ] <strong>GOV-97 — Present health and management through the existing project workspaces.</strong> Do not create a redundant observability dashboard.</li>
+<li>[ ] <strong>GOV-98 — Use the platform’s existing alerting methods.</strong> Preserve severity handling, audit records, alert hooks, and the established notification/chat path.</li>
+<li>[ ] <strong>GOV-99 — Remove OpenStack completely.</strong> Delete workers, verbs, UI, packages, tests, configuration, deployment logic, and active documentation; do not retain disabled feature flags.</li>
+<li>[ ] <strong>GOV-100 — Perform the hard cutover on <code>master</code>.</strong> Remove OpenStack first, then rebuild the direct libvirt, LVM-thin, VM-networking, graphics, Podman, Quadlet, Ansible, Packer, fleet, update, alerting, and recovery paths.</li>
+</ul>
+<h2 id="required-implementation-order">Required implementation order</h2>
+<ol>
+<li>Remove OpenStack and make the workspace compile without any OpenStack dependency or dead reference.</li>
+<li>Restore direct libvirt/QEMU-KVM lifecycle verbs and local VM template creation.</li>
+<li>Provision LVM thin-pool base images and snapshot-backed VM disks.</li>
+<li>Build the two-NIC VM network path and fleet-allocated VM/container subnets.</li>
+<li>Deliver local virtio-gpu/DMA-BUF presentation into the DRM-native egui shell.</li>
+<li>Deliver system Podman + Quadlet lifecycle, networking, fixed addressing, update, backup, and rollback.</li>
+<li>Reconnect definitions, health, actions, alerts, audit, and DNS to the existing workspaces and platform services.</li>
+<li>Add passthrough, real-time audio, live migration, image distribution, guest update orchestration, transactional host validation, and automatic recovery.</li>
+</ol>
+<h2 id="definition-of-done">Definition of done</h2>
+<p>The epic is complete only when a clean installed workstation can, without OpenStack:</p>
+<ul>
+<li>boot the direct DRM/KMS egui shell;</li>
+<li>create a VM from an S3-hosted, SHA-256-verified golden image cached into an LVM thin pool;</li>
+<li>launch that VM through libvirt/QEMU-KVM with pinned CPU, fixed memory, NUMA-local placement, virtio-blk, io_uring, dual networking, and fleet-managed addressing;</li>
+<li>display the local VM through the direct virtio-gpu/DMA-BUF shell path;</li>
+<li>run and update system-managed Podman/Quadlet containers on routed fleet-managed addressing;</li>
+<li>manage guest and host updates through the selected Red Hat/Ansible/bootc paths;</li>
+<li>expose all lifecycle, health, alerts, and audit state through existing MCNF workspaces and platform alerting;</li>
+<li>survive update failure, host crash, guest shutdown timeout, image-server loss, and mesh-link degradation with the policies above;</li>
+<li>pass CI, hardware-seat validation, clean-install validation, and a repository-wide audit proving no active OpenStack code or documentation remains.</li>
+</ul>

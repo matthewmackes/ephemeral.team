@@ -1,0 +1,53 @@
+<h1 id="wl-func-016-rdp-guest-image-cas-ingest-r534">WL-FUNC-016 — RDP guest image CAS ingest (r534)</h1>
+<p>Date: 2026-08-13</p>
+<h2 id="production-result">Production result</h2>
+<p>The live RDP adapter already admitted bounded <code>CF_DIB</code>/<code>CF_DIBV5</code> bytes and<br>
+streamed them to the root-owned Files ingress socket. The daemon previously<br>
+returned a <code>files:v2:vdi-guest:*</code> token without creating the canonical<br>
+collaboration CAS object or a matching Files projection. That token could not<br>
+satisfy the existing CAS validator and therefore overstated what Files owned.</p>
+<p><code>GuestFilesAuthority</code> now gives every admitted transaction an opaque<br>
+<code>FileRefId</code> and <code>SpaceId</code>. At permission-backed commit, a single-file image is<br>
+atomically moved into the user's Files destination, copied into<br>
+<code>collab/content/&lt;sha256-prefix&gt;/&lt;sha256&gt;</code>, re-read under exact byte-count and<br>
+SHA-256 bounds, and published as the matching<br>
+<code>state/collab/file-references/&lt;space&gt;</code> projection linked by <code>vdi-guest</code>. The<br>
+shell receives that real <code>FileRefId</code>, not a fabricated path-like token.</p>
+<p>Existing canonical objects are accepted only after type, size, and full digest<br>
+revalidation. CAS or projection failure removes the newly committed Files<br>
+destination and returns a refusal; no clipboard event is published. An<br>
+unreferenced canonical CAS object may remain after a projection write failure,<br>
+but it carries no Files authority and is content-addressed/deduplicable.<br>
+Multi-file RDP transfer behavior remains unchanged; this slice closes the exact<br>
+single-image admission path.</p>
+<p>Owned production file:</p>
+<ul>
+<li><code>crates/mesh/mackesd/src/ipc/files.rs</code></li>
+</ul>
+<h2 id="farm-gates">Farm gates</h2>
+<ul>
+<li><code>.90</code>, slot 1: the initial focused compile was aborted after sustained active<br>
+  compilation so the lane would not remain pinned.</li>
+<li><code>.90</code>, slot 2: <code>cargo clippy -p mackesd --features async-services --lib -- -D warnings</code> — passed.</li>
+<li>BigBoy <code>.130</code>, slot 1: <code>cargo build -p mackesd --features async-services --lib</code> — passed.</li>
+<li>BigBoy <code>.130</code>, slot 1: the first exact focused test reroute was blocked before mackesd<br>
+  by concurrent unowned <code>mde-collab-core/src/pipeline.rs</code> errors (unresolved<br>
+<code>crate::value::CallKind</code> and an over-parameterized <code>Result</code> alias).</li>
+<li>BigBoy <code>.130</code>, slot 1, clean worktree pinned to <code>b00fd95e</code>:<br>
+<code>cargo test -p mackesd --features async-services ipc::files::tests::guest_clipboard_image_commit_publishes_exact_cas_and_files_identity -- --exact --nocapture</code><br>
+  — passed 1/1 (<code>4971</code> unrelated library tests filtered).</li>
+<li><code>.196</code>, slot 1: package format check exposed broad pre-existing concurrent<br>
+  drift; after applying the sole <code>ipc/files.rs</code> delta, the owned file no longer<br>
+  appeared in rustfmt output. No unowned formatting was changed.</li>
+<li>Local <code>git diff --check</code> — passed before commit.</li>
+</ul>
+<h2 id="residual-acceptance">Residual acceptance</h2>
+<ul>
+<li>Live Windows guest proof remains deferred until after the first full release:<br>
+  copy real <code>CF_DIB</code> and <code>CF_DIBV5</code>, confirm the Files row and canonical object,<br>
+  then exercise reconnect, cancellation, and cleanup on the reduced one-node<br>
+  topology.</li>
+<li>The existing general multi-file RDP transaction still materializes into<br>
+  Files but does not mint one aggregate CAS reference; per-file CAS projection<br>
+  is outside this exact image slice and remains a separate executable gap.</li>
+</ul>

@@ -1,0 +1,51 @@
+<h1 id="wl-func-020-signed-android-release-artifact-admission-2026-08-09">WL-FUNC-020 signed Android release-artifact admission — 2026-08-09</h1>
+<h2 id="bounded-correction">Bounded correction</h2>
+<p>Source baseline: <code>3f260a944468145626360850c0eaa5fa82fce687</code>.</p>
+<p>The production Cuttlefish placement verifier previously admitted a release<br>
+artifact from caller-supplied SHA-256 values alone. Those values detected byte<br>
+substitution but did not authenticate the artifact to the MCNF release signer.</p>
+<p>Placement schema v3 now requires a detached signature path and refuses<br>
+provisioning unless all of these conditions hold:</p>
+<ul>
+<li>the release artifact and signature are bounded, stable regular files;</li>
+<li>the installed project public key is present at the fixed RPM-owned path;</li>
+<li>that ASCII-armored key is dearmored into a private temporary keyring;</li>
+<li><code>gpgv</code> reports exactly one valid signature whose primary fingerprint is the<br>
+  pinned MCNF release key <code>B546CC2EF9489F1899657AC9E6C820DAFBD1B07A</code>;</li>
+<li>the artifact digest is unchanged after signature verification; and</li>
+<li>the existing image/package/payload/architecture/compatibility bindings and<br>
+  fresh guest-tool receipt all still pass.</li>
+</ul>
+<p>Missing GnuPG tooling, public key, signature, binary keyring materialization,<br>
+invalid signatures, or signer substitution produces a typed <code>unavailable</code><br>
+release-artifact check. None can become <code>ready_for_provisioning</code>. The verifier<br>
+continues to report <code>live_android_guest_proof: unavailable</code> even after package<br>
+admission succeeds.</p>
+<p>Fedora 44 provides <code>gpg</code> and <code>gpgv</code> in separate packages. The base and Server<br>
+RPM metadata now hard-require both <code>gnupg2</code> and <code>gnupg2-verify</code>; the Android<br>
+package contract parses the exact two Requires tables and fails if either<br>
+dependency is absent or weakened from <code>"*"</code>.</p>
+<h2 id="verification">Verification</h2>
+<p>BigBoy (<code>172.20.0.130</code>), slot <code>func020-signed-artifact-r102</code>:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.130 \
+MCNF_BUILD_SLOT=func020-signed-artifact-r102 \
+install-helpers/xcp-build.sh sync
+
+ssh mm@172.20.0.130 \
+  'cd magic-mesh-farm-func020-signed-artifact-r102 &amp;&amp; \
+   bash packaging/android/verify-contract.sh'
+
+Android/Cuttlefish packaging contract checks passed
+</code></pre>
+<p>The contract includes hostile missing-signature, invalid-signature, and<br>
+substituted-signer readiness cases. It also generates an ephemeral Ed25519<br>
+signer, exports an ASCII-armored public key, dearmors it, and verifies the<br>
+detached artifact signature with real <code>gpgv</code>. This proves the shipped key-format<br>
+transition rather than assuming <code>gpgv</code> accepts ASCII armor directly. Local<br>
+Python/shell syntax checks and <code>git diff --check</code> also passed.</p>
+<h2 id="remaining-live-gap">Remaining live gap</h2>
+<p>No signed production Cuttlefish guest-tools artifact or nested-KVM Android guest<br>
+was available. This slice therefore does not claim guest package installation,<br>
+Android boot, app inventory/launch, WebRTC attachment, display, audio/input,<br>
+reconnect, isolation, upgrade, or five-seat acceptance. Those live states remain<br>
+explicitly unavailable.</p>

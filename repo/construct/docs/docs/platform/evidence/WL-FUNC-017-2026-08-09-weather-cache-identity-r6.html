@@ -1,0 +1,36 @@
+<h1 id="wl-func-017-weather-cache-identity-recovery-2026-08-09">WL-FUNC-017 weather cache identity recovery — 2026-08-09</h1>
+<p>Revision under test: <code>d0f5fdd5e72e8e9fe86802ceb0bb431a11cc752a</code><br>
+plus the scoped <code>weather_forecast.rs</code> correction recorded by this evidence.</p>
+<h2 id="correction">Correction</h2>
+<p>Weather restart recovery previously admitted a cached current or forecast<br>
+snapshot after checking only the outer cache envelope. A hostile or partially<br>
+corrupted cache could keep a valid host/location envelope while embedding a<br>
+snapshot from another host, location generation, point, or timezone.</p>
+<p>The worker now binds each embedded snapshot back to the effective-location<br>
+authority before it can be reused:</p>
+<ul>
+<li>current conditions must match host, generation, and point;</li>
+<li>forecasts must also match the authoritative timezone;</li>
+<li>a mismatch is treated as unavailable provider data, with no cached<br>
+  conditions, hourly periods, or daily summaries exposed.</li>
+</ul>
+<p>This keeps restart recovery idempotent: the current authority receives one<br>
+typed unavailable projection instead of data retained from a different<br>
+authority generation.</p>
+<h2 id="focused-farm-verification">Focused farm verification</h2>
+<p>Farm host <code>172.20.0.170</code> (machine 194), slot <code>weather-func017-r18</code>:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.170 MCNF_BUILD_SLOT=weather-func017-r18 \
+  install-helpers/xcp-build.sh cargo test -p mackesd --lib \
+  --features async-services \
+  workers::weather_forecast::tests::restart_refuses_hostile_nested_cache_identity_even_when_envelope_matches \
+  -- --exact --nocapture
+</code></pre>
+<p>Result: <code>1 passed; 0 failed; 4,395 filtered out</code> in the test binary. The<br>
+fixture writes a valid cache, tampers only the nested current generation and<br>
+forecast timezone, restarts at provider-stale age, and proves both projections<br>
+remain bound to generation 7 while exposing no hostile cached payload.</p>
+<p>Scoped <code>git diff --check</code> passed. No broad or duplicate test suite was run.</p>
+<h2 id="remaining-acceptance-gap">Remaining acceptance gap</h2>
+<p>This is a restart/cache authority boundary only. It does not claim live NWS,<br>
+MG90, package, release-seat, or five-seat acceptance, so WL-FUNC-017 remains<br>
+<code>Remaining</code>.</p>

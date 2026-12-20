@@ -1,0 +1,127 @@
+<h1 id="desktop-logo-backdrop-the-empty-desktop-brand-lockup">Desktop logo backdrop — the empty-desktop brand lockup</h1>
+<blockquote>
+<p><strong>Design-standard note (2026-07-22):</strong> look-and-feel guidance in this doc is subordinate to the platform interface standard — see <a href="platform-interfaces.md">platform-interfaces.md</a> (Apple-HIG-principled Construct + Car). Feature/behavior content remains authoritative.</p>
+</blockquote>
+<p><em>Operator directive 2026-07-02: "This image (<code>assets/brand/logo-lockup.png</code>) should<br>
+be at the center of the desktop when empty with no text over the image." Locked via a<br>
+10-question survey.</em></p>
+<p>The shell (<code>mde-shell-egui</code>) already draws an honest <strong>"no-desktop EmptyState"</strong><br>
+(<code>vdi.rs</code> / <code>discovery.rs</code>) when nothing is attached. This feature makes the brand<br>
+lockup the desktop's persistent backdrop layer — centered, large, text-free — and<br>
+governs how it dims as content appears.</p>
+<h2 id="locks-10-q-survey">Locks (10-Q survey)</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Question</th>
+<th>Decision</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>What "empty" triggers it</td>
+<td><strong>Persistent desktop backdrop</strong> — the logo is the bottom-most background layer, revealed whenever nothing covers it. It replaces the text no-desktop EmptyState <em>and</em> shows behind an empty root desktop.</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Text handling</td>
+<td><strong>Logo only.</strong> No text over the image ever. Any honest status (connecting…, connection lost, node id) renders as a small line placed <strong>well below</strong> the logo, never overlapping. Preserves §7 honesty.</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Size</td>
+<td><strong>Large hero</strong> — target ~50% of the viewport's shorter dimension.</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Centering</td>
+<td><strong>Optical center of the free content area</strong> — centered in the space <em>between</em> the top chrome bar and the dock, not the raw viewport middle.</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Multi-display</td>
+<td><strong>Every empty display</strong> renders its own centered logo.</td>
+</tr>
+<tr>
+<td>6</td>
+<td>Partial coverage</td>
+<td><strong>Dim to a watermark, show in gaps.</strong> Stays as a backdrop; drops to a low-opacity watermark once any surface/window opens, so gap-peeking is subtle rather than absent.</td>
+</tr>
+<tr>
+<td>7</td>
+<td>Asset delivery</td>
+<td><strong>Embedded in the binary</strong> via <code>include_bytes!</code> — always present, no FS/RPM-path dependency.</td>
+</tr>
+<tr>
+<td>8</td>
+<td>Treatment</td>
+<td><strong>Full-opacity logo on the solid Carbon §4 background token</strong> (the canonical empty-canvas color). No raw hex.</td>
+</tr>
+<tr>
+<td>9</td>
+<td>Crispness</td>
+<td><strong>Downscale-only, capped at native 1270 px.</strong> Render up to native size; never upscale past it (stays crisp; on very large displays the hero simply stops growing at native).</td>
+</tr>
+<tr>
+<td>10</td>
+<td>Motion</td>
+<td><strong>Crossfade on state change + slow idle breathe.</strong> Fade-in when the empty state appears; smooth crossfade to/from the dimmed watermark (Q6); a very slow opacity "breathe" while idle.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="architecture">Architecture</h2>
+<ul>
+<li><strong>Where.</strong> A backdrop render pass at the bottom of the shell's desktop paint, shared<br>
+  by the <code>vdi.rs</code> no-desktop EmptyState and the empty root-desktop path<br>
+  (<code>discovery.rs</code>). Extract the lockup into a small <code>backdrop</code> helper the empty paths<br>
+  call, replacing the current text-only EmptyState body (the status line moves below<br>
+  the logo per Q2).</li>
+<li><strong>Asset.</strong> <code>include_bytes!("../../../../assets/brand/logo-lockup.png")</code> decoded once<br>
+  to an <code>egui::TextureHandle</code> (lazy, cached in shell state; one upload, not per-frame).<br>
+  1270×1270 RGBA.</li>
+<li><strong>Layout.</strong> Compute the free rect = viewport minus the top chrome height and the dock<br>
+  height (both already known to the shell). Logo side = <code>min(free.w, free.h) * 0.5</code>,<br>
+  clamped to ≤ 1270 logical px, DPI-aware. Placed at the free rect's center.</li>
+<li><strong>Coverage state.</strong> A shell-level opacity target: <code>1.0</code> when the display is fully<br>
+  empty, a low watermark alpha (e.g. ~0.12) when any surface/window is open on that<br>
+  display. Per-display (Q5) — each display resolves its own empty/covered state.</li>
+<li><strong>Motion.</strong> An eased opacity animation toward the target (crossfade), plus a slow<br>
+  sinusoidal breathe (small amplitude) applied only while at the full-opacity idle<br>
+  state. Driven by egui's frame time; <code>request_repaint</code> while animating/breathing.</li>
+<li><strong>Tokens.</strong> Backdrop fill = the Carbon §4 background token from <code>mde-theme</code>; the<br>
+  status line (below) uses the existing muted-text token. No raw hex, no scattered<br>
+  metric literals (§4).</li>
+</ul>
+<h2 id="acceptance-runtime-observable">Acceptance (runtime-observable)</h2>
+<ul>
+<li>On an empty display (no desktop attached, or an empty root desktop) the lockup renders<br>
+  centered in the free area at ~50% of the shorter side, at full opacity, on the Carbon<br>
+  background token, with <strong>no text over the image</strong>.</li>
+<li>Any status text renders as a small line clearly below the logo, never overlapping.</li>
+<li>The logo never upscales past 1270 px (crisp); it downscales on smaller free areas.</li>
+<li>Each empty display shows its own centered logo; a covered display drops the logo to a<br>
+  low-opacity watermark that remains visible in uncovered gaps.</li>
+<li>State changes crossfade; the idle logo breathes slowly.</li>
+<li>The asset is embedded (the binary renders it with no external file present).</li>
+<li><code>cargo build/test/clippy -p mde-shell-egui</code> green; egui snapshot test of the empty<br>
+  backdrop; <strong>zero raw hex</strong> in the new code; <code>lint-layered-tiers.sh</code> clean.</li>
+</ul>
+<h2 id="out-of-scope">Out of scope</h2>
+<ul>
+<li>Wallpaper-provider selection / a wallpaper picker (Bing is the sole supported<br>
+  desktop wallpaper provider; this document covers the brand backdrop only).</li>
+<li>Theming/override of the lockup file (embedded default only; an override path is a<br>
+  possible later addition, not this unit).</li>
+<li>Animated/video backdrops.</li>
+</ul>
+<h2 id="risks">Risks</h2>
+<ul>
+<li><strong>Optical-center drift</strong> if the chrome/dock heights aren't the ones actually painted —<br>
+  must read the real bar heights the shell uses, not constants.</li>
+<li><strong>Breathe distraction</strong> — keep the amplitude and period conservative; it must read as<br>
+  "alive," not "pulsing."</li>
+<li><strong>Texture memory</strong> — one 1270² RGBA texture (~6.4 MB) per process is fine; decode once,<br>
+  never per-frame.</li>
+</ul>

@@ -1,0 +1,224 @@
+<h1 id="connect-unified-connectivity-exposure-model-design">CONNECT — unified connectivity &amp; exposure model (design)</h1>
+<p><strong>Status:</strong> locked via a 12-Q operator survey, 2026-06-19 (Round 1 prior session,<br>
+Rounds 2–3 this session).<br>
+<strong>Trigger:</strong> Operator — "The mesh will present many services — some at host level,<br>
+some at VM, some at container. The platform will also have VPN Egress and Ingress<br>
+for which services should present services to the public over. Only the mesh<br>
+foundational layer and SSH access should travel the public internet. Create an<br>
+interface that combines these ideas into a clear method of connecting source,<br>
+destination, enforcing these patterns, etc. Should we employ a Network Management<br>
+tool?"<br>
+<strong>Scope/version:</strong> a new feature epic; lands <strong>11.0+</strong>. It is the <strong>ingress /<br>
+exposure / unified-control</strong> half of the connectivity stack — sibling to<br>
+<strong>VPN-GW</strong> (egress, <code>docs/design/vpn-gateway.md</code>), <strong>DDNS-EGRESS</strong> (public names,<br>
+<code>docs/design/ddns-egress.md</code>), and <strong>ROUTE-TRACE</strong> (path visualization,<br>
+<code>docs/design/route-trace.md</code> — its <em>ingress</em> direction builds on the shape locked<br>
+here). CONNECT answers "how do I expose a service to the public, safely, from one<br>
+place" and is the <strong>mesh-native Network Management tool</strong> the operator asked about.</p>
+<h2 id="locked-decisions">Locked decisions</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Question</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Tier model</td>
+<td><strong>3 tiers — Public (Nebula + SSH only) / Mesh / Ingress-exposed.</strong> The internet sees only the foundational layer; everything else is overlay or reaches the public solely through the ingress.</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Public ingress</td>
+<td><strong>Lighthouses act as the public reverse-proxy ingress</strong> (they already hold the public IPs).</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Posture</td>
+<td><strong>Mesh-allow / public-deny</strong> — default-deny on the public boundary; allow within the mesh.</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Exposure surfaces</td>
+<td><strong>Mesh (overlay) + public-via-ingress</strong> — nothing else faces the internet.</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Network-management tool</td>
+<td><strong>Build a mesh-native Connectivity Manager</strong> — one Workbench surface + a <code>mackesd</code> worker orchestrating the tools <em>already in place</em> (firewalld, nmstate, Nebula fw, VPN-GW, DDNS, the new Caddy ingress). <strong>No external NMS/SDN</strong> (mesh-tooling-first, D-W1).</td>
+</tr>
+<tr>
+<td>6</td>
+<td>Ingress proxy tech</td>
+<td><strong>Caddy</strong> — automatic HTTPS (Let's Encrypt) for the DDNS names; config rendered from the exposure policy.</td>
+</tr>
+<tr>
+<td>7</td>
+<td>Enforcement</td>
+<td><strong>Managed firewalld profile, drift-corrected</strong> by a worker: the public zone denies all inbound except <strong>Nebula/4242 + SSH/22 + enroll/4243</strong> (+ the ingress proxy ports on <strong>lighthouses only</strong>).</td>
+</tr>
+<tr>
+<td>8</td>
+<td>Discovery</td>
+<td><strong>Auto-discover candidates</strong> (compute_registry virsh/podman + listening ports + PD-2 descriptors) <strong>+ opt-in to expose</strong> — discovery never exposes anything by itself.</td>
+</tr>
+<tr>
+<td>9</td>
+<td>Operator flow</td>
+<td><strong>Both — an exposure matrix (overview) + a guided Expose wizard</strong> (service → tier → ingress lighthouse + DDNS hostname → auto-render proxy + firewall + DNS in one action).</td>
+</tr>
+<tr>
+<td>10</td>
+<td>Granularity</td>
+<td><strong>Per-service policy, with reusable group templates</strong> (apply one policy to many services/nodes).</td>
+</tr>
+<tr>
+<td>11</td>
+<td>Public protocols</td>
+<td><strong>HTTP/HTTPS (proxied, auto-TLS) + arbitrary TCP/UDP</strong> (stream/port-forward) — full reach, deliberately chosen.</td>
+</tr>
+<tr>
+<td>12</td>
+<td>Ingress auth</td>
+<td><strong>None at the ingress — each service handles its own auth.</strong> The proxy forwards; it does not gate. <em>(See the risk note — newly-exposed services are as open as the service itself.)</em></td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-connect-does-not-change">What CONNECT does NOT change</h2>
+<ul>
+<li><strong>Intra-mesh trust stays flat / open-mesh (§8).</strong> Nebula's overlay firewall<br>
+  remains any-to-any; a valid mesh cert still reaches every peer + service. CONNECT<br>
+  governs <strong>only the public boundary</strong> (what crosses internet ⇄ mesh), not<br>
+  mesh-internal ACLs. The §8 flat-trust lock is intact.</li>
+<li><strong>Enrollment / Nebula transport</strong> are unchanged — they ARE the permitted public<br>
+  layer (tier 1).</li>
+</ul>
+<h2 id="architecture">Architecture</h2>
+<h3 id="connectivity-manager-control-plane">Connectivity Manager (control plane)</h3>
+<ul>
+<li>A new <strong><code>connectivity</code> responder + worker</strong> in <code>mackesd</code><br>
+  (<code>crates/mesh/mackesd/src/ipc/connect.rs</code> + <code>workers/</code>), RPC namespace<br>
+<strong><code>action/connect/*</code></strong>, following the existing <code>action/&lt;domain&gt;/&lt;verb&gt;</code> →<br>
+<code>reply/&lt;ulid&gt;</code> convention (per-domain responder loop, like <code>ipc/nebula.rs</code>).</li>
+<li>A <strong>Workbench surface</strong> that <strong>folds in</strong> the existing network panels<br>
+  (<code>firewall.rs</code>, <code>routing.rs</code>, <code>service_publishing.rs</code>, <code>connect.rs</code>) rather than<br>
+  adding a parallel one — §6 glue, not reimplementation. It becomes the single<br>
+  "Connectivity" home alongside the VPN/Routing panels.</li>
+</ul>
+<h3 id="exposure-policy-state-one-state-doctrine-9-w88">Exposure policy (state — one-state doctrine §9 W88)</h3>
+<p>Per-service records, TOML on the shared substrate (rides Syncthing post-SUBSTRATE-V2):</p>
+<pre><code class="language-toml">[[connect.service]]
+id      = &quot;grafana&quot;
+source  = { node = &quot;eagle&quot;, kind = &quot;container&quot;, host_port = 3000, proto = &quot;tcp&quot; }
+tier    = &quot;public-via-ingress&quot;     # mesh-only | public-via-ingress
+ingress = { lighthouse = &quot;Lighthouse-01&quot;, hostname = &quot;grafana.services.matthewmackes.com&quot; }
+mode    = &quot;http&quot;                   # http | tcp | udp
+template = &quot;web-apps&quot;              # optional group template
+</code></pre>
+<ul>
+<li><code>mesh-only</code> services need no ingress/firewall change (already overlay-reachable).</li>
+<li><code>public-via-ingress</code> services drive <strong>three</strong> rendered outputs (below).</li>
+<li><strong>Group templates</strong> (<code>[[connect.template]]</code>) carry a tier+mode+ingress pattern<br>
+  applied to many services at once (e.g. "all web-apps → public-via-ingress, http,<br>
+  Lighthouse-01").</li>
+<li>RPCs: <code>action/connect/{list-services, set-policy, expose, unexpose,
+  list-templates, set-template}</code>. CLI parity (§9 W27).</li>
+</ul>
+<h3 id="enforcement-firewalld-profile-drift-corrected">Enforcement (firewalld profile, drift-corrected)</h3>
+<ul>
+<li>A worker reconciles a firewalld profile on <strong>every</strong> node from the policy +<br>
+  baseline — extends the existing <code>firewall_preset.rs</code> / <code>mesh_firewall.rs</code><br>
+  pattern (firewall-cmd, idempotent, role-aware):</li>
+<li><strong>All nodes, public zone:</strong> deny inbound except <strong>Nebula/4242 (UDP)</strong>,<br>
+<strong>SSH/22</strong>, <strong>enroll/4243</strong> (+ covert/443 where used). This <em>is</em> tier-1<br>
+    "Public = Nebula + SSH only".</li>
+<li><strong>Lighthouses only:</strong> additionally open the <strong>Caddy ingress ports</strong> (80/443<br>
+    for HTTP/HTTPS + any allowlisted raw TCP/UDP stream ports).</li>
+<li>Overlay interface stays in the <code>trusted</code> zone (open-mesh, §8).</li>
+<li>Drift-corrected on a tick: the actual ruleset is brought back to the policy, and<br>
+  a deviation surfaces as an alert (reuses <code>firewall_monitor.rs</code> plumbing).</li>
+</ul>
+<h3 id="public-ingress-caddy-on-lighthouses">Public ingress (Caddy on lighthouses)</h3>
+<ul>
+<li><strong>Caddy</strong> runs on the ingress lighthouse; its config is <strong>rendered from the<br>
+  exposure policy</strong>:</li>
+<li><code>http</code> services → a Caddy site <code>https://&lt;ddns-hostname&gt; →
+    &lt;service overlay IP&gt;:&lt;host_port&gt;</code> with <strong>automatic Let's Encrypt TLS</strong> for the<br>
+    DDNS name (pairs with DDNS-EGRESS' <code>services.matthewmackes.com</code>).</li>
+<li><code>tcp</code>/<code>udp</code> services → a Caddy <strong><code>layer4</code>/stream</strong> block (allowlisted port →<br>
+    overlay IP:port).</li>
+<li>The proxy reaches the service over the <strong>Nebula overlay</strong> (public → lighthouse →<br>
+  overlay → host/VM/container), so the service never binds a public interface<br>
+  itself. On <code>expose</code>, CONNECT also triggers the <strong>DDNS record</strong> creation<br>
+  (DDNS-EGRESS) for the chosen hostname.</li>
+</ul>
+<h3 id="discovery-candidates-opt-in">Discovery (candidates → opt-in)</h3>
+<ul>
+<li>Reads <strong><code>compute_registry</code></strong> (virsh/podman inventory) + a <strong>listening-port<br>
+  scan</strong> + <strong>PD-2 service descriptors</strong> to build a candidate list of<br>
+  host/VM/container services. The operator <strong>opts a candidate in</strong> to make it<br>
+  exposable; nothing is exposed by discovery alone (default-deny intent).</li>
+</ul>
+<h3 id="ui">UI</h3>
+<ul>
+<li><strong>Exposure matrix</strong> — rows = discovered/declared services (with their source<br>
+  node + kind host/VM/container), columns = tier + ingress; each cell shows the<br>
+  current policy + status (mesh-only / public @ hostname / blocked). Folds in the<br>
+  firewall + routing + service-publishing views.</li>
+<li><strong>Expose wizard</strong> — pick service → tier → (if public) ingress lighthouse +<br>
+  DDNS hostname + protocol mode → preview the rendered proxy + firewall + DNS →<br>
+  apply (one action wires all three). An <strong>Unexpose</strong> reverses all three.</li>
+<li>Carbon tokens only (§4); reuses the VPN-GW/Routing panel primitives so egress<br>
+  (VPN-GW) and ingress (CONNECT) share one Routing home.</li>
+</ul>
+<h2 id="acceptance-high-level-per-task-bullets-in-the-worklist">Acceptance (high level; per-task bullets in the worklist)</h2>
+<ul>
+<li>A discovered host/VM/container service can be exposed via the wizard: one action<br>
+  renders the Caddy site/stream + the firewalld allow + the DDNS record, and the<br>
+  service becomes reachable at <code>https://&lt;hostname&gt;</code> (or the chosen TCP/UDP port)<br>
+  from the public internet, while still overlay-reachable.</li>
+<li>On a non-ingress node, the public boundary is <strong>default-deny</strong>: only Nebula/4242,<br>
+  SSH/22, and enroll/4243 are reachable from the internet — asserted by a test.</li>
+<li><code>mesh-only</code> services are never publicly reachable; <code>unexpose</code> removes the proxy</li>
+<li>firewall opening + DNS record.</li>
+<li>The exposure matrix shows every service's tier + public hostname + status;<br>
+  group templates apply a policy across many services at once. All real over<br>
+<code>action/connect/*</code> (no stubs, §7), Carbon tokens (§4).</li>
+<li>Egress (VPN-GW) and ingress (CONNECT) share the Routing surface; ROUTE-TRACE<br>
+  renders the ingress path CONNECT defines.</li>
+</ul>
+<h2 id="risks-notes">Risks / notes</h2>
+<ul>
+<li><strong>No ingress auth (lock #12)</strong> — a public-via-ingress service is exactly as open<br>
+  as the service's own auth. The wizard MUST warn at expose time when a service<br>
+  has no/weak auth, and the matrix MUST visibly flag "public, no ingress auth".<br>
+  (Forward-auth/SSO is a natural follow-on epic if the posture tightens.)</li>
+<li><strong>Arbitrary TCP/UDP (lock #11)</strong> widens the public surface beyond HTTP — every<br>
+  stream port is a real opening; keep it allowlisted + visible, and lean on the<br>
+  default-deny baseline so only explicitly-exposed ports ever open.</li>
+<li><strong>Caddy/ACME on the thin 947 MB lighthouse</strong> — Caddy is light, but ACME issuance</li>
+<li>cert storage + the proxy add memory/IO; validate headroom (the netdata-thrash<br>
+  lesson) and prefer the larger anchor as the primary ingress.</li>
+<li><strong>Public-deny correctness</strong> — the firewalld reconcile must not lock out SSH or<br>
+  Nebula (the netstate self-test discipline applies); apply additively + verify<br>
+  reachability before committing a tightened ruleset.</li>
+<li><strong>Single-ingress SPOF</strong> — one ingress lighthouse is a choke point; multi-ingress<br>
+  (a service exposable via &gt;1 lighthouse with DNS failover) is a follow-on (pairs<br>
+  with DDNS multi-record).</li>
+<li><strong>Open-mesh unchanged (§8)</strong> — CONNECT must not be read as adding intra-mesh<br>
+  ACLs; it is strictly the public boundary.</li>
+</ul>
+<h2 id="out-of-scope-v1">Out of scope (v1)</h2>
+<ul>
+<li>Forward-auth / SSO / per-service identity at the ingress (lock #12 = none; a<br>
+  later epic if the posture tightens).</li>
+<li>Per-group Nebula overlay firewall rules / intra-mesh micro-segmentation (§8<br>
+  open-mesh stays).</li>
+<li>Multi-ingress load-balancing / DNS-failover for one service (single ingress per<br>
+  service in v1).</li>
+<li>WAF / rate-limiting / DDoS protection at the ingress (rely on Caddy defaults +<br>
+  the provider).</li>
+</ul>

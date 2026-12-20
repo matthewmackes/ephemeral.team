@@ -1,0 +1,102 @@
+<h1 id="wl-func-021-music-browse-route-completeness-2026-08-07">WL-FUNC-021 Music browse-route completeness (2026-08-07)</h1>
+<h2 id="finding">Finding</h2>
+<p>The Subsonic/Airsonic provider was not the blocker. Direct Bus probes on Dell<br>
+and seat 15 returned 240 artists, 31 podcast channels, and 53 internet-radio<br>
+stations from the same Airsonic source. The defect was local integration:</p>
+<ul>
+<li>the Music UI changed its visible Artists/Podcasts/Radio filter without<br>
+  publishing a daemon browse request;</li>
+<li>the shell's embedded browse publisher allowed only <code>search</code>; and</li>
+<li><code>mde-musicd</code> persisted albums/artists/songs but did not project podcast and<br>
+  radio results into the retained typed workspace. Album detail likewise did<br>
+  not request <code>get-album</code>, so an album could display while its tracks remained<br>
+  unavailable.</li>
+</ul>
+<p>The canonical Subsonic API specification documents the corresponding<br>
+<code>getArtists</code>, <code>getArtist</code>, <code>getPodcasts</code>, and <code>getInternetRadioStations</code><br>
+operations: <a href="https://www.subsonic.org/pages/api.jsp">https://www.subsonic.org/pages/api.jsp</a>. Airsonic's API guide<br>
+directs implementers to that specification.</p>
+<h2 id="implementation">Implementation</h2>
+<ul>
+<li><code>crates/services/mde-musicd/src/airsonic.rs</code> now deserializes podcast and<br>
+  radio provider records.</li>
+<li><code>crates/services/mde-musicd/src/bus_responder.rs</code> persists and projects<br>
+  podcast/radio catalog items into typed workspace collections, with a<br>
+  regression covering both collection kinds.</li>
+<li><code>crates/desktop/mde-music-egui/src/app.rs</code> publishes list requests from the<br>
+  visible library filters and requests <code>get-album</code> when opening an album.<br>
+  The narrow/embedded view now exposes the same filters as the full rail.</li>
+<li><code>crates/desktop/mde-shell-egui/src/main.rs</code> admits the read-only Music browse<br>
+  verbs needed by those UI requests while retaining the typed mutation boundary.</li>
+</ul>
+<h2 id="farm-verification">Farm verification</h2>
+<pre><code class="language-text">BigBoy 172.20.0.130 / music-hub-routes-daemon-r1:
+  mde-musicd: 195 passed, 0 failed
+
+172.20.0.50 / music-hub-routes-ui-r1:
+  mde-music-egui: 60 passed, 0 failed
+
+172.20.0.90 / music-hub-routes-shell-r1:
+  mde-shell-egui: 1453 passed, 5 unrelated existing pixel/IaC/switcher
+  proof failures (the browse-route change compiled; no route-specific failure)
+
+BigBoy 172.20.0.130 / music-hub-routes-release-r1:
+  Fedora 44 RPM payload size gates: PASS
+</code></pre>
+<p>The broad <code>cargo fmt --check</code> remains affected by pre-existing formatting drift<br>
+outside this slice; <code>git diff --check</code> passed for the route changes.</p>
+<h2 id="live-deployment-and-proof">Live deployment and proof</h2>
+<p>The exact Fedora 44 artifact was installed after a passing <code>rpm -Uvh --test</code><br>
+transaction and the mandatory visible seat-update warning on both authorized<br>
+targets:</p>
+<pre><code class="language-text">magic-mesh-12.1.6-5.x86_64.rpm
+size: 87555378 bytes
+SHA-256: 806ce7dace052619478c736bb6d91b3d22d81688b086737338db0c8a2c1b66b7
+
+Dell 172.20.146.225: verify-music-live-seat PASS
+Seat 15 172.20.0.15: verify-music-live-seat PASS
+</code></pre>
+<p>Both hosts report active <code>mde-musicd</code>, <code>mackesd</code>, and <code>mde-shell-egui</code> units;<br>
+Music-daemon <code>NRestarts</code> is zero. After the three browse requests, the latest<br>
+retained workspace snapshots were:</p>
+<table>
+<thead>
+<tr>
+<th>Target</th>
+<th style="text-align: right;">Revision</th>
+<th style="text-align: right;">Albums</th>
+<th style="text-align: right;">Artists</th>
+<th style="text-align: right;">Podcasts</th>
+<th style="text-align: right;">Radio</th>
+<th style="text-align: right;">Reachable sources</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Dell</td>
+<td style="text-align: right;">246</td>
+<td style="text-align: right;">100</td>
+<td style="text-align: right;">239</td>
+<td style="text-align: right;">31</td>
+<td style="text-align: right;">53</td>
+<td style="text-align: right;">1</td>
+</tr>
+<tr>
+<td>Seat 15</td>
+<td style="text-align: right;">24</td>
+<td style="text-align: right;">100</td>
+<td style="text-align: right;">239</td>
+<td style="text-align: right;">31</td>
+<td style="text-align: right;">53</td>
+<td style="text-align: right;">1</td>
+</tr>
+</tbody>
+</table>
+<p>The provider returned 240 artist rows; the typed projection retained 239 after<br>
+normalization/deduplication. No provider API or documentation gap was observed.</p>
+<h2 id="boundary">Boundary</h2>
+<p>This closes the reported empty/unopenable Artist, Podcast, Radio, and album<br>
+detail browse paths on Dell and seat 15. It does not claim full artist-detail,<br>
+podcast-episode-detail, or radio playback UX, nor the still-open provider-loss,<br>
+live renderer, cross-seat handoff, and five-seat CPU/NWS acceptance boundaries<br>
+of WL-FUNC-021.</p>

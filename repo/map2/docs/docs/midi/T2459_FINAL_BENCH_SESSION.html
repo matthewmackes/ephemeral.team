@@ -1,0 +1,106 @@
+<h1 id="t2459-final-bench-session-runbook">T2459 — Final Bench Session Runbook</h1>
+<p><strong>Purpose:</strong> Close every remaining hardware-in-the-loop (HIL) gate for the T2459 epic in <strong>one bench session</strong>. After this runbook is executed end to end, T2459-H3, T2459-H3-CFG, T2459-H4, and T2459-H7-PW-UMP all flip to <code>[✓] Done</code> and the T2459 controller / mapping / device-pack epic is fully closed (modulo the hardware-blocked sibling <code>T2459-H5-UMP-HIL</code>, which waits on libremidi UMP I/O + MIDI-2.0-capable hardware).</p>
+<p><strong>Scope of this doc:</strong> orchestration only. Every per-gate detail (commands, evidence layout, pass criteria, rollback) lives in the existing canonical runbook <a href="HIL_OPERATOR_RUNBOOK.md"><code>HIL_OPERATOR_RUNBOOK.md</code></a>. This doc tells you the order to run them in, the dependencies between them, and what to do at the end.</p>
+<p><strong>Estimated wall-clock:</strong> 6–10 hours for an experienced operator with all hardware on the bench. Faster if MPX-1 / IntelFX are skipped (they're optional — JS-runtime parity is already covered in CI).</p>
+<hr>
+<h2 id="hardware-checklist">Hardware checklist</h2>
+<p>Bring the following to the bench before starting:</p>
+<ul>
+<li>[ ] <strong>Edirol UA-1000</strong> USB audio interface (always required — RT soak gate)</li>
+<li>[ ] <strong>MeloAudio MIDI Commander</strong> (closes T2459-H3 + T2459-H3-CFG)</li>
+<li>[ ] <strong>NI Maschine MK1</strong> (closes T2459-H4 — MK1 is the always-required device)</li>
+<li>[ ] <strong>Lexicon MPX-1</strong> <em>(optional — JS-runtime parity in CI; bench parity nice-to-have)</em></li>
+<li>[ ] <strong>Rocktron IntelFX</strong> <em>(optional — same rationale as MPX-1)</em></li>
+<li>[ ] <strong>MAP2-canonical-config CSV file</strong> <em>(optional — only needed for Path A2 custom-firmware flash on the Commander)</em></li>
+</ul>
+<p>The PipeWire UMP-MIDI2 substrate gap that gates T2459-H7-PW-UMP is already present on this bench rig, so no extra hardware is needed for that gate.</p>
+<hr>
+<h2 id="pre-flight-do-this-once-at-session-start">Pre-flight (do this once at session start)</h2>
+<p>Follow <a href="HIL_OPERATOR_RUNBOOK.md"><code>HIL_OPERATOR_RUNBOOK.md</code></a> <strong>§Universal pre-flight</strong>. Verify:</p>
+<ol>
+<li><code>map2-backend.service</code> is healthy and journalctl is clean.</li>
+<li><code>/run/map2/</code> exists and is writable (controller-host needs it for the UDS).</li>
+<li>Frontend is serving on <code>:3000</code> (HTTP 200).</li>
+<li>ALSA + PipeWire daemons are alive.</li>
+<li>Engine + controller-host artifacts are present in <code>juce-engine/build/</code>.</li>
+</ol>
+<p>If any of those fail, do not proceed — fix the substrate first.</p>
+<p>Additionally for this session:</p>
+<pre><code class="language-bash"># Confirm the JACK-direct env var is in effect on the running unit.
+systemctl show map2-backend.service -p Environment | tr ' ' '\n' | grep -E 'MAP2_AUDIO_PREFER_JACK|PIPEWIRE_LATENCY'
+# Expect: MAP2_AUDIO_PREFER_JACK=1 and PIPEWIRE_LATENCY=64/48000
+</code></pre>
+<p>If <code>MAP2_AUDIO_PREFER_JACK=1</code> is missing, restart the backend after T2498 has landed (the env var is now baked into <code>systemd/map2-backend.service</code>).</p>
+<hr>
+<h2 id="gate-order">Gate order</h2>
+<p>Run the gates in this order. The ordering minimizes context-switches between hardware and exploits dependencies (e.g., the Commander sits on the same USB hub as the substrate-gap test).</p>
+<h3 id="gate-1-meloaudio-commander-hil">Gate 1 — MeloAudio Commander HIL</h3>
+<p><strong>Closes:</strong> T2459-H3 + T2459-H3-CFG (Phase 7)<br>
+<strong>Runbook:</strong> <a href="HIL_OPERATOR_RUNBOOK.md"><code>HIL_OPERATOR_RUNBOOK.md</code></a> §A<br>
+<strong>Choose:</strong> Path A1 (stock-firmware discovery, recommended) <strong>or</strong> Path A2 (custom-firmware flash, gold-standard). Either path satisfies the H3 acceptance text. A1 is faster and reversible; A2 is bit-identical across operators.<br>
+<strong>Evidence:</strong> <code>docs/fit-for-purpose-evidence/&lt;YYYYMMDD&gt;/t2459h3-cfg-meloaudio-commander/</code><br>
+<strong>Estimated time:</strong> 1–2 hours.</p>
+<h3 id="gate-2-pipewire-ump-midi2-substrate-path-4-evidence">Gate 2 — PipeWire UMP-MIDI2 substrate Path 4 evidence</h3>
+<p><strong>Closes:</strong> T2459-H7-PW-UMP<br>
+<strong>Why this gate runs second (right after Commander):</strong> the Commander is the canonical device that exposes the substrate gap (it shows up as ALSA seq client <code>32:0 (TSMIDI2.0)</code> and is invisible to libremidi-via-PipeWire JACK MIDI). Keeping it plugged in from Gate 1 makes this gate a 30-min add-on rather than a separate setup.<br>
+<strong>Runbook for Path 4 capture:</strong> <code>docs/fit-for-purpose-evidence/20260508/t2459h7-pw-ump-path4/README.md</code> gates G1–G5<br>
+<strong>What to capture:</strong><br>
+- <strong>G1:</strong> detection probe correctly classifies the bench as needing the override<br>
+- <strong>G2:</strong> spawn env carries <code>MAP2_MIDI_BACKEND_FORCE=alsa_seq</code><br>
+- <strong>G3:</strong> <code>main.cpp</code> <code>forceSelect()</code> accepts the override<br>
+- <strong>G4:</strong> end-to-end MIDI flow under the override (Commander → libremidi-via-ALSA-seq → controller-host → engine action)<br>
+- <strong>G5:</strong> 30-min soak with no callback regressions and no xrun introductions<br>
+<strong>Evidence:</strong> <code>docs/fit-for-purpose-evidence/&lt;YYYYMMDD&gt;/t2459h7-pw-ump-path4/</code><br>
+<strong>Estimated time:</strong> 1–2 hours (30 min soak runs in the background while you set up Gate 3).</p>
+<h3 id="gate-3-multi-device-device-pack-parity">Gate 3 — Multi-device device-pack parity</h3>
+<p><strong>Closes:</strong> T2459-H4<br>
+<strong>Runbook:</strong> <a href="HIL_OPERATOR_RUNBOOK.md"><code>HIL_OPERATOR_RUNBOOK.md</code></a> §B (B1 / B2 / B3)<br>
+<strong>Required:</strong> B1 — Maschine MK1 (set <code>MAP2_MASCHINE_HOST_CLIENT_TRANSPORT=1</code>; verify pads, encoders, transport buttons drive <code>audio.*</code> actions; LED choreography unchanged).<br>
+<strong>Optional:</strong> B2 — Lexicon MPX-1 (set <code>MAP2_SYSEX_PARSER_USE_JS_RUNTIME=1</code>; SysEx import + front-panel CCs + librarian unchanged); B3 — Rocktron IntelFX (same pattern as MPX-1).<br>
+<strong>Partial-closure rule:</strong> if MPX-1 / IntelFX are not available, document the partial gate in the completion note and close H4 anyway — the JS-runtime parity tests in CI cover the parser path. Do <strong>not</strong> leave H4 open just for B2/B3 if B1 passes.<br>
+<strong>Evidence:</strong> <code>docs/fit-for-purpose-evidence/&lt;YYYYMMDD&gt;/t2459h4-multi-device/</code><br>
+<strong>Estimated time:</strong> 2–4 hours depending on device count.</p>
+<hr>
+<h2 id="post-session-worklist-closeout">Post-session worklist closeout</h2>
+<p>After all three gates pass (or are documented as partial per the rule above), do the following in one commit:</p>
+<ol>
+<li>
+<p><strong>Flip statuses in <code>docs/PROJECT_WORKLIST.md</code>:</strong><br>
+   - <code>T2459-H3</code> → <code>[✓] Done</code> with completion note linking the Gate 1 evidence dir<br>
+   - <code>T2459-H3-CFG</code> → <code>[✓] Done</code> with completion note linking the Gate 1 evidence dir<br>
+   - <code>T2459-H4</code> → <code>[✓] Done</code> with completion note linking the Gate 3 evidence dir (note any partial coverage)<br>
+   - <code>T2459-H7-PW-UMP</code> → <code>[✓] Done</code> with completion note linking the Gate 2 evidence dir<br>
+   - <code>T2459-H</code> parent → <code>[✓] Done</code> (every sub-task closed)<br>
+   - Move all five rows from "In Progress" to the archive per the worklist's migration rule.</p>
+</li>
+<li>
+<p><strong>Update <code>docs/midi/T2459H_CLOSEOUT.md</code>:</strong><br>
+   - Replace the "Remaining HIL Acceptance Gates" table with a "T2459-H Closed (YYYY-MM-DD)" banner.<br>
+   - Keep the sibling <code>T2459-H5-UMP-HIL</code> row in a "Carried Forward" section so the UMP gate stays visible.</p>
+</li>
+<li>
+<p><strong>Update <code>MEMORY.md</code> <code>project_t2459_controller_layer.md</code>:</strong><br>
+   - Mark the epic complete, retain the standing autonomous full-execution authorization note for downstream device packs.</p>
+</li>
+<li>
+<p><strong>Dual-push</strong> per CLAUDE.md §0.2: <code>git push origin master &amp;&amp; git push gitlab master</code>.</p>
+</li>
+</ol>
+<hr>
+<h2 id="carried-forward-gate-not-part-of-this-session">Carried-forward gate (NOT part of this session)</h2>
+<p><strong>T2459-H5-UMP-HIL</strong> — end-to-end UMP traffic against a MIDI-2.0-capable device.<br>
+<strong>Status:</strong> Blocked, sibling task split out of T2459-H5 closure.<br>
+<strong>Unblocks when:</strong> (a) libremidi exposes a validated UMP I/O API on PipeWire/JACK/ALSA backends, <strong>and</strong> (b) a MIDI-2.0-capable device is on the bench.<br>
+<strong>Closure path when unblocked:</strong> <a href="HIL_OPERATOR_RUNBOOK.md"><code>HIL_OPERATOR_RUNBOOK.md</code></a> §D.</p>
+<p>This gate is intentionally not in the final bench session because the operator can't influence either blocker. The engine-side UMP plumbing is fully shipped and self-tests via <code>/api/v2/midi/ump/capabilities</code>; the gate is purely an integration test waiting for substrate readiness.</p>
+<hr>
+<h2 id="cross-references">Cross-references</h2>
+<ul>
+<li>Per-gate operator runbook: <a href="HIL_OPERATOR_RUNBOOK.md"><code>HIL_OPERATOR_RUNBOOK.md</code></a></li>
+<li>T2459-H closeout summary: <a href="T2459H_CLOSEOUT.md"><code>T2459H_CLOSEOUT.md</code></a></li>
+<li>MeloAudio Configurator architecture: <a href="MELOAUDIO_COMMANDER_CONFIGURATOR.md"><code>MELOAUDIO_COMMANDER_CONFIGURATOR.md</code></a></li>
+<li>Map2MidiController retirement (already closed, included for context): <a href="MAP2MIDICONTROLLER_RETIREMENT.md"><code>MAP2MIDICONTROLLER_RETIREMENT.md</code></a></li>
+<li>T2459-H7-PW-UMP decision doc: <a href="T2459_H7_PW_UMP_DECISION.md"><code>T2459_H7_PW_UMP_DECISION.md</code></a></li>
+<li>Path 4 evidence template: <code>docs/fit-for-purpose-evidence/20260508/t2459h7-pw-ump-path4/README.md</code></li>
+<li>Worklist: <a href="../PROJECT_WORKLIST.md"><code>docs/PROJECT_WORKLIST.md</code></a></li>
+</ul>

@@ -1,0 +1,152 @@
+<h1 id="settings-the-world-class-settings-redesign-masterdetail-tinted-quazar">SETTINGS — the world-class Settings redesign (master–detail, tinted, Quazar)</h1>
+<blockquote>
+<p><strong>Design-standard note (2026-07-22):</strong> look-and-feel guidance in this doc is subordinate to the platform interface standard — see <a href="platform-interfaces.md">platform-interfaces.md</a> (Apple-HIG-principled Construct + Car). Feature/behavior content remains authoritative.</p>
+</blockquote>
+<p>Operator-locked 2026-07-04 (5-Q <code>/plan</code> survey). The Settings surface (<code>Surface::System</code>,<br>
+<code>crates/desktop/mde-shell-egui/src/system.rs</code>) is <strong>full-featured but organized poorly</strong>:<br>
+today it is a <strong>single vertical column</strong> of stacked titled cards — Mixer, Bluetooth,<br>
+Displays, Power &amp; Battery, Wallpaper, Hotkeys — that wastes the page width and gives no<br>
+visual separation between unrelated areas. This epic makes it <strong>world-class</strong>: a<br>
+master–detail layout that uses the full width, with per-domain semantic tint and<br>
+shared <code>mde-egui::Style</code> elevation for separation, using Quazar Dark/Light and<br>
+Apple-HIG interaction principles.</p>
+<h2 id="locked-decisions-5">Locked decisions (5)</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Area</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Layout</td>
+<td><strong>Master–detail rail</strong> — a left Carbon UI-shell <strong>side-nav</strong> of categories + a right <strong>detail pane</strong> that uses the full remaining width (the macOS/Win11/GNOME idiom). The detail pane gets the whole right side instead of a narrow centered column.</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Tinting</td>
+<td><strong>Categorical accent + Carbon layers</strong> — each domain group carries a subtle <strong>accent tint</strong> (reusing the PICKER-2 / EXPLORER-15 accent tokens for ONE color language across the shell) on its rail header + the active detail header; cards sit on <strong>Carbon elevation layers</strong> (layer-01 page → layer-02 cards) with hairline borders. Both hue + tonal separation.</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Grouping</td>
+<td><strong>By domain</strong> — three parent groups: <strong>Devices</strong> (Displays, Audio/Mixer, Bluetooth, Power &amp; Battery) · <strong>Personalization</strong> (Wallpaper, Hotkeys, Theme) · <strong>Mesh &amp; System</strong> (Identity, Role, Pairing, Network). Scales as sections grow.</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Density</td>
+<td><strong>Carbon expressive (roomy)</strong> — larger type + generous whitespace; the detail pane breathes. Carbon 2x-grid spacing tokens (<code>SP_*</code>), expressive type scale.</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Findability</td>
+<td><strong>Rail nav only, no search</strong> — the master–detail rail + the three domain groups ARE the navigation; active section highlighted in its group accent. No search box.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="the-taxonomy-locked">The taxonomy (locked)</h2>
+<p>Every existing section is placed exactly once; new sections are honest-empty until wired:</p>
+<table>
+<thead>
+<tr>
+<th>Group</th>
+<th>Accent</th>
+<th>Sections</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Devices</strong></td>
+<td>accent A</td>
+<td>Displays · Audio (Mixer) · Bluetooth · Power &amp; Battery</td>
+</tr>
+<tr>
+<td><strong>Personalization</strong></td>
+<td>accent B</td>
+<td>Wallpaper · Hotkeys · Theme <em>(new)</em></td>
+</tr>
+<tr>
+<td><strong>Mesh &amp; System</strong></td>
+<td>accent C</td>
+<td>Identity · Role · Pairing · Network</td>
+</tr>
+</tbody>
+</table>
+<p>Notes: Audio = the existing <code>mixer_section</code> (renamed "Audio" in the rail). Power &amp; Battery =<br>
+existing <code>power_section</code> + <code>power_settings.rs</code>. Pairing folds in the existing<br>
+<code>sync_pairing_agent</code> (the KDC/SEC-4 pairing the surface already drives when expanded).<br>
+Identity/Role/Network surface the mesh identity + role pin + overlay/underlay facts the<br>
+node already knows (honest-<code>unknown</code> where unprobed, §7). Theme is a new Personalization<br>
+section (accent/appearance/text-scale, reusing EXPLORER-18 accessibility posture).</p>
+<h2 id="architecture-mde-shell-egui">Architecture (mde-shell-egui)</h2>
+<ul>
+<li><strong><code>system.rs</code> → master–detail</strong> replacing the single <code>ScrollArea</code> stack:</li>
+<li>A left <strong>rail</strong> (<code>SidePanel::left</code>, expressive width ≈ <code>SP_XL*</code> band) rendering the 3<br>
+    domain groups; each group = an accent-tinted header + its section rows. A selected<br>
+    section row shows the <strong>active</strong> state (group-accent left-marker + layer wash). Rail<br>
+    state = a <code>SettingsNav { group, section }</code> enum persisted in the shell config so the<br>
+    surface reopens where you left it.</li>
+<li>A right <strong>detail pane</strong> filling the remaining width: renders ONLY the selected<br>
+    section's body via the existing per-section fns (<code>mixer_section</code>, <code>bluetooth_section</code>,<br>
+<code>displays_section</code>, <code>power_section</code>, <code>wallpaper_section</code>, <code>hotkeys_section</code>, …) —<br>
+<strong>reuse the section bodies + their <code>apply()</code>/<code>SysAction</code> seams verbatim (§6)</strong>, just<br>
+    re-hosted in a wide, expressive layout. No behavior change to the controls; a<br>
+    presentation/routing pass.</li>
+<li><strong>Accent + layers (<code>Style</code>/<code>mde-theme</code>)</strong>: three domain accent tokens — REUSE the<br>
+  existing <code>Style::ACCENT_*</code> set (PICKER-2) and <strong>coordinate with EXPLORER-15</strong> so the<br>
+  category color language is defined ONCE and both epics consume it (no second token set,<br>
+  §4). Page = layer-01, cards = layer-02, hairline borders from the border token. No raw<br>
+  hex, no scattered metric literals.</li>
+<li><strong>Expressive width use in the bodies</strong>: each section's body reflows to the wide pane —<br>
+  Displays lays outputs in a <strong>row</strong> of cards (not stacked), Bluetooth puts adapters +<br>
+  devices in <strong>columns</strong>, Mixer spreads channels <strong>across</strong>, Power shows battery + profiles<br>
+<strong>side by side</strong>. The narrow-column single-file layout is retired. (Bodies stay the same<br>
+  logic; only their internal <code>ui.horizontal</code>/grid changes.)</li>
+<li><strong><code>main.rs</code> (<code>Surface::System</code> arm, ~line 631)</strong>: calls the new master–detail entry<br>
+  (<code>system::settings_panel(ui, snap, &amp;mut nav, &amp;mut actions)</code>) instead of the old stacked<br>
+  render. The <code>sync_pairing_agent(expanded &amp;&amp; surface==System)</code> gate carries over (now keyed<br>
+  to the Mesh &amp; System → Pairing section being visible).</li>
+</ul>
+<h2 id="acceptance-runtime-observable-per-task-in-the-worklist">Acceptance (runtime-observable; per task in the worklist)</h2>
+<ul>
+<li>Settings opens as a <strong>left rail + wide right detail pane</strong> (NOT a single narrow column);<br>
+  the rail lists the 3 domain groups with their sections; clicking a section shows it in the<br>
+  detail pane using the full width; the active section is highlighted in its group accent.</li>
+<li>Every existing control (mixer/bluetooth/displays/power/wallpaper/hotkeys) is reachable<br>
+<strong>exactly once</strong> and its actions still dispatch (a Bluetooth toggle, a display mode change<br>
+  still fire the real <code>SysAction</code>).</li>
+<li>Domain groups are visually separated by <strong>accent tint on headers + Carbon elevation<br>
+  layers</strong> on cards; all colors/metrics via <code>Style</code> tokens (§4 — grep-clean of raw hex).</li>
+<li>Expressive density: the detail pane uses roomy spacing + larger type; wide sections<br>
+  (Displays/Bluetooth/Mixer/Power) lay their items <strong>across</strong> the width, not stacked.</li>
+<li>The Mesh &amp; System group surfaces identity/role/pairing/network from real node state<br>
+  (honest-<code>unknown</code> where unprobed); Pairing drives the existing agent.</li>
+<li>Nav position persists across surface switches + restart.</li>
+</ul>
+<h2 id="risks">Risks</h2>
+<ul>
+<li><strong>Shared accent tokens</strong> — must coordinate the 3 domain accents with PICKER-2 (landed) +<br>
+  EXPLORER-15 (open) so there is ONE token set, not three. Define in <code>Style</code>/<code>mde-theme</code>,<br>
+  both consume.</li>
+<li><strong><code>main.rs</code> coordination</strong> — the <code>Surface::System</code> arm + the in-flight browser live-helper<br>
+  wiring both touch <code>main.rs</code>; serialize the two shell edits (SETTINGS-1 vs the browser<br>
+  wiring) on each other's landed base to avoid a hand-merge (see the serialize-same-file<br>
+  discipline).</li>
+<li><strong>Section-body reuse</strong> — re-hosting the existing section fns must NOT fork their logic;<br>
+  the <code>apply()</code>/<code>SysAction</code> seams stay the single source of truth (a presentation pass, not<br>
+  a rewrite, §6/§7).</li>
+<li><strong>Expressive on a small seat</strong> — a low-res DRM seat must still fit the rail + detail; the<br>
+  rail collapses to icons/short labels below a width threshold (graceful, not clipped).</li>
+</ul>
+<h2 id="out-of-scope-v1">Out of scope (v1)</h2>
+<ul>
+<li>A settings search box (#5 = rail only).</li>
+<li>A responsive compact↔expressive auto-switch (#4 = expressive; a small-seat rail-collapse<br>
+  is the only concession).</li>
+<li>New device backends — this is a re-layout of the EXISTING sections + honest-empty new<br>
+  Mesh &amp; System / Theme sections, not new hardware control.</li>
+</ul>
+<h2 id="tasks-docsworklistmd-settings-16">Tasks → <code>docs/WORKLIST.md</code> SETTINGS-1..6.</h2>

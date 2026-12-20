@@ -1,0 +1,58 @@
+<h1 id="wl-arch-010-authenticated-display1-presentation-acknowledgement-r19">WL-ARCH-010 authenticated Display1 presentation acknowledgement — r19</h1>
+<p>Date: 2026-08-09<br>
+Proof base: <code>0ff818db3447d2937e7afa3b350dad0c333eb162</code></p>
+<h2 id="outcome">Outcome</h2>
+<p>Workload <code>StartAndAttach</code> readiness no longer completes when mackesd merely<br>
+delivers a QEMU Display1 DMA-BUF to the shell. The lease-bound broker records<br>
+delivery separately and waits for one fixed acknowledgement byte from the<br>
+authenticated shell peer. The shell emits that byte exactly once, only after a<br>
+validated frame has been received and the DRM path has successfully completed<br>
+its KMS modeset/page-flip.</p>
+<p>The boundary fails closed:</p>
+<ul>
+<li>an idle acknowledgement socket is not readiness;</li>
+<li>EOF is a disconnect, not an acknowledgement;</li>
+<li>an unexpected byte is rejected;</li>
+<li>the shell refuses to acknowledge before receiving a lease- and<br>
+  generation-bound frame;</li>
+<li>an acknowledgement send failure tears down external scanout and fails the<br>
+  attachment; and</li>
+<li>lease expiry clears the delivered-frame and presented-frame state and removes<br>
+  the broker socket.</li>
+</ul>
+<p>This closes the false-positive gap where socket delivery could mark a Workload<br>
+<code>Ready</code> even if PRIME import, modeset, or page-flip subsequently failed.</p>
+<h2 id="focused-farm-verification">Focused farm verification</h2>
+<p>All commands used isolated proof trees based on the committed proof base plus<br>
+only the three files in this slice. Concurrent Surface firmware and DRM<br>
+mode-rebuild work remained outside these proofs.</p>
+<ul>
+<li>BigBoy <code>172.20.0.130</code>, slot <code>display1-present-ack-daemon-r1</code>:<br>
+  exact-file rustfmt passed; <code>cargo test -p mackesd --features async-services
+  --lib display1_broker::tests --locked -- --nocapture</code> passed 9/9.</li>
+<li>Farm node <code>172.20.0.50</code>, slot <code>display1-present-ack-shell-r1</code>:<br>
+  exact-file rustfmt passed; <code>cargo test -p mde-shell-egui --features drm
+  display1_client::tests --locked -- --nocapture</code> passed 5/5. The regression<br>
+  sends a real SCM_RIGHTS descriptor, refuses a pre-frame acknowledgement, and<br>
+  observes exactly one post-frame byte.</li>
+<li>Farm node <code>172.20.0.90</code>, slot <code>display1-present-ack-drm-r1</code>:<br>
+  exact-file rustfmt passed; <code>cargo test -p mde-egui --features drm drm::tests
+  --locked -- --nocapture</code> passed 22/22. The acknowledgement seam succeeds once<br>
+  and propagates refusal as a typed DRM error.</li>
+<li>Scoped <code>git diff --check</code> passed.</li>
+</ul>
+<h2 id="source-hashes">Source hashes</h2>
+<ul>
+<li><code>a8f7d7cb4145cd29089574b792a0fe447ead0466cbfda7f05b39577fe4ee5026</code><br>
+  — <code>crates/mesh/mackesd/src/display1_broker.rs</code></li>
+<li><code>ff9392ae9bee55c6bb341ee240c7656833f1879dfb4f09d2ae58aa787ac71d58</code><br>
+  — <code>crates/desktop/mde-shell-egui/src/display1_client.rs</code></li>
+<li><code>773d6f4697dfc4a79b58816fd15ba7f0fe78568dd86adf16c35ca4cb87dbea96</code><br>
+  — the isolated, formatted <code>crates/shared/mde-egui/src/drm.rs</code> proof file<br>
+  containing only this slice over the proof base.</li>
+</ul>
+<h2 id="remaining-boundary">Remaining boundary</h2>
+<p>This is deterministic protocol and headless DRM-seam evidence. It does not<br>
+claim a real QEMU DMA-BUF was imported and displayed on physical KMS hardware,<br>
+nor does it complete input/audio/clipboard, package deployment, restart, or the<br>
+required Dell/seat-15 lifecycle matrix. WL-ARCH-010 remains <code>Remaining</code>.</p>

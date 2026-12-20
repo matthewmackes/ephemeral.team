@@ -1,0 +1,467 @@
+<h1 id="lock-screen-windows-11-look-feel-layout-security-audit">Lock screen Windows 11 look / feel / layout / security audit</h1>
+<p><strong>Date:</strong> 2026-11-21<br>
+<strong>Scope:</strong> Protocol lock (<code>mde-lock</code> + anvil <code>ext-session-lock</code>), soft iced overlay fallback (<code>mde-shell</code>), Settings › Lock screen, Spotlight → lock wallpaper path.<br>
+<strong>Reference:</strong> Windows 11 lock / sign-in face (clock → swipe/dismiss → password), MDE greeter (<code>mde-greeter</code>), fidelity tokens, worklist L2 / W21–W429 / A054–A055.<br>
+<strong>Method:</strong> Static inspection of current tree. No interactive screenshot / SSIM pass in this audit (<code>mde/fidelity/specs/lock.toml</code> remains <code>unmeasured</code>).</p>
+<hr>
+<h2 id="surfaces-inventoried">Surfaces inventoried</h2>
+<table>
+<thead>
+<tr>
+<th>Surface</th>
+<th>Role today</th>
+<th>Toolkit / protocol</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>mde-greeter</code> → <code>lock.rs</code> (<code>mde-lock</code> bin)</td>
+<td><strong>Primary</strong> lock UI when <code>ext-session-lock-v1</code> works</td>
+<td>SCTK + raw ARGB bitmap (5×7 font)</td>
+</tr>
+<tr>
+<td><code>mde-anvil</code> <code>session_lock.rs</code></td>
+<td>Compositor lock manager</td>
+<td>smithay <code>SessionLockHandler</code></td>
+</tr>
+<tr>
+<td><code>mde-shell</code> soft overlay (<code>view_overlay</code>)</td>
+<td>Fallback when <code>mde-lock</code> / loginctl unavailable</td>
+<td>iced layer overlay</td>
+</tr>
+<tr>
+<td><code>mde-shell</code> <code>idle.rs</code> + <code>engage_lock</code></td>
+<td>Idle timer, Super+L, Start lock, respawn</td>
+<td>shell-owned</td>
+</tr>
+<tr>
+<td><code>mde-control</code> › Personalization › Lock screen</td>
+<td>Settings hub</td>
+<td>iced status/link rows</td>
+</tr>
+<tr>
+<td><code>mde-control</code> › Background Spotlight toggles</td>
+<td>Writes <code>$XDG_RUNTIME_DIR/mde-lock-wallpaper.txt</code></td>
+<td><strong>not consumed by lock</strong></td>
+</tr>
+<tr>
+<td>Legacy <code>lib/ws-greeter/lock.py</code> / swaylock</td>
+<td>Install-path / LightDM era</td>
+<td>out of primary Rust path</td>
+</tr>
+</tbody>
+</table>
+<p>Login greeter (<code>mde-greeter</code> iced) is a <strong>sibling</strong> surface (L1), not the lock face. Caps Lock / a11y / layout polish on the greeter does <strong>not</strong> transfer to <code>mde-lock</code>.</p>
+<hr>
+<h2 id="executive-verdict">Executive verdict</h2>
+<table>
+<thead>
+<tr>
+<th>Area</th>
+<th>Protocol lock (<code>mde-lock</code>)</th>
+<th>Soft iced fallback</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Look (type, wallpaper, materials)</td>
+<td>Weak — bitmap font, solid navy, no real wallpaper/blur</td>
+<td>Partial — Selawik-ish shell type; no wallpaper</td>
+</tr>
+<tr>
+<td>Feel (auth, media, switch user)</td>
+<td>Functional PAM + transport hits; many tips are stubs</td>
+<td><strong>Unlock without password</strong></td>
+</tr>
+<tr>
+<td>Layout (clock → user → field → actions)</td>
+<td>Structural Win11 stack present</td>
+<td>Structural; missing password field</td>
+</tr>
+<tr>
+<td>Security</td>
+<td>PAM <code>login</code> on primary path</td>
+<td>Soft unlock is click-to-dismiss</td>
+</tr>
+<tr>
+<td>Settings / Spotlight wiring</td>
+<td>Idle delay only; wallpaper file unread</td>
+<td>N/A</td>
+</tr>
+<tr>
+<td>Fidelity</td>
+<td>Spec scaffold only (<code>unmeasured</code>)</td>
+<td>Same</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Bottom line:</strong> Lock <strong>capability</strong> (ext-session-lock + PAM + idle/Super+L + media/switch-user) is real and largely marked done in the worklist. Win11 <strong>visual fidelity</strong> and Settings depth are thin: the primary face is a hand-drawn bitmap UI that never loads wallpaper, diverges from the soft overlay and greeter, and several “done” claims are tip text or dead wires (Spotlight lock path, slideshow tip, swipe hint). Soft lock is a security regression vs PAM when the protocol client is missing.</p>
+<hr>
+<h2 id="1-look-theme-type-materials">1. Look (theme, type, materials)</h2>
+<h3 id="win11-expectations">Win11 expectations</h3>
+<ul>
+<li>Full-bleed wallpaper (often blurred / dimmed)</li>
+<li>Large Segoe-style clock + long date</li>
+<li>Acrylic / acrylic-ish sign-in pill; circular avatar photo</li>
+<li>Accent used sparingly; media card with art</li>
+</ul>
+<h3 id="mde-lock-today"><code>mde-lock</code> today</h3>
+<table>
+<thead>
+<tr>
+<th>Finding</th>
+<th>Evidence</th>
+<th>Severity</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>No wallpaper / blur — solid <code>#0a1222</code> + procedural vignette + accent edge glow</td>
+<td><code>draw_lock_frame</code> fills canvas then shades; comment claims W140/W160 “blur wallpaper” but no image decode</td>
+<td><strong>High</strong></td>
+</tr>
+<tr>
+<td>Spotlight lock path is <strong>write-only</strong></td>
+<td><code>community::record_spotlight</code> writes <code>mde-lock-wallpaper.txt</code>; <strong>zero</strong> reads in <code>mde-lock</code> / shell soft lock</td>
+<td><strong>High</strong> (A054 dead wire)</td>
+</tr>
+<tr>
+<td>5×7 bitmap font, not Selawik / type ramp</td>
+<td><code>glyph</code> / <code>draw_text</code> in <code>lock.rs</code></td>
+<td><strong>High</strong></td>
+</tr>
+<tr>
+<td>Avatar is initial circle only (no <code>~/.face</code>)</td>
+<td>W41 path; W240 avatar image only on <strong>soft</strong> lock</td>
+<td>Medium</td>
+</tr>
+<tr>
+<td>Hardcoded ARGB colours; ignores <code>Palette::load</code> / light-dark / HC</td>
+<td>Contrast to greeter which loads accent</td>
+<td>Medium</td>
+</tr>
+<tr>
+<td>24h <code>HH:MM:SS</code> clock vs soft lock 12h <code>%-I:%M %p</code></td>
+<td><code>format_clock</code> vs <code>clock_time()</code></td>
+<td>Low–Medium</td>
+</tr>
+<tr>
+<td>“Slideshow · use Settings” tip with no slideshow engine on lock</td>
+<td>W260 text only</td>
+<td>Low</td>
+</tr>
+</tbody>
+</table>
+<h3 id="soft-overlay-today">Soft overlay today</h3>
+<p>Uses iced text sizes (56 / 16 / …) and shell chrome helpers (<code>flyout_inset</code>, <code>accent_pill</code>) — closer to MDE type language — but still no wallpaper background and shows a fallback banner (<code>Soft lock · mde-lock … unavailable</code>).</p>
+<hr>
+<h2 id="2-feel-interaction-auth">2. Feel (interaction / auth)</h2>
+<h3 id="win11-expectations_1">Win11 expectations</h3>
+<ul>
+<li>Dismiss / swipe up → password (or PIN / Hello)</li>
+<li>Caps Lock indicator; Ease of Access; power / network status often present</li>
+<li>Media transport when playing</li>
+<li>Switch user without unlocking into another session where multi-user exists</li>
+<li>Esc does not unlock a real session</li>
+</ul>
+<h3 id="protocol-lock">Protocol lock</h3>
+<table>
+<thead>
+<tr>
+<th>Expectation</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>PAM password unlock</td>
+<td><strong>Real</strong> — <code>pam_auth::authenticate_user</code> / service <code>login</code></td>
+</tr>
+<tr>
+<td>Enter / Unlock button</td>
+<td>Works</td>
+</tr>
+<tr>
+<td>Esc unlock</td>
+<td>Only if <code>MDE_LOCK_UI_ONLY=1</code> or <code>MDE_SAFE</code> — good</td>
+</tr>
+<tr>
+<td>Esc clears field otherwise</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Caps Lock indicator</td>
+<td><strong>Absent</strong> (greeter has W229; lock fidelity state <code>caps</code> unmeasured/empty)</td>
+</tr>
+<tr>
+<td>Swipe-up dismiss</td>
+<td><strong>Hint only</strong> (“Swipe up to unlock · Press Esc”) — no gesture handler (W180)</td>
+</tr>
+<tr>
+<td>Media prev / play-pause / next</td>
+<td>Hit targets + <code>playerctl</code> (W429 / A055)</td>
+</tr>
+<tr>
+<td>Media art / volume / progress</td>
+<td>Soft lock richer; <code>mde-lock</code> letter-tile + ASCII labels</td>
+</tr>
+<tr>
+<td>Switch user</td>
+<td>Terminates session → greetd (W428); honest seatd limit</td>
+</tr>
+<tr>
+<td>Network / battery / power / Ease of Access</td>
+<td>Greeter has stubs; lock face does not</td>
+</tr>
+<tr>
+<td>Unlock via <code>$XDG_RUNTIME_DIR/mde-unlock.req</code></td>
+<td>Polled every 100 ms; any same-UID process can unlock protocol lock</td>
+</tr>
+</tbody>
+</table>
+<h3 id="soft-overlay-critical-gap">Soft overlay — critical gap</h3>
+<table>
+<thead>
+<tr>
+<th>Finding</th>
+<th>Evidence</th>
+<th>Severity</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Unlock requires no password</strong></td>
+<td><code>Message::Unlock</code> → <code>idle.unlock()</code> + optional <code>write_unlock_req</code>; button is <code>on_press(Message::Unlock)</code> with no field</td>
+<td><strong>Critical</strong> when this path is the live lock</td>
+</tr>
+<tr>
+<td>No password field at all</td>
+<td><code>view_overlay</code> lock branch</td>
+<td>High (feel + security)</td>
+</tr>
+<tr>
+<td>Shown whenever <code>Locked &amp;&amp; !protocol_lock_active()</code></td>
+<td>Includes spawn failure / loginctl-only cases</td>
+<td>High</td>
+</tr>
+</tbody>
+</table>
+<p>Primary path is PAM-backed; treat soft overlay as <strong>insecure fallback</strong>, not Win11 parity.</p>
+<hr>
+<h2 id="3-layout">3. Layout</h2>
+<h3 id="structural-protocol-lock-matches-win11-stack">Structural (protocol lock) — matches Win11 stack</h3>
+<ol>
+<li>Large clock + date (upper third)  </li>
+<li>Weather + refresh  </li>
+<li>Optional Now playing card  </li>
+<li>Avatar + username  </li>
+<li>Password field + Unlock  </li>
+<li>Switch user + hints / tips  </li>
+</ol>
+<p>Spacing is absolute pixel math (<code>UnlockButton::centered</code>, <code>clock_y = height/4</code>), not fidelity <code>space</code> / <code>type</code> tokens. Multi-monitor: lock surfaces created for outputs known at start; <strong>hotplug deferred</strong> (<code>new_output</code> comment).</p>
+<h3 id="soft-overlay-layout-gaps">Soft overlay layout gaps</h3>
+<ul>
+<li>No password row  </li>
+<li>Media card above Unlock (no sign-in field)  </li>
+<li>Fallback status line makes it look like a debug overlay, not a product face  </li>
+</ul>
+<h3 id="settings-lock-screen-personallockscreen">Settings › Lock screen (<code>personal::lockscreen</code>)</h3>
+<p>W339 claimed “preview, background source dropdown, lock delay linked to idle lock”. Actual page:</p>
+<ul>
+<li>Status: idle seconds (read-only here; edit lives under Power)  </li>
+<li>Status: Switch user seat limit note  </li>
+<li>Status: wallpaper path string  </li>
+<li>Links: Background, Power &amp; battery  </li>
+</ul>
+<p><strong>Missing vs claim:</strong> preview, background-source dropdown, delay control on this page. Severity: Medium (discoverability / honesty of “done”).</p>
+<hr>
+<h2 id="4-dual-face-divergence">4. Dual-face divergence</h2>
+<p>Primary and fallback are not the same product:</p>
+<table>
+<thead>
+<tr>
+<th>Feature</th>
+<th><code>mde-lock</code></th>
+<th>Soft overlay</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Auth</td>
+<td>PAM</td>
+<td>Click Unlock</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>Bitmap 5×7</td>
+<td>iced / theme fonts</td>
+</tr>
+<tr>
+<td>Avatar image</td>
+<td>Initial only</td>
+<td><code>~/.face</code> / avatar.png</td>
+</tr>
+<tr>
+<td>Media</td>
+<td>Text “Prev Play/Pause Next”</td>
+<td>Emoji transport + vol + progress</td>
+</tr>
+<tr>
+<td>Weather refresh</td>
+<td>Yes</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Switch user</td>
+<td>Yes</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Wallpaper</td>
+<td>No</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Tips / slideshow copy</td>
+<td>Yes</td>
+<td>Slideshow tip only</td>
+</tr>
+</tbody>
+</table>
+<p>Any polish on one face that is not shared will regress when the other engages.</p>
+<hr>
+<h2 id="5-security-session-integrity-positive-gaps">5. Security &amp; session integrity (positive + gaps)</h2>
+<h3 id="what-works">What works</h3>
+<ul>
+<li>Compositor <code>ext-session-lock-v1</code> blanks/focuses lock surfaces (<code>session_lock.rs</code>)</li>
+<li>Nested lock rejected</li>
+<li>Shell respawns crashed <code>mde-lock</code> while flag set; success exit can unlock via supervisor policy</li>
+<li>Orphan <code>mde-lock</code> cleanup / session <code>unlock</code> helpers</li>
+<li>Share (screencast) stopped on lock (W449)</li>
+<li>Optional clipboard clear-on-lock</li>
+<li>Password buffer zeroed after PAM attempt</li>
+<li>Fullscreen idle inhibit (L3)</li>
+</ul>
+<h3 id="gaps">Gaps</h3>
+<ol>
+<li>Soft overlay unlock without credentials (<strong>Critical</strong> if fallback is reachable on a real seat)  </li>
+<li><code>mde-unlock.req</code> as unlock oracle for same-UID processes (<strong>Medium</strong>)  </li>
+<li>Misleading Esc / swipe copy on a PAM lock (<strong>Low</strong> UX, can train bad habits)  </li>
+</ol>
+<hr>
+<h2 id="6-worklist-honesty-check">6. Worklist honesty check</h2>
+<table>
+<thead>
+<tr>
+<th>ID</th>
+<th>Claimed</th>
+<th>Audit note</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>L2 / W2</td>
+<td>Secure ext-session-lock + PAM</td>
+<td><strong>True</strong> on primary path</td>
+</tr>
+<tr>
+<td>W21 / W140 / W160</td>
+<td>Wallpaper dim / blur polish</td>
+<td>Vignette on solid fill only — <strong>overstated</strong></td>
+</tr>
+<tr>
+<td>W41 / W240</td>
+<td>Avatar</td>
+<td>Split: image on soft only</td>
+</tr>
+<tr>
+<td>W79 / W260</td>
+<td>Tips / slideshow</td>
+<td>Copy present; slideshow not real</td>
+</tr>
+<tr>
+<td>W180</td>
+<td>Dismiss drag hint</td>
+<td>Hint without gesture</td>
+</tr>
+<tr>
+<td>W339</td>
+<td>Settings preview + source dropdown</td>
+<td><strong>Not present</strong> — status/links only</td>
+</tr>
+<tr>
+<td>W428 / W429 / A055</td>
+<td>Switch user + media</td>
+<td>Present; media polish stronger on soft lock</td>
+</tr>
+<tr>
+<td>A054</td>
+<td>Spotlight on lock</td>
+<td>File written; <strong>lock never reads it</strong></td>
+</tr>
+</tbody>
+</table>
+<p>Fidelity: <code>lock.toml</code> states <code>clock</code> / <code>password</code> / <code>caps</code> with empty refs — visual parity unmeasured.</p>
+<hr>
+<h2 id="7-priority-gap-list">7. Priority gap list</h2>
+<p>Ordered by impact on “does this feel / act like a Win11 lock”:</p>
+<ol>
+<li><strong>Close soft-lock security hole</strong> — require PAM (or refuse soft unlock / keep seat blank) when protocol lock is down  </li>
+<li><strong>Load real wallpaper</strong> on <code>mde-lock</code> (desktop / Spotlight / <code>mde-lock-wallpaper.txt</code>) + real blur/dim  </li>
+<li><strong>Replace bitmap font</strong> with Selawik (or share greeter iced face under session-lock) so lock ≈ greeter  </li>
+<li><strong>Unify faces</strong> — one lock UI module; soft overlay must not diverge on auth/avatar/media  </li>
+<li><strong>Wire Caps Lock</strong> (and ideally network/power) on the lock face — fidelity <code>caps</code> state  </li>
+<li><strong>Settings › Lock screen</strong> — preview + background source + idle delay (honest W339)  </li>
+<li>Implement or remove <strong>swipe / slideshow</strong> stubs  </li>
+<li>Soften / gate <strong><code>mde-unlock.req</code></strong> (socket to shell, or PAM-only unlock)  </li>
+<li>Capture <strong>fidelity</strong> refs for <code>lock.toml</code> (clock / password / caps)  </li>
+<li>Multi-monitor <strong>hotplug</strong> lock surfaces  </li>
+</ol>
+<hr>
+<h2 id="evidence-index">Evidence index</h2>
+<table>
+<thead>
+<tr>
+<th>Claim</th>
+<th>Where verified</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Primary UI is bitmap ARGB</td>
+<td><code>mde-greeter/src/lock.rs</code> <code>draw_lock_frame</code> / <code>glyph</code></td>
+</tr>
+<tr>
+<td>PAM unlock</td>
+<td><code>pam_auth.rs</code>; Enter / Unlock → <code>try_pam_unlock</code></td>
+</tr>
+<tr>
+<td>Soft unlock no password</td>
+<td><code>mde-shell</code> <code>Message::Unlock</code> + overlay Unlock button</td>
+</tr>
+<tr>
+<td>Spotlight file unread</td>
+<td><code>community::record_spotlight</code> write; no <code>mde-lock-wallpaper</code> readers</td>
+</tr>
+<tr>
+<td>Settings lock page thin</td>
+<td><code>mde-control/src/pages/personal.rs</code> <code>lockscreen</code></td>
+</tr>
+<tr>
+<td>Compositor lock</td>
+<td><code>mde-anvil/src/session_lock.rs</code></td>
+</tr>
+<tr>
+<td>Fidelity unmeasured</td>
+<td><code>mde/fidelity/specs/lock.toml</code></td>
+</tr>
+<tr>
+<td>Idle / Super+L engage</td>
+<td><code>engage_lock</code>, anvil <code>KeyAction::Lock</code></td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="audit-status">Audit status</h2>
+<p><strong>Initial audit:</strong> complete (look / feel / layout / dual-face / security / Settings / worklist honesty).<br>
+<strong>Still open:</strong> interactive screenshot / SSIM against <code>lock.toml</code>; live soft-fallback repro on a seat without <code>mde-lock</code>.</p>

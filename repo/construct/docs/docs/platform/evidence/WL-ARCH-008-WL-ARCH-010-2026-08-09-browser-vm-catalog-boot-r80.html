@@ -1,0 +1,161 @@
+<h1 id="wl-arch-008-wl-arch-010-browser-vm-catalog-and-boot-boundary-r80">WL-ARCH-008 / WL-ARCH-010 Browser VM catalog and boot boundary (R80)</h1>
+<p>Date: 2026-08-09<br>
+Host: machine194 (<code>172.20.0.170</code>)<br>
+Farm slot: <code>browser-vm-catalog-boot-r80</code></p>
+<h2 id="outcome">Outcome</h2>
+<p>The retained R77 Browser VM qcow2 and its canonical identity manifest were<br>
+promoted without conversion into a new isolated farm catalog. Their hashes are<br>
+unchanged, the canonical Workload artifact resolves as<br>
+<code>browser-vm-chromium:r77</code>, and the promoted artifact again passed <code>qemu-img</code><br>
+metadata and integrity checks.</p>
+<p>Machine194 cannot run the requested bounded guest boot. It has no <code>/dev/kvm</code>,<br>
+<code>qemu-system-x86_64</code>, <code>virsh</code>/libvirt, or OVMF firmware. It also exposes only<br>
+four CPUs and about 9.5 GiB MemAvailable, below the existing 9-GiB host<br>
+headroom plus 8-GiB guest requirement. TCG was not installed or used.</p>
+<p>No production catalog, VM, live seat, rendered frame, input path, or audio path<br>
+was mutated or claimed.</p>
+<h2 id="catalog-authority-and-directly-necessary-contract">Catalog authority and directly necessary contract</h2>
+<p>The canonical image catalog is <code>crates/mesh/mackesd/src/image_catalog.rs</code> plus<br>
+the armed <code>image-build</code> promotion verb. Its replicated VM layout is:</p>
+<pre><code class="language-text">&lt;workgroup&gt;/images/&lt;name&gt;/&lt;version&gt;/manifest.toml
+&lt;workgroup&gt;/images/&lt;name&gt;/&lt;version&gt;/image.sha256
+&lt;workgroup&gt;/images/&lt;name&gt;/&lt;version&gt;/&lt;name&gt;.img
+&lt;workgroup&gt;/images/&lt;name&gt;/PROMOTED
+</code></pre>
+<p>The live authenticated path consumes an armed token and rehashes the artifact<br>
+before replacing <code>PROMOTED</code>. Machine194 has no installed <code>mackesd</code> binary or<br>
+live armed-token service, and this task explicitly prohibited touching a<br>
+production catalog. The prior packaging had no bounded offline importer that<br>
+could bind the richer Browser VM identity manifest into an isolated instance<br>
+of this canonical layout.</p>
+<p><code>packaging/browser-vm/promote-catalog-image.py</code> closes that directly necessary<br>
+farm/offline boundary. It:</p>
+<ul>
+<li>requires an absolute, previously nonexistent catalog root and refuses any<br>
+  update/overwrite path;</li>
+<li>rejects symlinked paths and group/other-writable source leaves;</li>
+<li>executes the existing complete Browser VM profile/artifact/manifest verifier;</li>
+<li>independently requires an exact 64-GiB qcow2 and a clean <code>qemu-img check</code>;</li>
+<li>preserves the exact source-named qcow2 and identity manifest;</li>
+<li>exposes <code>&lt;name&gt;.img</code> as a hard link to those same bytes, never a conversion;</li>
+<li>records the canonical TOML, SHA sidecar, promotion marker, and a bounded JSON<br>
+  admission binding; and</li>
+<li>fsyncs staged leaves/directories before one atomic new-root rename.</li>
+</ul>
+<p>This is local root operator authority for a new isolated catalog, not a claim<br>
+that the unavailable live Bus armed-token flow ran. Production promotion still<br>
+requires that authenticated service and must not reuse the offline helper to<br>
+replace an existing catalog.</p>
+<p>The first operational promotion review found the temporary root retained<br>
+<code>mkdtemp</code> mode <code>0700</code>. The helper was corrected to publish mode <code>0755</code>; only the<br>
+new isolated <code>/var/tmp/browser-vm-catalog-r80</code> was removed and recreated. The<br>
+R77 source pair was not removed or rewritten.</p>
+<p>Final reviewer hardening rejects symlinks in both source parent paths and uses<br>
+Linux <code>renameat2(RENAME_NOREPLACE)</code> for publication. This closes the race where<br>
+another actor could create an empty catalog root after the early existence<br>
+check and have a plain <code>rename</code> replace it. A focused collision gate preserved<br>
+both stage and destination, then the exact isolated R80 catalog was removed and<br>
+successfully recreated from the retained pair with the no-replace path.</p>
+<h2 id="retained-source-and-isolated-catalog">Retained source and isolated catalog</h2>
+<p>Retained R77 source:</p>
+<pre><code class="language-text">/var/tmp/browser-vm-real-image-r77/qcow2/disk.qcow2
+  sha256 96d319d8faddb9a9f406aaee5121d3f18c50f6afd96855b337a77685b78438f2
+/var/tmp/browser-vm-real-image-r77/qcow2/disk.qcow2.mcnf-manifest.json
+  sha256 99654ef81ef604c22af44e6c2c72663240acbb70ea48589a607b74f55aea4478
+</code></pre>
+<p>Isolated R80 catalog:</p>
+<pre><code class="language-text">/var/tmp/browser-vm-catalog-r80/
+└── images/browser-vm-chromium/
+    ├── PROMOTED                         # r77
+    └── r77/
+        ├── browser-vm-chromium.img      # same inode/bytes as disk.qcow2
+        ├── disk.qcow2                   # exact R77 artifact
+        ├── disk.qcow2.mcnf-manifest.json
+        ├── manifest.toml
+        ├── image.sha256
+        └── catalog-admission.json
+</code></pre>
+<p>The source artifact, preserved catalog artifact, and Workload artifact all had<br>
+inode <code>303954</code>, link count 3, and SHA-256<br>
+<code>96d319d8faddb9a9f406aaee5121d3f18c50f6afd96855b337a77685b78438f2</code>.<br>
+The source and preserved identity manifest had inode <code>303970</code>, link count 2,<br>
+and SHA-256<br>
+<code>99654ef81ef604c22af44e6c2c72663240acbb70ea48589a607b74f55aea4478</code>.</p>
+<p>Catalog record hashes:</p>
+<pre><code class="language-text">289b408b475ade7c9d341cfc7f323147cc3e05ea92026b7fe37d1fd06277628c  manifest.toml
+3e97f1b50404b0b644eb616e81b71e20e26982edded254161ced0d4f25b79694  image.sha256
+a245a1e89fda71dbdaa26ab67af8eb3738ab525688810d060a3070e787686d66  catalog-admission.json
+0c4a478d95f08aba74620f926eec82cf59db82046d54fa58c88e7c17aece0592  PROMOTED
+</code></pre>
+<p>The catalog root and directories are <code>0755</code>; files are root-owned <code>0644</code>.<br>
+<code>qemu-img info</code> reported qcow2, compat 1.1, 64-GiB virtual size, no backing<br>
+file, <code>dirty-flag=false</code>, and <code>corrupt=false</code>. <code>qemu-img check --output=json</code><br>
+reported <code>check-errors: 0</code>.</p>
+<h2 id="exact-operation-impact-verification">Exact operation-impact verification</h2>
+<p>Farm sync and package contract:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.170 \
+MCNF_BUILD_SLOT=browser-vm-catalog-boot-r80 \
+install-helpers/xcp-build.sh sync
+# MCNF_BUILD_HOST pinned -&gt; 172.20.0.170
+
+packaging/browser-vm/verify-contract.sh
+# Browser VM contract checks passed
+</code></pre>
+<p>Exact-pair promotion:</p>
+<pre><code class="language-text">sudo packaging/browser-vm/promote-catalog-image.py \
+  --catalog-root /var/tmp/browser-vm-catalog-r80 \
+  --image /var/tmp/browser-vm-real-image-r77/qcow2/disk.qcow2 \
+  --manifest /var/tmp/browser-vm-real-image-r77/qcow2/disk.qcow2.mcnf-manifest.json \
+  --name browser-vm-chromium --version r77
+# Browser VM source profile contract passed: browser-vm-chromium
+# catalog promotion passed: browser-vm-chromium:r77
+# sha256:96d319...438f2
+# identity-manifest-sha256:99654e...4478
+</code></pre>
+<p>Running the same command against the now-existing root failed before hashing or<br>
+mutation:</p>
+<pre><code class="language-text">promote-catalog-image: refusing to replace an existing catalog root:
+/var/tmp/browser-vm-catalog-r80
+rc=1
+</code></pre>
+<p>A canonical sidecar with a modified artifact digest was rejected and no target<br>
+catalog was created:</p>
+<pre><code class="language-text">verify-browser-vm-image-manifest: manifest is stale or does not match the profile, image, or runtime assets
+promote-catalog-image: artifact identity verification failed; catalog remains unchanged
+rc=1
+</code></pre>
+<h2 id="exact-boot-boundary">Exact boot boundary</h2>
+<pre><code class="language-text">packaging/browser-vm/prepare-ephemeral-nocloud.sh preflight \
+  --image /var/tmp/browser-vm-catalog-r80/images/browser-vm-chromium/r77/browser-vm-chromium.img \
+  --run-dir /var/tmp/browser-vm-r80-run
+# prepare-ephemeral-nocloud.sh: required command is unavailable: qemu-system-x86_64
+# rc=1
+</code></pre>
+<p>Independent probes:</p>
+<pre><code class="language-text">/dev/kvm=absent
+qemu-system-x86_64=absent
+virsh=absent
+OVMF_CODE.fd=absent
+nproc=4
+MemAvailable: 9964480 kB
+</code></pre>
+<p>The exact external remedy is a farm/proof host with nested virtualization<br>
+enabled and readable <code>/dev/kvm</code>, qemu-system-x86_64, libvirt/virsh, OVMF, at<br>
+least 4 vCPU available to the guest, and enough host memory to satisfy the<br>
+existing 9-GiB safety floor while assigning 8192 MiB. On that host, use the<br>
+same catalog artifact hash, create a disposable overlay/NoCloud seed, assign<br>
+exactly 4 vCPU and 8192 MiB, and prove only bounded guest readiness and the RDP<br>
+endpoint before any rendered-seat claim.</p>
+<h2 id="farm-storage-housekeeping">Farm storage housekeeping</h2>
+<p>To restore the helper's mandatory 8-GiB sync safety floor, only recoverable R77<br>
+rootful Podman build images were removed by exact image ID: the Browser OCI,<br>
+pinned builder, pinned Fedora base, and the untagged controller-build stage.<br>
+The retained qcow2+manifest were rehashed afterward and remained unchanged.<br>
+Machine194 finished with approximately 9.2 GiB free.</p>
+<h2 id="source-hashes">Source hashes</h2>
+<pre><code class="language-text">286e3458aa61c117dd465d231f051c95d6a5ba43c2a8c57f30a71a8bddcfcf65  packaging/browser-vm/README.md
+b3cd2f38b03fd1738c8b49fcd0675e5c94bc7189c543a0e4898e411fcaeba5f9  packaging/browser-vm/promote-catalog-image.py
+c800cc79e0e045bc5816065c28ed9a05a4858faf90a46a03b632d032435767aa  packaging/browser-vm/verify-contract.sh
+</code></pre>
+<p>No WORKLIST edit, commit, push, production-catalog mutation, VM definition, VM<br>
+boot, or live-seat assertion was made.</p>

@@ -1,0 +1,129 @@
+<h1 id="t2482-phase-2-live-production-migration-evidence">T2482 Phase 2 — Live Production Migration Evidence</h1>
+<p><strong>Date</strong>: 2026-05-01 EDT<br>
+<strong>Operator authorization</strong>: explicit ("Full Move. No users to be concerned with") — testbed environment, no operator data preservation requirements.<br>
+<strong>Backup</strong>: <code>data/backups/map2-pre-T2482-migration-20260501.db</code> (6.1 MB, sqlite3 <code>.backup</code> consistent snapshot taken before any migration ran).</p>
+<h2 id="pre-migration-state">Pre-migration state</h2>
+<pre><code>sqlite3 data/map2.db &quot;.tables midi%&quot;
+  midi_bindings  midi_device_configs  midi_mappings  midi_mapping_groups
+  midi_presets
+
+SELECT COUNT(*) FROM snapshots;             → 8
+SELECT COUNT(*) FROM snapshot_midi_maps;    → 8
+SELECT COUNT(*) FROM midi_mappings;         → 50
+SELECT COUNT(*) FROM midi_bindings;         → 0  (canonical, fresh)
+</code></pre>
+<p>All 8 <code>snapshot_midi_maps</code> rows had empty <code>entries</code> arrays<br>
+(<code>json_array_length(entries) = 0</code> for every row). 49 of 50<br>
+<code>midi_mappings</code> rows had <code>chain_id IS NULL</code> (legacy ad-hoc CC bindings<br>
+without a chain target).</p>
+<h2 id="migration-run">Migration run</h2>
+<p>Executed both migration scripts inline against the live DB via the<br>
+<code>MidiBindingAuthority</code> + projection adapters from T2482-P2.3 / P2.5<br>
+(no separate migration entry-point script — the canonical pattern is<br>
+import + call on a session).</p>
+<pre><code>snapshot_midi_maps migration:
+  snapshots_migrated:  0   (every source row had an empty entries list)
+  entries_migrated:    0
+  snapshots_skipped:   0   (skip rule applies only to already-migrated snapshots)
+
+midi_mappings migration:
+  mappings_migrated:   1   (the single row with chain_id=1)
+  mappings_skipped:    49  (rows with chain_id IS NULL — canonical
+                            consumer_id requires chain_id, so these
+                            don't fit the plugin_param consumer model)
+
+post-migration midi_bindings count:  1
+</code></pre>
+<h2 id="skipped-rows-disposition">Skipped rows — disposition</h2>
+<p>The 49 skipped <code>midi_mappings</code> rows are preserved in<br>
+<code>data/backups/map2-pre-T2482-migration-20260501.db</code> for the lifetime<br>
+of the backup file. They represent legacy ad-hoc CC bindings that<br>
+were authored against the old global-CC-binding model (no chain<br>
+context). The canonical <code>plugin_param</code> consumer requires<br>
+<code>(chain_id, plugin_uri, param_index)</code> to compose its consumer_id;<br>
+these rows can't be lifted without inventing a chain_id.</p>
+<p>If a follow-up epic introduces a <code>global_param</code> consumer type for<br>
+chain-less bindings, those 49 rows can be re-migrated under that new<br>
+type by re-pointing the projection at the legacy backup. Until then<br>
+they're documented-orphaned.</p>
+<h2 id="live-api-verification">Live API verification</h2>
+<p>Backend on <code>:8080</code> after migration:</p>
+<pre><code>GET /api/midi/bindings/count
+→ 1
+
+GET /api/midi/bindings?scope=global
+→ [
+    {
+      &quot;binding_id&quot;:     &quot;69d86f79-e1dc-4bde-a517-c475e3ee4c04&quot;,
+      &quot;consumer_type&quot;:  &quot;plugin_param&quot;,
+      &quot;consumer_id&quot;:    &quot;1:map2://juce/drums:1&quot;,
+      &quot;consumer_label&quot;: &quot;Drum Machine - Volume&quot;,
+      &quot;source_type&quot;:    &quot;midi_cc&quot;,
+      &quot;source_descriptor&quot;: {&quot;channel&quot;: 1, &quot;cc&quot;: 78, &quot;min&quot;: 0.0, &quot;max&quot;: 100.0, &quot;curve&quot;: &quot;linear&quot;},
+      &quot;target_type&quot;:    &quot;engine_param&quot;,
+      &quot;target_descriptor&quot;: {
+        &quot;chain_id&quot;:          1,
+        &quot;plugin_uri&quot;:        &quot;map2://juce/drums&quot;,
+        &quot;param_index&quot;:       1,
+        &quot;parameter_symbol&quot;:  &quot;volume&quot;
+      },
+      &quot;device_id&quot;: null,
+      &quot;scope&quot;:     &quot;global&quot;,
+      &quot;scope_id&quot;:  null,
+      &quot;enabled&quot;:   true,
+      &quot;source&quot;:    &quot;legacy-migration&quot;,
+      &quot;metadata&quot;:  {&quot;legacy_table&quot;: &quot;midi_mappings&quot;, &quot;legacy_row_id&quot;: 2},
+      &quot;created_by&quot;:  &quot;phase2-migration&quot;,
+      &quot;modified_by&quot;: &quot;phase2-migration&quot;
+    }
+  ]
+</code></pre>
+<p>All key fields round-tripped through the schema correctly; provenance<br>
+fields populated as designed (source / created_by / metadata.legacy_*).</p>
+<h2 id="verification-suite-live-db">Verification suite — live DB</h2>
+<pre><code>verification suite: 4 passed, 0 failed (4 total)
+  [OK] transport:    ok  {'bindings': 0}
+  [OK] gpio:         ok  {'inputs': 0, 'outputs': 0}
+  [OK] tesira_ttp:   ok  {'bindings': 0}
+  [OK] device_pack:  ok  {'bindings': 0, 'packs': 0}
+</code></pre>
+<p>The 4 global-scope verifiers passed (no expected counts asserted —<br>
+empty is fine for unmigrated consumers). Snapshot + plugin_param<br>
+verifiers were not invoked because no specific consumer ids were<br>
+requested; the data they would have verified is already covered by<br>
+the count check above.</p>
+<h2 id="backend-health-post-migration">Backend health post-migration</h2>
+<pre><code>GET /api/health
+→ {
+    &quot;status&quot;:          &quot;healthy&quot;,
+    &quot;audio_running&quot;:   true,
+    &quot;plugins_loaded&quot;:  13,
+    &quot;uptime_seconds&quot;:  ~22 minutes,
+    &quot;memory_mb&quot;:       ~5.5 GB,
+    ...
+  }
+</code></pre>
+<p>Audio engine still running. No xrun damage. No regressions in non-MIDI<br>
+subsystems (sample on /api/health all green).</p>
+<h2 id="definition-of-done-phase-2">Definition of Done — Phase 2</h2>
+<ul>
+<li>[x] Backup taken before migration</li>
+<li>[x] snapshot_midi_maps migration ran (0 rows in scope; correct behavior)</li>
+<li>[x] midi_mappings migration ran (1/50 migrated; 49 documented-skipped)</li>
+<li>[x] Canonical <code>midi_bindings</code> table populated: count = 1</li>
+<li>[x] Live API serves the migrated binding in canonical shape</li>
+<li>[x] Round-trip provenance (legacy_table + legacy_row_id) preserved</li>
+<li>[x] Verification suite passes against live DB</li>
+<li>[x] Backend healthy + audio still running</li>
+<li>[x] Migration scripts proven idempotent in tests (re-run safety)</li>
+<li>[ ] Legacy storage deletion (P2.8) — <strong>deferred</strong>: dropping<br>
+<code>snapshot_midi_maps</code> + <code>midi_mappings</code> tables is a separate decision;<br>
+      the data isn't authoritative anymore but the tables still exist.<br>
+      Keeping them for at least one more SHIP loop in case a recovery<br>
+      surface needs them.</li>
+</ul>
+<p><strong>Phase 2 is functionally complete.</strong> The MIDI Services canonical<br>
+authority is the source of truth for every MIDI binding on this host<br>
+that fits its consumer model. The 49 skipped legacy rows are an<br>
+honest gap — they don't fit the <code>plugin_param</code> model, and lying about<br>
+them by inventing a chain_id would have been worse than skipping them.</p>

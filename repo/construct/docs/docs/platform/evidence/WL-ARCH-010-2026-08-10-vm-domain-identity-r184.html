@@ -1,0 +1,27 @@
+<h1 id="wl-arch-010-vm-domain-identity-collision-hardening-r184">WL-ARCH-010 VM domain identity collision hardening — r184</h1>
+<h2 id="gap-closed">Gap closed</h2>
+<p>The Workload VM actuator previously mapped only the final <code>WorkloadId</code> component<br>
+to the libvirt domain and qcow2 overlay names. Distinct app workloads sharing a<br>
+catalog revision could therefore address the same guest during start, attach,<br>
+recovery, or cleanup.</p>
+<p><code>workload_compute.rs</code> now derives both names from the full Workload identity,<br>
+retains a bounded readable suffix, and appends a deterministic digest. All<br>
+libvirt probes, lifecycle commands, Display1 lookup, and overlay cleanup use<br>
+that same mapping.</p>
+<h2 id="hostile-regression">Hostile regression</h2>
+<p><code>hostile_workload_id_suffixes_cannot_alias_a_vm_domain_or_overlay</code> compares two<br>
+different app identities with the same terminal <code>catalog-7</code> component and<br>
+requires distinct bounded domain and overlay paths.</p>
+<h2 id="farm-proof">Farm proof</h2>
+<p>Source snapshot under test: <code>38b0472b</code> plus only the scoped workload patch in a<br>
+clean temporary worktree. BigBoy (<code>172.20.0.130</code>), slot<br>
+<code>arch010-vm-domain-identity-clean-r184</code>:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.130 MCNF_BUILD_SLOT=arch010-vm-domain-identity-clean-r184 \
+  install-helpers/xcp-build.sh cargo test -p mackesd --features async-services --lib \
+  workers::workload_compute::tests::hostile_workload_id_suffixes_cannot_alias_a_vm_domain_or_overlay \
+  -- --exact --nocapture
+</code></pre>
+<p>Result: <code>1 passed; 0 failed; 0 ignored; 0 measured; 4714 filtered out; finished in 0.00s</code>.</p>
+<p>The equivalent gate against the shared dirty tree was not used as proof because<br>
+an unrelated pre-existing <code>workers/vehicle.rs</code> edit fails compilation for a<br>
+missing <code>BTreeSet</code> import.</p>

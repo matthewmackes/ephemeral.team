@@ -1,0 +1,50 @@
+<h1 id="wl-func-016-rdp-multi-file-cas-projection-r536">WL-FUNC-016 — RDP multi-file CAS projection (r536)</h1>
+<p>Date: 2026-08-13</p>
+<h2 id="production-result">Production result</h2>
+<p>The daemon-owned RDP guest Files ingress previously committed a multi-file<br>
+transaction into the desktop Downloads tree but minted no usable Files<br>
+identities for it. Only the single-file image case entered collaboration CAS and<br>
+the canonical <code>state/collab/file-references/&lt;space&gt;</code> projection.</p>
+<p><code>GuestFilesAuthority</code> now allocates one opaque <code>FileRefId</code> and one bounded<br>
+SHA-256 accumulator per admitted file descriptor. It streams each exact file<br>
+into the existing root-owned staging transaction, verifies every descriptor's<br>
+declared size, installs every file under its independently verified content<br>
+address, and publishes the complete set of identities in one Files projection.<br>
+Names, MIME types, sizes, hashes, and identities remain bound to the original<br>
+admitted descriptor order; no host path is exposed as identity.</p>
+<p>The visible Downloads destination is still created by one no-replace rename.<br>
+CAS/type/size/hash failure removes the destination and staging tree, and the<br>
+single projection write occurs only after every file has passed CAS admission.<br>
+Thus a failed later file cannot expose a partial Files projection. A canonical<br>
+unreferenced CAS object from an earlier file may remain: deleting a shared<br>
+content address during rollback could invalidate a concurrent reference, while<br>
+an unreferenced hash carries no authority and is safe for bounded deduplication<br>
+or later garbage collection.</p>
+<p>Owned production file:</p>
+<ul>
+<li><code>crates/mesh/mackesd/src/ipc/files.rs</code></li>
+</ul>
+<h2 id="farm-gates">Farm gates</h2>
+<ul>
+<li><code>.170</code>, <code>func016-multifile-clippy-r1</code>:<br>
+<code>cargo clippy -p mackesd --features async-services --lib -- -D warnings</code> — passed.</li>
+<li><code>.170</code>, <code>func016-multifile-success-test-r3</code>:<br>
+<code>cargo test -p mackesd --features async-services --lib ipc::files::tests::guest_clipboard_files_stage_commit_and_cancel_atomically -- --exact --nocapture</code> — passed 1/1 (<code>4975</code> unrelated tests filtered).</li>
+<li><code>.90</code>, <code>func016-multifile-failure-test-r2</code>:<br>
+<code>cargo test -p mackesd --features async-services --lib ipc::files::tests::guest_clipboard_multifile_cas_failure_has_no_partial_projection -- --exact --nocapture</code> — passed 1/1 (<code>4974</code> unrelated tests filtered).</li>
+<li><code>.196</code>, <code>func016-multifile-build-r3</code>:<br>
+<code>cargo build -p mackesd --features async-services --lib</code> — passed.</li>
+<li><code>.170</code>, exact-file Rust 1.94 <code>rustfmt --edition 2021 --check</code> — passed after<br>
+  applying the four owned deltas identified by the earlier package format run.<br>
+  Package-wide format remains red only on concurrent unowned files.</li>
+<li>Scoped <code>git diff --check</code> — passed before commit.</li>
+</ul>
+<p>An initial BigBoy command was stopped and its workspace removed after audit<br>
+showed its short filter plus <code>--exact</code> would execute zero tests while building<br>
+all targets. It is not counted as evidence.</p>
+<h2 id="residual-acceptance">Residual acceptance</h2>
+<p>No known executable multi-file Files/CAS identity gap remains in this ingress<br>
+transaction. After the first full release, run the deferred non-blocking live<br>
+Windows multi-file copy, reconnect, cancellation, destination cleanup, and<br>
+one-node recovery proof. General rich-clipboard post-release acceptance remains<br>
+separate from this completed coding slice.</p>

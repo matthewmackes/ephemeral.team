@@ -1,0 +1,191 @@
+<h1 id="core-assignment-api-implementation-plan">Core Assignment API Implementation Plan</h1>
+<h2 id="backend-endpoints">Backend Endpoints</h2>
+<h3 id="1-get-apisystemcore-assignments">1. GET <code>/api/system/core-assignments</code></h3>
+<p><strong>Purpose</strong>: Fetch current CPU core pinning configuration</p>
+<p><strong>Response (200 OK)</strong>:</p>
+<pre><code class="language-json">{
+  &quot;cores&quot;: [
+    {
+      &quot;core_id&quot;: 0,
+      &quot;services&quot;: [&quot;UI / API&quot;, &quot;Background&quot;],
+      &quot;priority&quot;: &quot;normal&quot;,
+      &quot;isolated&quot;: false
+    },
+    {
+      &quot;core_id&quot;: 1,
+      &quot;services&quot;: [&quot;Audio Engine&quot;, &quot;MIDI / I/O&quot;],
+      &quot;priority&quot;: &quot;SCHED_FIFO&quot;,
+      &quot;isolated&quot;: true
+    },
+    ...
+  ],
+  &quot;available_activities&quot;: [
+    {
+      &quot;id&quot;: &quot;audio_engine&quot;,
+      &quot;label&quot;: &quot;Audio Engine&quot;,
+      &quot;description&quot;: &quot;Real-time I/O, buffer handling&quot;,
+      &quot;cpu_affinity&quot;: true,
+      &quot;min_priority&quot;: &quot;SCHED_FIFO&quot;
+    },
+    ...
+  ],
+  &quot;cpu_count&quot;: 6
+}
+</code></pre>
+<h3 id="2-post-apisystemcore-assignments">2. POST <code>/api/system/core-assignments</code></h3>
+<p><strong>Purpose</strong>: Apply new core pinning configuration</p>
+<p><strong>Request Body</strong>:</p>
+<pre><code class="language-json">{
+  &quot;cores&quot;: [
+    {
+      &quot;core_id&quot;: 0,
+      &quot;services&quot;: [&quot;UI / API&quot;],
+      &quot;priority&quot;: &quot;normal&quot;,
+      &quot;isolated&quot;: false
+    },
+    ...
+  ]
+}
+</code></pre>
+<p><strong>Response (200 OK)</strong>:</p>
+<pre><code class="language-json">{
+  &quot;success&quot;: true,
+  &quot;message&quot;: &quot;Core assignments applied&quot;,
+  &quot;applied_at&quot;: &quot;2026-01-19T12:34:56Z&quot;,
+  &quot;requires_restart&quot;: false
+}
+</code></pre>
+<p><strong>Error (400 Bad Request)</strong>:</p>
+<pre><code class="language-json">{
+  &quot;error&quot;: &quot;Validation failed&quot;,
+  &quot;details&quot;: [
+    &quot;Core 1: Cannot assign more than 3 services&quot;,
+    &quot;Core 2: SCHED_FIFO requires isolated core&quot;
+  ]
+}
+</code></pre>
+<h3 id="3-get-apisystemcpu-info">3. GET <code>/api/system/cpu-info</code></h3>
+<p><strong>Purpose</strong>: Get CPU topology and current state</p>
+<p><strong>Response (200 OK)</strong>:</p>
+<pre><code class="language-json">{
+  &quot;cpu_count&quot;: 6,
+  &quot;cores&quot;: [
+    {
+      &quot;core_id&quot;: 0,
+      &quot;load&quot;: 12.5,
+      &quot;temp&quot;: 45.2,
+      &quot;freq_mhz&quot;: 2400,
+      &quot;isolated&quot;: false
+    },
+    ...
+  ],
+  &quot;has_isolcpus&quot;: true,
+  &quot;kernel_version&quot;: &quot;6.7.0-rt14-generic&quot;
+}
+</code></pre>
+<h2 id="implementation-location">Implementation Location</h2>
+<h3 id="files-to-createmodify">Files to Create/Modify</h3>
+<ul>
+<li><strong>New</strong>: <code>app/routes/system.py</code> — Core assignment routes</li>
+<li><strong>New</strong>: <code>app/services/core_manager.py</code> — Core pinning logic</li>
+<li><strong>Modify</strong>: <code>app/main.py</code> — Register new routes</li>
+</ul>
+<h3 id="core-manager-service">Core Manager Service</h3>
+<pre><code class="language-python"># app/services/core_manager.py
+
+class CoreManager:
+    &quot;&quot;&quot;Manage CPU core assignments for real-time audio.&quot;&quot;&quot;
+
+    def get_current_assignments(self) -&gt; Dict:
+        &quot;&quot;&quot;Read current isolcpus, taskset, and systemd service affinity.&quot;&quot;&quot;
+        pass
+
+    def validate_assignments(self, config: Dict) -&gt; List[str]:
+        &quot;&quot;&quot;Validate new config against constraints.&quot;&quot;&quot;
+        # Check: max 3 per core
+        # Check: Audio Engine on isolated if available
+        # Check: SCHED_FIFO/RR activities on same core when possible
+        pass
+
+    def apply_assignments(self, config: Dict) -&gt; bool:
+        &quot;&quot;&quot;Apply assignments via systemd, taskset, cpuset.&quot;&quot;&quot;
+        # Run: isolcpus kernel parameter update
+        # Run: systemd service RestrictAddressFamilies
+        # Run: taskset commands for running processes
+        pass
+
+    def get_core_load(self) -&gt; Dict:
+        &quot;&quot;&quot;Get per-core load, temp, freq from /proc and sysfs.&quot;&quot;&quot;
+        pass
+</code></pre>
+<h2 id="integration-with-existing-services">Integration with Existing Services</h2>
+<h3 id="jackpulseaudio">Jack/PulseAudio</h3>
+<ul>
+<li>Query current affinity: <code>taskset -p -c &lt;PID&gt;</code></li>
+<li>Update: systemd service CPUAffinity= setting</li>
+</ul>
+<h3 id="pipedal">Pipedal</h3>
+<ul>
+<li>Config location: <code>/etc/pipedal/config.json</code> or runtime env</li>
+<li>Env var: <code>PIPEDAL_CPU_AFFINITY</code></li>
+</ul>
+<h3 id="system-rt-tuning">System RT Tuning</h3>
+<ul>
+<li>Check: <code>cat /proc/cmdline</code> for isolcpus</li>
+<li>Modify: GRUB config if needed (requires restart)</li>
+<li>Check: systemd-run with --cpu-affinity for dynamic changes</li>
+</ul>
+<h2 id="validation-error-handling">Validation &amp; Error Handling</h2>
+<h3 id="pre-flight-checks">Pre-flight Checks</h3>
+<ul>
+<li>Is system RT-patched? (check kernel version)</li>
+<li>Are cores available for isolation?</li>
+<li>Are services currently running? (warn, don't block)</li>
+</ul>
+<h3 id="rollback">Rollback</h3>
+<ul>
+<li>Save current state before apply</li>
+<li>Provide manual revert endpoint: <code>POST /api/system/core-assignments/revert</code></li>
+<li>Log all changes to audit</li>
+</ul>
+<h2 id="testing">Testing</h2>
+<h3 id="unit-tests">Unit Tests</h3>
+<ul>
+<li><code>test_core_manager.py</code>:</li>
+<li>Test validation rules</li>
+<li>Test conflict detection</li>
+<li>Test load calculation</li>
+</ul>
+<h3 id="integration-tests">Integration Tests</h3>
+<ul>
+<li>Mock systemd calls</li>
+<li>Verify taskset commands are correct</li>
+<li>Test apply/revert cycle</li>
+</ul>
+<h2 id="future-enhancements">Future Enhancements</h2>
+<ol>
+<li>
+<p><strong>Preset Profiles</strong><br>
+   - "Live Performance" (all to Audio cores)<br>
+   - "Recording" (balanced)<br>
+   - "Mixing" (DSP-heavy)</p>
+</li>
+<li>
+<p><strong>Monitoring</strong><br>
+   - Real-time per-core activity display<br>
+   - XRun correlations with core load<br>
+   - Temperature tracking</p>
+</li>
+<li>
+<p><strong>Auto-Tuning</strong><br>
+   - Suggest optimal assignments based on plugin count<br>
+   - Dynamic rebalancing under load<br>
+   - ML-based suggestions</p>
+</li>
+<li>
+<p><strong>Per-Session Overrides</strong><br>
+   - Override affinity for specific projects<br>
+   - Save with preset file<br>
+   - Quick apply/revert</p>
+</li>
+</ol>

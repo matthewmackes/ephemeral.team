@@ -1,0 +1,287 @@
+<h1 id="t2482-p11-reality-audit-supersedes-the-iter-38-design-doc-estimates">T2482-P1.1 — Reality audit (supersedes the iter-38 design doc estimates)</h1>
+<p><strong>Status:</strong> Audit (iter 41, 2026-04-30) — live-verified on bench.<br>
+<strong>Supersedes parts of:</strong> <a href="T2482_P1_1_LIBREMIDI_FOUNDATION.md"><code>T2482_P1_1_LIBREMIDI_FOUNDATION.md</code></a> §2 ("Audit of current python-rtmidi usage") and §5 ("Migration plan").</p>
+<hr>
+<h2 id="1-why-this-exists">1. Why this exists</h2>
+<p>The iter-38 design doc was written before a live audit of <code>juce-engine/Source/ControllerHost/</code>. This audit ran the binary, did a round-trip Python→host→libremidi enumeration, and confirms the foundation is <strong>already shipped, not greenfield</strong>. This doc replaces the migration timeline with a concrete remaining-work list.</p>
+<hr>
+<h2 id="2-live-verified-state-2026-04-30-bench-run">2. Live-verified state (2026-04-30 bench run)</h2>
+<h3 id="binary-exists-works">Binary exists + works</h3>
+<pre><code>$ map2-controller-host --version
+map2-controller-host 0.1 (T2459-B2 scaffold)
+
+$ map2-controller-host --socket /tmp/smoke.sock
+[map2-controller-host] listening on /tmp/smoke.sock
+[map2-controller-host] backend connected
+[map2-controller-host] midi backend = jack_midi
+</code></pre>
+<p>Built artifact: <code>juce-engine/build/map2-controller-host</code> (2.4 MB, 2026-04-28).</p>
+<h3 id="ipc-round-trip-works">IPC round-trip works</h3>
+<p>Python <code>MidiHostClient.list_ports()</code> against the running daemon returns the live port list:</p>
+<pre><code>Backend: jack_midi (degraded=False)
+Ports found: 9
+  [IN]  Midi-Bridge:Midi Through Port-0 (capture)
+  [IN]  Midi-Bridge:UA-1000 MIDI (capture)              ← real hardware, the Edirol
+  [IN]  Midi-Bridge:RtMidiOut ClientMAP2:Maschine-MK1 (capture)
+  [IN]  Midi-Bridge:RtMidiOut ClientRtMidi output (capture)
+  [IN]  Midi-Bridge:MAP2 Audio EngineMIDI Out (capture)
+  [OUT] Midi-Bridge:Midi Through Port-0 (playback)
+  [OUT] Midi-Bridge:UA-1000 MIDI (playback)
+  [OUT] Midi-Bridge:RtMidiIn ClientRtMidi input (playback)
+  [OUT] Midi-Bridge:MAP2 Audio EngineMIDI In (playback)
+</code></pre>
+<h3 id="whats-already-complete-from-the-design-docs-perspective">What's already complete (from the design doc's perspective)</h3>
+<table>
+<thead>
+<tr>
+<th>Design-doc deliverable</th>
+<th>Reality</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>§5 P1.1.a vendor libremidi + write C++ shim</td>
+<td><strong>DONE</strong> — libremidi v5.1.0 vendored via FetchContent, <code>LibremidiAdapter.{h,cpp}</code> 121+ lines, Map2MidiBackend with locked JACK→PipeWire→ALSA-seq→ALSA-raw probe order, JACK MIDI binds first on this host (non-degraded).</td>
+</tr>
+<tr>
+<td>§5 P1.1.b SPSC shm event ring</td>
+<td><strong>DONE</strong> — <code>EventRing/ShmEventRing.{h,cpp}</code> exists with two-ring topology (RT + control rings) — richer than the design doc's single-ring proposal. The shm rings already classify by MIDI status byte.</td>
+</tr>
+<tr>
+<td>§5 P1.1.c midi_host_client UDS</td>
+<td><strong>PARTIALLY DONE</strong> — <code>app/services/midi_host_client.py</code> (343 LOC) implements <code>list_ports</code>, <code>load_script</code>, <code>open_midi_input</code>, <code>send_ump</code>, <code>activate_mapping</code>. Missing for rtmidi parity: synchronous <code>send_short_message(bytes)</code>, <code>send_sysex(bytes)</code>, <code>subscribe_events(callback)</code> — see Gap A below.</td>
+</tr>
+<tr>
+<td>Build target</td>
+<td><strong>DONE</strong> — <code>BUILD_CONTROLLER_HOST=ON</code> (default), Catch2 unit tests for ShmEventRing in <code>juce-engine/tests/</code>.</td>
+</tr>
+<tr>
+<td>Schema sync test</td>
+<td><strong>DONE</strong> — <code>tests/test_controller_host_ipc_schema.py</code> ensures C++ structs and Python TypedDicts stay in sync.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="whats-actually-left">What's actually left</h3>
+<h4 id="gap-a-rtmidi-equivalent-client-methods-missing">Gap A — rtmidi-equivalent client methods missing</h4>
+<p><code>MidiHostClient</code> is fluent for the controller-host's own dispatch needs (mapping activation, UMP send) but has no drop-in replacement for the rtmidi <code>MidiOut.send_message(bytes)</code> / <code>MidiIn.set_callback(fn)</code> shape. The 5 rtmidi consumers all use those two methods primarily. Adding them requires:</p>
+<ul>
+<li><code>send_short_message(controller_key, bytes)</code> — wraps <code>MidiSendRequest</code> with <code>format="midi1"</code> (already supported on the wire).</li>
+<li><code>send_sysex(controller_key, bytes)</code> — same, with the SysEx envelope (the wire is bytes-list-agnostic; this is just sugar).</li>
+<li><code>subscribe_events(controller_key, callback)</code> — currently the host emits <code>ControllerEvent</code> outbound; the client doesn't expose a subscriber API. Needs an event-loop reader thread that demuxes outbound frames by type and invokes registered callbacks.</li>
+</ul>
+<p>Effort: ~1 week. Smaller than the design doc's "1 week for the whole client" estimate because the protocol layer (frame encode/decode + roundtrip) is already done.</p>
+<h4 id="gap-b-daemon-lifecycle-systemd-unit">Gap B — daemon lifecycle / systemd unit</h4>
+<p>The daemon must be started by hand for the smoke test to work. Production needs:<br>
+- A <code>systemd/map2-controller-host.service</code> unit (matches the existing <code>map2-backend.service</code> pattern).<br>
+- Service ordering: <code>After=pipewire.service jack.service</code>, <code>Requires=</code> not set (degrade gracefully if JACK not running — falls through to ALSA seq).<br>
+- Socket permissions: <code>/run/map2/controller-host.sock</code> mode 0660, group <code>audio</code>.<br>
+- The Python backend needs to wait for the daemon's UDS socket to appear before connecting (5-second backoff loop, surface as a degraded health event if it never appears).</p>
+<p>Effort: ~2 days.</p>
+<h4 id="gap-c-latency-floor-never-measured">Gap C — Latency floor never measured</h4>
+<p>The design doc's DoD gate "p99 &lt; 100 µs" is unverified. Need:<br>
+- A synthetic injector that pushes MIDI bytes via libremidi virtual port → measures shm ring read on the consumer side → reports p50/p95/p99.<br>
+- Run on the bench with the real audio system loaded so we measure under realistic CPU/cache pressure, not in isolation.<br>
+- Logged to <code>docs/fit-for-purpose-evidence/&lt;YYYYMMDD&gt;/</code>.</p>
+<p>Effort: ~3 days.</p>
+<h4 id="gap-d-5-consumer-rtmidi-flip-still-required">Gap D — 5-consumer rtmidi flip still required</h4>
+<p>The 5 services in iter 38 §2 still all use <code>import rtmidi</code>:<br>
+- <code>app/services/ground_control_pro/midi_transport.py</code> (13 references)<br>
+- <code>app/services/maschine/maschine_mk1_daemon.py</code> (9 references)<br>
+- <code>app/services/sysex_device_bridge.py</code> (20 references)<br>
+- <code>app/services/midi_hub/ports.py</code> (20 references)<br>
+- <code>app/services/midi_engine.py</code> (30 references)</p>
+<p>Each needs an env-var-gated flag-flip from rtmidi → MidiHostClient. Order remains as iter 38 §5 P1.1.d listed (smallest blast radius first).</p>
+<p>Effort: ~1 week (one consumer per day, including pytest coverage in both modes).</p>
+<h4 id="gap-e-python-rtmidi-retirement">Gap E — <code>python-rtmidi</code> retirement</h4>
+<p>Once Gap D is complete:<br>
+- Remove <code>python-rtmidi&gt;=1.5.8,&lt;2.0.0</code> from <code>requirements-backend-runtime.txt</code>.<br>
+- Strip the 5 services' <code>import rtmidi</code> blocks (now dead).<br>
+- Update <code>app/services/package_manager.py</code> and <code>app/services/backup/recovery.py</code> references.<br>
+- Update <code>MIDI_BACKEND.md</code> and <code>MIDI_SERVICES.md</code>.</p>
+<p>Effort: ~2 days.</p>
+<hr>
+<h2 id="3-revised-p11-timeline">3. Revised P1.1 timeline</h2>
+<table>
+<thead>
+<tr>
+<th>Phase</th>
+<th>Original estimate (iter 38 §5)</th>
+<th>Revised</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>P1.1.a libremidi vendor + C++ shim</td>
+<td>1 week</td>
+<td>DONE</td>
+<td>shipped</td>
+</tr>
+<tr>
+<td>P1.1.b SPSC shm event ring</td>
+<td>1 week</td>
+<td>DONE</td>
+<td>shipped</td>
+</tr>
+<tr>
+<td>P1.1.c midi_host_client.py</td>
+<td>1 week</td>
+<td>~1 week</td>
+<td>partial — Gap A</td>
+</tr>
+<tr>
+<td>P1.1.d flip 5 rtmidi consumers</td>
+<td>2 weeks</td>
+<td>~1 week</td>
+<td>pending — Gap D</td>
+</tr>
+<tr>
+<td>P1.1.e drop python-rtmidi</td>
+<td>2 days</td>
+<td>2 days</td>
+<td>pending — Gap E</td>
+</tr>
+<tr>
+<td><strong>Plus new from this audit:</strong></td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>Daemon lifecycle / systemd unit</td>
+<td>(not in design doc)</td>
+<td>2 days</td>
+<td>pending — Gap B</td>
+</tr>
+<tr>
+<td>Latency floor measurement</td>
+<td>(DoD only)</td>
+<td>3 days</td>
+<td>pending — Gap C</td>
+</tr>
+<tr>
+<td><strong>Total remaining</strong></td>
+<td><strong>~5 weeks (greenfield)</strong></td>
+<td><strong>~3 weeks (additive)</strong></td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<p>Net: <strong>roughly 40% less work than the design doc estimated.</strong> The big-ticket items (libremidi adapter, shm rings, Map2MidiBackend) are already done.</p>
+<hr>
+<h2 id="4-loop-5-plan-revised-based-on-this-audit">4. Loop 5 plan (revised based on this audit)</h2>
+<p>The original loop-5 plan budgeted iter 41 for "audit + smoke test" (this doc) and iters 42-50 for greenfield phases. Reality says we go straight to gaps. Revised iter map:</p>
+<table>
+<thead>
+<tr>
+<th>Iter</th>
+<th>Gap</th>
+<th>Goal</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>41</td>
+<td>—</td>
+<td>THIS DOC. Live audit + smoke test confirming foundation shipped.</td>
+</tr>
+<tr>
+<td>42</td>
+<td>Gap A.1</td>
+<td>Add <code>MidiHostClient.send_short_message()</code> + pytest</td>
+</tr>
+<tr>
+<td>43</td>
+<td>Gap A.2</td>
+<td>Add <code>MidiHostClient.send_sysex()</code> + pytest</td>
+</tr>
+<tr>
+<td>44</td>
+<td>Gap A.3</td>
+<td>Add <code>MidiHostClient.subscribe_events()</code> + reader thread + pytest</td>
+</tr>
+<tr>
+<td>45</td>
+<td>Gap B</td>
+<td>systemd unit + daemon-lifecycle health gate</td>
+</tr>
+<tr>
+<td>46</td>
+<td>Gap D.1</td>
+<td>Flip GCP <code>midi_transport.py</code> (smallest blast radius)</td>
+</tr>
+<tr>
+<td>47</td>
+<td>Gap D.2</td>
+<td>Flip Maschine MK1 daemon</td>
+</tr>
+<tr>
+<td>48</td>
+<td>Gap D.3</td>
+<td>Flip <code>sysex_device_bridge.py</code> (covers IntelFX + MPX-1 SysEx)</td>
+</tr>
+<tr>
+<td>49</td>
+<td>Gap D.4 + D.5</td>
+<td>Flip <code>midi_hub/ports.py</code> + <code>midi_engine.py</code> (the two heavies)</td>
+</tr>
+<tr>
+<td>50</td>
+<td>Gap C + Gap E + roll-up</td>
+<td>Latency floor measurement + drop python-rtmidi from requirements + SHIP loop 5 close</td>
+</tr>
+</tbody>
+</table>
+<p>Loop 5 now ships <strong>the entire P1.1</strong> (not just preparation). At iter 50, P1.1 is <code>[✓] Done</code> per the design doc's 8 DoD gates.</p>
+<hr>
+<h2 id="5-risk-register-update">5. Risk-register update</h2>
+<table>
+<thead>
+<tr>
+<th>iter-38 risk</th>
+<th>Updated likelihood</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>libremidi JACK adapter has bugs we don't catch in pytest</td>
+<td>LOW (was MEDIUM)</td>
+<td>Live bench confirms JACK adapter selects + enumerates 9 ports correctly.</td>
+</tr>
+<tr>
+<td>SPSC ring overflow under SysEx burst</td>
+<td>LOW (was MEDIUM)</td>
+<td>Two-ring topology already separates RT from control traffic; the design doc's worst-case (GCP bulk dump = 415 events) lands in the control ring, isolated from the RT path.</td>
+</tr>
+<tr>
+<td>midi_host_client UDS adds Python-side latency</td>
+<td>LOW (was LOW)</td>
+<td>The RT path skips Python entirely (libremidi → shm → JUCE engine). Python only sees outbound <code>ControllerEvent</code> and the control plane.</td>
+</tr>
+<tr>
+<td>Maschine MK1 virtual MIDI output behaves differently under libremidi</td>
+<td>UNKNOWN</td>
+<td>Maschine port enumerated correctly but virtual-output write path not yet exercised. Cover under iter 47.</td>
+</tr>
+<tr>
+<td>Migration commits land in the middle of a SysEx parser cutover</td>
+<td>RESOLVED</td>
+<td>Iters 35-37 already shipped. P1.1 implementation no longer collides.</td>
+</tr>
+<tr>
+<td>Cluster MIDI wire format diverges</td>
+<td>LOW (was MEDIUM)</td>
+<td>The two-ring topology + libremidi's stable port-id naming gives cluster a clean substrate.</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="6-cross-references">6. Cross-references</h2>
+<ul>
+<li>iter-38 design doc: <a href="T2482_P1_1_LIBREMIDI_FOUNDATION.md"><code>T2482_P1_1_LIBREMIDI_FOUNDATION.md</code></a>. The audit version above the line in §1 there should now read "supersedes — see T2482_P1_1_REALITY_AUDIT.md for current state."</li>
+<li>iter-39 design doc: <a href="T2482_P1_2_CONTROLLERENGINE_INTEGRATION.md"><code>T2482_P1_2_CONTROLLERENGINE_INTEGRATION.md</code></a> — the same audit pattern applied to P1.2; that doc already reflects the substantial existing scaffolding.</li>
+<li>Live binary: <code>juce-engine/build/map2-controller-host</code>.</li>
+<li>Live IPC client: <code>app/services/midi_host_client.py</code>.</li>
+<li>Live IPC schemas: <code>app/schemas/controller_host.py</code> + <code>juce-engine/Source/ControllerHost/IpcMessages.h</code>. Sync gate: <code>tests/test_controller_host_ipc_schema.py</code>.</li>
+</ul>

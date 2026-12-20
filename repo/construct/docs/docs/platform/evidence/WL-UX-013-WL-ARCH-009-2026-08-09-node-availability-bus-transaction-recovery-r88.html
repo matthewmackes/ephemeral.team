@@ -1,0 +1,80 @@
+<h1 id="wl-ux-013-wl-arch-009-node-availability-bus-transaction-recovery-r88">WL-UX-013 / WL-ARCH-009 node-availability Bus transaction recovery r88</h1>
+<p>Date: 2026-08-09</p>
+<p>Base revision: <code>dc7906bede3e6595d38b194acce72f86647aac93</code></p>
+<h2 id="correctness-model">Correctness model</h2>
+<p><code>RuntimeAvailabilityPublisher</code> now treats its durable <code>current.json</code> record as<br>
+the restart-safe publication outbox and opens a fresh Bus transaction for every<br>
+publish or corrected-forward pass. Opening captures <code>index.sqlite</code> device/inode<br>
+identity before and after <code>Persist::open</code>, and rejects a connection whose<br>
+captured inode is not the current path inode. The same identity is verified<br>
+after the complete bounded durable input, after the bounded latest canonical<br>
+Bus row, before and after durable replacement, and after the exact Bus write.</p>
+<p>The retained Bus input is one latest row, not an unbounded history fold. Its<br>
+body and typed intent are checked against the independent 4 KiB record ceiling,<br>
+node/device identity, and generation. An identical row is idempotent, an older<br>
+row is corrected forward, and malformed, conflicting, or same/newer retained<br>
+truth fails closed instead of being overwritten.</p>
+<p>Admission remains staged on a cloned <code>AvailabilityLedger</code>. The durable write<br>
+may precede Bus success only as an explicit outbox: no ledger state, replay<br>
+window, fingerprint, or cursor is committed until the exact publication is<br>
+visible through the same verified Bus generation. If replacement lands after a<br>
+write, the retired index may contain the row, but the transaction reports<br>
+failure, retains the durable bytes, and the next fresh transaction publishes<br>
+them into the current index before admitting newer state.</p>
+<h2 id="hostile-verification">Hostile verification</h2>
+<p>Farm host: Machine 193 build VM <code>172.20.0.90</code></p>
+<p>Isolated slot: <code>/home/mm/magic-mesh-farm-node-availability-bus-r88</code></p>
+<p>The shared worktree contained an unrelated, unfinished <code>compute_expose.rs</code><br>
+change that did not compile. For the final scoped gate only, the disposable<br>
+farm slot's copy of that file was replaced from <code>HEAD</code> using <code>git archive</code>; the<br>
+local/shared file was not changed. The formatted node-availability source was<br>
+then compiled as part of the complete <code>mackesd</code> library test binary and the<br>
+four exact <code>bus_transaction_</code> fixtures were selected:</p>
+<pre><code class="language-text">git archive HEAD crates/mesh/mackesd/src/workers/compute_expose.rs |
+  ssh -i /root/.ssh/mackes_mesh_ed25519 mm@172.20.0.90 \
+  'cd /home/mm/magic-mesh-farm-node-availability-bus-r88 &amp;&amp; tar -xf -'
+
+ssh -i /root/.ssh/mackes_mesh_ed25519 mm@172.20.0.90 \
+  'source $HOME/.cargo/env; \
+   cd /home/mm/magic-mesh-farm-node-availability-bus-r88 &amp;&amp; \
+   cargo test -p mackesd --lib \
+     workers::node_availability::tests::bus_transaction_ -- --nocapture'
+</code></pre>
+<p>Result: <code>4 passed; 0 failed; 0 ignored; 4614 filtered out</code> in <code>0.02s</code> after a<br>
+<code>1m 08s</code> complete library compile/link. The exact passing fixtures prove:</p>
+<ul>
+<li>late Bus storage is consumed by the same long-running owner;</li>
+<li>an unreadable same-path replacement preserves durable truth, then publishes<br>
+  retained and forward generations in order after recovery;</li>
+<li>a spawned long-running worker remains alive across same-path replacement,<br>
+  consumes the forward request without reconstruction/restart, and never leaks<br>
+  the forward generation into the retired Bus; and</li>
+<li>replacement immediately after a write leaves the staged ledger uncommitted,<br>
+  while the durable outbox recovers into the current index.</li>
+</ul>
+<p>The build emitted 258 pre-existing warnings from unrelated modules; there were<br>
+no node-availability diagnostics.</p>
+<p>File-only formatting and whitespace gates:</p>
+<pre><code class="language-text">ssh -i /root/.ssh/mackes_mesh_ed25519 mm@172.20.0.90 \
+  'source $HOME/.cargo/env; \
+   cd /home/mm/magic-mesh-farm-node-availability-bus-r88 &amp;&amp; \
+   rustfmt --edition 2021 --check \
+     crates/mesh/mackesd/src/workers/node_availability.rs'
+# exit 0
+
+git diff --check -- crates/mesh/mackesd/src/workers/node_availability.rs
+# exit 0
+</code></pre>
+<h2 id="source-identity">Source identity</h2>
+<ul>
+<li><code>crates/mesh/mackesd/src/workers/node_availability.rs</code> SHA-256:<br>
+<code>46c1e1a0b50c94ef39b79ad2fdd4b36ad07fcef74d825fda89730f6d907b1fb2</code></li>
+<li>Binary patch SHA-256 against the base revision:<br>
+<code>7bde7c6a278536544de72ad8d3b854239248e5cf00132aac22ccd720d311ab20</code></li>
+</ul>
+<h2 id="residual-live-proof-gaps">Residual live-proof gaps</h2>
+<p>This is deterministic farm evidence, not installed-seat evidence. It does not<br>
+exercise the real <code>/run/mde-bus</code> mount, an actual filesystem/storage outage,<br>
+daemon crash timing, logind suspend/resume, NetworkManager migration, or two<br>
+independent producer processes racing on a live node. Those remain release/live<br>
+recovery proofs; no claim is made that r88 closes WL-UX-013 or WL-ARCH-009.</p>

@@ -1,0 +1,38 @@
+<h1 id="wl-crit-007-peer-recovery-bounded-retry-2026-08-13">WL-CRIT-007 peer-recovery bounded retry — 2026-08-13</h1>
+<h2 id="scope">Scope</h2>
+<p>Boot, resume, and network-return recovery is edge-triggered. A transient<br>
+Nebula, etcd, Syncthing, grouped-daemon, or desktop recovery failure therefore<br>
+could leave <code>mcnf-peer-recovery.service</code> failed indefinitely when no later<br>
+network event arrived. The service now uses <code>Restart=on-failure</code> with a<br>
+five-second delay. Its existing <code>StartLimitIntervalSec=120</code> and<br>
+<code>StartLimitBurst=6</code> keep retries bounded. Intentional offline/no-mutation paths<br>
+remain successful helper exits and do not restart while a node is disconnected.</p>
+<p>Changed implementation:</p>
+<ul>
+<li><code>packaging/systemd/mcnf-peer-recovery.service</code></li>
+</ul>
+<h2 id="farm-evidence">Farm evidence</h2>
+<ul>
+<li>Host <code>.50</code> (<code>172.20.0.50</code>), slot<br>
+<code>crit007-peer-recovery-retry-unit-r486</code>:<br>
+<code>systemd-analyze verify --root="$probe_root" mcnf-peer-recovery.service</code><br>
+  against a temporary package-shaped root, followed by exact assertions for<br>
+<code>Restart=on-failure</code>, <code>RestartSec=5s</code>, <code>StartLimitIntervalSec=120</code>, and<br>
+<code>StartLimitBurst=6</code>. Result: <strong>PASS</strong> (exit 0). The reduced synthetic root<br>
+  emitted the expected <code>sysinit.target not found</code> diagnostic; the unit and<br>
+  packaged executable were both present and accepted.</li>
+<li>Host <code>.90</code> (<code>172.20.0.90</code>), slot<br>
+<code>crit007-peer-recovery-retry-payload-r486</code>:<br>
+<code>install-helpers/verify-rpm-payload.sh --self-test</code>. Result: <strong>PASS</strong>; every<br>
+  payload/manifest/Requires assertion passed.</li>
+</ul>
+<p>An additional full peer-recovery fixture run on <code>.170</code> was not used as passing<br>
+evidence: concurrent, uncommitted changes in the separately owned helper/test<br>
+scope introduced an expected-mutation mismatch after earlier fixtures passed.<br>
+Those files were preserved and are not part of this slice.</p>
+<h2 id="remaining-acceptance">Remaining acceptance</h2>
+<p>This proves bounded corrected-forward retry configuration, not physical fleet<br>
+recovery. WL-CRIT-007 still requires direct boot, suspend/resume, network-return,<br>
+reboot, and upgrade evidence on the selected physical seats and required<br>
+lighthouses, including one authenticated peer/session, synchronized substrate,<br>
+no stale duplicate identity/process/session, and actionable failure state.</p>

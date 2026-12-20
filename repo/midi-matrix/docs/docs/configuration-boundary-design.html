@@ -1,0 +1,192 @@
+<h1 id="full-schema-configuration-boundary">Full-schema configuration boundary</h1>
+<p>Status: mixed design/implementation record, 2026-09-07. The operation envelope<br>
+schema is published at <code>schemas/configuration-boundary.schema.json</code>; durable<br>
+draft storage, operation recovery, and full HTTP/IPC wiring remain W154–W158<br>
+implementation work under W139/W146.</p>
+<h2 id="scope-and-ownership">Scope and ownership</h2>
+<p>The daemon owns one complete configuration service. Forms, the advanced JSON5<br>
+editor, CLI, imports/restores, mapping editors and project/setlist editors must<br>
+use its validation and commit boundary. HTTP adapts this service; it must not<br>
+maintain an independent configuration model or write the file itself.</p>
+<p>Complete means every persisted field of <code>ConfigDocument</code>, including all nested<br>
+settings, endpoints, projects/scenes/actions, profile references, setlists,<br>
+learned mappings, control mappings and inactive mapping drafts. The field catalog<br>
+must record type, default/nullability, bounds, references, editability and runtime<br>
+effect. Profile reference editing is not profile payload installation; external<br>
+profile assets retain their own validation and lifecycle. Runtime/network settings<br>
+not stored in this document must be catalogued with their actual owner and linked<br>
+operation, not invented as new fields or silently omitted from the interface.</p>
+<p>Saving configuration must not recall a scene, transmit MIDI/SysEx, write a device<br>
+template, install a profile or restart a service. Those remain separately armed<br>
+operations. Firebox remains retired. No new device reverse engineering is needed.</p>
+<h2 id="existing-boundary-and-gaps">Existing boundary and gaps</h2>
+<p>The Rust model is the current persisted-data authority, with semantic validation<br>
+in the config crate. The published JSON Schema is incomplete: examples include<br>
+<code>settings.default_providers</code>, <code>ControlMapping.destination_channel</code>,<br>
+<code>SceneAction.destination/message</code> and <code>ProfileRef.endpoint_alias</code>. Schema parity<br>
+must cover every nested field, enum, default, range and reference—not just these<br>
+examples. <code>learned_mapping.channel_policy</code> also needs an actual schema.</p>
+<p>The existing configuration command handles setlists and learned mappings only;<br>
+these have different replace/add semantics. Its acknowledgment is not a full<br>
+configuration snapshot. Global daemon generation is not a configuration revision.<br>
+<code>save</code> locks and atomically replaces the file, but accepts no expected revision;<br>
+a load/modify/save caller can therefore overwrite another writer's change.<br>
+Persistence serializes JSON, losing JSON5 comments and formatting.</p>
+<h2 id="proposed-contract">Proposed contract</h2>
+<p>Version the configuration contract independently from document <code>schema_version</code>.<br>
+Publish exact IPC and HTTP types together in W154, using the W146 envelope and<br>
+W140 operation identity conventions. Proposed HTTP resource root is<br>
+<code>/api/v1/configuration</code>; draft subresources are additive. Do not change existing<br>
+mutation semantics silently: retain a documented compatibility adapter through<br>
+the new service, or explicitly version and retire the old route.</p>
+<table>
+<thead>
+<tr>
+<th>Operation</th>
+<th>Required input</th>
+<th>Authoritative result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Read</td>
+<td>None</td>
+<td>Complete document, source JSON5, schema version, config revision, runtime revision and capabilities</td>
+</tr>
+<tr>
+<td>Create/update draft</td>
+<td>Base revision; complete structured document or JSON5 source; draft revision on update</td>
+<td>Draft ID/revision and preserved input; parse/field diagnostics do not discard rejected text</td>
+</tr>
+<tr>
+<td>Validate</td>
+<td>Draft ID/revision</td>
+<td>Schema and semantic diagnostics by JSON Pointer; source spans when available; no persistence or runtime effects</td>
+</tr>
+<tr>
+<td>Diff</td>
+<td>Draft ID/revision</td>
+<td>Base-to-candidate field changes, reference impacts and live/restart/explicit-operation classification; stale-base flag</td>
+</tr>
+<tr>
+<td>Apply</td>
+<td>Draft ID/revision, expected config revision, operation ID, explicit confirmation</td>
+<td>Durable operation result with persisted revision, runtime revision, restart-required fields and errors</td>
+</tr>
+<tr>
+<td>Operation read</td>
+<td>Operation ID</td>
+<td>Same durable outcome after timeout, reconnect or daemon restart</td>
+</tr>
+</tbody>
+</table>
+<p>All envelopes deny unknown operation fields. Unsupported schema versions and<br>
+unknown document fields are rejected for apply, never silently dropped; original<br>
+draft text remains recoverable. Migration is explicit and previews its changes.<br>
+Structured and raw editors share one draft, with optimistic draft revision checks.<br>
+Forms must preserve fields they do not expose. Preserve JSON5 text/comments through<br>
+edits using a syntax-aware representation; if a particular edit cannot preserve<br>
+them, require an explicit normalization preview/confirmation. Never silently<br>
+round-trip an existing file through lossy typed serialization.</p>
+<p>Use opaque string revision tokens and string IDs; do not route 64-bit identities<br>
+through JavaScript numbers. Config revision identifies exact persisted bytes<br>
+(including external text edits), not daemon reads or unrelated activity. Missing<br>
+file has an explicit initial revision. Drafts have bounded durable storage and<br>
+documented expiry; expiry cannot masquerade as a successful save.</p>
+<p>Set document, nesting, string, collection, draft-storage and response limits in<br>
+the contract. IPC currently limits an entire encoded frame to 1,048,576 bytes;<br>
+the HTTP body limit cannot equal that and assume envelopes or escaping fit.<br>
+Check encoded frame size before dispatch. Provide bounded/paginated diffs and<br>
+diagnostics. If full reads cannot fit, define bounded snapshot transfer before<br>
+advertising support; never truncate a configuration document.</p>
+<p>Map malformed input to 400, unsupported media to 415, excessive payload to 413,<br>
+semantic rejection to 422, revision/idempotency conflicts to 409, absent resources<br>
+to 404 and unavailable daemon to 503. Use structured serialized errors, not<br>
+interpolated JSON. HTTP must inspect daemon outcomes, not turn every IPC reply<br>
+into HTTP 200. Admission/authentication follows existing local/LAN policy.</p>
+<h2 id="commit-runtime-and-recovery">Commit, runtime and recovery</h2>
+<ol>
+<li>Under the shared writer lock, reread disk and compare expected revision;<br>
+   validate the complete candidate and all references. A stale base returns a<br>
+   conflict and retains the draft, with no automatic overwrite/rebase.</li>
+<li>Prepare runtime changes without side effects and record a durable operation<br>
+   intent containing operation ID, request digest and old/new revision. Reusing<br>
+   an ID with different input conflicts; identical retries recover one outcome.</li>
+<li>Persist candidate via temporary file, fsync, atomic rename and directory fsync;<br>
+   retain bounded backups. Recovery reconciles the intent against disk revision<br>
+   at each crash point. Never claim failure implies the old file survived when<br>
+   rename succeeded but a later durability step failed.</li>
+<li>Install the prepared live state and durably record the outcome. Expose persisted<br>
+   and runtime revisions separately. Runtime failure after persistence is a<br>
+   persisted-but-not-applied outcome, not success or an invisible rollback;<br>
+   restart reconciliation retries safe state loading and reports pending work.</li>
+</ol>
+<p>All in-process and supported offline writers must share this lock/revision<br>
+protocol, including backups/restore, mapping saves and project/scene mutations.<br>
+Audit actual call sites in W155. Out-of-band editors do not honor advisory locks:<br>
+document unsupported concurrent writes, detect changes on reread and before<br>
+replace where possible, and surface divergent disk state. Do not promise atomic<br>
+CAS against arbitrary external writers. Import/restore is a staged candidate with<br>
+the same conflict/diff/apply contract, not a privileged bypass.</p>
+<p>Runtime classification must be explicit per field and consumer. Updating active<br>
+project/scene references selects persisted state only; any resulting device action<br>
+requires its separate operation. Endpoint resolution and mapping rebuilds must<br>
+not substitute guessed devices or expose partially rebuilt state. Fields not<br>
+supported for live adoption are honestly marked restart-required or unsupported.</p>
+<h2 id="delivery-and-minimum-verification">Delivery and minimum verification</h2>
+<p>W153 establishes model/schema parity; W154 freezes the proposed protocol with an<br>
+ADR and fixtures; W155 implements transactional persistence; W156 integrates<br>
+runtime consumers and all writers; W157 exposes the HTTP/editor boundary; W158<br>
+checks the integrated workflow. These feed W139/W146 completion and W151<br>
+integration; they do not depend on those parent tasks being DONE.</p>
+<p>Use focused automated cases: complete non-default round trips, unknown fields and<br>
+versions, reference errors, two competing writers, external disk changes, duplicate<br>
+operation IDs, failures before/after rename, restart recovery, runtime adoption<br>
+failure, rejected-draft recovery, JSON5 preservation, maximum encoded IPC frames,<br>
+and HTTP status mapping. No hardware qualification or deployment is required to<br>
+close this design. Implementation evidence should be one concise record of changed<br>
+behavior and targeted test results, reusing the sources below.</p>
+<h2 id="governance-source-record">Governance source record</h2>
+<p>Authority: project implementation and governance (primary local source).<br>
+Inspected 2026-09-07 at immutable Git commit<br>
+<code>b6fde0d57ed164fb728ce6c46dc822828b5f2840</code> (revision identifier replaces a file hash).<br>
+Evidence class: source inspection, not runtime or hardware qualification.</p>
+<table>
+<thead>
+<tr>
+<th>Source and exact section/symbol</th>
+<th>Established fact / limit</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>crates/config/src/lib.rs</code>: <code>ConfigDocument</code>, <code>Settings</code>, <code>ControlMapping</code>, <code>SceneAction</code>, <code>ProfileRef</code>, <code>save</code>, <code>SaveLock</code></td>
+<td>Persisted fields; lock/rename behavior; no expected-revision argument; JSON serialization</td>
+</tr>
+<tr>
+<td><code>schemas/config.schema.json</code>: root properties and <code>$defs</code></td>
+<td>Published schema coverage and omissions relative to Rust</td>
+</tr>
+<tr>
+<td><code>apps/mackesd/src/main.rs</code>: <code>Command::Configuration</code> branch</td>
+<td>Existing partial mutation semantics; not a full draft service</td>
+</tr>
+<tr>
+<td><code>apps/mackes-web/src/main.rs</code>: <code>configuration_operation</code></td>
+<td>Existing HTTP forwarding/admission boundary, not full-schema management</td>
+</tr>
+<tr>
+<td><code>crates/ipc/src/lib.rs</code>: <code>MAX_FRAME_BYTES</code></td>
+<td>1 MiB encoded frame ceiling</td>
+</tr>
+<tr>
+<td><code>WORKLIST.md</code>: W139, W140, W146; <code>CONTRIBUTING.md</code></td>
+<td>Existing feature ownership, public-contract ADR requirement and provenance policy</td>
+</tr>
+</tbody>
+</table>
+<p>The envelope shape and limits in <code>schemas/configuration-boundary.schema.json</code> are<br>
+implemented contract artifacts. The commit, runtime, and recovery behavior above<br>
+remain proposed until the corresponding service and integration tests land.<br>
+Implementation tasks should update this record only when an authoritative fact<br>
+changes; no repeated source discovery is required.</p>

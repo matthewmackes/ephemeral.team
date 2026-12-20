@@ -1,0 +1,126 @@
+<h1 id="philosophy-midi-design">Philosophy — MIDI Design</h1>
+<blockquote>
+<p><strong>Audience:</strong> Platform engineers and integrators who need to understand why MAP2's MIDI subsystem is shaped the way it is, where the layers sit, and which guarantees each one provides.<br>
+<strong>Scope:</strong> End-to-end MIDI: physical input, the controller-host process, mapping resolution, parameter routing, and network MIDI distribution.</p>
+</blockquote>
+<h2 id="1-design-intent">1. Design intent</h2>
+<p>MAP2's MIDI stack is built around four non-negotiable goals:</p>
+<ol>
+<li><strong>Determinism on the audio thread.</strong> No MIDI subsystem decision is allowed to add jitter to the audio callback. MIDI work happens on dedicated threads and is delivered to the engine through pre-allocated lock-free paths.</li>
+<li><strong>Vendor neutrality at the data layer.</strong> Every controller — Edirol, Hotone, Maschine, MPX-1, Tesira, generic class-compliant — is reduced to a YAML <em>device profile</em> before any code reasons about it.</li>
+<li><strong>Show-time predictability.</strong> Live operators expect Program Change to swap chains, footswitches to fire commands instantly, and CC1 to mean exactly the parameter they configured an hour ago. MIDI mappings are therefore <em>declarative artifacts</em>, not code.</li>
+<li><strong>Cluster-aware distribution.</strong> MIDI is treated as a transport-agnostic event bus that can be carried over ALSA, RTP-MIDI, OSC, or peer WebSocket without the receiving service knowing the difference.</li>
+</ol>
+<h2 id="2-the-four-layer-stack">2. The four-layer stack</h2>
+<pre><code>┌─────────────────────────────────────────────────────────────┐
+│  Layer 4 — Parameter Routing &amp; RT Bridge                    │
+│  parameter_routing.py · juce_rt_dispatcher.py               │
+│  realtime_parameter_bridge.py (&lt;10 ms contract)             │
+├─────────────────────────────────────────────────────────────┤
+│  Layer 3 — Mapping Resolution                               │
+│  MidiHandler (CC, smoothing, curve) · QuickJSEngine         │
+│  device-packs/*/profiles/*.midi.yaml                        │
+├─────────────────────────────────────────────────────────────┤
+│  Layer 2 — Controller Host (separate process)               │
+│  juce-engine/build/map2-controller-host                     │
+│  Unix-domain socket /run/map2/controller-host.sock          │
+├─────────────────────────────────────────────────────────────┤
+│  Layer 1 — Transport                                        │
+│  ALSA Sequencer · RTP-MIDI · OSC bridge · cluster mesh      │
+└─────────────────────────────────────────────────────────────┘
+</code></pre>
+<h3 id="layer-1-transport">Layer 1 — Transport</h3>
+<p>The C++ MIDI input thread (<code>juce-engine/Source/MidiHandler.cpp</code>, <code>midiThreadFunc()</code>) polls ALSA's sequencer API with a 100 ms timeout and decodes <code>snd_seq_event_t</code> into a native <code>MidiMessage</code> struct. RTP-MIDI is implemented in <code>app/services/midi_hub/rtp_transport.py</code> (Apple-style sessions, recovery journal, payload type 97). OSC and the inter-node cluster bus (UDP, prefix <code>MAP2MID0</code>) live in <code>app/services/midi_hub/network.py</code> and <code>osc_namespace.py</code> and present the same <code>MidiMessage</code>-shaped event to layer 2.</p>
+<h3 id="layer-2-the-controller-host">Layer 2 — The Controller Host</h3>
+<p>The deliberate decision to run controllers in a <em>separate</em> OS process (<code>map2-controller-host</code>, supervised by <code>app/services/controller_host_service.py</code>) is the single most important architectural choice in this stack. Reasoning:</p>
+<ul>
+<li>A buggy mapping script, a misbehaving HID device, or a stuck QuickJS interpreter cannot stall the audio thread or the FastAPI event loop.</li>
+<li>The supervisor pins the host to non-isolated cores 0–3 (audio runs on 4–5), uses exponential back-off (0.5/1/2/4/8 s) on crashes, and refuses to restart after 5 crashes in 60 s — the host is marked <code>degraded</code> and operators are told.</li>
+<li>Mapping JavaScript executes inside an embedded <strong>QuickJS</strong> VM (<code>juce-engine/Source/ControllerHost/QuickJSEngine.{h,cpp}</code>) with <code>EngineApiBindings</code> exposing a narrow <code>engine.setValue() / engine.getValue()</code> surface. There is no path from a mapping script to direct audio-thread state.</li>
+</ul>
+<h3 id="layer-3-mapping-resolution">Layer 3 — Mapping resolution</h3>
+<p>A MIDI message is matched against three artifact types, in order:</p>
+<ol>
+<li><strong><code>MidiCommandTrigger</code></strong> (<code>MidiHandler.cpp</code>) — coarse-grained "press and the world changes" events: chain activation, plugin toggle, routing change, preset step. Bidirectional <code>chainToProgram_</code> / <code>programToChain_</code> maps make Program Change a first-class chain selector.</li>
+<li><strong><code>MidiCCMapping</code></strong> — continuous controllers. Each mapping carries a curve (<code>Linear | Logarithmic | Exponential | S-Curve</code>) and a one-pole smoothing filter whose coefficient is <em>pre-computed</em> in <code>prepare()</code> to avoid math on the audio thread. Smoothing default is a 10 ms ramp — short enough to feel instant, long enough to mask CC stair-stepping.</li>
+<li><strong>Device-pack scripts</strong> — <code>device-packs/&lt;vendor&gt;/scripts/*.js</code> evaluated by QuickJS for anything that does not fit the declarative model (e.g. Maschine MK1 LED feedback, jog-wheel acceleration curves).</li>
+</ol>
+<p>Mappings live in <code>device-packs/&lt;vendor&gt;/profiles/&lt;model&gt;.midi.yaml</code>, validated against <code>device-packs/_schema/midi-profile.schema.yaml</code>. A single <code>fast_path: true</code> flag on a binding short-circuits the round trip through the FastAPI side and dispatches directly inside <code>Map2MidiController::dispatch()</code> — used for footswitches and tap-tempo where every microsecond shows.</p>
+<h3 id="layer-4-parameter-routing">Layer 4 — Parameter routing</h3>
+<p><code>app/services/parameter_routing.py</code> wires the MIDI engine, the RT parameter bridge, and the JUCE engine together at startup. A CC arrives as <code>(plugin_uri, param_index, value)</code>; <code>juce_rt_dispatcher.py</code> resolves the dispatch entry from <code>juce_processors.json</code>; <code>realtime_parameter_bridge.py</code> updates the engine <em>and</em> fans the change out to every connected WebSocket client so the UI tracks hardware moves with no extra polling. The contract is <strong>&lt;10 ms</strong> from MIDI byte to parameter applied; smoothing covers the rest.</p>
+<h2 id="3-device-packs-as-the-canonical-surface">3. Device packs as the canonical surface</h2>
+<p>Every controller MAP2 supports — Hotone JoGG/Ampero/Soul Press, Edirol UA series, Maschine MK1, MPX-1, Tesira, Mixxx imports — exists in <code>device-packs/</code> as YAML. The directory has a strict shape:</p>
+<pre><code>device-packs/
+├── _schema/                       # JSON Schemas (pack, audio, midi, hid)
+├── _mixx-imports/                 # Mirrored Mixxx XML, GPLv2-or-later, attribution preserved
+├── &lt;vendor&gt;/
+│   ├── pack.yaml                  # manifest, models, source URLs
+│   ├── profiles/&lt;model&gt;.midi.yaml # CC table, command triggers, fast-path flags
+│   └── scripts/&lt;model&gt;.js         # optional QuickJS for non-declarative behaviour
+</code></pre>
+<p>This is the single mutation surface for "add a new controller". No C++ change, no Python service edit, no UI form work. Loading is non-fatal: a broken pack is logged and skipped (per the AVB-defaults gotcha) so one vendor's mistake cannot block boot.</p>
+<h2 id="4-real-time-safety-guarantees">4. Real-time safety guarantees</h2>
+<table>
+<thead>
+<tr>
+<th>Concern</th>
+<th>How MAP2 handles it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>MIDI input on the audio thread</td>
+<td>Forbidden. Input is a dedicated ALSA poll thread; smoothing happens in the callback against pre-computed coefficients.</td>
+</tr>
+<tr>
+<td>Heap allocation in callback</td>
+<td>None. Mapping tables are looked up by index; smoothing state lives in the mapping struct.</td>
+</tr>
+<tr>
+<td>Lock contention</td>
+<td><code>std::mutex</code> guards the <em>non</em>-RT paths (mapping rebuild, controller-host IPC). The audio thread reads atomic snapshots.</td>
+</tr>
+<tr>
+<td>Metering back-pressure</td>
+<td>Lock-free SPSC ring buffer (<code>AvbRingBuffer</code>) — never blocks the audio thread.</td>
+</tr>
+<tr>
+<td>Bad mapping script</td>
+<td>QuickJS VM is sandboxed; controller-host crash is supervised; audio engine is unaffected.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="5-network-midi-as-a-first-class-transport">5. Network MIDI as a first-class transport</h2>
+<p>RTP-MIDI is deliberately implemented in Python (<code>midi_hub/rtp_transport.py</code>) rather than relying on a kernel driver. Reasons:</p>
+<ul>
+<li>It composes with the cluster bus — the same session can fan out across peers via the UDP <code>MAP2MID0</code> prefix.</li>
+<li>The OSC namespace (<code>/map2/*</code>) is a peer of MIDI in the routing engine, so a Tesira preset, a footswitch, and a <code>/map2/preset/next</code> OSC packet are all the same kind of event by the time they reach Layer 4.</li>
+<li>IAC and IPMIDI are intentionally not implemented; RTP-MIDI is the only network-MIDI standard that survives across operating systems and peer types.</li>
+</ul>
+<h2 id="6-what-this-gets-you">6. What this gets you</h2>
+<ul>
+<li>A new controller is a YAML file plus optional JavaScript — never a backend release.</li>
+<li>A footswitch maps to a chain change with deterministic latency that does not depend on HTTP, the event loop, or Python.</li>
+<li>A misbehaving controller cannot drop audio.</li>
+<li>A live show that worked yesterday will work tomorrow because the contract is the device pack, not the code that interprets it.</li>
+</ul>
+<h2 id="7-the-midi-services-unification-t2482-completed-2026-05-01">7. The MIDI Services unification (T2482, completed 2026-05-01)</h2>
+<p>T2482 unified every operator-visible MIDI surface under a single canonical authority + canonical surface:</p>
+<ul>
+<li><strong>Authority</strong> — <code>app/services/midi/</code> exposes 8 endpoints rooted at <code>/api/midi/bindings</code>. Every binding (snapshot, brain_slot, plugin_param, global_param, performance_preset, device_pack, transport, tesira_ttp, gpio, macro) is one row in one table. Per-device legacy storage was migrated and removed in Phase 2; legacy per-device routes survive only as projection adapters.</li>
+<li><strong>Surface</strong> — <code>web/src/app/pages/midi-services/</code> mounts <code>/midi/{overview,devices,bindings,routing,transport,network,presets,events,processing,lab}</code> with React Router lazy loading. <code>/midi-hub/*</code> legacy paths redirect via <code>&lt;Navigate&gt;</code>.</li>
+<li><strong>Per-device editors</strong> — <code>MaschinePage</code>, <code>McuPage</code>, <code>LaunchControlPage</code>, <code>MidiCommanderPage</code>, <code>MaschineMidiMapPage</code>, <code>GroundControlProPage</code>, <code>MPX1Shell</code>, <code>IntelFXShell</code> are unchanged in functionality. Each carries a single-line <code>MidiServicesCrossLinkBanner</code> pointing back to <code>/midi/devices/{profileKey}</code>. The DSP / device-state surfaces these pages own remain untouched.</li>
+<li><strong>Sequencer reframing</strong> — <code>SequencerPage</code> (renamed from <code>PerformanceBrainPage</code> per T_RENAME 2026-05-02) carries the same banner with bespoke "Sequencer inputs are MIDI Services consumers" copy + link to <code>/midi/bindings?consumer_type=brain_slot</code>. The <code>brain_slot</code> consumer-type literal is preserved on the binding model since renaming it would invalidate every saved binding row; the surface label flipped, the storage contract did not.</li>
+<li><strong>Coverage</strong> — 64 jest tests across 7 suites in <code>web/src/app/pages/midi-services/</code>.</li>
+</ul>
+<p>Read <code>docs/architecture/T2482_PHASE3_DONE.md</code> for the full overview, sub-phase status table, and links to per-loop history.</p>
+<h2 id="8-where-to-read-next">8. Where to read next</h2>
+<ul>
+<li><code>docs/architecture/T2482_PHASE3_DONE.md</code> — MIDI Services unification overview.</li>
+<li><code>docs/architecture/MIDI_SERVICES.md</code> — original T2482 design doc (Phase 3 §4 marks each sub-phase DONE).</li>
+<li><code>docs/midi/MIDI_HUB_ARCHITECTURE.md</code> — Hub v2 topology and protocol surfaces (legacy MidiHub layout; superseded by <code>/midi/*</code> for operator-facing UI).</li>
+<li><code>docs/midi/MAP2_OSC_NAMESPACE.md</code> — <code>/map2/*</code> namespace contract.</li>
+<li><code>docs/midi/MIDI_HUB_CONTENT_INVENTORY.md</code> — terminology and panel inventory.</li>
+<li><code>device-packs/SCHEMA.md</code> — the device-pack data model.</li>
+<li><code>docs/design/CARBON_CONFORMANCE_STANDARD.md</code> §10 — operator-state discipline (T2474). The MidiServices UI at <code>web/src/app/pages/midi-services/</code> and the legacy <code>web/src/app/components/MidiHub/</code> panels (still imported by the new sibling pages per T2482 Phase 3 D1 "wrap, don't rewrite") consume the canonical primitives library and the MAP semantic token vocabulary.</li>
+</ul>

@@ -1,0 +1,87 @@
+<h1 id="philosophy-audio-artifact-management">Philosophy — Audio Artifact Management</h1>
+<blockquote>
+<p><strong>Audience:</strong> Engineers writing or reviewing any code that touches the audio thread.<br>
+<strong>Scope:</strong> Clicks, pops, xruns, glitches — the things that turn a guitar rig into a science project. How MAP2 prevents them, detects the ones that escape, and proves the result over hours of soak.</p>
+</blockquote>
+<h2 id="1-the-thesis">1. The thesis</h2>
+<p>A musician should never hear the platform. Every audio operation — parameter change, plugin bypass, snapshot recall, IR swap, NAM model load, sample rate change — must either be inaudible or be explicitly muted. The codebase enforces this through five disciplines:</p>
+<ol>
+<li><strong>Pre-allocation.</strong> Nothing on the audio thread allocates.</li>
+<li><strong>Smoothing.</strong> Discrete parameter changes become continuous ramps before they reach DSP.</li>
+<li><strong>Atomic bypass.</strong> Graph-level changes flip an <code>std::atomic&lt;bool&gt;</code>, not a graph topology mid-block.</li>
+<li><strong>Stop-then-reconfigure.</strong> Buffer/sample-rate changes stop audio first, reconfigure, then restart.</li>
+<li><strong>Last-line limiter.</strong> A <code>juce::dsp::Limiter</code> sits at the master output as a hardware-equivalent safety net.</li>
+</ol>
+<p>If any of these slip, the soak harness catches it before a release ships.</p>
+<h2 id="2-pre-allocation-nothing-allocates-in-audiocallback">2. Pre-allocation: nothing allocates in <code>audioCallback</code></h2>
+<p><code>JuceAudioIO::audioDeviceIOCallbackWithContext()</code> is the engine's single audio callback. It runs at SCHED_FIFO 80 on isolated cores 4–5 with a 1.33 ms budget (64 samples @ 48 kHz). The contract:</p>
+<ul>
+<li>Output buffers are zeroed via <code>clear()</code>, not reallocated.</li>
+<li><code>tempBuffer_</code> in <code>JuceAudioGraph</code> is sized in <code>prepareToPlay()</code> and never touched again.</li>
+<li>The <code>ProcessCallback</code> is loaded with <code>memory_order_acquire</code> from an <code>std::atomic</code>; swapping the chain is a pointer flip, not a copy.</li>
+<li>Stats updates use <code>std::try_to_lock</code>. If contended, the audio thread <em>skips the update</em> rather than blocking — observability is allowed to drop a sample, audio is not.</li>
+</ul>
+<p>Plugins are held to the same contract. The internal NAM, convolution, EQ, gate, compressor, modulation, and limiter processors all carry the comment "all buffers pre-allocated in <code>prepareToPlay()</code>. Zero heap allocations in audio callback." Buffer sizes are recalculated only when <code>prepareToPlay()</code> is called, which only happens with the audio engine stopped.</p>
+<p>Python-side, the GC threshold is tuned (<code>gc.set_threshold(3500, 10, 10)</code>) to reduce gen-0 churn on the shared event loop, because a backend pause caused by GC propagates into WebSocket back-pressure, which propagates into UI hitches that <em>look</em> like audio glitches even when they aren't.</p>
+<h2 id="3-smoothing-discrete-becomes-continuous">3. Smoothing: discrete becomes continuous</h2>
+<p>Every parameter that affects DSP goes through <code>ParameterBridge</code> (<code>juce-engine/Source/ParameterBridge.cpp</code>). The bridge:</p>
+<ul>
+<li>Holds a JUCE <code>SmoothedValue&lt;float&gt;</code> per parameter with a configurable ramp time (10 ms default for MIDI CC, longer for snapshot recall).</li>
+<li>Receives discrete value changes via a lock-free SPSC ring (parameter writes never block the audio thread).</li>
+<li>Applies smoothing per audio block. A jump from 0.0 to 1.0 becomes a 480-sample ramp at 48 kHz with a 10 ms ramp — well below the click threshold.</li>
+</ul>
+<p>When lock contention happens during RT processing, the bridge falls back to immediate application (<code>std::try_to_lock</code> then bypass smoothing). The reasoning: a single un-ramped sample is less audible than a missed callback. This is the only case where the bridge is allowed to be discontinuous, and it is rare in practice.</p>
+<h2 id="4-atomic-bypass-dont-mutate-the-graph">4. Atomic bypass: don't mutate the graph</h2>
+<p>Plugin enable/disable is <strong>never</strong> a graph topology change. Each processor (<code>DynamicsProcessor</code>, <code>ConvolutionProcessor</code>, <code>NAMProcessor</code>, etc.) carries its own <code>std::atomic&lt;bool&gt; bypass_</code>. The audio callback reads it once per block; if <code>true</code>, it copies input to output and skips the DSP. The graph stays connected, the buffer flow stays consistent, and the bypass is sample-accurate.</p>
+<p>Graph reshape — adding a plugin, replacing a chain — is gated by <code>chainMutex_</code> in <code>JuceAudioGraph</code> and uses JUCE's <code>AudioProcessorGraph</code> whose connection API is designed for safe mid-runtime mutation. <code>prepareToPlay()</code> is called on new nodes before they are wired in, so they are warm by the time audio reaches them. The graph rewire happens at a block boundary, never inside one.</p>
+<p>The recent fix in commit <code>2c8db49d</code> ("render every plugin instead of dropping unmatched ones") is part of the same discipline: a plugin that the chyron card couldn't match was previously <em>dropped</em> from the rendered graph. That is a topology change disguised as a UI bug. The fix preserves the plugin in the chain and renders it with a fallback descriptor.</p>
+<h2 id="5-stop-then-reconfigure-buffer-and-sample-rate">5. Stop-then-reconfigure: buffer and sample rate</h2>
+<p><code>setBufferSize()</code> and <code>setSampleRate()</code> (<code>juce-engine/Source/JuceAudioIO.h</code>) used to reallocate while the audio thread was live. That was the single largest source of glitches in 2026-02. The fix (2026-02-17):</p>
+<pre><code>stopAudio()           // wait for callback to drain
+reconfigureDevice()   // resize internal buffers
+restartAudio()        // reopen, prepareToPlay, go
+</code></pre>
+<p>This is mandatory for any operation that changes the size of pre-allocated state. The <code>Tier A</code> lock in CLAUDE.md (buffer=64, rate=48 kHz, backend=PipeWire) means these methods are rarely called in production — a runtime change is a controlled event, not a casual one.</p>
+<h2 id="6-hot-swap-of-heavy-assets-nam-and-ir">6. Hot-swap of heavy assets: NAM and IR</h2>
+<p>Two asset types deserve special treatment because they are large and their processors are stateful: NAM models (often 2–8 MB, with internal RNN state) and convolution IRs (multi-second files, partitioned FFT state).</p>
+<p>Both follow the same pattern:</p>
+<ol>
+<li>New asset is loaded on a <strong>background thread</strong>.</li>
+<li>Loader resamples to current sample rate, builds the FFT/network state.</li>
+<li>Atomic pointer swap installs the new asset.</li>
+<li>Old asset is released on the next collection.</li>
+</ol>
+<p><code>ConvolutionProcessor</code> adds <code>isModelLoading()</code> so downstream processors can defer until the swap completes. <code>NAMProcessor</code> does the same. The audio thread sees one block of the old model, then one block of the new — never half of each.</p>
+<h2 id="7-snapshot-recall-is-a-smoothed-apply">7. Snapshot recall is a smoothed apply</h2>
+<p>Snapshot activation is all-or-nothing at the <em>intent</em> level (see <em>Snapshot Single Source of Truth</em>), but parameter delivery to the engine routes through the parameter bridge. So even a complete state change — every plugin parameter at once — comes out as ramps, not steps. There is no separate "snapshot fader" because there does not need to be one. The same smoothing path that handles a CC handles snapshot recall.</p>
+<p>The exception is graph topology: if a snapshot adds or removes a plugin, that is a graph mutation and uses the atomic-bypass and stop-then-reconfigure rules above, not the smoother.</p>
+<h2 id="8-output-limiter-the-safety-net">8. Output limiter: the safety net</h2>
+<p>A <code>DynamicsProcessor</code> configured as <code>Mode::Limiter</code> (-0.5 dB threshold, 60 ms release) is unconditionally inserted at the master output. It is RT-safe, atomic-bypass-able, and built on <code>juce::dsp::Limiter&lt;float&gt;</code>. Its purpose is not loudness — it is to catch the unexpected. If a plugin overshoots, an IR introduces gain, or a NAM model peaks higher than expected, the limiter eats the transient instead of pushing speakers or ears past their limits. This is the digital equivalent of a hardware brick-wall and is treated as non-negotiable.</p>
+<h2 id="9-detection-the-rt-monitor">9. Detection: the RT monitor</h2>
+<p>Pre-allocation, smoothing, and atomic bypass are <em>prevention</em>. The platform also assumes prevention will fail and instruments the engine to catch it.</p>
+<p><code>app/services/rt_monitor.py</code> and <code>juce-engine/Source/JuceAudioIO.cpp</code> together track:</p>
+<ul>
+<li>Per-callback duration.</li>
+<li>Inter-callback interval jitter.</li>
+<li>A 2× expected-period threshold (<code>XRUN_JITTER_THRESHOLD</code>).</li>
+<li>A budget overrun threshold (callback time exceeds <code>numSamples / sampleRate</code>).</li>
+</ul>
+<p>Counters are atomic; history is a fixed-size deque that never reallocates. Statistics include min/max callback time, jitter estimate, p95/p99 — exposed via <code>/api/system/audio-status</code> for operators and Grafana.</p>
+<h2 id="10-proof-the-soak-harness">10. Proof: the soak harness</h2>
+<p>Prevention plus detection plus <em>demonstration</em> is what gets a release shipped. The <code>juce-random-effects-soak</code> skill (<code>.codex/skills/juce-random-effects-soak/scripts/run_juce_random_fx_soak.py</code>) randomises plugin chains and topology rotation while the engine runs for hours, with thresholds:</p>
+<ul>
+<li><code>--threshold-max-xruns 0</code> — zero xruns allowed in the steady state.</li>
+<li><code>--threshold-max-peak-jitter-ms 0.35</code> — 350 µs peak jitter ceiling.</li>
+<li>8-hour duration target for release-grade evidence.</li>
+</ul>
+<p>Output lands in <code>docs/fit-for-purpose-evidence/&lt;YYYYMMDD&gt;/</code> as JSON metrics plus a Markdown summary, ready to attach to an audit. The soak is the <em>only</em> artefact that can mark a release "ship-ready" on the audio side.</p>
+<h2 id="11-vocabulary-discipline">11. Vocabulary discipline</h2>
+<p>The codebase uses precise terms — "xrun", "jitter", "budget overrun", "click" — and avoids "glitch", which is too imprecise to act on. A bug report that says "I hear a click on snapshot recall" points at the smoother. "I see periodic xruns at 60 s intervals" points at scheduling. "Jitter rises after 4 hours" points at memory pressure or thermal. The vocabulary is the first step in the fix.</p>
+<h2 id="12-where-to-read-next">12. Where to read next</h2>
+<ul>
+<li><code>juce-engine/Source/ParameterBridge.cpp</code> — the smoothing layer.</li>
+<li><code>juce-engine/Source/JuceAudioIO.cpp</code> — the callback contract.</li>
+<li><code>app/services/rt_monitor.py</code> — the detection layer.</li>
+<li><code>.codex/skills/juce-random-effects-soak/</code> — the soak harness.</li>
+<li><code>docs/fit-for-purpose-evidence/</code> — historical evidence.</li>
+</ul>

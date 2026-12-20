@@ -1,0 +1,32 @@
+<h1 id="wl-crit-006-locked-build-repair-2026-08-09">WL-CRIT-006 locked-build repair — 2026-08-09</h1>
+<h2 id="scope">Scope</h2>
+<p>Repair the immutable candidate build's stale Cargo lock graph without changing<br>
+the manifest, release workflow, package policy, or current implementation work.</p>
+<h2 id="root-cause-and-correction">Root cause and correction</h2>
+<p>The workspace manifest already pins <code>jiff = 0.2.21</code>, and the committed<br>
+<code>mackesd</code> manifest consumes it for <code>workers/clock.rs</code>. <code>Cargo.lock</code> contained<br>
+the registry records for <code>jiff</code> and <code>jiff-static</code>, but the local <code>mackesd</code><br>
+package record did not list <code>jiff</code> in its dependency array. Therefore Cargo's<br>
+<code>--locked</code> resolver correctly refused the immutable candidate build.</p>
+<p>On BigBoy <code>172.20.0.130</code>, isolated slot <code>crit006-lock-r6</code>, the canonical command<br>
+<code>cargo update -p mackesd</code> reported zero package updates and generated exactly<br>
+one lockfile delta: adding <code>jiff</code> to the <code>mackesd</code> dependency list. No version,<br>
+source, or checksum was edited or changed manually.</p>
+<h2 id="focused-locked-proof">Focused locked proof</h2>
+<p>The following BigBoy command passed:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.130 MCNF_BUILD_SLOT=crit006-lock-r6 \
+  install-helpers/xcp-build.sh cargo test -p mackesd --lib \
+  --features async-services --locked \
+  workers::clock::tests::weekday_alarm_resolves_dst_and_advances_once_per_selected_civil_day \
+  -- --exact
+</code></pre>
+<p>Result: one test passed, zero failed, zero ignored, and 4,376 filtered out.<br>
+The locked graph compiled <code>jiff v0.2.21</code> and <code>mackesd v12.1.6</code> successfully.</p>
+<h2 id="separate-observed-blocker">Separate observed blocker</h2>
+<p>A diagnostic <code>cargo check -p mackesd --lib --features async-services --locked</code><br>
+accepted the repaired lock and compiled <code>jiff</code>, then failed on an existing<br>
+non-test feature-gating defect: production modules import cloud gate symbols<br>
+that <code>workers/cloud/mod.rs</code> currently re-exports only under <code>#[cfg(test)]</code>.<br>
+That Rust defect is outside this lockfile-only ownership scope and does not<br>
+invalidate the successful locked Clock/Jiff proof above.</p>
+<p>This repair does not create, sign, deploy, or attest a release candidate.</p>

@@ -1,0 +1,50 @@
+<h1 id="wl-func-021-source-aware-playlist-mutations-2026-08-06">WL-FUNC-021 — source-aware playlist mutations (2026-08-06)</h1>
+<p>Status: implementation slice complete; WL-FUNC-021 remains <code>Remaining</code> because<br>
+live two-catalog playback, provider/network acceptance, target/DLNA proof,<br>
+GUI-worker removal, and direct-DRM proof remain open.</p>
+<h2 id="invariant">Invariant</h2>
+<p>The daemon remains the sole Music playlist mutation authority. Existing<br>
+playlist update, delete, and reorder requests may use a non-legacy provider<br>
+only when the exact playlist variant is retained in the bounded catalog and a<br>
+currently admitted client has the same source identity. Legacy/unprojected<br>
+playlist rows continue to use the primary writer; arbitrary source identities<br>
+fail closed.</p>
+<h2 id="implementation">Implementation</h2>
+<ul>
+<li><code>crates/services/mde-musicd/src/bus_responder.rs</code> replaces the legacy-only<br>
+  playlist guard for update/delete/reorder with source-aware client admission.</li>
+<li>The helper validates playlist kind, checks exact retained catalog identity for<br>
+  non-legacy playlists, and resolves the matching admitted client before any<br>
+  provider mutation. Create remains on the primary writer because its request<br>
+  has no selected playlist source identity.</li>
+<li>The hostile regression gives the selected provider a successful response and<br>
+  the non-selected provider a failure response. It proves the selected client<br>
+  is used, then submits an unadmitted source identity and proves the mutation is<br>
+  refused before provider I/O.</li>
+</ul>
+<h2 id="farm-verification">Farm verification</h2>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.90 MCNF_BUILD_SLOT=func021-playlist-source-focused-r1 \
+  install-helpers/xcp-build.sh cargo test -p mde-musicd --lib \
+  bus_responder::tests::typed_playlist_mutation_uses_the_selected_admitted_provider \
+  -- --nocapture
+
+MCNF_BUILD_HOST=172.20.0.130 MCNF_BUILD_SLOT=func021-playlist-source-full-r1 \
+  install-helpers/xcp-build.sh cargo test -p mde-musicd -- --nocapture
+</code></pre>
+<ul>
+<li><code>.90</code> focused regression: <strong>1 passed, 0 failed</strong>; 159 tests filtered out.</li>
+<li>BigBoy <code>.130</code> full daemon suite: <strong>160 passed, 0 failed</strong>; doctests: <strong>0<br>
+  passed, 0 failed</strong>.</li>
+<li><code>.50</code> package-scoped <code>cargo fmt -p mde-musicd -- --check</code>: passed.</li>
+<li>Local <code>git diff --check</code> for the touched responder passed; no unrelated<br>
+  formatter rewrite was applied.</li>
+</ul>
+<h2 id="source-hash">Source hash</h2>
+<pre><code class="language-text">9c4904ff899365a8f07230dad8801bd64c47f18e4a1e0908df9dd24950d4ed92  crates/services/mde-musicd/src/bus_responder.rs
+</code></pre>
+<h2 id="open-acceptance">Open acceptance</h2>
+<p>This proves typed source admission and provider selection with fixture-backed<br>
+HTTP, not live cross-catalog playlist synchronization or audible playback.<br>
+Cross-source playlist creation, live provider outage behavior, downloads<br>
+migration, target/DLNA control, GUI-worker removal, and direct-DRM/live-seat<br>
+evidence remain required before WL-FUNC-021 closes.</p>

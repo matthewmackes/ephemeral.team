@@ -1,0 +1,61 @@
+<h1 id="mpx1-sysex-implementation-notes">MPX1 SysEx Implementation Notes</h1>
+<h2 id="frame-shape">Frame Shape</h2>
+<p>MAP2 MPX1 parameter transmit messages use this frame layout:</p>
+<ul>
+<li>Prefix: <code>F0 06 7F 11</code></li>
+<li>Address bytes: 4 bytes from registry <code>address_bytes</code></li>
+<li>Value: 14-bit split (<code>lo</code>, <code>hi</code>) using 7-bit packing</li>
+<li>Suffix: <code>F7</code></li>
+</ul>
+<p>Inbound decode accepts both the canonical MAP2 prefix and common Lexicon<br>
+hardware variants observed on live MPX units:</p>
+<ul>
+<li><code>F0 06 &lt;device_id&gt; &lt;function&gt; ... F7</code> (for example <code>F0 06 09 00 ... F7</code>)</li>
+<li>Optional one-byte command prefix before the 4-byte address payload</li>
+</ul>
+<p>Known decoded long-form command classes:</p>
+<ul>
+<li><code>... 01 02 ...</code>: program status frame (decoded to <code>current_program</code>)</li>
+<li><code>... 01 01 ...</code>: panel status frame (decoded to <code>control_value</code> telemetry)</li>
+</ul>
+<p>Strict-telemetry bridge behavior:</p>
+<ul>
+<li>When only <code>01 02</code> frames are present, service also emits <code>mpx1:panel_status</code><br>
+  inferred telemetry (<code>control=program_select</code>, <code>inferred_from=program_status</code>)<br>
+  so strict inbound qualification can observe hardware-origin panel activity.</li>
+</ul>
+<h2 id="value-encoding">Value Encoding</h2>
+<ul>
+<li>Encode: <code>value -&gt; lo = value &amp; 0x7F</code>, <code>hi = (value &gt;&gt; 7) &amp; 0x7F</code></li>
+<li>Decode: <code>(hi &lt;&lt; 7) | lo</code></li>
+<li>Value is normalized/clamped against registry range before transmit.</li>
+</ul>
+<h2 id="transport-behavior">Transport Behavior</h2>
+<ul>
+<li>Realtime-safe params are coalesced in a 40ms window.</li>
+<li>Non-realtime params dispatch immediately.</li>
+<li>Incoming SysEx updates shadow state and broadcasts websocket events.</li>
+</ul>
+<h2 id="midi-mapper-integration">MIDI Mapper Integration</h2>
+<ul>
+<li>Incoming CC events are captured and dispatched through active MIDI maps.</li>
+<li>Learn-mode stores next received CC/channel as a mapping target.</li>
+<li>Multiple mappings may share the same CC (macro behavior).</li>
+</ul>
+<h2 id="diagnostics">Diagnostics</h2>
+<ul>
+<li>Service captures traffic ring-buffer entries (<code>tx_sysex</code>, <code>rx_sysex</code>, <code>rx_cc</code>, errors).</li>
+<li><code>/api/mpx1/diagnostics</code> returns recent entries with hex strings for UI display.</li>
+<li><code>/api/mpx1/diagnostics/ping</code> provides API-path latency estimate.</li>
+<li>Inferred strict-bridge entries are logged as <code>rx_sysex_panel_inferred</code>.</li>
+</ul>
+<h2 id="known-quirks">Known Quirks</h2>
+<ul>
+<li>Registry coverage is complete, but not all inbound SysEx classes are currently<br>
+  mapped to param-level updates.</li>
+<li>Some MPX units emit long state/report SysEx frames (for example<br>
+<code>F0 06 09 00 01 01 ... F7</code>) that are captured in diagnostics but are not yet<br>
+  translated into per-parameter shadow-state changes.</li>
+<li><code>smoothing_ms</code> is persisted for mappings but interpolation behavior is currently baseline.</li>
+<li>Hardware round-trip latency depends on host MIDI stack and interface quality.</li>
+</ul>

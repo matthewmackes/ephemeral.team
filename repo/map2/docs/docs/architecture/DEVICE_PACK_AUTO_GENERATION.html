@@ -1,0 +1,186 @@
+<h1 id="device-pack-auto-generation-from-discovery-public-info">Device-Pack Auto-Generation from Discovery + Public Info</h1>
+<p><strong>Author:</strong> T2492 epic kickoff (2026-05-02)<br>
+<strong>Status:</strong> Design — kickoff commit ships this doc + worklist entry + the T2492-1 vertical slice (Mixxx refresh + lookup index + USB-IF + backend service + frontend modal). Subsequent iters handle T2492-2 through T2492-5.<br>
+<strong>Template precedent:</strong> <a href="MIDI_SERVICES.md">MIDI_SERVICES.md</a>, <a href="AVB_SERVICES.md">AVB_SERVICES.md</a>.</p>
+<hr>
+<h2 id="1-why-this-exists">1. Why this exists</h2>
+<p>The MAP2 device-pack model (T2459) presumes vendor-curated <code>.MAP2.yaml</code> profiles under <code>device-packs/&lt;vendor&gt;/&lt;model&gt;/</code>. In practice vendors do not write packs for niche audio platforms; operators have to. When an unknown USB MIDI adapter is plugged in, the system today shows it as a generic ALSA port with no first-party editor — every binding has to be authored from scratch.</p>
+<p>T2492 closes that gap with an auto-generator that:</p>
+<ol>
+<li>Detects an unknown USB MIDI adapter via the existing <code>useDeviceConnections</code> WebSocket.</li>
+<li>Looks the device up in the in-tree Mixxx mapping corpus (VID:PID exact match) + USB-IF vendor table.</li>
+<li>Synthesizes a draft <code>.MAP2.yaml</code> manifest + skeleton XML mapping + skeleton JS script.</li>
+<li>Walks the operator through a 5-step Carbon Modal wizard to review, edit, and commit the draft to disk.</li>
+</ol>
+<p>No live network calls. No vendor cooperation required. All enrichment data is staged in the repo at install time.</p>
+<hr>
+<h2 id="2-locked-decisions-5-question-protocol-2026-05-02">2. Locked decisions (5-question protocol, 2026-05-02)</h2>
+<p>Recorded in <a href="../PROJECT_WORKLIST.md">PROJECT_WORKLIST.md T2492 entry</a>. One-line summary per question:</p>
+<table>
+<thead>
+<tr>
+<th>Q</th>
+<th>Decision</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Q1</td>
+<td><strong>D</strong> — Mixxx imports + USB-IF, no live API calls.</td>
+</tr>
+<tr>
+<td>Q2</td>
+<td><strong>B-via-Modal</strong> — multi-step wizard rendered as Carbon Modal, not a separate route.</td>
+</tr>
+<tr>
+<td>Q3</td>
+<td><strong>D</strong> — dual entry: Carbon Tag on <code>/midi/connections</code> + InlineNotification banner on <code>/midi/devices</code>.</td>
+</tr>
+<tr>
+<td>Q4</td>
+<td><strong>A</strong> — VID:PID exact match only against the Mixxx index.</td>
+</tr>
+<tr>
+<td>Q5</td>
+<td><strong>D</strong> — big-bang kickoff: full T2492-1 vertical slice in one commit.</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="3-lookup-index-format">3. Lookup index format</h2>
+<h3 id="31-device-packs_lookup-indexmixxx-controllersjson">3.1 <code>device-packs/_lookup-index/mixxx-controllers.json</code></h3>
+<p>Built at install time from <code>device-packs/_mixx-imports/res/controllers/*.midi.xml</code>. One entry per Mixxx mapping that declares a USB VID:PID in its <code>&lt;info&gt;</code> block.</p>
+<pre><code class="language-jsonc">{
+  &quot;schema_version&quot;: 1,
+  &quot;generated_at&quot;: &quot;2026-05-02T...Z&quot;,
+  &quot;mixxx_upstream_commit&quot;: &quot;&lt;hash from MANIFEST.yaml&gt;&quot;,
+  &quot;entries&quot;: [
+    {
+      &quot;vid&quot;: &quot;0x17cc&quot;,
+      &quot;pid&quot;: &quot;0x0808&quot;,
+      &quot;vendor_name&quot;: &quot;Native Instruments&quot;,
+      &quot;device_name&quot;: &quot;Maschine MK1&quot;,
+      &quot;mapping_file&quot;: &quot;res/controllers/Native_Instruments_Maschine_MK1.midi.xml&quot;,
+      &quot;script_files&quot;: [&quot;res/controllers/Native_Instruments_Maschine_MK1-scripts.js&quot;],
+      &quot;supports_sysex&quot;: false,
+      &quot;default_channel&quot;: 1
+    }
+  ]
+}
+</code></pre>
+<h3 id="32-device-packs_lookup-indexusbids">3.2 <code>device-packs/_lookup-index/usb.ids</code></h3>
+<p>Verbatim mirror of <code>http://www.linux-usb.org/usb.ids</code> (~600 KB, public domain content but the parser is the only thing we ship). Used as the secondary lookup for vendor-name fallback when a device's VID has no Mixxx entry.</p>
+<p>Refreshed by <code>scripts/refresh_lookup_index.py</code> on operator demand or at install.</p>
+<hr>
+<h2 id="4-wizard-step-plan">4. Wizard step plan</h2>
+<p>The Carbon Modal renders a <code>ProgressIndicator</code> with 5 steps. Each step is a panel inside the modal body; navigation via Next/Back buttons in the modal footer.</p>
+<h3 id="step-1-detected-device-summary">Step 1 — Detected device summary</h3>
+<p>Read-only display of:<br>
+- USB descriptor (VID:PID, manufacturer string, product string)<br>
+- ALSA client/port name as enumerated by the controller-host daemon<br>
+- Detection timestamp + hot-plug source (USB / IPMidi / virtual)</p>
+<h3 id="step-2-enrichment-lookup-results">Step 2 — Enrichment lookup results</h3>
+<p>Calls <code>POST /api/midi/devices/auto-generate/lookup</code> with the USB descriptor.</p>
+<p>Backend returns:<br>
+- Mixxx match: hit or miss. On hit, the matched mapping filename + its <code>&lt;info&gt;</code> block content.<br>
+- USB-IF match: vendor name (always present unless VID is missing).</p>
+<p>UI shows both results as Carbon Tiles. Operator chooses "Use Mixxx template" (when match) or "Generate from scratch".</p>
+<h3 id="step-3-review-synthesized-manifest">Step 3 — Review synthesized manifest</h3>
+<p>Backend renders the <code>.MAP2.yaml</code> content in a Carbon <code>CodeSnippet</code> (read-only multiline). Manifest carries:<br>
+- <code>name</code>, <code>vendor</code>, <code>model</code> (from USB descriptor + USB-IF or Mixxx)<br>
+- <code>transport: midi</code><br>
+- <code>usb_vid_pid</code>, <code>alsa_match_patterns</code><br>
+- <code>runtime_extra.created_via: "auto-generator"</code><br>
+- <code>runtime_extra.mixxx_template: "&lt;filename&gt;"</code> when applicable</p>
+<p>Operator clicks "Looks good" or "Back to step 2".</p>
+<h3 id="step-4-edit-xml-js-scaffolding">Step 4 — Edit XML / JS scaffolding</h3>
+<p>Two Carbon <code>TextArea</code> fields (one for XML, one for JS). Pre-filled with either the Mixxx template (verbatim copy preserving GPL-2.0-or-later attribution) or a minimal skeleton with TODO comments.</p>
+<p>This step is intentionally low-tech in the kickoff slice. T2492-2 adds syntax highlighting and per-control-block inline editing.</p>
+<h3 id="step-5-commit">Step 5 — Commit</h3>
+<p>Calls <code>POST /api/midi/devices/auto-generate/commit</code> with the final manifest + XML + JS contents.</p>
+<p>Backend:<br>
+- Validates the YAML manifest structure.<br>
+- Writes files to <code>device-packs/&lt;vendor&gt;/&lt;model&gt;/.MAP2.yaml</code>, <code>.../mapping.xml</code>, <code>.../scripts.js</code>.<br>
+- Reloads the ProfileRegistry so the new pack is immediately available without backend restart.<br>
+- Returns the canonical <code>profile_key</code> for the new pack.</p>
+<p>UI shows a Carbon InlineNotification with a link to the new pack's detail page at <code>/midi/devices/&lt;profile_key&gt;</code>.</p>
+<hr>
+<h2 id="5-backend-surface">5. Backend surface</h2>
+<h3 id="51-service-appservicesdevice_pack_auto_gen">5.1 Service: <code>app/services/device_pack_auto_gen/</code></h3>
+<pre><code>device_pack_auto_gen/
+├── __init__.py
+├── lookup.py          # MixxxLookup + UsbIfLookup classes
+├── synthesis.py       # ManifestSynthesizer + XmlScaffolder + JsScaffolder
+└── writer.py          # PackWriter (validates + commits to disk + reloads registry)
+</code></pre>
+<h3 id="52-routes-under-apimididevicesauto-generate">5.2 Routes (under <code>/api/midi/devices/auto-generate/</code>)</h3>
+<ul>
+<li><code>POST /lookup</code> — body: <code>{ usb_vid: "0x17cc", usb_pid: "0x0808", alsa_name: "..." }</code>. Returns <code>{ mixxx_match: {...} | null, usbif_match: {...} | null }</code>.</li>
+<li><code>POST /synthesize</code> — body: lookup result + operator's "use template / from scratch" choice. Returns <code>{ manifest_yaml: "...", mapping_xml: "...", scripts_js: "..." }</code>.</li>
+<li><code>POST /commit</code> — body: final synthesized content + target <code>vendor</code> + <code>model</code>. Returns <code>{ profile_key: "...", path: "device-packs/&lt;vendor&gt;/&lt;model&gt;/" }</code>. Reloads ProfileRegistry on success.</li>
+</ul>
+<hr>
+<h2 id="6-frontend-surface">6. Frontend surface</h2>
+<h3 id="61-component-websrcappcomponentsdevicepackgeneratordevicepackgeneratormodaltsx">6.1 Component: <code>web/src/app/components/DevicePackGenerator/DevicePackGeneratorModal.tsx</code></h3>
+<p>Carbon Modal with <code>ProgressIndicator</code>, 5 step panels, Next/Back/Cancel/Commit footer buttons. Lazily loaded — operators don't pay the bundle cost unless they actually open the modal.</p>
+<h3 id="62-trigger-entry-points">6.2 Trigger entry points</h3>
+<ul>
+<li><strong><code>/midi/connections</code></strong>: each row in <code>MidiHubConnectedDevicesReport</code> gets a yellow Carbon <code>Tag</code> with copy "Unknown device — generate pack" when <code>device.profile_id == null</code>. Click opens the modal with the device's USB descriptor.</li>
+<li><strong><code>/midi/devices</code></strong>: top-of-page Carbon <code>InlineNotification</code> reading "N adapters have no device-pack" when ≥1 unrecognized adapter is connected. Click opens the modal with a list-picker.</li>
+</ul>
+<hr>
+<h2 id="7-license-provenance">7. License + provenance</h2>
+<p>When the generator copies a Mixxx mapping XML/JS as the template:<br>
+- Original Mixxx file headers are preserved verbatim (GPL-2.0-or-later license lines stay intact).<br>
+- The synthesized <code>.MAP2.yaml</code> carries <code>runtime_extra.mixxx_template</code> and <code>runtime_extra.mixxx_upstream_commit</code> for traceability.<br>
+- The MAP2 manifest itself is AGPL-3.0-or-later (the platform's license); the embedded XML+JS retain their Mixxx GPL-2.0-or-later headers because that's where the substance came from.</p>
+<p>This matches the T2459 license posture: AGPLv3 is allowed to import GPL-2.0-or-later via the GPLv3 upward chain. License-compatible direction.</p>
+<hr>
+<h2 id="8-subtask-breakdown">8. Subtask breakdown</h2>
+<p>T2492-1 (this kickoff) ships an end-to-end thin slice across all 7 surfaces. T2492-2 through T2492-5 polish:</p>
+<ul>
+<li><strong>T2492-2</strong> — Operator-curated edits inside steps 3-4 (Carbon SyntaxHighlighter + per-block edit).</li>
+<li><strong>T2492-3</strong> — XML/JS scaffolding sophistication for the no-Mixxx-match path.</li>
+<li><strong>T2492-4</strong> — Commit auditability: structured <code>runtime_extra</code> provenance fields enforced at write time.</li>
+<li><strong>T2492-5</strong> — Closeout: evidence run, doc updates, test totals.</li>
+</ul>
+<hr>
+<h2 id="85-runtime-state-directory-t2492-1a-fix-2026-05-02">8.5 Runtime state directory (T2492-1a fix, 2026-05-02)</h2>
+<p><strong>Bug surfaced post-kickoff</strong>: the original PackWriter wrote to the<br>
+in-tree <code>device-packs/</code> directory, which is read-only on production<br>
+backends (the systemd unit mounts the repo r/o for isolation).<br>
+Operator-generated packs need a writable, durable target that's<br>
+distinct from the version-controlled vendor catalog.</p>
+<p><strong>Fix</strong>: per CLAUDE.md's Configuration Authority Model, operator-state<br>
+that survives reinstalls lives under <code>/var/lib/map2/</code>. PackWriter<br>
+now resolves its target dir in this order:</p>
+<ol>
+<li><code>MAP2_DEVICE_PACKS_RUNTIME_DIR</code> env var — explicit override; used<br>
+   by tests + advanced operators who want a custom path.</li>
+<li><code>/var/lib/map2/device-packs/</code> if writable.</li>
+<li><code>~/.map2/device-packs/</code> as the user-state fallback. Always<br>
+   creatable from the backend's process user.</li>
+</ol>
+<p>The in-tree <code>device-packs/</code> mirror stays for vendor-curated profiles<br>
+(read-only catalog). The runtime ProfileRegistry needs to load packs<br>
+from BOTH directories — in-tree for the vendor catalog, runtime-state<br>
+for operator-generated packs. The registry-merge wiring is queued as<br>
+<strong>T2492-2</strong> because it requires changes to <code>MidiDeviceRegistry</code> that<br>
+need bench validation with the controller-host daemon.</p>
+<p>The commit response carries <code>runtime_packs_dir</code> so operators can see<br>
+where their pack landed; <code>GET /api/midi/devices/auto-generate/diagnostics</code><br>
+also reports the resolved target + writable status as a quick health<br>
+check.</p>
+<p>The route also wraps <code>OSError</code> into <code>HTTPException(400, detail=…)</code><br>
+with operator-actionable text (the previous version bubbled a raw<br>
+500 + <code>Internal Server Error</code>, which surfaced the bug to operators<br>
+as an opaque generic message instead of a "set this env var or grant<br>
+write access to that path" instruction).</p>
+<hr>
+<h2 id="9-honest-scope-notes">9. Honest scope notes</h2>
+<ul>
+<li><strong>No fuzzy name matching in T2492-1.</strong> Mixxx mappings without VID:PID are invisible to the lookup. Operator can still go through the wizard with "Generate from scratch" path. Future T2492-followup may add name-string fuzzy matching.</li>
+<li><strong>No live API calls.</strong> All enrichment data is in-tree at runtime. Refresh of Mixxx + USB-IF is a separate operator-driven script (<code>scripts/refresh_lookup_index.py</code>).</li>
+<li><strong>Daemon dependency.</strong> The trigger entry points only fire when <code>useDeviceConnections</code> reports unknown devices, which itself requires the <code>map2-controller-host</code> daemon to be running. This epic does not fix the daemon-not-running case (separate T2459-H operational issue).</li>
+<li><strong>No bundled vendor SysEx ID database.</strong> The MIDI Manufacturers Association SysEx ID list is publicly available but not staged in T2492-1. If operators need SysEx-based device identification (for adapters that don't expose USB descriptors meaningfully) that's a T2492-followup.</li>
+</ul>

@@ -1,0 +1,53 @@
+<h1 id="adr-0015-daemon-owned-multi-destination-and-modifier-layer-contract">ADR-0015: Daemon-owned multi-destination and modifier-layer contract</h1>
+<p><strong>Status:</strong> Proposed — implementation remains gated by validation and hardware qualification.<br>
+<strong>Date:</strong> 2026-09-08</p>
+<h2 id="decision">Decision</h2>
+<p>W165 must extend the daemon-owned mapping model rather than encode layers in the browser. The<br>
+existing <code>ControlMapping</code> is deliberately single-destination (<code>destination_endpoint</code>, profile,<br>
+effect, and parameter) and <code>ControlMappingStore</code> is generation-guarded and persisted through the<br>
+configuration document. A future versioned contract should therefore represent an ordered list of<br>
+destination bindings plus an optional mutually-exclusive modifier-layer selector, with the<br>
+effective mapping projection computed by the daemon for snapshots, events, LED intent, and MIDI<br>
+dispatch.</p>
+<p>The browser may edit drafts and display the effective projection, but it must not independently<br>
+combine base, scene, and modifier mappings. Scene activation is already daemon-owned through<br>
+<code>Project.scenes</code>, <code>active_scene</code>, and <code>compile_scene_actions</code>; scene changes must clear the active<br>
+modifier before publishing the new effective projection.</p>
+<h2 id="current-compatibility-baseline">Current compatibility baseline</h2>
+<p>The persisted <code>ControlMapping</code> currently contains <code>id</code>, controller profile, physical source id,<br>
+source endpoint/kind/channel/number, one optional destination channel, one destination endpoint,<br>
+destination profile/effect/parameter, <code>MappingBehavior</code>, <code>enabled</code>, and <code>profile_version</code>. The<br>
+store rejects duplicate physical sources and duplicate destination tuples during generation-guarded<br>
+commit. A future versioned destination-list shape must preserve every one of these fields for the<br>
+single-binding case and make any normalization explicit rather than silently selecting a target.<br>
+Authoritative source anchors: <code>crates/config/src/lib.rs:206-236</code> for the persisted field set and<br>
+<code>crates/config/src/lib.rs:344-396</code> for generation-guarded collision checks.</p>
+<h2 id="required-invariants-before-implementation">Required invariants before implementation</h2>
+<ul>
+<li>Every destination binding has a stable identity, endpoint, profile, effect, parameter, channel,<br>
+  and behavior; ordering is deterministic and duplicates are rejected.</li>
+<li>At most one modifier layer is active. A layer switch replaces the effective assignment set;<br>
+  toggling the active layer returns to base.</li>
+<li>Scene activation clears modifier state atomically with the scene generation update.</li>
+<li>Existing single-destination mappings round-trip without migration loss; displaced controls are<br>
+  reported rather than silently deleted.</li>
+<li>Effective mappings, save acknowledgements, reconnect snapshots, and LED intent share one daemon<br>
+  generation. Unsupported LED readback remains explicitly unknown.</li>
+</ul>
+<h2 id="evidence-and-source-boundaries">Evidence and source boundaries</h2>
+<p>The source-backed baseline is <code>crates/config/src/lib.rs</code> (<code>ControlMapping</code>,<br>
+<code>ControlMappingStore</code>, <code>Project</code>, and <code>active_scene</code>) and <code>apps/mackesd/src/startup_restore.rs</code><br>
+(<code>compile_scene_actions</code> and active-scene persistence). The current IPC mapping envelope exposes<br>
+single-destination records and has no persisted modifier field. No new JSON shape or MIDI/LED<br>
+behavior is claimed by this ADR; schema and protocol changes require a follow-up implementation<br>
+ADR, fixtures, migration tests, and exact Novation manufacturer/profile references. The hardware<br>
+constraints are governed by <code>docs/decisions/ADR-0010-launch-control-xl-mk2-factory-template-1.md</code>,<br>
+<code>docs/decisions/ADR-0011-launch-control-xl-programmer-contract.md</code>, and the Novation reconciliation<br>
+section of <code>docs/device-feature-inventory.md</code>; in particular, unsupported LED readback must remain<br>
+unknown and no fictional control addresses may be introduced.</p>
+<h2 id="consequence">Consequence</h2>
+<p>W165 remains intentionally open. This ADR prevents a UI-only implementation from creating state<br>
+that the daemon cannot persist, reconcile, or recover. Existing mappings and the current W161<br>
+surface remain unchanged until the contract is implemented and qualified.</p>
+<p>The lossless schema checkpoint is captured separately in ADR-0017; it is a proposal only and does<br>
+not authorize runtime adoption.</p>

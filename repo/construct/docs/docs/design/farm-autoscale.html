@@ -1,0 +1,154 @@
+<h1 id="farm-autoscale-demand-driven-elastic-build-farm-tofu-lifecycle">FARM-AUTOSCALE — demand-driven elastic build farm (tofu lifecycle)</h1>
+<p><strong>Operator directive (2026-06-24):</strong> <em>"Using Tofu, add auto-scaling and full<br>
+lifecycle to the VM and POD resources in the FARM. A very large heavy-resource VM<br>
+should be available for builds on BigBoy, but spun down when several VMs need the<br>
+same hardware for normal build VMs or agents — and likewise on the two smaller Xen<br>
+hosts. The pipeline should create and destroy resources for the best on-demand use<br>
+of the hardware."</em></p>
+<p>Today the farm is <strong>4 always-on, fixed-size build VMs</strong> (<code>mcnf-build-50/51/52/53</code>,<br>
+build-VM IPs <code>.50</code>/<code>.90</code>/<code>.130</code>/<code>.170</code>, one per dom0 — canonical roster<br>
+<code>install-helpers/farm-topology.sh</code>). The first three are declared in <code>infra/tofu/</code>; the<br>
+4th dom0 <strong>XEN-194</strong> (<code>.170</code>) is live but <strong>not yet in the elastic tofu model</strong><br>
+(<code>infra/tofu/variables.tf</code> validates only 3 dom0 keys — a known IaC gap). The directive<br>
+makes each dom0 <strong>elastic</strong>: it runs <em>either</em> one hardware-maxing big VM <em>or</em> several<br>
+small VMs / agent pods, created and destroyed by tofu to fit the live build workload.</p>
+<h2 id="locks-operator-survey-2026-06-24">Locks (operator survey, 2026-06-24)</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>L1</td>
+<td>Scaling trigger</td>
+<td><strong>Demand from the build queue</strong> — an autoscaler reads the worklist's <code>@farm</code> job queue; a heavy/whole-workspace build → a big VM; many small per-crate builds or agent jobs → several small VMs. No tags to maintain.</td>
+</tr>
+<tr>
+<td>L2</td>
+<td>Orchestrator</td>
+<td><strong>Extend the FARM-AUTO reconciler</strong> — the no-AI GitOps reconciler (DRAIN-ENGINE / §10) gains a <code>farm-autoscaler</code> reconcile step that runs <code>tofu apply</code>/<code>destroy</code> from the live queue. No AI tokens in the loop.</td>
+</tr>
+<tr>
+<td>L3</td>
+<td>Lifecycle</td>
+<td><strong>Warm pool, scale-to-zero + snapshot-reset</strong> — build VMs are clones of <code>MDE-VM-golden</code>, scaled up on demand, snapshot-reset to a clean post-toolchain baseline between jobs, scaled to <strong>zero</strong> when idle. tofu owns the count/shape.</td>
+</tr>
+<tr>
+<td>L4</td>
+<td>Contention</td>
+<td><strong>Mutually-exclusive shapes, demand wins</strong> — a dom0 runs EITHER 1 big VM OR N small VMs; the autoscaler destroys one shape to free the hardware for the other, decided by live queue priority.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="the-dom0-substrate-cold-facts">The dom0 substrate (cold facts)</h2>
+<table>
+<thead>
+<tr>
+<th>dom0</th>
+<th>host</th>
+<th>capacity</th>
+<th>big shape (≈whole host)</th>
+<th>small shape</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>XEN-BIGBOY</strong></td>
+<td>172.20.145.165</td>
+<td>12c / 32 GiB · 398 GiB SR</td>
+<td><code>mcnf-build-big-52</code> ~10 vCPU / 26 GiB</td>
+<td>N× 4 vCPU / 8–16 GiB</td>
+</tr>
+<tr>
+<td>XEN-HOME-SERVICES</td>
+<td>172.20.0.9</td>
+<td>4c / 24 GiB</td>
+<td>~3 vCPU / 18 GiB</td>
+<td>1–2× small</td>
+</tr>
+<tr>
+<td>KVM-XCP1</td>
+<td>172.20.145.193</td>
+<td>4c / 23 GiB</td>
+<td>~3 vCPU / 18 GiB</td>
+<td>1–2× small</td>
+</tr>
+<tr>
+<td>XEN-194 <em>(4th dom0)</em></td>
+<td>172.20.145.194</td>
+<td>4c (RAM/SR not cold-verified)</td>
+<td>~3 vCPU</td>
+<td>1–2× small</td>
+</tr>
+</tbody>
+</table>
+<p><strong>XEN-194</strong> is the farm's 4th dom0 (build VM <code>.170</code>, heavy cap 2), verified live<br>
+2026-07-01 — a 4-core host like XEN-HOME-SERVICES / KVM-XCP1, but its RAM/SR are not yet<br>
+cold-verified and it is <strong>not yet in the elastic tofu model</strong> (<code>infra/tofu/variables.tf</code><br>
+validates only 3 dom0 keys — a known IaC gap). Canonical roster (4 dom0s / 9 heavy<br>
+slots): <code>install-helpers/farm-topology.sh</code>.</p>
+<h2 id="architecture-two-level-elastic-scaler">Architecture (two-level elastic scaler)</h2>
+<pre><code>worklist @farm queue ──▶ FARM-AUTO reconciler (timer, no AI)
+                          └─ farm-autoscaler step:
+   1. read pending jobs → classify each: BIG (whole-workspace/release) | SMALL (per-crate / agent pod)
+   2. per dom0, choose ONE shape (L4 mutual exclusion):  big | small×N | off
+   3. write infra/tofu shape vars → `tofu apply`  (clone from MDE-VM-golden, scale-to-zero idle)
+   4. between jobs: `xe snapshot-revert` the VM to its clean post-toolchain snapshot (L3)
+   5. dispatch the job to the provisioned VM; POD level: cap podman build/agent pods per VM to its vCPU/RAM
+</code></pre>
+<ul>
+<li><strong>The queue is the only signal (L1).</strong> A job's shape is inferred from its kind: a<br>
+<code>cargo build --workspace --release</code> / RPM cut = <strong>BIG</strong> (wants a whole dom0); a<br>
+<code>cargo build -p &lt;crate&gt;</code> or an agent pod = <strong>SMALL</strong>. The autoscaler counts the<br>
+  pending big-vs-small mix per target dom0.</li>
+<li><strong>VM level (Xen, per dom0):</strong> tofu's <code>build-vms.tf</code> computes the VM set from a<br>
+  per-dom0 <code>shape</code> var (<code>big</code> / <code>small</code> / <code>off</code>) + <code>small_count</code>. <code>tofu apply</code><br>
+  converges; idle → <code>off</code> (scale-to-zero). VMs clone <code>MDE-VM-golden</code> (XCP-2) +<br>
+  ansible toolchain (already in <code>infra/</code>).</li>
+<li><strong>POD level (podman, per VM):</strong> within a small VM, agent/build pods scale up to<br>
+  the VM's core/RAM budget; the autoscaler folds pod demand into the shape choice<br>
+  (many pods queued for one dom0 → small×N rather than one big).</li>
+<li><strong>Mutual exclusion + drain (L4):</strong> switching a dom0's shape first <strong>drains</strong> the<br>
+  current jobs (lets them finish), then <code>tofu destroy</code> the old shape and <code>apply</code> the<br>
+  new. Hysteresis/debounce (a min dwell time) prevents thrashing against tofu's<br>
+  ~minutes apply latency.</li>
+<li><strong>Snapshot-reset (L3):</strong> each freshly-toolchained build VM gets a <code>clean</code><br>
+  snapshot; inter-job reset is a fast <code>xe snapshot-revert</code> rather than a re-clone —<br>
+  clean state without the full clone/boot cost. Cargo's <code>target/</code> persists <em>within</em><br>
+  a job's VM (warm incremental); reset returns to the golden baseline.</li>
+</ul>
+<h2 id="acceptance-each-runtime-observable">Acceptance (each runtime-observable)</h2>
+<ul>
+<li>A queued whole-workspace/release build → autoscaler tofu-provisions the <strong>big</strong> VM<br>
+  on its dom0 (≈ all the hardware), runs it, then scales it down.</li>
+<li>Many queued per-crate builds / agent pods → autoscaler provisions <strong>several small</strong><br>
+  VMs (spread across dom0s), runs them in parallel, scales to <strong>zero</strong> after.</li>
+<li>A dom0 is <strong>never</strong> running big + small simultaneously (mutual exclusion verified).</li>
+<li>Idle farm → <strong>zero</strong> build VMs running (scale-to-zero; the dom0s sit free).</li>
+<li><strong>Zero AI tokens</strong> spent in the autoscale loop (the reconciler drives tofu).</li>
+<li>Inter-job VM state is the clean golden baseline (snapshot-revert verified).</li>
+</ul>
+<h2 id="risks">Risks</h2>
+<ul>
+<li><strong>tofu apply/destroy latency (~minutes)</strong> vs. build duration → hysteresis + a<br>
+  min-dwell so a dom0 doesn't flap shapes; batch the apply per tick.</li>
+<li><strong>Snapshot-revert correctness</strong> — the <code>clean</code> baseline must carry the toolchain +<br>
+  sccache priming but no job state; verify on a reset drill.</li>
+<li><strong>SR / disk pressure</strong> on the dom0s from clones + snapshots → cap concurrent VMs<br>
+  per dom0 to its SR headroom; the disk-watchdog class applies on-VM too.</li>
+<li><strong>XO (Xen Orchestra) API availability</strong> for tofu apply — degrade to the last-good<br>
+  topology if XO is unreachable; never strand a running build.</li>
+<li><strong>Thrash under a mixed queue</strong> (big + small interleaved) → priority rule: a big<br>
+  build waits for a min batch of smalls to drain, and vice-versa, rather than<br>
+  flipping every tick.</li>
+</ul>
+<h2 id="out-of-scope">Out of scope</h2>
+<ul>
+<li>Cross-dom0 live migration (XCP-ng pools are per-dom0 here).</li>
+<li>Replacing the operator-gated <code>/release</code> cut.</li>
+<li>Public cloud burst (DO/lighthouse infra stays separate).</li>
+</ul>

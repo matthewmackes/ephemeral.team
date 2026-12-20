@@ -1,0 +1,37 @@
+<h1 id="wl-ux-013-s3-24-hour-history-filter-boundary-r8">WL-UX-013 S3 — 24-hour history filter boundary (R8)</h1>
+<p>Date: 2026-08-09</p>
+<h2 id="gap-and-correction">Gap and correction</h2>
+<p>The Health modal's bounded eight-row recurrence page filtered by node but did<br>
+not enforce its promised 24-hour history window. A matching record of any age<br>
+could displace a recent row, and hostile unresolved or future-dated records<br>
+could be rendered as resolved history.</p>
+<p><code>health_modal.rs</code> now derives an inclusive 24-hour window from the signed<br>
+snapshot's <code>generated_at_ms</code>. Filtering happens before bounded ranking and<br>
+recurrence counting. A row participates only when it belongs to the selected<br>
+node and has <code>resolved_at_ms</code> in<br>
+<code>generated_at_ms - 24 hours ..= generated_at_ms</code>; saturating subtraction keeps<br>
+the lower boundary valid near epoch zero. Using snapshot time rather than wall<br>
+clock time also makes a single snapshot's page stable across repaints.</p>
+<p>The hostile regression admits records exactly at both window boundaries while<br>
+rejecting a critical record one millisecond too old, a critical record one<br>
+millisecond in the future, and a critical record with no resolution timestamp.<br>
+The excluded high-severity records therefore cannot displace valid recent<br>
+history.</p>
+<h2 id="focused-verification">Focused verification</h2>
+<p>BigBoy (<code>172.20.0.130</code>), slot <code>ux013-history-filter-r8</code>:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.130 MCNF_BUILD_SLOT=ux013-history-filter-r8 \
+  install-helpers/xcp-build.sh cargo test -p mde-shell-egui \
+  health_modal::tests::history_filter_rejects_out_of_window_future_and_unresolved_records \
+  -- --exact
+
+test health_modal::tests::history_filter_rejects_out_of_window_future_and_unresolved_records ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1506 filtered out
+</code></pre>
+<p>The same synced BigBoy slot passed a direct <code>rustfmt --edition 2021 --check</code><br>
+for <code>crates/desktop/mde-shell-egui/src/health_modal.rs</code>. Scoped<br>
+<code>git diff --check</code> also passed. The earlier machine 9 attempt was deliberately<br>
+stopped for host-capacity enforcement and is not counted as verification.</p>
+<h2 id="remaining-s3-scope">Remaining S3 scope</h2>
+<p>This closes one concrete modal filter-correctness gap. Durable 24-hour history<br>
+storage, explicit operator filter combinations and paging controls, restart<br>
+behavior, export/detail redaction, packaging, and five-seat proof remain open.</p>

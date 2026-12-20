@@ -1,0 +1,300 @@
+<h1 id="map2-audio-platform-fhs-install-layout">MAP2 Audio Platform — FHS Install Layout</h1>
+<p><strong>Status:</strong> Authoritative — T2529 Q3 lock 2026-05-15<br>
+<strong>Maintainer:</strong> Platform Audio team<br>
+<strong>See also:</strong> <a href="SERVICE_USER.md"><code>SERVICE_USER.md</code></a>, <a href="SECURITY_MODEL.md"><code>SECURITY_MODEL.md</code></a></p>
+<hr>
+<h2 id="tldr">TL;DR</h2>
+<p>MAP2 installs into a strict <a href="https://refspecs.linuxfoundation.org/fhs.shtml">FHS §3</a><br>
+split across seven canonical roots. The Python path authority<br>
+(<code>app/paths.py</code> — <code>Map2Paths</code>) resolves every path through env-var-overridable<br>
+plane roots; the defaults match this document exactly.</p>
+<table>
+<thead>
+<tr>
+<th>Plane</th>
+<th>Default root</th>
+<th>FHS §</th>
+<th>Owner:Group</th>
+<th>Mode</th>
+<th>What lives here</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Application</td>
+<td><code>/opt/map2-audio/</code></td>
+<td>3.13</td>
+<td><code>root:root</code></td>
+<td><code>0755</code></td>
+<td>Immutable app tree — Python, JUCE binaries, device-packs, scripts, LICENSE, README</td>
+</tr>
+<tr>
+<td>System config</td>
+<td><code>/etc/map2/</code></td>
+<td>3.7</td>
+<td><code>root:root</code></td>
+<td><code>0755</code></td>
+<td>Host configuration, Prometheus + Grafana provisioning, sub-service overrides</td>
+</tr>
+<tr>
+<td>Service state</td>
+<td><code>/var/lib/map2/</code></td>
+<td>5.8</td>
+<td><code>map2:map2</code></td>
+<td><code>0755</code></td>
+<td>Durable state — sessions, recordings, snapshots, devices, cluster DB</td>
+</tr>
+<tr>
+<td>Cache</td>
+<td><code>/var/cache/map2/</code></td>
+<td>5.5</td>
+<td><code>map2:map2</code></td>
+<td><code>0755</code></td>
+<td>Regen-safe — LV2 index, IR thumbnails, NAM download caches</td>
+</tr>
+<tr>
+<td>Logs</td>
+<td><code>/var/log/map2/</code></td>
+<td>5.10</td>
+<td><code>map2:map2</code></td>
+<td><code>0750</code></td>
+<td>Service logs, soak evidence (mode 0750 so non-map2 can't read)</td>
+</tr>
+<tr>
+<td>Runtime</td>
+<td><code>/run/map2/</code></td>
+<td>3.15</td>
+<td><code>map2:map2</code></td>
+<td><code>0755</code></td>
+<td>UDS sockets, PID files. Tmpfs — re-created at every boot.</td>
+</tr>
+<tr>
+<td>systemd</td>
+<td><code>/usr/lib/systemd/system/</code></td>
+<td>3.16</td>
+<td><code>root:root</code></td>
+<td><code>0755</code></td>
+<td>Unit files</td>
+</tr>
+</tbody>
+</table>
+<h2 id="why-this-exists">Why this exists</h2>
+<p>Through 2026-Q1, MAP2 installed everything into <code>/home/mm/map2-audio</code> —<br>
+the operator's home directory. That worked for the developer but<br>
+silently broke fresh installs on every host where the first interactive<br>
+user was not <code>mm</code> or not UID 1000. T2529 filed 2026-05-15 to lock the<br>
+strict FHS §3 split documented here.</p>
+<h2 id="plane-by-plane-detail">Plane-by-plane detail</h2>
+<h3 id="optmap2-audio-application-install-root-fhs-313"><code>/opt/map2-audio/</code> — application install root (FHS §3.13)</h3>
+<p>Owned by <code>root:root</code>. The service user (<code>map2</code>) only <strong>reads</strong> from<br>
+here — never writes. Tree:</p>
+<pre><code>/opt/map2-audio/
+├── app/                          # Python FastAPI backend
+├── tui/                          # Textual TUI console
+├── lcd/                          # LCD assets + scripts
+├── scripts/                      # Operator-facing entrypoints
+│   ├── cli.py
+│   └── self_test.py
+├── device-packs/                 # Controller / audio / midi profiles
+├── juce-engine/build/            # Built C++ binaries
+│   ├── map2-controller-host
+│   ├── map2-sonobus-transport
+│   └── map2_audio_engine*.so
+├── requirements-backend-runtime.txt
+├── requirements-installer.txt
+├── LICENSE
+└── README.md
+</code></pre>
+<p><code>Map2Paths.app_install_dir()</code> resolves to this root. Override at the<br>
+dev-host via <code>MAP2_APP_INSTALL_DIR=/home/mm/map2-audio</code> so cmake-build<br>
+artefacts + device-packs + scripts still resolve to the working tree<br>
+without an RPM install.</p>
+<h3 id="etcmap2-system-config-fhs-37"><code>/etc/map2/</code> — system config (FHS §3.7)</h3>
+<p>Owned by <code>root:root</code>. Read-only from the service POV, write-only from<br>
+operator (with sudo). Tree:</p>
+<pre><code>/etc/map2/
+├── environment                   # root-owned env file (sourced by every unit)
+├── environment.d/                # mode 0775, group=map2 — operator drop-ins
+│   └── *.env
+├── prometheus/
+│   ├── prometheus.yml
+│   └── targets/audio-nodes.json
+├── grafana/
+│   ├── grafana.ini
+│   ├── provisioning/
+│   └── dashboards/
+├── sonobus.env.example
+├── pipewire-targets/             # optional pipewire profile overrides
+└── ...
+</code></pre>
+<p>The <code>environment.d/</code> directory is the operator's drop-in slot — group<br>
+<code>map2</code> with mode <code>0775</code> so anyone in the <code>map2</code> group can edit env<br>
+overrides without becoming root over the entire <code>/etc/map2/</code> tree.</p>
+<h3 id="varlibmap2-durable-service-state-fhs-58"><code>/var/lib/map2/</code> — durable service state (FHS §5.8)</h3>
+<p>Owned by <code>map2:map2</code>, mode <code>0755</code>. Provisioned by <code>systemd-tmpfiles</code><br>
+(see <code>packaging/tmpfiles.d/map2.conf</code>). Tree:</p>
+<pre><code>/var/lib/map2/
+├── snapshots/                    # T2504 snapshot bundles
+├── devices/                      # per-installation device overrides
+├── sessions/                     # T2504 multi-track sessions
+├── recordings/                   # T2508 recorded WAV takes
+├── prometheus/                   # TSDB
+├── grafana/                      # Grafana state + plugins
+├── lifecycle/                    # cluster lifecycle markers
+├── platform-events.db            # event sink
+├── cluster.db                    # cluster service DB
+└── ...
+</code></pre>
+<p>Subdirectories <code>snapshots/</code>, <code>devices/</code>, <code>sessions/</code>, <code>recordings/</code> are<br>
+pre-created at install time by <code>tmpfiles.d</code> so a fresh install + immediate<br>
+engine launch doesn't race against directory creation.</p>
+<h3 id="varcachemap2-caches-fhs-55"><code>/var/cache/map2/</code> — caches (FHS §5.5)</h3>
+<p>Owned by <code>map2:map2</code>, mode <code>0755</code>. Safe to <code>rm -rf</code> at any time — the<br>
+service regenerates everything on next access. Holds:</p>
+<ul>
+<li><code>lv2-index.json</code> — LV2 plugin scan result (regen on full scan)</li>
+<li><code>ir-thumbnails/</code> — waveform thumbnail PNGs for the IR library</li>
+<li>NAM model download cache</li>
+<li>Soundfont download cache</li>
+</ul>
+<h3 id="varlogmap2-logs-fhs-510"><code>/var/log/map2/</code> — logs (FHS §5.10)</h3>
+<p>Owned by <code>map2:map2</code>, mode <code>0750</code>. The restrictive mode prevents<br>
+non-<code>map2</code> / non-root users from reading log files, since journald-via-<br>
+syslog mirrors can leak process state otherwise. An operator who needs<br>
+log access joins the <code>map2</code> group.</p>
+<pre><code>/var/log/map2/
+├── backend.log
+├── controller-host.log
+├── sonobus-transport.log
+└── soak/                         # fit-for-purpose evidence dirs
+    └── &lt;YYYYMMDD&gt;/
+</code></pre>
+<h3 id="runmap2-runtime-sockets-pid-files-fhs-315"><code>/run/map2/</code> — runtime sockets + PID files (FHS §3.15)</h3>
+<p>Owned by <code>map2:map2</code>, mode <code>0755</code>. Tmpfs — re-created after every reboot<br>
+by <code>systemd-tmpfiles-setup.service</code>. Holds:</p>
+<ul>
+<li><code>controller-host.sock</code> — libremidi + QuickJS daemon UDS</li>
+<li><code>sonobus-transport.sock</code> — AOO/SonoBus daemon UDS</li>
+<li>PID files for ad-hoc supervisor work</li>
+</ul>
+<p>This is also the value of <code>XDG_RUNTIME_DIR</code> for every MAP2 service unit<br>
+(replaces the per-operator <code>/run/user/&lt;UID&gt;/</code> that broke non-1000-UID<br>
+hosts).</p>
+<h3 id="usrlibsystemdsystem-unit-files-fhs-316"><code>/usr/lib/systemd/system/</code> — unit files (FHS §3.16)</h3>
+<p>Owned by <code>root:root</code>. Standard systemd location. MAP2 ships:</p>
+<ul>
+<li><code>map2-backend.service</code></li>
+<li><code>map2-tui.service</code></li>
+<li><code>map2-cluster.service</code></li>
+<li><code>map2-frontend.service</code></li>
+<li><code>map2-controller-host.service</code></li>
+<li><code>map2-sonobus-transport.service</code></li>
+<li><code>map2-prometheus.service</code></li>
+<li><code>map2-grafana.service</code></li>
+<li><code>map2-ptp4l.service</code> / <code>map2-phc2sys.service</code> / <code>map2-srpd.service</code> (AVB)</li>
+<li><code>map2-avb.target</code> (group target)</li>
+<li><code>pipewire-system.service.d/10-map2-audio.conf</code> (drop-in for the<br>
+  system-wide PipeWire instance)</li>
+</ul>
+<h2 id="verification">Verification</h2>
+<pre><code class="language-bash"># All seven plane roots exist with the right owner + mode:
+$ stat -c '%n %U:%G %a' \
+    /opt/map2-audio /etc/map2 /var/lib/map2 \
+    /var/cache/map2 /var/log/map2 /run/map2
+/opt/map2-audio root:root 755
+/etc/map2 root:root 755
+/var/lib/map2 map2:map2 755
+/var/cache/map2 map2:map2 755
+/var/log/map2 map2:map2 750
+/run/map2 map2:map2 755
+
+# RPM ownership matches:
+$ rpm -qV map2
+(no output = all packaged files match)
+
+# Python path authority resolves to the FHS defaults:
+$ python3 -c 'from app.paths import Map2Paths; \
+    print(Map2Paths.app_install_dir(), Map2Paths.runtime_dir(), \
+          Map2Paths.cache_dir(), Map2Paths.log_dir())'
+/opt/map2-audio /run/map2 /var/cache/map2 /var/log/map2
+</code></pre>
+<h2 id="env-var-overrides">Env-var overrides</h2>
+<p>Every plane root is overridable via env var. The override flips the<br>
+whole plane atomically — every derived path (e.g. <code>controller_host_socket_path()</code>)<br>
+follows. Use overrides for:</p>
+<ul>
+<li>Dev-host workflow: <code>MAP2_APP_INSTALL_DIR=/home/mm/map2-audio</code> to<br>
+  resolve binaries + scripts against the working tree.</li>
+<li>CI sandboxing: per-job tmp dirs for every plane.</li>
+<li>Site customization: alternate storage path for one plane (e.g.<br>
+<code>MAP2_SERVICE_STATE_DIR=/srv/map2</code> on a deployment with an SSD pool).</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Plane</th>
+<th>Env var</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>app_install</code></td>
+<td><code>MAP2_APP_INSTALL_DIR</code></td>
+</tr>
+<tr>
+<td><code>host</code></td>
+<td><code>MAP2_HOST_CONFIG_DIR</code></td>
+</tr>
+<tr>
+<td><code>service</code></td>
+<td><code>MAP2_SERVICE_STATE_DIR</code></td>
+</tr>
+<tr>
+<td><code>cache</code></td>
+<td><code>MAP2_CACHE_DIR</code></td>
+</tr>
+<tr>
+<td><code>log</code></td>
+<td><code>MAP2_LOG_DIR</code></td>
+</tr>
+<tr>
+<td><code>runtime</code></td>
+<td><code>MAP2_RUNTIME_DIR</code></td>
+</tr>
+<tr>
+<td><code>user</code></td>
+<td><code>MAP2_USER_DIR</code> (per-user data, defaults to <code>~/.map2</code>)</td>
+</tr>
+</tbody>
+</table>
+<p><code>Map2Paths.is_fhs_install()</code> returns <code>True</code> iff <code>MAP2_APP_INSTALL_DIR</code><br>
+is unset or matches the default — useful for code paths that need to<br>
+behave differently between FHS-install and dev-host.</p>
+<h2 id="why-these-paths-not-others">Why these paths, not others?</h2>
+<p>The FHS §3 layout has rationale per-directory. Drift here defeats the<br>
+entire T2529 migration. Common temptations:</p>
+<ul>
+<li><strong>"Why not <code>/opt/map2</code>?"</strong> — that's where pre-T2529 builds installed.<br>
+  We added <code>-audio</code> so a future second product from the same vendor (e.g.<br>
+  a video pipeline) can land at <code>/opt/map2-video</code> without conflict, and<br>
+  so RPM upgrade-paths from the old <code>/opt/map2</code> install don't silently<br>
+  overwrite the new tree.</li>
+<li><strong>"Why <code>/var/lib/map2</code> for state, not <code>/opt/map2-audio/data</code>?"</strong> —<br>
+  FHS §3.13 says <code>/opt/&lt;package&gt;</code> is <strong>read-only application data</strong>. A<br>
+  service that writes into <code>/opt/</code> defeats the FHS contract and breaks<br>
+  read-only filesystems (e.g. immutable Fedora variants like Silverblue).</li>
+<li><strong>"Why <code>/run/map2</code> for UDS sockets, not <code>/var/run/map2</code>?"</strong> — <code>/var/run</code><br>
+  has been a symlink to <code>/run</code> since systemd's introduction; FHS §3.15<br>
+  is canonical. <code>/run</code> is tmpfs and <code>systemd-tmpfiles</code> re-creates the<br>
+  dir after every reboot.</li>
+</ul>
+<h2 id="cross-references">Cross-references</h2>
+<ul>
+<li>Path authority: <code>app/paths.py</code> — <code>Map2Paths</code></li>
+<li>Declarative provisioning: <code>packaging/sysusers.d/map2.conf</code> + <code>packaging/tmpfiles.d/map2.conf</code></li>
+<li>RPM spec: <code>packaging/rpm/map2.spec</code></li>
+<li>T2529 epic and locked decisions: <code>docs/PROJECT_WORKLIST.md</code> § T2529</li>
+<li>FHS standard: https://refspecs.linuxfoundation.org/fhs.shtml</li>
+<li>Fedora Packaging Guidelines: https://docs.fedoraproject.org/en-US/packaging-guidelines/</li>
+<li>Debian Policy Manual: https://www.debian.org/doc/debian-policy/</li>
+</ul>

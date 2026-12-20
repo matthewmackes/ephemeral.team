@@ -1,0 +1,48 @@
+<h1 id="wl-func-022-distributed-stopwatch-projection-authority-r487">WL-FUNC-022 — distributed stopwatch projection authority (r487)</h1>
+<p>Date: 2026-08-13</p>
+<h2 id="acceptance-gap">Acceptance gap</h2>
+<p>The Clock surface rendered the first daemon-projected stopwatch. A delivered<br>
+peer mirror could therefore mask this node's own stopwatch solely because it<br>
+arrived first, while the mirror was presented with enabled Start/Pause, Lap,<br>
+and Reset controls even though command admission correctly rejected remote<br>
+ownership. This contradicted S4's requirement that mirrors remain visibly<br>
+read-only and only their origin can control them.</p>
+<h2 id="implementation">Implementation</h2>
+<p><code>crates/desktop/mde-shell-egui/src/timers.rs</code> now:</p>
+<ul>
+<li>selects the stopwatch whose <code>origin_node_id</code> equals the projected local<br>
+<code>node_id</code> before considering a peer mirror;</li>
+<li>falls back to a delivered mirror when no local stopwatch exists;</li>
+<li>identifies that fallback as <code>Mirrored from &lt;origin&gt; · read-only on this node</code>;</li>
+<li>disables Start/Pause, Lap, and Reset at the rendering boundary for mirrors;</li>
+<li>retains the signed command-path ownership check as defense in depth.</li>
+</ul>
+<p>The focused regression supplies a peer mirror before a local stopwatch and<br>
+proves local authority wins independently of transport order, then removes the<br>
+local stopwatch and proves the mirror projection is read-only.</p>
+<h2 id="farm-gates">Farm gates</h2>
+<ul>
+<li>BigBoy <code>172.20.0.130</code>, slot<br>
+<code>func022-stopwatch-authority-test-r487</code>: the final exact command executed<br>
+<code>timers::tests::local_stopwatch_authority_wins_over_an_earlier_peer_mirror</code>;<br>
+<strong>1 passed, 0 failed, 1,584 filtered out</strong>. Two earlier command attempts<br>
+  matched zero tests and are explicitly not counted as evidence.</li>
+<li><code>172.20.0.90</code>, slot<br>
+<code>func022-stopwatch-authority-bin-clippy-r487b</code>:<br>
+<code>cargo clippy -p mde-shell-egui --bin mde-shell-egui -- -D warnings</code> passed.</li>
+<li><code>172.20.0.50</code>, slot<br>
+<code>func022-stopwatch-authority-file-fmt-r487c</code>:<br>
+<code>rustfmt --edition 2021 --check crates/desktop/mde-shell-egui/src/timers.rs</code><br>
+  passed.</li>
+</ul>
+<p>The broader all-target clippy command compiled the changed Clock path but then<br>
+reported pre-existing failures in <code>car_keymap.rs</code>, <code>status_bar.rs</code>, and<br>
+<code>system/mesh.rs</code>. Package-wide fmt likewise reported concurrent drift only in<br>
+<code>iac/mod.rs</code> and <code>workload_api.rs</code>. Those paths were outside this slice's write<br>
+authorization and were not changed; neither failed result is presented as a<br>
+green gate.</p>
+<h2 id="remaining-epic-acceptance">Remaining epic acceptance</h2>
+<p>This closes the local-versus-mirror presentation authority gap. FUNC-022 still<br>
+requires post-release multi-process/package/live-seat proof and reviewed<br>
+deterministic Clock captures across the full required layout, appearance, input,<br>
+and failure-state matrix.</p>

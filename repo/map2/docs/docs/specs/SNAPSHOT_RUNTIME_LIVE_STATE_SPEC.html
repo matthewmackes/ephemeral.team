@@ -1,0 +1,253 @@
+<h1 id="snapshot-runtime-live-state-and-synchronization-spec">Snapshot Runtime Live-State And Synchronization Spec</h1>
+<p>Last updated: 2026-04-16</p>
+<h2 id="purpose">Purpose</h2>
+<p>This document defines the authoritative contract for snapshot activation, runtime live-state, divergence detection, and cluster synchronization across MAP2 nodes.</p>
+<p>The core rule is strict:</p>
+<ul>
+<li>The node-local realtime process is the only authority for whether a snapshot is actually <code>Live</code>.</li>
+<li>Backend and GUI may represent request intent, audit history, and divergence, but they must not promote any snapshot to <code>Live</code> without runtime confirmation.</li>
+</ul>
+<h2 id="scope">Scope</h2>
+<p>This spec covers:</p>
+<ul>
+<li>Snapshot activation from GUI <code>Make Live</code> and MIDI Program Change.</li>
+<li>Node-scoped runtime live-state projection.</li>
+<li>Runtime freshness and stale/offline display rules.</li>
+<li>Canonical snapshot normalization and revision hashing.</li>
+<li>Activation audit retention.</li>
+<li>Cluster read aggregation.</li>
+<li>Compatibility behavior for legacy snapshot APIs and GUI surfaces.</li>
+</ul>
+<p>This spec does not require legacy JUCE slot stores to remain authoritative.</p>
+<h2 id="core-model">Core Model</h2>
+<h3 id="configuration-vs-runtime-truth">Configuration vs runtime truth</h3>
+<p>The platform must treat these as different models:</p>
+<ul>
+<li>Persisted snapshot configuration:</li>
+<li>Durable, versionable, shareable between nodes.</li>
+<li>Runtime truth:</li>
+<li>Node-local, ephemeral, authoritative for actual live audio state.</li>
+<li>Divergence:</li>
+<li>A node-local comparison between a saved snapshot revision and the node’s current live copy.</li>
+</ul>
+<h3 id="per-node-live-ownership">Per-node live ownership</h3>
+<ul>
+<li>Each node may run exactly one live snapshot at a time.</li>
+<li>The same snapshot revision may be live on multiple nodes at once.</li>
+<li>One node must never override another node’s reported runtime truth.</li>
+</ul>
+<h2 id="state-definitions">State Definitions</h2>
+<h3 id="runtime-steady-states">Runtime steady states</h3>
+<p>Authoritative runtime steady states are intentionally narrow:</p>
+<ul>
+<li><code>live</code></li>
+<li><code>stopped</code></li>
+</ul>
+<h3 id="gui-display-states">GUI display states</h3>
+<p>The GUI derives operator-facing display states from runtime truth freshness:</p>
+<ul>
+<li><code>live</code></li>
+<li>Last authoritative runtime event is younger than 10 seconds.</li>
+<li><code>live_warning</code></li>
+<li>Snapshot is still considered live, but the last authoritative runtime event is 10 seconds old or more.</li>
+<li><code>offline</code></li>
+<li>Snapshot must no longer render as live once the last authoritative runtime event is 15 seconds old or more.</li>
+<li><code>stopped</code></li>
+<li>The node reports no live snapshot.</li>
+</ul>
+<h3 id="intent-vs-truth">Intent vs truth</h3>
+<p>Activation intent is not live truth.</p>
+<ul>
+<li><code>requested</code></li>
+<li>Audit/intention only.</li>
+<li><code>live</code></li>
+<li>Runtime confirmed.</li>
+<li><code>failed</code></li>
+<li>Runtime failed the activation and the node is <code>stopped</code>.</li>
+</ul>
+<h2 id="canonical-revision-contract">Canonical Revision Contract</h2>
+<p>Backend owns the canonical normalization algorithm.</p>
+<p>The normalization pipeline is:</p>
+<ol>
+<li>Convert the snapshot into the normalized logical payload.</li>
+<li>Strip unique or transient fields.</li>
+<li>Canonicalize ordering and field layout.</li>
+<li>Serialize deterministically.</li>
+<li>Compute <code>snapshot_revision</code> as SHA-256 of the canonical payload.</li>
+</ol>
+<p>Normalization excludes transient or unique fields such as:</p>
+<ul>
+<li>runtime ids</li>
+<li>timestamps</li>
+<li>callback-instance uniqueness</li>
+<li>transient engine bookkeeping</li>
+</ul>
+<p>Divergence is determined by exact equality of the canonical normalized payloads.</p>
+<h2 id="message-contracts">Message Contracts</h2>
+<h3 id="activationintent">ActivationIntent</h3>
+<p>Produced by backend when activation is requested.</p>
+<pre><code class="language-json">{
+  &quot;request_id&quot;: &quot;string&quot;,
+  &quot;node_id&quot;: &quot;string&quot;,
+  &quot;snapshot_id&quot;: 123,
+  &quot;snapshot_revision&quot;: &quot;sha256&quot;,
+  &quot;triggered_by&quot;: &quot;ui | midi_pc&quot;,
+  &quot;requested_at&quot;: &quot;ISO-8601&quot;,
+  &quot;normalized_snapshot_payload&quot;: {}
+}
+</code></pre>
+<h3 id="nodeliveruntimestate">NodeLiveRuntimeState</h3>
+<p>Published by the node runtime projection as websocket events and returned by REST.</p>
+<pre><code class="language-json">{
+  &quot;node_id&quot;: &quot;string&quot;,
+  &quot;seq&quot;: 42,
+  &quot;emitted_at&quot;: &quot;ISO-8601&quot;,
+  &quot;state&quot;: &quot;live | stopped&quot;,
+  &quot;snapshot_id&quot;: 123,
+  &quot;snapshot_revision&quot;: &quot;sha256 | null&quot;,
+  &quot;snapshot_name&quot;: &quot;string | null&quot;,
+  &quot;triggered_by&quot;: &quot;ui | midi_pc | null&quot;,
+  &quot;live_snapshot_payload&quot;: {},
+  &quot;last_successful_request_id&quot;: &quot;string | null&quot;,
+  &quot;failure_reason&quot;: &quot;string | null&quot;,
+  &quot;runtime_metrics&quot;: {},
+  &quot;warning_threshold_seconds&quot;: 10,
+  &quot;offline_threshold_seconds&quot;: 15,
+  &quot;age_seconds&quot;: 1.2,
+  &quot;is_warning&quot;: false,
+  &quot;is_offline&quot;: false,
+  &quot;display_state&quot;: &quot;live | live_warning | offline | stopped&quot;,
+  &quot;display_label&quot;: &quot;Live&quot;
+}
+</code></pre>
+<p>Rules:</p>
+<ul>
+<li><code>seq</code> must be monotonic per node.</li>
+<li>Consumers must ignore stale or out-of-order updates.</li>
+<li><code>live_snapshot_payload</code> is the node’s authoritative live copy.</li>
+<li><code>runtime_metrics.authority_publication</code>, when present, records whether post-runtime desired/committed/observed authority confirmation completed or failed after the runtime went live.</li>
+<li><code>runtime_metrics.authority_publication.publication_steps</code>, when present, is the ordered runtime-live -&gt; desired -&gt; committed -&gt; observed -&gt; reconcile step timeline for that canonical authority publication attempt.</li>
+<li><code>runtime_metrics.retained_runtime_edits</code>, when present, is a bounded oldest-first audit list of retained live-edit compatibility mutations that updated the currently live snapshot outside canonical activation.</li>
+</ul>
+<h3 id="nodeactivationauditevent">NodeActivationAuditEvent</h3>
+<p>Durable per-node activation audit record.</p>
+<pre><code class="language-json">{
+  &quot;id&quot;: 1,
+  &quot;node_id&quot;: &quot;string&quot;,
+  &quot;request_id&quot;: &quot;string&quot;,
+  &quot;snapshot_id&quot;: 123,
+  &quot;snapshot_name&quot;: &quot;string | null&quot;,
+  &quot;snapshot_revision&quot;: &quot;sha256 | null&quot;,
+  &quot;triggered_by&quot;: &quot;ui | midi_pc | null&quot;,
+  &quot;requested_at&quot;: &quot;ISO-8601&quot;,
+  &quot;confirmed_live_at&quot;: &quot;ISO-8601 | null&quot;,
+  &quot;outcome&quot;: &quot;requested | success | degraded | failed&quot;,
+  &quot;failure_reason&quot;: &quot;string | null&quot;,
+  &quot;activation_latency_ms&quot;: 12.5,
+  &quot;runtime_metrics&quot;: {}
+}
+</code></pre>
+<p>Retention:</p>
+<ul>
+<li>Keep the last 100 activation events per node.</li>
+<li>Use an in-memory hot cache for reads.</li>
+<li>Keep the database as the durable audit source.</li>
+<li>Successful, degraded, and failed activation events may carry <code>runtime_metrics.authority_publication</code> so operator/readiness surfaces can distinguish post-runtime authority-confirm failures from pre-runtime activation failures.</li>
+<li><code>runtime_metrics.authority_publication.publication_steps[*].status</code> must use bounded step outcomes such as <code>completed</code>, <code>failed</code>, <code>unavailable</code>, or <code>not_run</code> so later consumers can reconstruct exactly where the canonical authority path stopped.</li>
+</ul>
+<h2 id="api-and-event-surface">API And Event Surface</h2>
+<h3 id="compatibility-alias">Compatibility alias</h3>
+<p>Existing snapshot activation routes remain valid:</p>
+<ul>
+<li><code>POST /api/snapshots/{snapshot_id}/activate</code></li>
+<li><code>POST /api/snapshots/program-change/{program_number}/activate</code></li>
+</ul>
+<p>These routes now create activation intent and only become live after runtime confirmation.<br>
+When runtime reaches <code>live</code> but post-runtime authority confirmation fails, or when authority publication stops after refreshing only <code>desired</code> state and never reaches <code>committed</code>/<code>observed</code>, the activation response must return <code>status: "degraded"</code> with surfaced reason/detail fields instead of collapsing that state into plain success.</p>
+<h3 id="runtime-state-reads">Runtime state reads</h3>
+<ul>
+<li><code>GET /api/runtime/live-state</code></li>
+<li><code>GET /api/runtime/live-state?node_id={node}</code></li>
+<li><code>GET /api/cluster/runtime/live-state</code></li>
+<li><code>GET /api/runtime/activation-events?limit=100</code></li>
+<li><code>GET /api/runtime/activation-events?node_id={node}&amp;limit=100</code></li>
+</ul>
+<h3 id="websocket-topics">Websocket topics</h3>
+<ul>
+<li><code>snapshot_runtime_live_state</code></li>
+<li><code>snapshot_activation_events</code></li>
+</ul>
+<h2 id="activation-flow">Activation Flow</h2>
+<ol>
+<li>Operator presses <code>Make Live</code> or MIDI Program Change selects a snapshot.</li>
+<li>Backend loads the snapshot and computes the canonical <code>snapshot_revision</code>.</li>
+<li>Backend records an <code>ActivationIntent</code>.</li>
+<li>Runtime stages and applies the snapshot.</li>
+<li>On success, runtime projection publishes one authoritative <code>live</code> update.</li>
+<li>On failure, runtime projection publishes <code>stopped</code> with failure metadata.</li>
+<li>GUI and cluster views update from runtime truth only.</li>
+</ol>
+<h2 id="gui-rules">GUI Rules</h2>
+<h3 id="live-badge">Live badge</h3>
+<ul>
+<li>GUI must not show <code>Live</code> from cached snapshot summaries alone.</li>
+<li>GUI must render local and cluster live status from <code>NodeLiveRuntimeState</code>.</li>
+</ul>
+<h3 id="dirty-divergence">Dirty / divergence</h3>
+<ul>
+<li><code>unsaved live divergence</code> is node-local.</li>
+<li>Divergence must compare canonical normalized payloads, not runtime ids.</li>
+<li>Saving a diverged live copy must create a new snapshot.</li>
+</ul>
+<h3 id="freshness">Freshness</h3>
+<ul>
+<li>After 10 seconds without a fresh runtime event:</li>
+<li>render <code>Live (warning)</code></li>
+<li>After 15 seconds without a fresh runtime event:</li>
+<li>stop rendering the snapshot as live</li>
+<li>render <code>Offline</code></li>
+</ul>
+<h3 id="activation-history">Activation history</h3>
+<ul>
+<li>GUI should expose the last 100 activation events per node.</li>
+</ul>
+<h2 id="cluster-rules">Cluster Rules</h2>
+<ul>
+<li>Cluster deployment metadata is not authoritative live truth.</li>
+<li>Cluster aggregation must consume node-published runtime truth.</li>
+<li>Nodes publish local truth independently.</li>
+<li>Failure on one node does not alter live truth on other nodes.</li>
+</ul>
+<h2 id="compatibility-rules">Compatibility Rules</h2>
+<p>Legacy fields remain available for transition support:</p>
+<ul>
+<li><code>Snapshot.is_active</code></li>
+<li><code>Snapshot.activated_at</code></li>
+<li><code>Snapshot.live_state_payload</code></li>
+</ul>
+<p>These are compatibility projections only. They are not the source of truth for cluster-aware live state.</p>
+<h2 id="validation-requirements">Validation Requirements</h2>
+<p>Required automated validation:</p>
+<ul>
+<li>Same logical snapshot yields the same <code>snapshot_revision</code> after transient-field stripping.</li>
+<li>GUI and MIDI PC flow through the same activation pipeline.</li>
+<li>Runtime confirmation is required before live promotion.</li>
+<li>Activation failure leaves the node <code>stopped</code>.</li>
+<li>Warning threshold begins at 10 seconds.</li>
+<li>Offline threshold begins at 15 seconds.</li>
+<li>Out-of-order node updates are ignored.</li>
+<li>Same snapshot revision may be live on multiple nodes.</li>
+<li>Last 100 activation events are retained per node.</li>
+</ul>
+<h2 id="current-implementation-notes">Current Implementation Notes</h2>
+<p>The current repository implementation includes:</p>
+<ul>
+<li>node-scoped runtime live-state storage</li>
+<li>activation intent and audit persistence</li>
+<li>canonical snapshot normalization and revision hashing</li>
+<li>REST and websocket runtime state contracts</li>
+<li>compatibility projection updates</li>
+<li>GUI migration to runtime-driven live badges, divergence checks, and activation history</li>
+<li>cluster read aggregation from node runtime endpoints</li>
+</ul>
+<p>Future improvements may move more of the confirmation and metric publication directly into lower-level realtime callbacks, but that does not change the contract defined here.</p>

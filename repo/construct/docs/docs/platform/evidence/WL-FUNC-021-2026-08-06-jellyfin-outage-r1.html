@@ -1,0 +1,48 @@
+<h1 id="wl-func-021-jellyfin-outage-boundary-evidence-2026-08-06">WL-FUNC-021 Jellyfin outage-boundary evidence — 2026-08-06</h1>
+<h2 id="scope">Scope</h2>
+<p>The Jellyfin client and offline-cache boundary now fails closed across the<br>
+provider failure modes covered by the fixture. <code>JellyfinClient::download</code><br>
+rejects non-2xx responses, transport failures, and successful empty media<br>
+responses. <code>OfflineCache::store</code> independently rejects zero-byte media so a<br>
+future caller cannot bypass that client guard. A previously complete offline<br>
+copy remains available through provider outage, while a cache file whose size<br>
+no longer matches its manifest is refused as unplayable.</p>
+<h2 id="focused-fixture">Focused fixture</h2>
+<p><code>crates/desktop/mde-jellyfin/tests/outage.rs</code> drives the public client and<br>
+cache APIs with a bounded transport fixture:</p>
+<ul>
+<li>HTTP 503 with a partial-looking body is returned as <code>JellyfinError::Http</code>;</li>
+<li>a provider connection reset is returned as <code>JellyfinError::Transport</code>;</li>
+<li>HTTP 200 with no bytes is returned as <code>JellyfinError::EmptyMedia</code>;</li>
+<li>all three leave the known-good offline copy unchanged;</li>
+<li>a manually truncated cached file is rejected by <code>contains</code> and <code>local_path</code>;</li>
+<li>an empty cache replacement is rejected as <code>CacheError::EmptyMedia</code> without<br>
+  replacing the existing manifest row.</li>
+</ul>
+<h2 id="farm-verification">Farm verification</h2>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.90 MCNF_BUILD_SLOT=jellyfin-outage-r1 \
+  ./install-helpers/xcp-build.sh cargo test -p mde-jellyfin -- --nocapture
+</code></pre>
+<p>Result: passed — 90 unit tests, 12 browse integration tests, 1 outage<br>
+integration test, 9 playback integration tests, and 1 doctest; 0 failed.</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.50 MCNF_BUILD_SLOT=jellyfin-outage-fmt-r2 \
+  ./install-helpers/xcp-build.sh cargo fmt -p mde-jellyfin -- --check
+</code></pre>
+<p>Result: passed with no formatting diff. Local <code>git diff --check</code> also passed.</p>
+<h2 id="changed-files">Changed files</h2>
+<ul>
+<li><code>crates/desktop/mde-jellyfin/src/cache.rs</code></li>
+<li><code>crates/desktop/mde-jellyfin/tests/outage.rs</code></li>
+<li><code>docs/platform/evidence/WL-FUNC-021-2026-08-06-jellyfin-outage-r1.md</code></li>
+</ul>
+<h2 id="review-hashes">Review hashes</h2>
+<ul>
+<li><code>crates/desktop/mde-jellyfin/src/cache.rs</code> — <code>ea79fb4a0f6619fdec2ced8063e573ff33eb291c741c1006df91b33be14b5d5d</code></li>
+<li><code>crates/desktop/mde-jellyfin/tests/outage.rs</code> — <code>7f4408ea644c38997fbd7abc45182a376ba880594587aec3ef589ec83ce0876e</code></li>
+</ul>
+<h2 id="proof-boundary">Proof boundary</h2>
+<p>This is bounded fixture evidence, not live-provider acceptance. It does not<br>
+prove a physical Jellyfin network drop, server reconnect, expected-byte or<br>
+container-level validation for a non-empty but semantically damaged stream,<br>
+mpv/PipeWire/DRM output, package/RPM promotion, or Dell/seat-15 acceptance.<br>
+Those live provider, hardware, and release gates remain open.</p>

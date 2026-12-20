@@ -1,0 +1,169 @@
+<h1 id="farm-fleet-repair-and-capacity-correction-2026-08-21">FARM — fleet repair and capacity correction (2026-08-21)</h1>
+<p>Operator directive: "correct or recreate ANY node that creates an issue. You<br>
+control DOM0 for all hosts." All five dom0s were reachable with root over the<br>
+mesh key, so every fix below was a correction; <strong>no node needed recreating</strong>.</p>
+<p>Scope is farm build VMs only. No installed seat, mesh identity, or Nebula<br>
+config was touched.</p>
+<h2 id="starting-state-one-node-down-four-disk-starved">Starting state — one node down, four disk-starved</h2>
+<p><code>install-helpers/farm-topology.sh table</code> exited non-zero: <code>.196</code> UNREACHABLE,<br>
+so the fleet had never reported 5/5.</p>
+<table>
+<thead>
+<tr>
+<th>Node</th>
+<th>cap</th>
+<th>free /home</th>
+<th>state</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>.50</code></td>
+<td>2</td>
+<td>15G</td>
+<td>light-only</td>
+</tr>
+<tr>
+<td><code>.90</code></td>
+<td>2</td>
+<td>33G</td>
+<td>light-only</td>
+</tr>
+<tr>
+<td><code>.130</code> (BigBoy)</td>
+<td>3</td>
+<td>16G</td>
+<td>light-only — earlier the same day it hit <strong>548K</strong></td>
+</tr>
+<tr>
+<td><code>.170</code></td>
+<td>2</td>
+<td><strong>7.3G</strong></td>
+<td>below even the light floor</td>
+</tr>
+<tr>
+<td><code>.196</code></td>
+<td>1</td>
+<td>?</td>
+<td><strong>unreachable</strong></td>
+</tr>
+</tbody>
+</table>
+<h2 id="196-wedged-guest-not-a-dark-vm-and-not-a-missing-toolchain"><code>.196</code> — wedged guest, not a dark VM and not a missing toolchain</h2>
+<p>Symptom: answered <code>ping</code> and accepted TCP on 22, then<br>
+<code>Connection timed out during banner exchange</code>. So sshd was alive but could not<br>
+complete a login. This is <strong>not</strong> the documented "dark VM" (that VM never gets<br>
+an IP); <code>.196</code> had passed job <code>56644bb14a6c</code> at 14:11 the same day.</p>
+<p>Host was healthy — 24461 MB total with 4132 MB free, the VM holding its full<br>
+7168 MB — so the fault was inside the guest. Clean <code>xe vm-shutdown</code> hung,<br>
+consistent with a wedged guest; <code>force=true</code> then <code>vm-start</code> recovered it, SSH<br>
+answering 30s after boot.</p>
+<p>Two findings from the post-boot inspection:</p>
+<ol>
+<li><strong>Cause was disk</strong>: <code>~/magic-mesh</code> held 54G on a 59G root.</li>
+<li><strong>The toolchain was never missing.</strong> <code>cargo</code> and <code>g++</code> were both present.<br>
+   The earlier <code>TOOLCH bare</code> reading was a <em>false negative</em> — the probe could<br>
+   not complete over the wedged SSH, which is indistinguishable from an absent<br>
+   toolchain unless the probe is bounded. Acting on that reading would have<br>
+   meant reinstalling a toolchain that was already fine.</li>
+</ol>
+<p>Fixed in the dispatcher: <code>toolchained()</code> and <code>free_kib()</code> are now wrapped in<br>
+<code>timeout</code> (<code>MCNF_DISPATCH_PROBE_TIMEOUT</code>, default 20s), because ssh's<br>
+<code>ConnectTimeout</code> covers only the TCP connect and not a stalled banner. A<br>
+half-dead node previously hung a probe <em>while holding a slot reservation</em>.</p>
+<h2 id="reclaimed-74g-of-retired-and-stale-trees">Reclaimed 74G of retired and stale trees</h2>
+<p>The dispatcher now builds in <code>~/magic-mesh-farm-d&lt;N&gt;</code>, so the shared<br>
+<code>~/magic-mesh/target</code> is retired — and it was invisible to<br>
+<code>farm-slot-gc.sh</code>, which only globs <code>magic-mesh-farm-*</code>. Removed it (40G on<br>
+<code>.170</code>, 53G on <code>.196</code>) plus month-old July agent scratch (<code>wl-*</code>,<br>
+<code>func016-*</code>). Surface build inputs (<code>dev-snapshot-*</code>, <code>magic-mesh-guest-*</code>)<br>
+were deliberately left in place as possibly-governed inputs.</p>
+<blockquote>
+<p>Honest note: the ad-hoc cleanup's <code>pgrep -c cargo</code> guard misfired (it<br>
+compared a two-line string and errored, so it fell through to the delete<br>
+instead of skipping). It was safe only because a survey moments earlier had<br>
+confirmed <code>cargo=0</code> fleet-wide. The dispatcher's own <code>reclaim_on</code> does not<br>
+share this flaw — it is lock-based and never touches a reserved slot.</p>
+</blockquote>
+<h2 id="grew-three-root-disks-175-gib-provisioned">Grew three root disks — 175 GiB provisioned</h2>
+<p>BigBoy has 12 vCPU and cap 3, but its three warm slot workspaces alone used<br>
+39G of an 80G disk. Deleting warm targets repeatedly would only trade disk for<br>
+rebuild time, so the disks were sized to the declared caps instead.</p>
+<p>Procedure per node: hold the node's dispatcher slot locks with <code>flock</code> so<br>
+nothing lands mid-window, confirm <code>pgrep -c cargo</code> is 0, <code>xe vm-shutdown</code> →<br>
+<code>xe vdi-resize</code> → <code>xe vm-start</code>, then <code>btrfs filesystem resize max /home</code>.<br>
+Cloud-init's growpart had already extended <code>xvda4</code> on boot, so <code>growpart</code><br>
+reported <code>NOCHANGE</code> — expected, not a failure.</p>
+<table>
+<thead>
+<tr>
+<th>Node</th>
+<th>root disk</th>
+<th>dom0 SR</th>
+<th>free after</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>.130</code> BigBoy</td>
+<td>80 → <strong>180 GiB</strong></td>
+<td>398 GiB (225 free)</td>
+<td>16G → <strong>117G</strong></td>
+</tr>
+<tr>
+<td><code>.90</code></td>
+<td>80 → <strong>130 GiB</strong></td>
+<td>192 GiB (79 free)</td>
+<td>33G → <strong>86G</strong></td>
+</tr>
+<tr>
+<td><code>.50</code></td>
+<td>80 → <strong>105 GiB</strong></td>
+<td>192 GiB (50 free)</td>
+<td>15G → <strong>57G</strong></td>
+</tr>
+<tr>
+<td><code>.170</code></td>
+<td>64 GiB — unchanged</td>
+<td><strong>75 GiB, 53 free</strong></td>
+<td>7.3G → 34G (reclaim only)</td>
+</tr>
+<tr>
+<td><code>.196</code></td>
+<td>60 GiB — unchanged</td>
+<td><strong>75 GiB, 59 free</strong></td>
+<td>→ 48G (reclaim only)</td>
+</tr>
+</tbody>
+</table>
+<p><code>.170</code> and <code>.196</code> were <strong>deliberately not grown</strong>: their VDIs already nearly<br>
+fill 75 GiB SRs, so growing them would overcommit the storage and trade a guest<br>
+ENOSPC for a worse SR-level one. They remain <code>light-only</code> by design, which the<br>
+disk-shaped admission envelope already routes around.</p>
+<h2 id="verified-end-state">Verified end state</h2>
+<pre><code>  NODE             REACH  TOOLCH  FREE      SLOTS   STATE
+  172.20.0.130     up     ready   116.8G    3/3     ready
+  172.20.0.170     up     ready   33.7G     2/2     light-only
+  172.20.0.50      up     ready   56.5G     2/2     ready
+  172.20.0.90      up     ready   85.5G     2/2     ready
+  172.20.0.196     up     ready   47.0G     0/1     saturated (building)
+  TOTAL_FREE=9 of 10 slots
+</code></pre>
+<p><code>farm-topology.sh table</code> now exits <strong>0 — 5/5 nodes up</strong>, the first clean fleet<br>
+health verdict. <code>.196</code> reports <code>ready</code> toolchain and is actively building. Four<br>
+of five nodes can now admit a heavy whole-workspace job; before this, none<br>
+could.</p>
+<p>Offline contract checks: <code>farm-dispatch.sh --self-test</code> (36 assertions),<br>
+<code>farm-reconcile.sh --self-test</code>, <code>farm-jobs.sh --self-test</code>,<br>
+<code>xcp-build.sh --route-test</code> all pass; <code>shellcheck -S warning</code> clean.</p>
+<h2 id="residual">Residual</h2>
+<ul>
+<li><code>.170</code> / <code>.196</code> cannot host heavy jobs until their dom0 SRs grow. That is a<br>
+  hardware/storage decision, not a scheduler one.</li>
+<li>No shared sccache on the nodes (<code>~/.cache/sccache</code> absent on BigBoy), so cold<br>
+  slot rebuilds pay full cost. Tracked as WL-BUILD-002; verify with<br>
+<code>install-helpers/farm-sccache-proof.sh status</code> before claiming cache behavior.</li>
+<li>BigBoy carries two halted VMs (<code>mcnf-build-f44</code> 24576 MB, <code>mcnf-build</code><br>
+  16384 MB) consuming SR. Left untouched — <code>mcnf-build-f44</code> may be the F44<br>
+  target builder, and neither could start given host memory anyway.</li>
+</ul>

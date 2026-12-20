@@ -1,0 +1,164 @@
+<h1 id="wl-arch-008-t480-r13-browser-vm-acceptance-preflight-evidence">WL-ARCH-008 T480 r13 Browser VM acceptance — preflight evidence</h1>
+<p>This is bounded evidence for <code>docs/platform/WORKLIST.md</code>, not a second<br>
+tracker. It records the move of Browser VM acceptance from the Dell seat to<br>
+the T480 bench host and the resulting preflight boundary.</p>
+<h2 id="target-and-immutable-inputs">Target and immutable inputs</h2>
+<ul>
+<li>Host: <code>T480</code>, LAN <code>172.20.146.68</code>, wired <code>enp0s31f6</code>; the bench Ethernet<br>
+  configuration was left unchanged.</li>
+<li>The operator identifies this as a fixed wired bench connection. The<br>
+  acceptance work made no NetworkManager, address, route, bridge, or firewall<br>
+  changes on <code>enp0s31f6</code>.</li>
+<li>Host capacity observed during the follow-up read-only check: Intel<br>
+  i5-7300U, 2 physical cores / 4 threads, with the Browser VM configured for<br>
+  4 vCPU and 8 GiB. Host CPU governors were restored to <code>powersave</code> after the<br>
+  bounded experiment.</li>
+<li>Domain: <code>browser-vm</code>, guest address <code>192.168.122.225</code>, RDP <code>3389</code>.</li>
+<li>Source commit: <code>af3348bcfa350c6e2ed0d4f283e3e8d7da4c9ba6</code>.</li>
+<li>Base image digest:<br>
+<code>sha256:6c693432dbf23ae6ce931445dbaea9704d84e319b5e31750da85101950ad232a</code>.</li>
+<li>Base image: <code>/var/lib/libvirt/images/browser-vm-chromium.qcow2</code>; the<br>
+  destination uses a separate writable overlay and NoCloud seed.</li>
+<li>Seed digest:<br>
+<code>0c57c25ee213455ae8f7f9e4951c6c500537d88b21def6c0ad37f759c1555bd3</code>.</li>
+</ul>
+<p>The encrypted host-bound RDP credential was passed to the full server<br>
+wrapper. Direct invocation of the observer with the encrypted envelope was<br>
+not used for acceptance.</p>
+<h2 id="destination-vm-definition">Destination VM definition</h2>
+<p>The T480 domain is left with the canonical accelerated virtio-gpu boundary:</p>
+<pre><code class="language-xml">&lt;graphics type='spice' ...&gt;
+  &lt;gl enable='yes' rendernode='/dev/dri/renderD128'/&gt;
+&lt;/graphics&gt;
+&lt;video&gt;
+  &lt;model type='virtio' heads='1' primary='yes'&gt;
+    &lt;acceleration accel3d='yes'/&gt;
+  &lt;/model&gt;
+&lt;/video&gt;
+</code></pre>
+<p>The earlier T480-specific <code>vram</code> and forced <code>1920x1080</code> resolution override<br>
+were removed. QEMU starts as <code>virtio-vga-gl</code>; QGA returns, the guest address<br>
+appears, and xrdp/Xorg establish a 1920x1080 session. The 2D definition did<br>
+not produce a decoded frame; enabling virgl fixed that hard transport failure.</p>
+<h2 id="bounded-preflight-results">Bounded preflight results</h2>
+<p>The same full <code>serve-browser-vm-performance</code> path was used for each run. The<br>
+server reached the guest and created the five controlled Chromium tabs, but<br>
+the visible-cadence contract rejected the run before the collector endpoint<br>
+was published.</p>
+<table>
+<thead>
+<tr>
+<th>Configuration</th>
+<th style="text-align: right;">Visible quality presented</th>
+<th style="text-align: right;">Visible RVFC</th>
+<th>Geometry</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>virgl with forced 1920x1080 mode</td>
+<td style="text-align: right;">12.361 FPS</td>
+<td style="text-align: right;">3.253 FPS</td>
+<td>pass</td>
+<td>rejected; floor is 27 FPS</td>
+</tr>
+<tr>
+<td>canonical virgl model</td>
+<td style="text-align: right;">10.867 FPS</td>
+<td style="text-align: right;">5.796 FPS</td>
+<td>pass</td>
+<td>rejected; floor is 27 FPS</td>
+</tr>
+<tr>
+<td>diagnostic with <code>mackesd</code> frozen</td>
+<td style="text-align: right;">7.663 FPS</td>
+<td style="text-align: right;">7.416 FPS</td>
+<td>fail</td>
+<td>diagnostic only; no improvement</td>
+</tr>
+<tr>
+<td>AC <code>performance</code> CPU governor</td>
+<td style="text-align: right;">11.058 FPS</td>
+<td style="text-align: right;">13.269 FPS</td>
+<td>pass</td>
+<td>rejected; floor is 27 FPS</td>
+</tr>
+</tbody>
+</table>
+<p>The CPU governor was restored to <code>powersave</code>. The daemon-freeze run was<br>
+reversible and was not used as acceptance evidence.</p>
+<h2 id="verdict-and-next-boundary">Verdict and next boundary</h2>
+<p>T480 placement is complete, but Browser VM acceptance is <strong>not passed</strong>. The<br>
+T480 now has a working accelerated RDP frame path, yet its five-tab Chromium<br>
+preflight remains below the release floor. A 15-minute collector run must not<br>
+be treated as meaningful until that preflight passes.</p>
+<p>The remaining investigation is the T480 guest rendering/virgl performance<br>
+boundary, with host-side QEMU/DRM telemetry captured during a passing<br>
+preflight. No threshold was relaxed.</p>
+<p>The current evidence is consistent with a compute/rendering limit rather than<br>
+the bench Ethernet path: QEMU and the guest produce a valid accelerated frame<br>
+stream, while the five 1080p media elements remain below the visible cadence<br>
+floor. This is not sufficient to promote the T480 as a passed acceptance host.</p>
+<p>During recovery of the reversible daemon diagnostic, T480's mesh endpoint<br>
+<code>10.42.0.1:2379</code> was unreachable and the startup fetch for <code>mesh-ssh-key</code><br>
+remained pending. The secret-reconciliation timer was restored to active; this<br>
+coordination-plane condition is separate from the VM's static Ethernet path<br>
+and must be resolved before claiming the bench host's control plane is<br>
+healthy.</p>
+<p>A later read-only follow-up found <code>enp0s31f6</code> still up at <code>172.20.146.68/16</code><br>
+with the existing default, Nebula, LAN, and libvirt routes unchanged; no<br>
+NetworkManager or interface mutation was made. The same probe currently reaches<br>
+<code>10.42.0.1:2379</code>. This recovery observation does not alter the rejected<br>
+five-tab performance result or promote Browser VM acceptance.</p>
+<p>Evidence paths on T480 include:</p>
+<ul>
+<li><code>/var/lib/mcnf-browser-vm/t480-r13-virgl-smoke-server.log</code></li>
+<li><code>/var/lib/mcnf-browser-vm/t480-r13-canonical-smoke-server.log</code></li>
+<li><code>/var/lib/mcnf-browser-vm/t480-r13-daemon-paused-smoke-server.log</code></li>
+<li><code>/var/lib/mcnf-browser-vm/-server.log</code> (performance-governor run)</li>
+</ul>
+<h2 id="warned-follow-up-setup-retest-2026-08-04">Warned follow-up setup retest (2026-08-04)</h2>
+<p>Immediately before this live retest, the T480 centered red<br>
+<code>AI-GENERATED-ALERT</code> warning was published and its required five-second delay<br>
+completed through <code>/usr/libexec/mackesd/seat-update-warning</code>. The exact same<br>
+installed full server wrapper and immutable source/image identity above were<br>
+used against <code>browser-vm</code> at <code>192.168.122.225</code>; no host networking or VM<br>
+definition was changed.</p>
+<p>The wrapper reached the guest and began its real five-tab setup, but the<br>
+controlled Chromium media-tab preflight rejected the run after a 4.390-second<br>
+live cadence probe, before the performance endpoint became ready and before<br>
+any collector claimed it:</p>
+<pre><code class="language-text">Chromium did not expose five ready CDP media tabs
+visible quality presented: 8.883 fps (required &gt;=27 fps)
+visible RVFC: 4.328 fps
+geometry: pass
+background tabs: 4 accepted with non-zero progress
+</code></pre>
+<p>This is diagnostic evidence only and is not a 15-minute acceptance result.<br>
+The wrapper cleaned up its RDP observer, guest-controlled Chromium session,<br>
+sidecar, and media listener; a read-only post-check found no remaining<br>
+performance wrapper, observer, listener, or performance Chromium process.<br>
+The result strengthens the existing conclusion that the release boundary is<br>
+the T480 guest/rendering capacity, not its fixed Ethernet route. Browser VM<br>
+acceptance remains rejected and no threshold was relaxed.</p>
+<h2 id="warned-producer-retest-2026-08-05">Warned producer retest (2026-08-05)</h2>
+<p>The installed performance helper was refreshed after the centered red<br>
+<code>AI-GENERATED-ALERT</code> warning and its required five-second delay. The prior<br>
+helper was preserved at<br>
+<code>/var/lib/mcnf-browser-vm/serve-browser-vm-performance.r14-before-failure-record</code>;<br>
+the deployed helper hash was<br>
+<code>sha256:168064bf54f53644acceaf7b3420b39b1015ca7091bd8416dcfdbe1cf79bab5c</code>.<br>
+The T480 wired interface and VM definition were not changed.</p>
+<p>The same immutable identity and full five-tab preflight were rerun. The visible<br>
+tab reached <code>12.038</code> quality-presented FPS and <code>4.093</code> RVFC FPS, with geometry<br>
+ready; the four background tabs reported non-zero progress. The visible tab<br>
+failed the unchanged <code>&gt;=27</code> FPS floor, so the run exited rejected before the<br>
+collector endpoint became ready. This is still diagnostic evidence, not a<br>
+15-minute acceptance result.</p>
+<p>Unlike the earlier empty output, the runner now records a private bounded<br>
+<code>diagnostic-failure</code> line with <code>acceptance_eligible=false</code>,<br>
+<code>acceptance_status=not-run</code>, and the unchanged <code>acceptance_gate_seconds=905.0</code>.<br>
+The artifact is <code>/var/lib/mcnf-browser-vm/t480-r15-preflight.ndjson</code>; its<br>
+companion live sidecar is empty because setup failed before sampling. No<br>
+physical speaker audibility or production audio acceptance is claimed.</p>

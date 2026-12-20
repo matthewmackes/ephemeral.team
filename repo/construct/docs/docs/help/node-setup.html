@@ -1,0 +1,63 @@
+<h1 id="per-node-type-setup">Per-Node-Type Setup</h1>
+<p>Every MCNF node runs the <strong>same byte-identical stack</strong>; <strong>role is a configuration<br>
+flag, not a build</strong>. There are <strong>two rank-ordered roles</strong>:<br>
+<strong>Lighthouse (rank 0) → Workstation (rank 1)</strong>. Pin a role with<br>
+<code>meshctl install --role &lt;role&gt;</code> (or the ISO's install-time chooser); re-roling is<br>
+upgrade-only (a downgrade fails closed).</p>
+<h2 id="bootstrap-a-new-mesh-the-first-lighthouse">Bootstrap a new mesh (the first Lighthouse)</h2>
+<p>The very first node has no one to enroll with, so it bootstraps the mesh and mints<br>
+the CA:</p>
+<pre><code class="language-bash">meshctl install --role lighthouse
+meshctl mesh init            # mint the CA + this lighthouse's cert, bring up nebula1
+meshctl doctor               # confirm nebula1 is up and mackesd is active
+</code></pre>
+<p>A Lighthouse is the relay, the Nebula CA/signer, and the leader control plane. At<br>
+least one must be reachable for new peers to enroll and for the fleet to elect a<br>
+leader. For resilience, promote a second node to Lighthouse once the mesh has a<br>
+few peers (losing your only lighthouse is the one painful case — see<br>
+<code>mesh-recovery.md</code>).</p>
+<p>The production target is three lighthouses and three workstations. One or two<br>
+lighthouses may be used for development or degraded operation, but that state<br>
+must not be reported as production-ready. Lighthouse loss should normally be<br>
+handled by automatic relay failover; manual promotion is the recovery fallback.</p>
+<h2 id="add-a-workstation">Add a Workstation</h2>
+<p>A Workstation is the full Construct egui thin client. It brokers and displays VM<br>
+desktops through the provider-neutral Workloads contracts (local libvirt/QEMU-KVM<br>
+is the supported execution path), runs Podman, and carries fleet<br>
+automation (Ansible-on-each-node, jobs, netstate/firewall convergence) plus a<br>
+Syncthing replicated-storage replica. Enroll it with a single-use token:</p>
+<pre><code class="language-bash"># On a lighthouse: mint a single-use enrollment token.
+mackesd enroll-token --mesh-id &lt;mesh&gt;   # prints a token
+
+# On the new node:
+meshctl provision --role workstation --token &lt;token&gt;
+meshctl doctor
+</code></pre>
+<p>Once enrolled, a Workstation with a display boots the egui/DRM shell; a<br>
+<strong>headless</strong> Workstation (no display) runs the daemon stack only and serves its<br>
+VMs/containers to the mesh. Tag a node with the <code>execution</code> capability if it<br>
+should run fleet jobs:</p>
+<pre><code class="language-bash">mackesd tag --set execution
+</code></pre>
+<h2 id="capability-tags-optional-any-role">Capability tags (optional, any role)</h2>
+<p>Tags gate fleet behavior independent of role:</p>
+<pre><code class="language-bash">mackesd tag                       # show this node's tags
+mackesd tag --set execution,hop   # replace the tag set (audit-logged)
+</code></pre>
+<ul>
+<li><code>execution</code> — may run fleet job playbooks (hard gate; untagged nodes refuse).</li>
+<li><code>hop</code> — may advertise underlay subnets / act as a gateway (<code>mackesd
+  hop-advertise --subnets &lt;cidr&gt;</code>; add <code>--exit</code> for a full exit, which only<br>
+  activates once a validation run passes).</li>
+<li><code>headless</code> — a Workstation with no local display expected (daemon stack only).</li>
+</ul>
+<h2 id="verify-any-node">Verify any node</h2>
+<pre><code class="language-bash">meshctl status              # node + fleet
+meshctl fleet status        # every enrolled node
+meshctl test connectivity   # overlay reachability
+meshctl test dns            # &lt;host&gt;.mesh resolution wired
+meshctl test firewall       # nebula1 in the trusted zone
+</code></pre>
+<p>On a Workstation with a display, the egui shell's <strong>Workbench</strong> — the mesh-control<br>
+surface opened from the dock — is the visual view of the fleet across its five<br>
+planes: <strong>This Node</strong>, <strong>Cloud</strong>, <strong>Network</strong>, <strong>Fleet</strong>, and <strong>Provisioning</strong>.</p>

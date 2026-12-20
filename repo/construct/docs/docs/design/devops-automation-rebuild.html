@@ -1,0 +1,288 @@
+<h1 id="devops-automation-rebuild-devops-automation-rebuild-v2">DevOps Automation Rebuild — DEVOPS-AUTOMATION-REBUILD (v2)</h1>
+<p><strong>Status: LOCKED</strong><br>
+<strong>Epoch:</strong> 11.0 / SUBSTRATE-V2<br>
+<strong>Owner:</strong> chief architect (assembled from 10 per-subsystem designs; v2 resolves the NEEDS-REVISION critique + the live-infra/MIG corrections)<br>
+<strong>Supersedes the hand-built LAN control node at 172.20.145.192 with a reproducible, portable, per-mesh DevOps backoffice carried on a dedicated control VM.</strong></p>
+<blockquote>
+<p><strong>v2 revision note.</strong> Verified against live code (worktree <code>calm-ray-dcr8</code>): <code>nebula_enroll.rs:750</code> gates <code>ca_key_pem</code> on <code>is_lighthouse_bearer</code> (role-scoped bearer note), so the #12 channel does NOT reach a <code>--role server</code> peer; <code>seal_bytes(passphrase,&amp;[u8])</code> is passphrase-based; <code>MCNF_ETCD</code> defaults to the dead <code>http://172.20.145.192:2379</code> across 6 scripts; <code>/etc/mackesd/etcd-endpoints</code> is the live source of the quorum (written by <code>setup-etcd.sh</code>, parsed by <code>substrate/etcd.rs::endpoints_from_file</code>); <code>xen-xapi/build-vms.tf</code> is 3 hardcoded adopt-only resources (not <code>for_each</code>); only <code>xen-xapi</code> + <code>zone1-do</code> have <code>backend.tf</code> (both literal <code>.192</code>), <code>edgeos</code> is LOCAL state; golden-template names disagree (<code>MDE-VM-golden-tc</code> in <code>variables.tf</code>/<code>enable-autoscale-timer.sh</code> vs bare <code>MDE-VM-golden</code> in <code>build-vms.tf</code>/<code>setup-xcp-golden-template.sh</code>); <code>mcnf-secret.sh</code> encrypts to a SINGLE recipient <code>age -r</code> published at <code>/mcnf/age-recipient</code>. The v2 design below removes every one of those contradictions.</p>
+</blockquote>
+<hr>
+<h2 id="0-purpose-scope">0. Purpose &amp; Scope</h2>
+<p>Make the MCNF DevOps backoffice <strong>reproducible</strong> (comes along when founding a new Nebula on a new XCP-NG machine) and <strong>reconstitutable</strong> (can rebuild the current hand-stood-up 172.20.145.192 setup from the live mesh + DR). The backoffice is the IaC/CI/build/DR control plane: OpenTofu state backend, mesh secret store, the four Tofu roots, and — at Full tier — self-hosted Forgejo CI, the continuous reconciler/autoscaler, the travelling sccache build farm, and disaster recovery.</p>
+<p>The deploy unit is a <strong>single dedicated control VM</strong> per mesh, on the founding XCP-NG dom0, enrolled as a full mesh peer (<code>--role server</code>). Genesis opts in with <code>mackesd found --with-backoffice[=minimal|full]</code>.</p>
+<p><strong>In scope:</strong> the control VM tofu root, the genesis flag, the one orchestrator that sequences the existing bring-up scripts, de-hardcoding the LAN IP/prefixes, tier model, etcd-backed state migration (incl. edgeos), DR v2, the build-VM <code>for_each</code> port WITH <code>moved{}</code> migration, the on-VM secret-zero mechanism, and the live reconstitution.</p>
+<p><strong>Out of scope (follow-ups):</strong> control-VM HA (the founding dom0 is a SPOF; the ha-shadow-master pattern may apply later); clustering etcd beyond the current quorum; multi-region build farms; signed-value MAC on secret writes.</p>
+<hr>
+<h2 id="1-the-12-survey-locks-authoritative">1. The 12 Survey Locks (authoritative)</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Lock</th>
+<th>How honored in this design</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Deploy unit = a dedicated control VM (state-backend + Forgejo + reconciler + secrets)</td>
+<td>New <code>infra/tofu/control-vm/</code> tofu root creates ONE VM; teardown = its destroy.</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Tofu state bootstrap = reuse the mesh etcd</td>
+<td>State backend (<code>tofu-state-etcd.py</code>) points at the <strong>founder etcd quorum on the lighthouses</strong>, sourced from <code>/etc/mackesd/etcd-endpoints</code> (NEVER <code>.192</code>); etcd predates Tofu, breaking the cycle.</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Genesis hook = a <code>mackesd found --with-backoffice</code> flag</td>
+<td>Flag records intent to <code>/mcnf/backoffice/intent</code>, provisions the control VM, invokes <code>backoffice-up.sh</code>; default OFF.</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Optionality = TIERED (Minimal vs Full)</td>
+<td>One artifact, two manifests (<code>manifest.minimal.toml</code> / <code>manifest.full.toml</code>); a single tier gate in the orchestrator.</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Control VM host = the founding XCP-NG dom0</td>
+<td><code>infra/tofu/control-vm/</code> aliased <code>xenserver</code> provider aimed at the founding dom0; clones the canonical golden template (§2.8, name reconciled).</td>
+</tr>
+<tr>
+<td>6</td>
+<td>Control VM mesh membership = full mesh peer (overlay IP)</td>
+<td>Headless <code>mackesd join &lt;token&gt; --role server</code> in cloud-init; all backoffice endpoints bind the control VM's <strong>overlay IP</strong>, not LAN, not 0.0.0.0.</td>
+</tr>
+<tr>
+<td>7</td>
+<td>etcd isolation = same quorum, separate key prefix</td>
+<td><strong>CANONICAL PREFIXES (resolved drift):</strong> Tofu state <code>/tofu/state/*</code> + locks <code>/tofu/lock/*</code> (LIVE code); secrets <code>/mcnf/secret/*</code>; age recipients <code>/mcnf/age-recipients/*</code> (per-recipient set; the legacy single <code>/mcnf/age-recipient</code> is retained for back-compat); backoffice bookkeeping <code>/mcnf/backoffice/*</code>; reconciler state <code>/reconciler/*</code>; site facts <code>/mcnf/site/*</code>.</td>
+</tr>
+<tr>
+<td>8</td>
+<td>Secrets bootstrap = mesh secret store, unsealed on deploy</td>
+<td><strong>RESOLVED (see §2.3):</strong> the control VM <strong>generates its OWN age identity at first boot</strong> (private key never leaves the VM), registers its recipient at <code>/mcnf/age-recipients/&lt;node-id&gt;</code>, and an operator-run (or leader-run) <strong>re-seal</strong> step multi-recipient-encrypts every <code>/mcnf/secret/*</code> value to that recipient. There is NO secret-zero passphrase in tofu state. The <code>mcnf-secret.sh get</code> path then resolves every cred from etcd using the VM's own key.</td>
+</tr>
+<tr>
+<td>9</td>
+<td>Tier contents — Minimal: state-backend + secrets + Tofu roots; Full: + CI + reconciler + build farm + DR</td>
+<td>Encoded in the two manifests + the orchestrator phase gate (Minimal stops after Phase 3).</td>
+</tr>
+<tr>
+<td>10</td>
+<td>CI/git = self-host Forgejo + runner on the control VM (Full)</td>
+<td>Generalized <code>forgejo-up.sh</code> + host-native <code>forgejo-runner-up.sh</code> targeting the control VM overlay IP; tokens from the secret store.</td>
+</tr>
+<tr>
+<td>11</td>
+<td>Build farm = the backoffice provisions it (Full)</td>
+<td>Reconciler/Tofu (<code>infra/tofu/xen-xapi/</code>) stands up the build-farm VMs from a shape model; the canonical golden template carries the baked toolchain.</td>
+</tr>
+<tr>
+<td>12</td>
+<td>Reconciler = continuous loop, systemd-managed on the control VM (FA_APPLY-safe)</td>
+<td>Two distinct timers (5-min autoscale, 15-min @farm build) installed PLAN-ONLY at genesis; FA_APPLY=1 armed only by explicit operator action.</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="2-per-subsystem-locks-architecture">2. Per-Subsystem Locks + Architecture</h2>
+<h3 id="21-control-vm-the-deploy-unit">2.1 control-vm (the deploy unit)</h3>
+<p><strong>Locks:</strong><br>
+- The control VM is created via a NEW <code>infra/tofu/control-vm/</code> root that REUSES the <code>xen-xapi</code> aliased-provider pattern (one <code>xenserver</code> provider aimed at the founding dom0) + clones the canonical golden template. It is NOT folded into <code>xen-xapi/build-vms.tf</code> (which is adopt-only) — a separate root keeps the create-with-seed lifecycle and the 0-add/0-destroy farm plan isolated.<br>
+- Bootstrap is a two-phase chicken-and-egg break: <strong>Phase A</strong> (off-VM, on the founding dom0/control node) brings up the state-backend + secret store against the <strong>founder etcd quorum</strong> (endpoints from <code>/etc/mackesd/etcd-endpoints</code>) just long enough to apply <code>control-vm/</code>; <strong>Phase B</strong> the VM boots, self-enrolls, and the long-lived state-backend/reconciler RELOCATE onto the VM reached over the overlay. (Honors lock 2 without a circular dependency.)<br>
+- <strong>Phase A precondition (resolves GAP 3):</strong> the founding dom0 (or whatever LAN node runs Phase A) MUST be an enrolled overlay member, because the founder etcd binds the lighthouse OVERLAY IP and is reachable only over Nebula. Phase A refuses to proceed unless the runner has a nebula iface with a route to a quorum member (<code>PHASE 0</code> probe). On a brand-new mesh, this means the founding dom0 runs <code>mackesd join</code> (or <code>found</code> makes it a peer) BEFORE <code>state-backend-bootstrap.sh</code> — encoded as an explicit precheck, not an assumption.<br>
+- The VM enrolls headless via <code>mackesd join &lt;token&gt; --role server</code> in cloud-init (token resolved from the secret store at apply), then <code>mackesd converge</code> against a generated <code>/etc/mackesd/site.yml</code> enables the tier's units, and <code>setup-etcd.sh --client-only --anchors &lt;quorum-overlay-ips&gt;</code> writes the VM's own <code>/etc/mackesd/etcd-endpoints</code>.<br>
+- <code>backoffice_tier = minimal|full</code> is one tofu variable driving which systemd units <code>converge</code> enables.<br>
+- <code>backoffice down</code> is a tofu destroy of <code>control-vm/</code> PLUS an explicit pre-destroy drain (DR snapshot → repoint backend to founder etcd → peer-revoke → destroy); live-gated; never auto-fires the reconciler apply.</p>
+<p><strong>Architecture:</strong> <code>infra/tofu/control-vm/{providers,backend,vm,variables,outputs}.tf</code> + <code>cloud-init/control-vm.yaml.tftpl</code> (derived from <code>build-vm.yaml.tftpl</code>, reusing the NetworkManager static-IP keyfile fix verbatim; runcmd order: render NM keyfile → <code>mackesd join --role server</code> → <strong><code>mcnf-secret.sh init-self</code> (generate the VM's own age key + register recipient)</strong> → <code>mackesd converge</code> → <code>setup-etcd.sh --client-only</code>). <strong>No sealed age key is written via write_files and no unseal passphrase is templated</strong> — the VM keygens its own identity (resolves GAP 1/6, CONTRADICTION 1, STUB 1). Sized 4 vCPU/8 GiB/60 GiB (Minimal) or 8/16/120 (Full). Backend <code>http://&lt;state-backend-host&gt;:8390/state/control-vm</code>. Observability via <code>backoffice-status.sh --json</code> + <code>mcnf-backoffice-status.{service,timer}</code> mirroring <code>mesh-status</code>.</p>
+<h3 id="22-tofu-state-minimal-tier-floor">2.2 tofu-state (Minimal-tier floor)</h3>
+<p><strong>Locks:</strong><br>
+- Honor the LIVE prefix <code>/tofu/state/*</code> + <code>/tofu/lock/*</code> (running code), <strong>NOT</strong> the survey-doc's <code>/tofu-state/*</code>. <code>/tofu/state/</code> IS the separate prefix lock 7 asks for and is already wired into <code>dr-backup.sh</code>. Renaming would orphan live state and break DR. <strong>The live state-backend serves <code>/tofu/state/*</code> + <code>/tofu/lock/*</code>; these prefixes are FROZEN (do NOT rename).</strong><br>
+- State backend binds <strong>overlay-only</strong> on the control VM (<code>:8390</code> on the Nebula iface), reaching the founder etcd quorum via <code>/etc/mackesd/etcd-endpoints</code>. The current <code>0.0.0.0</code> bind becomes <code>STATE_BACKEND_BIND</code> (default the detected overlay IP).<br>
+- <strong>Endpoint resolution (resolves GAP 4 + the live-infra correction):</strong> <code>MCNF_ETCD</code> is NO LONGER defaulted to the dead <code>http://172.20.145.192:2379</code>. Every script (<code>tofu-state-etcd.py</code>, <code>state-backend-up.sh</code>, <code>mcnf-secret.sh</code>, <code>dr-*.sh</code>, <code>etcd-lib.sh</code>, <code>reconciler.env</code>) resolves endpoints in this order: (1) explicit <code>MCNF_ETCD</code> env, (2) <code>/etc/mackesd/etcd-endpoints</code> (comma-joined <code>http://&lt;ip&gt;:2379</code>), (3) FAIL LOUD. The live quorum is the LIGHTHOUSES (nyc3 10.42.0.4 / fra1 10.42.0.5 / sfo3 10.42.0.6 + Eagle 10.42.0.2). The LAN control node 172.20.145.192 (rocky9-kvm2) is a SEPARATE concept (the host that may run Phase A / be reconstituted) and is never an etcd endpoint.<br>
+- Bootstrap order is FIXED: (1) <code>found</code> + <code>setup-etcd.sh --init</code> on the founding lighthouse (writes its overlay endpoint); (2) control VM enrolls + <code>setup-etcd.sh --client-only --anchors &lt;quorum&gt;</code>; (3) <code>state-backend-up.sh</code> (overlay bind, endpoints from file); (4) per-mesh <code>backend.tf</code>/<code>backend.hcl</code> generated; (5) <code>tofu init</code>. Tofu never provisions its own state store.<br>
+- Backend config is GENERATED per-mesh from <code>infra/tofu/backend.tf.tmpl</code> (placeholders <code>__CONTROL_IP__</code> / <code>__ROOT__</code>) + a per-root <code>*.backend.hcl</code> passed via <code>-backend-config=</code>, never a hardcoded <code>.192</code>.</p>
+<p><strong>Architecture:</strong> EDIT <code>tofu-state-etcd.py</code> (multi-endpoint comma-split <code>MCNF_ETCD</code>, <code>STATE_BACKEND_BIND</code>, prefix verbatim, fail-loud if no endpoint); EDIT <code>state-backend-up.sh</code> (source endpoints from <code>/etc/mackesd/etcd-endpoints</code>, fail loud if absent — NO <code>.192</code> default); NEW <code>gen-backend-config.sh</code> + <code>backend.tf.tmpl</code>; NEW <code>state-backend-bootstrap.sh</code> (the ordered come-along hook with the Phase-A overlay precheck). Multi-endpoint failover is naive try-next (NOT linearizable reads — acceptable, Tofu re-locks before write).</p>
+<h3 id="23-secrets-secret-zero-resolved-on-vm-keygen-no-passphrase-in-state">2.3 secrets — secret-zero RESOLVED (on-VM keygen, no passphrase-in-state)</h3>
+<p><strong>Locks:</strong><br>
+- The mesh secret store (<code>age + etcd</code>, <code>mcnf-secret.sh</code>) is the single source of truth for all backoffice creds; no new engine.<br>
+- Credential set under <code>/mcnf/secret/*</code>: <code>do-token</code>, <code>xapi-password</code>, <code>dns-token</code>, <code>edgeos-cred</code>, <code>xo-token</code>, <code>forgejo-admin-pass</code>, <code>forgejo-runner-token</code>, <code>forgejo-secret-key</code>, <code>sccache-access-key</code>, <code>sccache-secret-key</code>, <code>dr-spaces-key</code>.<br>
+- <strong>Secret-zero mechanism (resolves GAP 1, GAP 6, CONTRADICTION 1):</strong> the control VM is NOT handed any pre-existing key. At first boot it runs <code>mcnf-secret.sh init-self</code>:<br>
+  1. generate a FRESH age keypair into <code>/root/.mcnf-age-key</code> (0600) — the private key NEVER leaves the VM, never appears in tofu state, never transits the network.<br>
+  2. publish its recipient (public key) to etcd <code>/mcnf/age-recipients/&lt;node-id&gt;</code> (non-secret; only a public key).<br>
+  3. (no plaintext anywhere — only a public recipient is written to the mesh).<br>
+  Then a <strong>re-seal</strong> step (<code>mcnf-secret.sh reseal-to &lt;recipient&gt;</code>, run by the operator or the etcd leader) decrypts each <code>/mcnf/secret/*</code> value with the EXISTING mesh key and RE-ENCRYPTS it multi-recipient (<code>age -r &lt;mesh-recipient&gt; -r &lt;control-vm-recipient&gt; …</code>) so the control VM's own key can <code>get</code> every cred. age natively supports repeated <code>-r</code>; today's <code>mcnf-secret.sh put</code> uses a single <code>-r</code> and is extended to read the full recipient set from <code>/mcnf/age-recipients/*</code>.<br>
+- <strong>"The mesh age identity" is now precisely defined (resolves GAP 6):</strong> it is the age X25519 private key at <code>/root/.mcnf-age-key</code> whose recipient is published at <code>/mcnf/age-recipient</code>. It is the key that decrypts <code>/mcnf/secret/*</code>. It is DISTINCT from the Nebula CA private key (<code>DEFAULT_CA_KEY_PATH</code>, the #12 payload). The two are never conflated. The control VM does NOT receive either master key; it mints its own and is granted read access by re-seal.<br>
+- <strong>Ordering on a fresh VM (resolves GAP 6):</strong> keygen+register (<code>init-self</code>) precedes any <code>mcnf-secret.sh get</code>; the re-seal (operator/leader) must have run before Phase 1 of <code>backoffice-up.sh</code> can unseal creds. <code>backoffice-up.sh</code> Phase 0 verifies the VM's recipient is present in the re-sealed envelopes (a self-test <code>get</code> of a sentinel key) and fails loud with the exact <code>reseal-to</code> command if not.<br>
+- <strong>If instead extending the enroll bundle (documented alternative, NOT chosen):</strong> it would require a NEW backoffice-scoped sealed field gated by a <code>is_backoffice_bearer</code> ledger note (mirroring <code>is_lighthouse_bearer</code> at <code>nebula_enroll.rs:750</code>), delivered to <code>--role server</code> enrollments, NEVER conflated with <code>ca_key_pem</code>. We reject this in favor of on-VM keygen because it adds crypto surface and still moves a master secret across the wire; on-VM keygen moves only a public key.<br>
+- Per-mesh config (mesh-id, project, regions, lighthouse endpoints) is GENERATED at found time into a non-secret etcd doc <code>/mcnf/backoffice/config</code> (+ <code>/mcnf/site/*</code>) and rendered into <code>*.auto.tfvars</code>; only tokens come from <code>/mcnf/secret/*</code>.<br>
+- Rotation = atomic etcd overwrite at the same key + provider-side revoke; consumers re-resolve on next <code>env.sh</code> source.</p>
+<p><strong>Architecture:</strong> EXTEND <code>mcnf-secret.sh</code> (<code>init-self</code> generate-key+register-recipient; <code>reseal-to &lt;recipient&gt;</code> / <code>reseal-all</code> multi-recipient re-encrypt every <code>/mcnf/secret/*</code> to the full <code>/mcnf/age-recipients/*</code> set; <code>rotate</code>; <code>put</code>/<code>get</code> read the recipient SET); NEW <code>mcnf-config.sh</code> (<code>gen</code>/<code>render</code>); fold <code>/root/.mcnf-xo-token</code> + <code>/root/.mcnf-ubnt-cred</code> into the store; <code>dr-backup.sh</code> carries <code>/mcnf/secret/*</code> + the recipient set, with a SEPARATE operator-run passphrase-sealed CA+identity bundle. (The <code>mackesd secret-seal/secret-unseal</code> thin CLI over <code>ca::backup::seal_bytes</code>/<code>unseal_bytes</code> is STILL built — but used ONLY for the separate operator-run DR key bundle, not for control-VM bootstrap.)</p>
+<h3 id="24-forgejo-ci-full-tier">2.4 forgejo-ci (Full tier)</h3>
+<p><strong>Locks:</strong><br>
+- Forgejo + act_runner live ON the control VM, not the LAN dev host. sqlite DB stays; <code>SECRET_KEY</code>/admin-pass/runner-token are the only durable state — stored in <code>/mcnf/secret/forgejo-*</code>, never plaintext.<br>
+- GitHub remains canonical upstream; Forgejo PULL-MIRRORS when reachable, else seeds from the on-disk <code>/root/magic-mesh</code> clone (air-gap path).<br>
+- Runner is host-native (systemd, label <code>farm</code>) so <code>runs-on: farm</code> jobs inherit the mesh SSH key + overlay.<br>
+- CI builds RPMs via the existing <code>build-rpm-fedora43.sh</code> and stages UNSIGNED into a HOLD area of a sovereign Forgejo-served dnf channel (gh-pages-shaped). Signing stays operator-gated (<code>sign-release.sh</code>, the <code>/release</code> step) — never CI.</p>
+<p><strong>Architecture:</strong> generalize <code>forgejo-up.sh</code>/<code>forgejo-runner-up.sh</code> (control-VM overlay IP, secret-store-backed); NEW <code>forgejo-seed.sh</code>, <code>forgejo-deploy.sh</code>, <code>dnf-channel-up.sh</code>; NEW <code>.forgejo/workflows/rpm-publish.yml</code> (<code>runs-on: farm</code>, build → stage unsigned → createrepo into hold). <code>do-lighthouse-cloudinit.sh</code> already templates <code>REPO_BASEURL</code> → point at the sovereign channel.</p>
+<h3 id="25-reconciler-full-tier-lock-12">2.5 reconciler (Full tier, lock 12)</h3>
+<p><strong>Locks:</strong><br>
+- Two distinct reconcilers stay distinct: the autoscale reconciler (<code>install-helpers/farm-reconciler.sh</code>, 5-min, gated tofu apply + build-ready provisioning) and the @farm build reconciler (<code>automation/reconciler/farm-reconcile.sh</code>, 15-min, converges @farm jobs into builds+PRs). NOT merged.<br>
+- Reconciler is systemd-managed on the control VM (continuous loop). The standing LIVE timer (FA_APPLY=1) is armed ONLY by explicit operator action (<code>enable-autoscale-timer.sh</code>), never by AI or genesis. Genesis lands units <strong>plan-only</strong>.<br>
+- Durable state (busy-state, dwell, last-good shapes) moves OFF host-local <code>/var/lib</code> INTO etcd <code>/reconciler/*</code>.<br>
+- Hardcoded LAN constants (<code>.192</code>, XO ws URL, dom0 hosts, the <code>.claude/worktrees</code> path, the dead <code>MCNF_ETCD</code> default) externalized to <code>/etc/mcnf/reconciler.env</code> generated at deploy time from mesh + tofu state; <code>MCNF_ETCD</code> rendered from <code>/etc/mackesd/etcd-endpoints</code>.<br>
+- The apply gate (FA_APPLY ∧ reachable ∧ state-sane ∧ golden-set + pre-mutation re-confirm) preserved verbatim. <strong>Apply-reachability probe target changes from dead XO to the founding-dom0 XAPI :443</strong> (see 2.8 resolution).<br>
+- Apply-time secrets pulled from the secret store, never to repo/journal.</p>
+<p><strong>Architecture:</strong> NEW <code>reconciler-up.sh</code> (renders <code>/etc/mcnf/reconciler.env</code>, installs both units <code>WorkingDirectory=/opt/mcnf</code>, enables plan-only); EDIT <code>enable-autoscale-timer.sh</code> (<code>${MCNF_REPO:-/opt/mcnf}</code>, the one arming step, and the golden-template name reconciled — see §2.8); NEW <code>reconciler-state.sh</code> (etcd <code>/reconciler/*</code> get/put/cas reusing the <code>mcnf-secret.sh</code> etcd HTTP v3 pattern); NEW <code>render-env.sh</code>; NEW oneshot <code>mcnf-reconciler-bootstrap.service</code> (ensures prefix). <code>MCNF_REPO</code> must point at a <strong>dedicated release slot</strong>, never the resettable <code>.52</code> build dir (CI gremlin).</p>
+<h3 id="26-dr-dr-full-tier">2.6 dr (DR — Full tier)</h3>
+<p><strong>Locks:</strong><br>
+- Reuse <code>dr-backup.sh</code>/<code>dr-restore.sh</code> as the spine; add a <strong>manifest v2</strong> + three glue scripts (<code>dr-snapshot-onmesh.sh</code>, <code>dr-push-offfleet.sh</code>, <code>dr-reconstitute.sh</code>).<br>
+- On-mesh first line = copy every <code>dr-&lt;ts&gt;.age</code> into <code>/mnt/mesh-storage/dr/</code> (Syncthing-replicated Mesh-Sync), retained N-deep.<br>
+- Off-fleet PUSH (mcnf-dr-4533 DO Spaces) stays a SEPARATE operator-run script; the agent never executes it (spend/egress); Spaces key from <code>/mcnf/secret/dr-spaces-key</code>.<br>
+- Nebula CA + mesh age identity backed up via a SEPARATE operator-run passphrase-sealed bundle (this is the ONE place <code>mackesd secret-seal</code>/<code>ca::backup::seal_bytes</code> passphrase sealing is used), NOT folded into <code>dr-&lt;ts&gt;.age</code> (the key cannot live inside the thing it decrypts).<br>
+- All DR scripts env-parameterised (<code>MCNF_ETCD</code> resolved from the endpoints file, <code>MCNF_AGE_KEY</code>, <code>MCNF_MESHFS_DIR</code>, <code>MCNF_FORGEJO_DATA</code>, <code>MCNF_DR_BUCKET</code>, <code>MCNF_HOST_IP</code>). <strong><code>dr-env.sh</code> no longer defaults <code>MCNF_ETCD</code> to <code>.192:2379</code></strong> — it resolves from <code>/etc/mackesd/etcd-endpoints</code>, failing loud if absent (the other path defaults — meshfs dir, forgejo data, bucket — keep their current-LAN values).<br>
+- etcd captured two ways: selective key-range manifest (<code>/tofu/state</code> + <code>/mcnf/secret</code> + <code>/mcnf/age-recipients</code>) for portable restore, PLUS a full consistent etcd v3 snapshot (from the leader endpoint) for whole-store reconstitution.</p>
+<p><strong>Architecture:</strong> NEW <code>dr-env.sh</code>; EDIT <code>dr-backup.sh</code> (manifest v2: + Forgejo data tarball via sqlite quiesce, + etcd snapshot, <code>dr_backup_version=2</code>); NEW <code>dr-snapshot-onmesh.sh</code> (first line + retention + <code>INDEX.json</code>); NEW <code>dr-push-offfleet.sh</code> (operator-run, dry-run default); NEW <code>dr-ca-bundle.sh</code> (operator-run, separate passphrase-sealed bundle via <code>mackesd secret-seal</code>); NEW <code>dr-reconstitute.sh</code> (guided rebirth, <code>--verify</code> stops before mutation, post-restore asserts a specific repo + admin row — see §2.4 of the acceptance).</p>
+<h3 id="27-genesis-hook-bring-up-ordering-the-spine">2.7 genesis-hook + bring-up ordering (the spine)</h3>
+<p><strong>Locks (consolidated — these resolve the multiple proposed orchestrators into ONE):</strong><br>
+- The bring-up is ONE ordered orchestrator <code>automation/backoffice/backoffice-up.sh</code> reading declarative tier manifests (<code>manifest.minimal.toml</code> / <code>manifest.full.toml</code>), sequencing the EXISTING up-scripts. Pure ordering + idempotency + readiness glue; no service logic reimplemented.<br>
+- <code>mackesd found</code> does NOT itself run the heavy bring-up: <code>--with-backoffice</code> records intent to <code>/mcnf/backoffice/intent</code> <code>{tier,host,ts}</code>, provisions the control VM (<code>control-vm-provision.sh</code>, live-gated), and the control VM runs <code>backoffice-up.sh</code>. cmd_found's local CA/overlay work is non-destructive; VM create + tofu apply + farm provision are operator-gated.<br>
+- <code>MCNF_CONTROL_IP</code> / <code>MCNF_BACKOFFICE_HOST</code> resolves to the control VM's overlay IP (discovered from the founding bundle / <code>mackesd peers --json</code>), de-hardcoding <code>172.20.145.192</code> everywhere. With <code>MCNF_CONTROL_IP=172.20.145.192</code> the scripts reproduce today's behavior byte-for-byte (the reconstitute arm). The dead <code>.192:2379</code> etcd default is removed everywhere (resolved); <code>MCNF_CONTROL_IP=.192</code> retargets the state-backend HOST, not the etcd endpoint.<br>
+- Idempotent re-convergence via a SETUP-7-style emitted facts file <code>automation/backoffice/.state/backoffice-site.yml</code> (tier + control-VM identity + endpoint IP + enabled phases); <code>--adopt</code> mode detects existing services instead of recreating (proven against the live <code>.192</code> node — container IDs untouched).<br>
+- Reconstituting the hand-built LAN setup is the SAME orchestrator pointed at the live founder etcd + a DR-restored manifest, NOT a separate code path.</p>
+<p><strong>Architecture / bring-up order (encoded in manifests):</strong></p>
+<pre><code>PHASE 0  PRECHECK   overlay up + Phase-A runner is an enrolled overlay member + founder etcd
+                    reachable via /etc/mackesd/etcd-endpoints + this VM's recipient is in
+                    the re-sealed secret envelopes (sentinel get)            [resolves GAP 3,6]
+PHASE 1  SECRETS    mcnf-secret.sh init-self (keygen+register) [done at boot] + get DO/XAPI/
+                    Forgejo creds (resolved from the VM's own key)            [lock 8]
+PHASE 2  STATE      state-backend-up.sh (overlay:8390, endpoints from file) + gen-backend-config.sh
+                    + tofu init -migrate-state                                [locks 2,7]
+PHASE 3  TOFU-ROOTS validate each root (xen-xapi, zone1-do, edgeos, control-vm) tofu plans against
+                    the etcd backend
+         ====================== MINIMAL TIER STOPS HERE (lock 4/9: can apply infra) ======================
+PHASE 4  CI         forgejo-up.sh + forgejo-runner-up.sh + dnf-channel-up.sh (control-VM overlay IP) [lock 10]
+PHASE 5  RECONCILER reconciler-up.sh: enable both timers PLAN-ONLY (NOT armed)  [lock 12]
+PHASE 6  BUILD-FARM tofu apply xen-xapi (LIVE-GATED) + bake/clone golden + toolchain + sccache [lock 11]
+PHASE 7  DR         enable dr-snapshot-onmesh timer; off-fleet push stays operator-run
+FINAL    emit backoffice-site.yml (idempotency ledger)
+</code></pre>
+<h3 id="28-tofu-reconstitution-build-farm-provision-resolved-together">2.8 tofu-reconstitution + build-farm-provision (resolved together)</h3>
+<p><strong>Resolved contradiction (newest/most-specific wins):</strong> The build farm provisioning root is <strong><code>infra/tofu/xen-xapi/</code></strong> (XAPI-native, no XO). The top-level XO-based <code>infra/tofu/main.tf</code> + <code>build-vms.tf</code> (xenorchestra) path is <strong>deprecated</strong> — XO is dead live (ws connection-refused), so any reconciler applying it degrades to plan-only forever.</p>
+<p><strong>The <code>for_each</code> port WITH migration (resolves CONTRADICTION 2 + STUB 1):</strong> Today <code>xen-xapi/build-vms.tf</code> is THREE hardcoded <code>resource "xenserver_vm" "build_50/51/52"</code> blocks with <code>ignore_changes</code>. Porting these to <code>for_each</code> over <code>local.build_vm_specs</code> CHANGES their resource addresses from <code>xenserver_vm.build_50</code> to <code>xenserver_vm.build["xen-bigboy"]</code> (etc.), which OpenTofu reads as destroy-old + create-new of the LIVE build VMs. To prevent that, the port ships with <strong><code>moved {}</code> blocks</strong> in <code>build-vms.tf</code> mapping each old address to its new <code>for_each</code> key:</p>
+<pre><code class="language-hcl">moved { from = xenserver_vm.build_50  to = xenserver_vm.build[&quot;xhs-50&quot;] }
+moved { from = xenserver_vm.build_51  to = xenserver_vm.build[&quot;kvm-51&quot;] }
+moved { from = xenserver_vm.build_52  to = xenserver_vm.build[&quot;big-52&quot;] }
+</code></pre>
+<p>The acceptance is therefore NOT "shape={} → 0-add" by assertion; it is <strong>a real <code>tofu plan</code> against the relocated etcd backend that shows 0-add / 0-change / 0-destroy</strong> with the <code>moved{}</code> blocks in place (and FAILS the task if any destroy appears). <code>moved{}</code> is preferred over manual <code>tofu state mv</code> because it is declarative + reproducible on any operator's checkout.</p>
+<p><strong>Golden-template name canonicalization (resolves GAP 5):</strong> the toolchain template builder (<code>setup-xcp-golden-template.sh</code>) and the adopt-only resources both use <strong><code>MDE-VM-golden</code></strong>, while <code>infra/tofu/variables.tf</code> default and <code>enable-autoscale-timer.sh</code> reference <code>MDE-VM-golden-tc</code>. <strong>CANONICAL NAME = <code>MDE-VM-golden</code></strong> (the name the actual template-builder produces and the live VMs clone). DAR-34 bakes the toolchain INTO <code>MDE-VM-golden</code> (no separate <code>-tc</code> artifact). Migration: <code>infra/tofu/variables.tf</code> default and <code>enable-autoscale-timer.sh</code> are edited from <code>MDE-VM-golden-tc</code> → <code>MDE-VM-golden</code>; a one-time check (<code>grep -r 'MDE-VM-golden-tc'</code>) must return only historical-doc mentions; if a <code>MDE-VM-golden-tc</code> template object exists live it is renamed/retired to <code>MDE-VM-golden</code> (live-gated step in DAR-34). The "baked toolchain" is conveyed by the template CONTENT, not a name suffix.</p>
+<p><strong>edgeos state → etcd (resolves GAP 2 + CONTRADICTION 3):</strong> <code>infra/tofu/edgeos/</code> currently uses LOCAL state (no <code>backend.tf</code>, <code>terraform.tfstate</code> on disk) and the deprecated top-level <code>infra/tofu/main.tf</code> is also local. For DR to capture it and the generator to apply it, edgeos is migrated to the http/etcd backend at <code>/tofu/state/edgeos</code>: <code>gen-backend-config.sh</code> now writes <code>infra/tofu/edgeos/backend.tf</code> too, and a new task (<code>DAR-9b</code>) does the one-time <code>tofu state push</code>/<code>-migrate-state</code> of the on-disk edgeos state into etcd with a 0-add/0-destroy parity gate. The "four roots uniform" acceptance is only TRUE once edgeos has a backend AND <code>xen-xapi</code>/<code>zone1-do</code> no longer hardcode <code>.192</code>.</p>
+<p><strong>The literal-<code>.192</code>-in-tracked-<code>.tf</code> contradiction (resolves CONTRADICTION 3):</strong> <code>xen-xapi/backend.tf</code> and <code>zone1-do/backend.tf</code> contain the literal <code>http://172.20.145.192:8390</code>. OpenTofu backend blocks cannot interpolate variables, so the literal is REMOVED from the tracked <code>.tf</code> (the block keeps only <code>lock_method</code>/<code>unlock_method</code>) and the address is supplied via <code>-backend-config=&lt;root&gt;.backend.hcl</code> (generated, gitignored). The grep gate (<code>grep 172.20.145.192 infra/tofu/*/backend.tf</code>) must return EMPTY for the task to be done.</p>
+<p><strong>Locks:</strong><br>
+- Per-mesh tfvars GENERATED from mesh identity (founding bundle + <code>/mcnf/site/*</code>), never hand-edited; no hardcoded <code>.192</code>/<code>matthewmackes.com</code>/pool UUIDs in root <code>.tf</code>.<br>
+- State backend address is a per-mesh <code>*.backend.hcl</code> passed via <code>-backend-config=</code> (Tofu backend blocks can't interpolate vars — the literal must be REMOVED, not shadowed).<br>
+- Provider creds unsealed at apply time from the secret store into process-scoped env, never a persisted file.<br>
+- xen-xapi/build-vms learn a new dom0 from a declarative <code>dom0_registry</code> map discovered by a one-shot XAPI probe (<code>learn-dom0.sh</code>); provider aliases RENDERED from a <code>providers.tf.tmpl</code> (HCL can't <code>for_each</code> a provider block).<br>
+- edgeos is gateway-OPTIONAL + site-parameterized (<code>var.enabled=false</code> → Minimal never applies it) AND now etcd-backed.<br>
+- Live migration is STATE-MOVE only (<code>tofu state pull/push</code> + <code>moved{}</code> + re-point backend), never destroy/recreate; import-parity (0-add/0-destroy plan) is the safety gate.<br>
+- <code>MDE-VM-golden</code> carries the BAKED toolchain (rust 1.94 + dev libs + mold + sccache); <code>provision_build_ready</code> collapses to taking the clean baseline snapshot; per-clone ansible stays as the bare-template fallback.<br>
+- sccache S3 (minio) is a farm-provisioned mesh-resident service; endpoint from a tofu var/output, creds from <code>/mcnf/secret/sccache-*</code>, never the hardcoded <code>:9000</code> on <code>.192</code>.<br>
+- The drain/slot model is the EXISTING flock in <code>farm-dispatch.sh</code> + the <code>@farm-job</code> binding + inter-job snapshot-revert (<code>farm-vm-snapshot.sh reset</code>). No new scheduler. The flock is now per-SLOT (<code>&lt;node&gt;-slot&lt;N&gt;</code>), each slot owning its own remote workspace <code>~/magic-mesh-farm-d&lt;N&gt;</code>, so the fleet runs to the roster's declared ten slots instead of one job per node; admission is disk-shaped (heavy vs light headroom) because a cold whole-workspace <code>target/</code> outweighs any node's CPU cap. See <code>docs/BUILD-ENVIRONMENT.md</code> §4.</p>
+<p><strong>Architecture:</strong> NEW <code>automation/tofu-reconstitute/{gen-tfvars.sh,tofu-env.sh,learn-dom0.sh,reconstitute.sh,migrate-state.sh}</code>; NEW <code>infra/tofu/control-vm/</code>; NEW <code>infra/tofu/backend.tf.tmpl</code> + per-root <code>*.backend.hcl</code> seam; EDIT <code>infra/tofu/{xen-xapi,zone1-do}/backend.tf</code> (strip the literal address); NEW <code>infra/tofu/edgeos/backend.tf</code> (generated); EDIT <code>xen-xapi/build-vms.tf</code> (<code>for_each</code> + <code>moved{}</code>); NEW <code>automation/farm/{farm-adopt.sh,sccache-backend-up.sh,farm-bootstrap.sh}</code>; NEW <code>install-helpers/bake-build-golden.sh</code>; EDIT <code>infra/tofu/variables.tf</code> + <code>enable-autoscale-timer.sh</code> (golden name → <code>MDE-VM-golden</code>); EDIT <code>sccache.yml</code> (required <code>-e</code> endpoint, no <code>.192</code> default).</p>
+<hr>
+<h2 id="3-tier-model">3. Tier Model</h2>
+<table>
+<thead>
+<tr>
+<th>Component</th>
+<th style="text-align: center;">Minimal</th>
+<th style="text-align: center;">Full</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Mesh etcd reachable (founder quorum via <code>/etc/mackesd/etcd-endpoints</code>)</td>
+<td style="text-align: center;">✅ (precondition)</td>
+<td style="text-align: center;">✅</td>
+</tr>
+<tr>
+<td>Secret store unsealed (control VM mints own key + re-seal grants read)</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">✅</td>
+</tr>
+<tr>
+<td>State backend (<code>tofu-state-etcd.py</code>, overlay:8390)</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">✅</td>
+</tr>
+<tr>
+<td>Four Tofu roots wired incl. edgeos@etcd (can <code>apply</code> infra)</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">✅</td>
+</tr>
+<tr>
+<td>Control VM as full mesh peer (<code>--role server</code>)</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">✅</td>
+</tr>
+<tr>
+<td>Forgejo + host-native runner + sovereign dnf channel</td>
+<td style="text-align: center;">—</td>
+<td style="text-align: center;">✅</td>
+</tr>
+<tr>
+<td>Reconciler + autoscaler timers (plan-only at genesis)</td>
+<td style="text-align: center;">—</td>
+<td style="text-align: center;">✅</td>
+</tr>
+<tr>
+<td>Build farm provisioned (xen-xapi <code>for_each</code> shape model + <code>moved{}</code> + sccache + golden)</td>
+<td style="text-align: center;">—</td>
+<td style="text-align: center;">✅</td>
+</tr>
+<tr>
+<td>DR (on-mesh first line + manifest v2 + scheduler)</td>
+<td style="text-align: center;">—</td>
+<td style="text-align: center;">✅</td>
+</tr>
+</tbody>
+</table>
+<p>One VM image, one tofu root, one orchestrator. The difference is the manifest the orchestrator reads and which already-existing scripts get a systemd unit enabled.</p>
+<hr>
+<h2 id="4-end-to-end-bring-up-process">4. End-to-End Bring-Up Process</h2>
+<ol>
+<li><strong>Operator prefill (before genesis):</strong> <code>mcnf-secret.sh put</code> the required creds (DO token, XAPI password(s), Forgejo admin pass, and for Full: sccache keys, dr-spaces-key). The runbook checklist enumerates ALL of them up front.</li>
+<li><strong>Genesis:</strong> <code>mackesd found &lt;mesh&gt; --with-backoffice[=minimal|full]</code>. found mints the CA, founds the overlay, ensures the founding dom0/Phase-A runner is an overlay member, runs <code>setup-etcd.sh --init</code> on the lighthouse, emits SETUP-7 facts, records <code>/mcnf/backoffice/intent</code>, and (live-gated) invokes <code>control-vm-provision.sh</code>.</li>
+<li><strong>Control VM:</strong> <code>infra/tofu/control-vm/</code> applies on the founding dom0 (Phase A backend = founder etcd, endpoints from file). The VM boots, renders the static-IP NM keyfile, runs <code>mackesd join --role server</code>, <strong>mints its OWN age key + registers its recipient</strong>, runs <code>mackesd converge</code>, runs <code>setup-etcd.sh --client-only</code>. The operator/leader runs <code>mcnf-secret.sh reseal-to &lt;vm-recipient&gt;</code> so the VM can read the store.</li>
+<li><strong>Backoffice-up:</strong> the control VM runs <code>backoffice-up.sh --tier &lt;t&gt;</code> → Phases 0–3 (Minimal) or 0–7 (Full). State-backend RELOCATES onto the VM; backends repoint to the VM overlay IP.</li>
+<li><strong>Arm (operator, Full):</strong> <code>enable-autoscale-timer.sh</code> flips FA_APPLY=1 when XAPI + state + golden are healthy.</li>
+<li><strong>Reconstitute (existing LAN):</strong> run the SAME <code>backoffice-up.sh</code> with <code>MCNF_CONTROL_IP=172.20.145.192 --adopt</code>, or cold-restore via <code>dr-restore.sh --prod</code> then <code>backoffice-up.sh</code>.</li>
+</ol>
+<hr>
+<h2 id="5-acceptance-epic-level-runtime-observable">5. Acceptance (epic-level, runtime-observable)</h2>
+<ul>
+<li>A new mesh founded with <code>--with-backoffice=minimal</code> ends with: state-backend serving <code>/state/&lt;root&gt;</code> on the control VM overlay IP, secret <code>get</code> working <strong>using the VM's own key</strong> (the VM never received a master key), all four roots (incl. edgeos@etcd) <code>tofu plan</code> clean against the etcd backend — with <strong>no hardcoded <code>172.20.145.192</code></strong> in any live default (<code>grep</code> clean across <code>automation/</code> + <code>infra/tofu/*/backend.tf</code>) and <strong>no <code>.192:2379</code> etcd default</strong> anywhere.</li>
+<li>A <strong><code>grep</code> of the produced <code>terraform.tfstate</code> for each root shows NO plaintext age private key / no unseal passphrase / no provider token</strong> (resolves STUB 1) — the secret-zero design is verified by inspecting state, not asserted.</li>
+<li><code>--with-backoffice=full</code> additionally: Forgejo <code>/api/healthz=pass</code>, runner <code>farm</code> online, both reconciler timers <code>is-active</code> (plan-only), a <code>@farm</code> job drives a real build VM to a <code>pass</code> (live-verify, observed on the real VM — resolves STUB 2), DR first-line artifact in <code>/mnt/mesh-storage/dr/</code>.</li>
+<li>The live <code>.192</code> setup reconstitutes via the same orchestrator with <strong>0-destroy</strong> plans on all roots (the <code>xen-xapi</code> <code>for_each</code>+<code>moved{}</code> plan is 0/0/0 against live VMs); the <code>/root/.mcnf-*</code> plaintext fallback files can be removed without breaking <code>tofu plan</code>.</li>
+<li>DR round-trip: backup → restore into a throwaway etcd → <code>tofu plan</code> matches AND the restored Forgejo serves <code>/api/healthz=pass</code> with a <strong>named seed repo present and an admin row in <code>user</code></strong> (resolves STUB 3); the CA/identity bundle stays SEPARATE and passphrase-sealed.</li>
+</ul>
+<hr>
+<h2 id="6-risks-carried-from-subsystem-designs">6. Risks (carried from subsystem designs)</h2>
+<ul>
+<li><strong>xenserver provider 0.2.x create-with-cloud_config is less proven than the adopt path.</strong> Validate the seed actually attaches on a throwaway clone before relying on it (CONTROLVM-9 / FARMPROV-1).</li>
+<li><strong>Chicken-and-egg repoint must be atomic + DR-snapshotted first</strong>, or state splits between founder-etcd and VM-etcd.</li>
+<li><strong>The <code>for_each</code> port is destroy-prone:</strong> without the <code>moved{}</code> blocks the very first plan would propose destroying the live build VMs. The <code>moved{}</code> blocks + a 0-destroy parity gate are load-bearing.</li>
+<li><strong>Overlay etcd is plain-HTTP, unauthenticated</strong> — security rests entirely on Nebula being the only path; the overlay-only bind is load-bearing and must be asserted at runtime, not assumed. (Same for the re-seal: only PUBLIC recipients transit the mesh.)</li>
+<li><strong>Re-seal grants standing read access</strong> to the control VM's key for all <code>/mcnf/secret/*</code>; a compromised control VM can read every backoffice cred. This is inherent to the role (the VM runs CI/reconciler/DR) and is the same trust the old <code>.192</code> node held; rotation (<code>mcnf-secret.sh rotate</code> + recipient drop) is the containment lever.</li>
+<li><strong>Cold-fact mirrors</strong> (dom0 arrays in <code>farm-reconciler.sh</code> + ported <code>local.dom0</code>) can drift; reconcile or a genuinely different dom0 layout needs the registry regenerated.</li>
+<li><strong>Build-dir CI gremlin</strong> (<code>.52</code> resets to <code>b6d4ca0</code>): the control VM repo checkout MUST be a dedicated release slot or the reconciler runs stale code.</li>
+<li><strong>Single founding dom0 is a SPOF</strong> for the control VM host; HA is out of scope (follow-up).</li>
+<li><strong>Off-fleet bucket keys are console-minted</strong> (MEDIA-2 blocker class): DR-4/DR-5 stay dry-run until the operator seals <code>dr-spaces-key</code>.</li>
+<li><strong>DC-18 genesis wizard lands in parallel</strong> — the <code>--with-backoffice</code> flag + Backoffice wizard step + new <code>action/dc/backoffice-plan</code> verb must be additive to the moving <code>cmd_found</code>/<code>genesis.rs</code>/<code>datacenter.rs</code> action allow-list, not collide with the Step enum / action allow-list.</li>
+<li><strong>Live-gated units stay operator-gated even with FA_APPLY lifted</strong> (real XCP-NG apply, real enroll, off-fleet DR push).</li>
+</ul>
+<hr>
+<h2 id="7-out-of-scope">7. Out of Scope</h2>
+<p>Control-VM HA (ha-shadow-master follow-up); etcd clustering beyond the current quorum; multi-region farms; signed-value MAC on secret writes; auto-execution of the off-fleet DR/CA push (stays operator-run); the bundle-extension secret-zero alternative (documented but rejected in favor of on-VM keygen).</p>

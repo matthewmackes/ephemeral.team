@@ -1,0 +1,52 @@
+<h1 id="wl-func-018-wl-arch-009-app-catalog-bus-recovery-r55">WL-FUNC-018 / WL-ARCH-009 — App Catalog Bus recovery (r55)</h1>
+<p>Date: 2026-08-09</p>
+<p>Farm: BigBoy <code>172.20.0.130</code>, slot <code>app-catalog-bus-r55</code></p>
+<h2 id="production-semantics">Production semantics</h2>
+<ul>
+<li><code>AppCatalogWorker::new</code> no longer freezes a missing optional Bus root. Every pass resolves an explicit override, then the current user/environment resolver, then canonical <code>mde_bus::SYSTEM_BUS_ROOT</code> into one concrete path.</li>
+<li>Bus open and live-index inspection failures are logged and retried by the same worker after the bounded one-second production poll, with shutdown included in the wait.</li>
+<li>The complete import transaction is cloned before each pass: Bus identity, startup-recovery attempt, import cursor, current catalog, durable watermark, and edge-triggered status. It commits only after activation, retained-command reads, projection writes, and required status writes all succeed.</li>
+<li>A failed Bus open/read/write therefore advances none of <code>cursor</code>, <code>current</code>, <code>watermark</code>, <code>last_status</code>, <code>recovery_attempted</code>, or the remembered Bus identity. The next poll retries from the prior committed state.</li>
+<li>Replacement <code>index.sqlite</code> identity is detected per pass. The same worker republishes its current admitted projection (or durable expired-catalog retraction) and status before admitting further imports on the replacement Bus.</li>
+<li><code>action/app-catalog/import/&lt;host&gt;</code> remains a durable replay-governed lane rather than a transient tail-primed command lane. Retained catalogs are still admitted only through the existing Ed25519 signer check and persisted catalog-id/revision/content-digest authority: exact replay is idempotent, rollback/conflict/identity changes remain refused, and a newer valid signed revision remains forward work.</li>
+</ul>
+<h2 id="focused-hostile-coverage">Focused hostile coverage</h2>
+<ul>
+<li><code>status_publication_failure_rolls_back_pass_state_and_retries</code>: injects a status write failure after projection publication, verifies every transaction field including <code>recovery_attempted</code> and Bus identity remains uncommitted, then verifies the same retained signed import succeeds on retry.</li>
+<li><code>same_worker_recovers_late_and_replaced_bus_with_governed_replay</code>: starts against an unopenable root, activates a late Bus containing a retained signed catalog, verifies governed admission, atomically replaces the Bus index, verifies projection rehydration, admits a forward signed revision, and shuts down the original worker.</li>
+<li>Existing signed replay/rollback, projection-failure, persistence, startup-recovery, hostile-payload, and edge-trigger status tests remained green in the scoped module run.</li>
+</ul>
+<h2 id="verification">Verification</h2>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.130 MCNF_BUILD_SLOT=app-catalog-bus-r55 \
+  install-helpers/xcp-build.sh cargo test -p mackesd --lib \
+  --features async-services workers::app_catalog -- --nocapture
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 4504 filtered out
+</code></pre>
+<p>After the final whole-pass transaction boundary was added, the exact operation-impacting tests were rerun:</p>
+<pre><code class="language-text">cargo test -p mackesd --lib --features async-services \
+  status_publication_failure_rolls_back_pass_state_and_retries -- --nocapture
+test result: ok. 1 passed; 0 failed
+
+cargo test -p mackesd --lib --features async-services \
+  same_worker_recovers_late_and_replaced_bus_with_governed_replay -- --nocapture
+test result: ok. 1 passed; 0 failed
+</code></pre>
+<p>Formatting and scoped diff verification:</p>
+<pre><code class="language-text">rustfmt --edition 2021 --config skip_children=true --check \
+  crates/mesh/mackesd/src/workers/app_catalog.rs
+# exit 0 on BigBoy
+
+git diff --check -- crates/mesh/mackesd/src/workers/app_catalog.rs
+# exit 0
+</code></pre>
+<h2 id="residual-caveats">Residual caveats</h2>
+<ul>
+<li>Projection and status are separate Bus rows and cannot be atomically committed by the current Bus API. If projection succeeds and status fails, the worker intentionally leaves transaction state uncommitted and may publish a duplicate equivalent projection on retry; it never acknowledges the import or claims successful in-memory convergence early.</li>
+<li>Durable last-good persistence still precedes Bus publication. This is the existing crash window and the reason retained imports remain replay-governed: restart recovery validates the signed persisted catalog and folds exact replay/rollback rules before advancing authority.</li>
+<li>The first farm compile attempt was blocked outside this ownership by a concurrent duplicate <code>io_other</code> definition in <code>workers/caltrans_camera_overlay.rs</code>. The isolated r55 farm slot overlaid that unrelated file from <code>HEAD</code>; no local concurrent file was edited or reverted.</li>
+</ul>
+<h2 id="hash">Hash</h2>
+<pre><code class="language-text">7fb69355081326bbbf520eb5b115e445e8df305322f1b881d6f5a6436dc41815  crates/mesh/mackesd/src/workers/app_catalog.rs
+</code></pre>
+<p>No WORKLIST edit, commit, or push was performed.</p>

@@ -1,0 +1,51 @@
+<h1 id="quota-planner">Quota Planner</h1>
+<p>The console quota planner adds persistent quota accounting on top of the existing fixed-window API rate limiter and cost budget guards.</p>
+<h2 id="configuration">Configuration</h2>
+<p>Quotas live in <code>config/console.json</code> under <code>rate_limits.quotas</code>:</p>
+<pre><code class="language-json">{
+  &quot;enabled&quot;: true,
+  &quot;warn_fraction&quot;: 0.8,
+  &quot;default_policy&quot;: {
+    &quot;daily&quot;: {&quot;requests&quot;: 1000, &quot;usd&quot;: 25},
+    &quot;monthly&quot;: {&quot;requests&quot;: 20000, &quot;usd&quot;: 500}
+  },
+  &quot;roles&quot;: {
+    &quot;viewer&quot;: {&quot;daily&quot;: {&quot;requests&quot;: 100, &quot;usd&quot;: 2}}
+  },
+  &quot;actions&quot;: {
+    &quot;chat&quot;: {&quot;daily&quot;: {&quot;requests&quot;: 600, &quot;usd&quot;: 12}},
+    &quot;eval&quot;: {&quot;daily&quot;: {&quot;requests&quot;: 40, &quot;usd&quot;: 10}}
+  },
+  &quot;models&quot;: {},
+  &quot;projects&quot;: {}
+}
+</code></pre>
+<p>Supported windows are <code>daily</code> and <code>monthly</code>. Supported metrics are <code>requests</code> and <code>usd</code>. Usage is stored as JSONL at the configured <code>paths.quota_file</code>.</p>
+<h2 id="enforcement">Enforcement</h2>
+<p>Managed actions are checked before provider-facing work starts:</p>
+<ul>
+<li><code>/api/chat</code> as <code>chat</code></li>
+<li><code>/api/chat/compare</code> as <code>comparison</code></li>
+<li><code>/api/evals/run</code> as <code>eval</code></li>
+<li><code>/api/generate</code> as <code>image</code></li>
+<li><code>/api/dedicated/build</code> and <code>/api/dedicated/resume</code> as <code>dedicated</code></li>
+<li><code>/api/test-models</code> as <code>smoke_test</code></li>
+</ul>
+<p>Every matching policy is evaluated independently. A request is blocked if any applicable default, role, action, model, or project quota would be exceeded. A request is allowed with <code>status: "warning"</code> when projected usage is at or above <code>warn_fraction</code> of a configured limit.</p>
+<h2 id="precedence-with-budgets-and-rate-limits">Precedence With Budgets And Rate Limits</h2>
+<p>Rate limits still run first and protect the console from short bursts. Quotas run after auth and permission checks, but before expensive provider calls. Cost budgets remain separate spend controls and can still block downstream actions when a quota allows the request.</p>
+<p>In practice:</p>
+<ol>
+<li>API fixed-window rate limit blocks burst traffic with <code>rate_limit_exceeded</code>.</li>
+<li>Quota planner blocks daily or monthly actor/action/model/project overuse with <code>quota_exceeded</code>.</li>
+<li>Budget guards block provider spend when cost policy requires it.</li>
+</ol>
+<h2 id="ui-and-audit-trail">UI And Audit Trail</h2>
+<p><code>GET /api/quotas</code> reports remaining quota rows and recent usage for the current actor fingerprint. <code>POST /api/quota-planner</code> previews a planned action without consuming quota.</p>
+<p>The Console Ops panel shows remaining quota. Existing cost confirmation dialogs also preview quota before image generation, model comparison, eval runs, and Dedicated builds.</p>
+<p>Consumed quota decisions append:</p>
+<ul>
+<li>a quota ledger row for allowed requests</li>
+<li>an audit record with <code>quota.allowed</code>, <code>quota.warning</code>, or <code>quota.blocked</code></li>
+<li>a trace record with <code>action: "quota.decision"</code></li>
+</ul>

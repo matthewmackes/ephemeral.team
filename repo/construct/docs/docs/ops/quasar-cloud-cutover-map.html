@@ -1,0 +1,183 @@
+<h1 id="construct-cloud-cutover-map-what-dies-what-replaces-it-what-stays">CONSTRUCT-CLOUD cutover map — what dies, what replaces it, what stays</h1>
+<blockquote>
+<p><strong>HISTORICAL / SUPERSEDED (2026-07-22):</strong> this records an earlier OpenStack<br>
+cutover. The subsequent zero-OpenStack cutover is authoritative in<br>
+<code>AI_GOVERNANCE.md</code> and <code>docs/worklist-archive/2026-07-22-live-block-removal.md</code>.</p>
+<p><strong>Status: tracks the LOCKED design</strong> (<code>docs/design/quasar-cloud.md</code>,<br>
+2026-07-03). This is the operator-facing version of the design's<br>
+replaced-vs-kept map: what to expect at cutover, in migration terms. The<br>
+design doc's table is the maintained source; this note explains the<br>
+consequences.</p>
+<p><strong>Provider-neutral runway note, 2026-07-18:</strong> this document describes the<br>
+installed OpenStack/Kolla backend and the earlier cutover from the retired VM<br>
+stack. It is no longer the product architecture target by itself. Current<br>
+Construct Cloud work must move shell surfaces, Bus contracts, persisted<br>
+mirrors, and operator copy toward provider-neutral cloud contracts where this<br>
+OpenStack path is one compatibility adapter.</p>
+</blockquote>
+<h2 id="cutover-semantics-read-first">Cutover semantics (read first)</h2>
+<ul>
+<li><strong>Hard cutover, per node</strong> (Q72): a node runs the old VM stack <strong>or</strong> Nova —<br>
+  never both. There is no coexistence window on a node.</li>
+<li><strong>Everywhere at once</strong> (Q71): the fleet state declares the cloud and every<br>
+  node converges together. The convergence path is proven on the farm-VM dev<br>
+  cloud first (QC-16).</li>
+<li><strong>Replaced code is deleted in the same epic</strong> (Q73, QC-15): §7 tolerates no<br>
+  dead code. After cutover, <code>/audit</code> must find no orphaned modules from the<br>
+  replaced stack.</li>
+<li><strong>Existing VMs are not imported</strong> (Q58): <strong>fresh start</strong> — rebuild every VM<br>
+  from a Glance image and/or Cinder volume. Plan for this: anything living<br>
+  only inside a pre-cutover VM's disk must be moved to survivable storage<br>
+  before the flip.</li>
+</ul>
+<h2 id="what-dies-at-cutover-what-replaces-it">What dies at cutover → what replaces it</h2>
+<table>
+<thead>
+<tr>
+<th>Dies</th>
+<th>Replaced by</th>
+<th>Where</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>mackesd <code>vm_lifecycle</code> worker + the mesh-native VM scheduler paths</td>
+<td><strong>Nova + Placement</strong> own ALL VM lifecycle; the mackesd verbs become wrappers over the Nova API</td>
+<td>Q31/40, QC-15</td>
+</tr>
+<tr>
+<td><code>cloud-hypervisor</code> (hypervisor + its glue, incl. the <code>mde-kvm</code> broker crate)</td>
+<td><strong>libvirt/QEMU-KVM</strong>; image/host virt foundation proven in QC-1, QEMU virtio-gpu→egui fast path split to QC-23</td>
+<td>Q32, QC-1/QC-15/QC-23</td>
+</tr>
+<tr>
+<td>The shell's local-VM <strong>Instances</strong> surface (<code>mde-shell-egui</code>, the cloud-hypervisor broker view)</td>
+<td>the <strong>Cloud plane</strong> — one VM surface for local and mesh-wide alike</td>
+<td>QC-12/QC-15</td>
+</tr>
+<tr>
+<td><code>install-helpers/build-mde-vm-golden.sh</code> + on-disk golden qcow2s</td>
+<td><strong>Glance + diskimage-builder</strong> pipeline; images replicate between API nodes</td>
+<td>Q36/53, QC-9</td>
+</tr>
+<tr>
+<td>Cockpit VM console (the interim)</td>
+<td>the <strong>Cloud plane</strong> (+ optional mesh-only Horizon)</td>
+<td>Q66, QC-15</td>
+</tr>
+<tr>
+<td>Ad-hoc VM consoles</td>
+<td><strong>SPICE via the mde-vdi-spice viewer</strong> — THE console experience</td>
+<td>Q34, QC-13</td>
+</tr>
+<tr>
+<td>Per-instance mesh certs (the VDI dual-homing precedent)</td>
+<td><strong>none</strong> — instances connect via Neutron/OVN and are "inside" without certs; the precedent is narrowed to VDI, and QC-14 re-bases VDI guests onto Nova too</td>
+<td>Q44, QC-7/QC-14</td>
+</tr>
+<tr>
+<td>Human identity in the mesh CA/KDC</td>
+<td><strong>Keystone</strong> absorbs human users; the CA/KDC narrows to machine certs</td>
+<td>Q62, QC-5</td>
+</tr>
+<tr>
+<td>Peer-directory-only DNS/naming</td>
+<td><strong>Designate</strong> serves mesh zones, <strong>fed by the peer directory</strong> — which stays the source that can re-seed it from scratch</td>
+<td>Q46, QC-17 (wave 2)</td>
+</tr>
+<tr>
+<td>DO-Spaces-only object store</td>
+<td><strong>Swift hot tier + DO Spaces off-site</strong> (two tiers); cinder-backups land there</td>
+<td>Q54/55/57, QC-18</td>
+</tr>
+<tr>
+<td>Hand-placed media stack (Navidrome)</td>
+<td><strong>Nova instances</strong> — the media re-platform is the first platform proof on the cloud</td>
+<td>Q60, QC-18</td>
+</tr>
+<tr>
+<td>Raw disks on the writable partition (block storage)</td>
+<td><strong>Cinder LVM</strong> volumes (node-local; fits the no-live-migration lock)</td>
+<td>Q51, QC-8</td>
+</tr>
+</tbody>
+</table>
+<p>Superseded design documents (kept as history, no longer normative):<br>
+<code>docs/design/mesh-virt-management.md</code> pillar 1 (cloud-hypervisor) and its<br>
+mesh-native-scheduler lock · the Cockpit-interim console · the §9<br>
+"Controller plane" framing (it becomes the Cloud plane) · the per-instance<br>
+mesh-cert extension of the VDI precedent.</p>
+<h2 id="what-stays-explicitly-kept">What stays (explicitly KEPT)</h2>
+<table>
+<thead>
+<tr>
+<th>Kept</th>
+<th>Note</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Nebula</strong></td>
+<td>the substrate — identity, WAN, NAT punch; OVN rides on top; Nebula IS the API transport security (Q41/23)</td>
+</tr>
+<tr>
+<td><strong>etcd</strong></td>
+<td>+ tooz for OpenStack coordination (Q17)</td>
+</tr>
+<tr>
+<td><strong>Syncthing</strong></td>
+<td>SUBSTRATE-V2 stands; also carries the Kolla image archives (Q52/18)</td>
+</tr>
+<tr>
+<td><strong>Podman + mackesd</strong></td>
+<td>the container stack — no Zun/Magnum; OpenStack replaces VM methods only (Q35)</td>
+</tr>
+<tr>
+<td><strong>mde-bus</strong></td>
+<td>THE platform bus; RabbitMQ is OpenStack-internal RPC only (Q67)</td>
+</tr>
+<tr>
+<td><strong>netdata + mesh-health</strong></td>
+<td>extended with cloud checks (Q64)</td>
+</tr>
+<tr>
+<td><strong>Mesh chat notifications</strong></td>
+<td>extended with cloud service contacts (Q65, QC-20)</td>
+</tr>
+<tr>
+<td><strong>ISO + role-chooser enrollment</strong></td>
+<td>no Ironic (Q68)</td>
+</tr>
+<tr>
+<td><strong>Typed mackesd verbs (§9)</strong></td>
+<td>still the contract; OpenStack is the backend (Q40, QC-11)</td>
+</tr>
+<tr>
+<td><strong>Lighthouse Caddy</strong></td>
+<td>keeps <em>platform</em> ingress; Octavia serves <em>instance</em> workloads (Q47)</td>
+</tr>
+<tr>
+<td><strong>The build farm</strong></td>
+<td>untouched — it builds the platform; the cloud deploys between node machines (Q9)</td>
+</tr>
+</tbody>
+</table>
+<h2 id="verifying-a-cutover-node">Verifying a cutover node</h2>
+<p>Design acceptance #6 — a cutover node is clean when:</p>
+<ul>
+<li>no cloud-hypervisor binary is in use;</li>
+<li>no Cockpit VM console is reachable;</li>
+<li><code>build-mde-vm-golden.sh</code> is deleted from the tree;</li>
+<li><code>/audit</code> finds no orphaned modules from the replaced stack;</li>
+<li>pre-existing VMs have been rebuilt fresh from image/volume (Q58);</li>
+<li>VDI sessions boot via Nova and render through the existing viewer path<br>
+  (QC-14).</li>
+</ul>
+<h2 id="related-documents">Related documents</h2>
+<ul>
+<li><code>docs/design/quasar-cloud.md</code> — the locked design and the maintained<br>
+  replaced-vs-kept table.</li>
+<li><code>docs/ops/quasar-cloud-runbook.md</code> — standing up and operating the cloud.</li>
+<li><code>docs/help/cloud-self-service.md</code> — the member how-to.</li>
+<li><code>DISCLAIMER.md</code> — blast radius, extended for cloud instances.</li>
+</ul>

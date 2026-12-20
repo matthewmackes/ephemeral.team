@@ -1,0 +1,381 @@
+<h1 id="map2-api-contract-standards">MAP2 API Contract Standards</h1>
+<p>This document defines the baseline contract rules for MAP2's external control plane.</p>
+<h2 id="operation-ids">Operation IDs</h2>
+<ul>
+<li>Operation IDs must be unique across the full OpenAPI document.</li>
+<li>Operation IDs are generated centrally from route module, handler name, HTTP method, and normalized path.</li>
+<li>Route authors should not hand-roll operation IDs unless there is a compelling compatibility reason.</li>
+</ul>
+<h2 id="error-envelope">Error envelope</h2>
+<p>All operations should publish the same error envelope shape:</p>
+<pre><code class="language-json">{
+  &quot;error&quot;: {
+    &quot;code&quot;: &quot;internal_error&quot;,
+    &quot;message&quot;: &quot;Internal server error&quot;,
+    &quot;details&quot;: null
+  }
+}
+</code></pre>
+<p>OpenAPI now injects shared <code>500</code> and <code>503</code> responses using this schema so clients can model fallback behavior consistently.</p>
+<h2 id="versioning-policy">Versioning policy</h2>
+<ul>
+<li>New external-facing contracts should land under explicit versioned prefixes such as <code>/api/v1/...</code> or <code>/api/v2/...</code>.</li>
+<li>Existing unversioned routes remain for compatibility, but unversioned expansion should stop for integrator-facing features.</li>
+<li>Breaking changes should create a new versioned surface instead of silently mutating the existing one.</li>
+</ul>
+<h2 id="example-engine">Example: engine</h2>
+<p>Request:</p>
+<pre><code class="language-http">POST /api/engine/start
+</code></pre>
+<p>Success response:</p>
+<pre><code class="language-json">{
+  &quot;success&quot;: true,
+  &quot;message&quot;: &quot;Audio engine started&quot;
+}
+</code></pre>
+<p>Error response:</p>
+<pre><code class="language-json">{
+  &quot;error&quot;: {
+    &quot;code&quot;: &quot;service_unavailable&quot;,
+    &quot;message&quot;: &quot;Required service or device is unavailable&quot;,
+    &quot;details&quot;: {
+      &quot;dependency&quot;: &quot;pipewire&quot;
+    }
+  }
+}
+</code></pre>
+<h2 id="example-midi">Example: midi</h2>
+<p>Request:</p>
+<pre><code class="language-http">POST /api/v2/midi/learn/start
+Content-Type: application/json
+</code></pre>
+<pre><code class="language-json">{
+  &quot;target&quot;: &quot;plugin://gain:0&quot;
+}
+</code></pre>
+<p>Success response:</p>
+<pre><code class="language-json">{
+  &quot;success&quot;: true,
+  &quot;state&quot;: &quot;learning&quot;
+}
+</code></pre>
+<h2 id="example-tesira">Example: tesira</h2>
+<p>Request:</p>
+<pre><code class="language-http">GET /api/tesira/devices/device-a/status
+</code></pre>
+<p>Success response:</p>
+<pre><code class="language-json">{
+  &quot;device_id&quot;: &quot;device-a&quot;,
+  &quot;state&quot;: &quot;connected&quot;,
+  &quot;ptp_locked&quot;: true
+}
+</code></pre>
+<h2 id="example-cluster">Example: cluster</h2>
+<p>Request:</p>
+<pre><code class="language-http">POST /api/cluster/nodes/node-a/reboot
+</code></pre>
+<p>Success response:</p>
+<pre><code class="language-json">{
+  &quot;success&quot;: true,
+  &quot;node_id&quot;: &quot;node-a&quot;,
+  &quot;action&quot;: &quot;reboot&quot;
+}
+</code></pre>
+<h2 id="example-avb">Example: avb</h2>
+<p>Request:</p>
+<pre><code class="language-http">GET /api/avb/streams/stream-1/stats
+</code></pre>
+<p>Success response:</p>
+<pre><code class="language-json">{
+  &quot;stream_id&quot;: &quot;stream-1&quot;,
+  &quot;packets&quot;: 1024,
+  &quot;xruns&quot;: 0
+}
+</code></pre>
+<hr>
+<h2 id="example-device-peak-meters-t2519-pivot-13bcd">Example: device peak-meters (T2519, pivot-13b/c/d)</h2>
+<p>The unified per-device peak-meter surface lives under the<br>
+<code>/api/v1/devices</code> prefix. Every device facade under<br>
+<code>app/services/devices/*_meters.py</code> registers at import time with the<br>
+canonical <code>DeviceMeterSourceRegistry</code>. The route layer is shared —<br>
+adding a new device requires no route changes, only a new facade.</p>
+<table>
+<thead>
+<tr>
+<th>Endpoint</th>
+<th>Method</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>/api/v1/devices/{device_id}/peak-meters</code></td>
+<td>GET</td>
+<td>Per-channel peak dBFS + <code>source</code> + <code>captured_at</code> for one device.</td>
+</tr>
+<tr>
+<td><code>/api/v1/devices/peak-meters/registry</code></td>
+<td>GET</td>
+<td>Alphabetical enumeration of every registered device with <code>has_engine_source</code>.</td>
+</tr>
+<tr>
+<td><code>/api/v1/devices/peak-meters/registry?include_snapshot=true</code></td>
+<td>GET</td>
+<td>Same enumeration with one inline snapshot per device (single-roundtrip dashboard).</td>
+</tr>
+<tr>
+<td><code>/api/v1/devices/peak-meters/stream</code></td>
+<td>WS</td>
+<td>30 fps fan-out of the entire registry. Frame envelope is versioned via <code>schema_version=1</code>.</td>
+</tr>
+<tr>
+<td><code>/api/v1/devices/peak-meters/stream?device_ids=a,b,c</code></td>
+<td>WS</td>
+<td>Same stream restricted to the listed registry IDs. Unknown IDs silently dropped; whitespace + empty segments tolerated.</td>
+</tr>
+<tr>
+<td><code>/api/v1/devices/peak-meters/cluster/registry</code></td>
+<td>GET</td>
+<td>Cluster fan-out: local registry + per-peer registries + per-peer failure errors. asyncio.gather across discovered peers; 2 s per-peer timeout.</td>
+</tr>
+<tr>
+<td><code>/api/v1/devices/peak-meters/cluster/registry?include_snapshot=true</code></td>
+<td>GET</td>
+<td>Same fan-out, propagating include_snapshot to every peer fetch so each device entry carries an inline snapshot.</td>
+</tr>
+<tr>
+<td><code>/api/v1/devices/peak-meters/cluster/stream</code></td>
+<td>WS</td>
+<td>Cluster WS fan-in: every tick recomputes the cluster registry and pushes a versioned frame. Default cadence 5 fps via <code>CLUSTER_WS_BROADCAST_INTERVAL_SECONDS</code>. Frame type: <code>device_peak_meters:cluster_registry</code>.</td>
+</tr>
+<tr>
+<td><code>/api/v1/devices/peak-meters/cluster/stream?include_snapshot=true</code></td>
+<td>WS</td>
+<td>Same stream with inline per-device snapshots in every frame.</td>
+</tr>
+<tr>
+<td><code>/api/v1/devices/peak-meters/cluster/stream?node_ids=local,peer-A</code></td>
+<td>WS</td>
+<td>Same stream restricted to the listed node IDs. <code>local</code> is a reserved keyword for the local slice; other entries match <code>peer.node_id</code> or <code>peer.hostname</code>. Unknown IDs silently dropped.</td>
+</tr>
+</tbody>
+</table>
+<p>Per-device payload shape:</p>
+<pre><code class="language-json">{
+  &quot;device_id&quot;: &quot;edirol-ua-1000&quot;,
+  &quot;input_peak_db&quot;: [-6.0, -150.0, -150.0, -150.0, -150.0, -150.0, -150.0, -150.0, -150.0, -150.0],
+  &quot;output_peak_db&quot;: [-3.0, -150.0, -150.0, -150.0, -150.0, -150.0, -150.0, -150.0, -150.0, -150.0],
+  &quot;source&quot;: &quot;engine&quot;,
+  &quot;captured_at&quot;: 1715731200.5
+}
+</code></pre>
+<p>The <code>source</code> field reports the wire-up state:</p>
+<ul>
+<li><code>"engine"</code> — measured from the engine's per-device peak buffer (via <code>JuceEngineMeterSource</code>).</li>
+<li><code>"engine_unavailable"</code> — engine wire-up installed but the reader callable raised. Silence-shaped payload, still timestamped.</li>
+<li><code>"placeholder"</code> — no engine source installed; values are the silence sentinel (-150.0 dBFS).</li>
+</ul>
+<p>The <code>captured_at</code> field is a unix timestamp (seconds since epoch, float). Backfilled by <code>DeviceMeterSourceRegistry.read_snapshot</code> with wall-clock when the underlying source omitted it; preserved verbatim when the source supplied a value. May be absent on responses from very old backends.</p>
+<p>WebSocket frame shape (every tick):</p>
+<pre><code class="language-json">{
+  &quot;type&quot;: &quot;device_peak_meters:registry&quot;,
+  &quot;schema_version&quot;: 1,
+  &quot;data&quot;: {
+    &quot;devices&quot;: [
+      {
+        &quot;device_id&quot;: &quot;edirol-ua-1000&quot;,
+        &quot;input_channels&quot;: 10,
+        &quot;output_channels&quot;: 10,
+        &quot;has_engine_source&quot;: false,
+        &quot;snapshot&quot;: {
+          &quot;input_peak_db&quot;: [...],
+          &quot;output_peak_db&quot;: [...],
+          &quot;source&quot;: &quot;placeholder&quot;,
+          &quot;captured_at&quot;: 1715731200.5
+        }
+      }
+    ]
+  }
+}
+</code></pre>
+<p>Initial state frame arrives immediately on connect; subsequent frames tick at <code>WS_BROADCAST_INTERVAL_SECONDS</code> (default 30 fps; module constant patchable for tests). Default cadence matches the MAP2 metering broadcast floor documented in <code>CLAUDE.md</code> § Service Polling Floors.</p>
+<p>Frontend dedup (run-13h): every WS consumer hook (<code>useDevicesPeakMetersStream</code>, <code>useDeviceMeterSourceStream</code>, <code>useDevicesPeakMetersClusterStream</code>) routes through a single shared <code>wsSubscriptionStore</code> keyed by URL. A page mounting multiple consumers against the same URL (e.g. an overview tile filtered to <code>device_ids=tascam-us144mkii</code> plus a per-device panel reading the same filter) pays for one socket. The store owns reconnect with exponential 250 ms → 5 s backoff and emits frame parse errors via <code>onError</code> rather than tearing down the socket.</p>
+<p>Cluster fan-out envelope (run-13f cycle 1):</p>
+<pre><code class="language-json">{
+  &quot;local&quot;: { &quot;devices&quot;: [...] },
+  &quot;peers&quot;: [
+    {
+      &quot;node_id&quot;: &quot;peer-A&quot;,
+      &quot;hostname&quot;: &quot;a.local&quot;,
+      &quot;devices&quot;: [...],
+      &quot;health&quot;: &quot;ok&quot;
+    }
+  ],
+  &quot;errors&quot;: { &quot;peer-B&quot;: &quot;http 504&quot; }
+}
+</code></pre>
+<p>A discovery service that fails entirely short-circuits to a local-only response (<code>peers: []</code>, <code>errors: {}</code>) so the operator surface always has a baseline.</p>
+<p>Custom error code registered for this surface:</p>
+<ul>
+<li><code>device_not_registered</code> — the per-device GET path received a device_id absent from the registry. Returned with HTTP 404 wrapped in the standard envelope.</li>
+</ul>
+<hr>
+<h2 id="example-sonobus-t2521">Example: sonobus (T2521)</h2>
+<p>The SonoBus / AOO remote-audio transport (T2521) ships under the<br>
+<code>/api/sonobus/*</code> prefix. All endpoints follow the standard error<br>
+envelope and tag <code>"SonoBus"</code> in the OpenAPI document. See<br>
+<code>docs/architecture/SONOBUS_AOO_TRANSPORT.md</code> for the full surface.</p>
+<table>
+<thead>
+<tr>
+<th>Endpoint</th>
+<th>Method</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>/api/sonobus/status</code></td>
+<td>GET</td>
+<td>Authority + daemon + connection-server health + Q18 priority default.</td>
+</tr>
+<tr>
+<td><code>/api/sonobus/bindings</code></td>
+<td>GET / POST</td>
+<td>List / create canonical SonoBusBinding rows.</td>
+</tr>
+<tr>
+<td><code>/api/sonobus/bindings/count</code></td>
+<td>GET</td>
+<td>Lightweight count for the Overview tile.</td>
+</tr>
+<tr>
+<td><code>/api/sonobus/bindings/matrix</code></td>
+<td>GET</td>
+<td>binding_kind × consumer_type aggregation + full row list.</td>
+</tr>
+<tr>
+<td><code>/api/sonobus/bindings/{binding_id}</code></td>
+<td>GET / PATCH / DELETE</td>
+<td>Single binding CRUD.</td>
+</tr>
+<tr>
+<td><code>/api/sonobus/bindings/{binding_id}/{enable,disable}</code></td>
+<td>POST</td>
+<td>Lifecycle toggles.</td>
+</tr>
+<tr>
+<td><code>/api/sonobus/cluster/bindings/matrix</code></td>
+<td>GET</td>
+<td>Cluster fan-out (2 s per-peer timeout).</td>
+</tr>
+<tr>
+<td><code>/api/sonobus/peers</code></td>
+<td>GET</td>
+<td>Projection over bindings — one row per (listener_node_id, endpoint, capability).</td>
+</tr>
+<tr>
+<td><code>/api/sonobus/groups</code></td>
+<td>GET</td>
+<td>Projection over bindings — channel-group totals.</td>
+</tr>
+<tr>
+<td><code>/api/sonobus/sessions</code></td>
+<td>GET</td>
+<td>Enabled bindings of kind <code>stream</code> + <code>client_session</code>.</td>
+</tr>
+<tr>
+<td><code>/api/sonobus/profiles</code></td>
+<td>GET</td>
+<td>Built-in codec + jitter + resend presets (Q7/Q8/Q9).</td>
+</tr>
+<tr>
+<td><code>/api/sonobus/profiles/{profile_id}</code></td>
+<td>GET</td>
+<td>Single preset lookup.</td>
+</tr>
+<tr>
+<td><code>/api/sonobus/events</code></td>
+<td>WS</td>
+<td>sonobus:state on connect + sonobus:heartbeat every 5 s; daemon-side events land with T2521-4.</td>
+</tr>
+</tbody>
+</table>
+<p>Custom error codes registered for this surface:</p>
+<ul>
+<li><code>sonobus.daemon_unreachable</code> — daemon (T2521-4) is not running and the request requires it.</li>
+<li><code>sonobus.peer_capability_unsupported</code> — peer is <code>aoo_native</code> only and the operation requires <code>map2</code>.</li>
+<li><code>sonobus.binding_conflict</code> — duplicate consumer_id under the same consumer_type.</li>
+<li><code>sonobus.transport_disabled_for_recorder</code> — Q12 hard exclusion; the calling service rejected a <code>sonobus:</code> interface ID.</li>
+</ul>
+<p>Request (status):</p>
+<pre><code class="language-http">GET /api/sonobus/status
+</code></pre>
+<p>Success response:</p>
+<pre><code class="language-json">{
+  &quot;authority_ok&quot;: true,
+  &quot;table_present&quot;: true,
+  &quot;binding_count&quot;: 0,
+  &quot;enabled_binding_count&quot;: 0,
+  &quot;daemon_running&quot;: false,
+  &quot;daemon_endpoint&quot;: null,
+  &quot;connection_server_enabled&quot;: true,
+  &quot;connection_server_running&quot;: false,
+  &quot;default_transport_priority&quot;: &quot;avb_preferred&quot;
+}
+</code></pre>
+<p>WebSocket frame shape (versioned via <code>schema_version</code>):</p>
+<pre><code class="language-json">{
+  &quot;type&quot;: &quot;sonobus:state&quot;,
+  &quot;schema_version&quot;: 1,
+  &quot;data&quot;: {
+    &quot;authority_ok&quot;: true,
+    &quot;binding_count&quot;: 0,
+    &quot;enabled_binding_count&quot;: 0,
+    &quot;daemon_running&quot;: false,
+    &quot;timestamp&quot;: &quot;2026-05-13T22:00:00+00:00&quot;
+  }
+}
+</code></pre>
+<hr>
+<h2 id="typescript-contract-generation-t2455">TypeScript contract generation (T2455)</h2>
+<p>Snapshot request/response payload types are generated from the live Pydantic<br>
+models so backend renames cannot silently drift away from the TS surface.</p>
+<p><strong>Generator</strong>: <code>scripts/generate_typescript_contracts.py</code></p>
+<ul>
+<li>Default: rewrites <code>web/src/map2/clients/snapshots.generated.ts</code> from the<br>
+    backend's <code>/openapi.json</code>. Tries <code>localhost:8080</code> first; falls back to<br>
+    importing the FastAPI app in-process.</li>
+<li><code>--check</code>: regenerates to a temp file and compares; non-zero exit if the<br>
+    committed file would change. Use this in CI.</li>
+</ul>
+<p><strong>npm scripts</strong> (run from <code>web/</code>):</p>
+<ul>
+<li><code>npm run generate:types</code> — write the file in place.</li>
+<li><code>npm run verify:contracts</code> — CI freshness check.</li>
+</ul>
+<p><strong>Consumption surface</strong>: <code>web/src/map2/clients/snapshots.contract.ts</code> —<br>
+re-exports the snapshot input/output types from the generated dump. Always<br>
+import contract types from here, not from the raw <code>snapshots.generated.ts</code><br>
+(which is <code>// @ts-nocheck</code> to tolerate duplicate operation ids in the<br>
+cluster-proxy routes).</p>
+<p><strong>Hand-written types</strong> in <code>web/src/map2/clients/snapshots.ts</code> and<br>
+<code>web/src/app/components/SnapshotEditor/snapshotEditorState.ts</code> may continue<br>
+to live alongside the generated contract — they layer rich UI state on top<br>
+of the request payloads. Treat the generated contract as authoritative for<br>
+<strong>everything sent to or received from <code>/api/snapshots/*</code></strong>; the hand types<br>
+are UI-state derivatives.</p>
+<p><strong>Updating after a backend Pydantic change</strong>:</p>
+<pre><code class="language-bash">cd web &amp;&amp; npm run generate:types
+</code></pre>
+<p>Commit the regenerated <code>snapshots.generated.ts</code> in the same commit as the<br>
+Python change so the contract stays in sync.</p>
+<hr>
+<h2 id="typescript-contract-generation-t2455_1">TypeScript contract generation (T2455)</h2>
+<p>Snapshot request/response payload types are generated from the live Pydantic<br>
+models so backend renames cannot silently drift away from the TS surface.</p>
+<p><strong>Generator</strong>: <code>scripts/generate_typescript_contracts.py</code></p>
+<ul>
+<li>Default: rewrites <code>web/src/map2/clients/snapshots.generated.ts</code> from the<br>
+    backends</li>
+</ul>

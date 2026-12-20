@@ -1,0 +1,119 @@
+<h1 id="vpn-gw-commercial-vpn-exit-gateways-on-every-node-design">VPN-GW — commercial-VPN exit gateways on every node (design)</h1>
+<p><strong>Status:</strong> locked via a 10-Q operator survey, 2026-06-19.<br>
+<strong>Trigger:</strong> Operator — "VPN provider exit gateway on every node. Multiple<br>
+providers configurable (top-5 integration methods). Controls in the VPN + Routing<br>
+panels. Gateways to ANY or multiple nodes. Every node can have multiple VPN<br>
+tunnels to different providers; a provider can be used more than once (if it<br>
+allows multi-instance). World-class, professional interface."<br>
+<strong>Scope/version:</strong> a new feature epic; lands <strong>11.0+</strong> (after the 10.0.18 final<br>
+10.x cut). Additive to the Nebula overlay — Nebula stays the mesh transport; VPN<br>
+tunnels are an <strong>internet-egress</strong> layer on top.</p>
+<h2 id="locked-decisions">Locked decisions</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Question</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Integration methods</td>
+<td><strong>All four</strong> — WireGuard configs (primary), OpenVPN <code>.ovpn</code>, provider CLIs, provider APIs/config-generators.</td>
+</tr>
+<tr>
+<td>2</td>
+<td>First-class providers</td>
+<td><strong>Mullvad, ProtonVPN, IVPN, NordVPN, Surfshark</strong> + a <strong>generic WireGuard</strong> ("paste any WG config") + <strong>generic OpenVPN</strong> ("import any .ovpn") path so ANY provider works.</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Secret storage</td>
+<td><strong>Encrypted mesh secret (age), leader-managed</strong> — tunnel configs/keys stored encrypted in the mesh secret store, leader-distributed to assigned gateway nodes (so any node can be given a tunnel without re-pasting). <em>(Rides the 11.0 Syncthing+etcd substrate; until then QNM-Shared <code>secrets/vpn/</code>.)</em></td>
+</tr>
+<tr>
+<td>4</td>
+<td>Default tunnel tech</td>
+<td><strong>WireGuard-first, OpenVPN fallback</strong> (per provider/route; obfuscation/TCP → OpenVPN).</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Egress model</td>
+<td><strong>Selective policy-routing + NAT</strong> — the gateway NATs out the chosen tunnel; egress steered by <code>fwmark</code>/<code>ip rule</code> so specific nodes/groups (not the whole box) go through the VPN; the gateway's own mesh traffic stays direct.</td>
+</tr>
+<tr>
+<td>6</td>
+<td>Route scopes</td>
+<td><strong>Per-node → gateway+tunnel · ANY/all-mesh default · node-group → one gateway.</strong> (Per-destination/CIDR split-tunnel out of scope for v1.)</td>
+</tr>
+<tr>
+<td>7</td>
+<td>Multi-tunnel selection</td>
+<td><strong>Named tunnel + ordered failover chain</strong> per route.</td>
+</tr>
+<tr>
+<td>8</td>
+<td>Kill-switch</td>
+<td><strong>Block egress on drop (no leak), per-route default</strong> (failover tried first); overridable per route.</td>
+</tr>
+<tr>
+<td>9</td>
+<td>Health/failover</td>
+<td><strong>Active health-check + exit-IP/leak verification + auto-failover</strong> — verify the tunnel is up AND its public exit IP is the provider's (not the WAN) + a DNS-leak check; on failure fail over the chain + alert.</td>
+</tr>
+<tr>
+<td>10</td>
+<td>Interface</td>
+<td><strong>All three, integrated</strong> — VPN panel: per-tunnel <strong>cards</strong> (provider, server/region, protocol, live exit-IP + status + throughput, kill-switch) + an <strong>add-tunnel wizard</strong>; Routing panel: an <strong>egress routing matrix</strong> (nodes→gateway→tunnel + failover chain + kill-switch per route) <strong>and</strong> a <strong>topology/route map</strong> (mesh→gateways→provider exits) + an <strong>assign-route wizard</strong>.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="architecture">Architecture</h2>
+<h3 id="per-node-vpn-engine-mackesd-vpn_gateway-worker">Per-node VPN engine (<code>mackesd</code> <code>vpn_gateway</code> worker)</h3>
+<ul>
+<li>Manages <strong>tunnels</strong> — each a named definition <code>{id, provider, method (wg|ovpn|cli|api), server/region, protocol, creds-ref}</code>. A node can run <strong>N tunnels</strong> (different providers, or the same provider multiple times where multi-instance is allowed — distinct interface names <code>mvpn-&lt;id&gt;</code>).</li>
+<li>Brings tunnels up/down: WireGuard via <code>wg-quick</code>/<code>wg</code> on a dedicated netns-free interface; OpenVPN via <code>openvpn</code>; provider CLIs (<code>mullvad</code>, <code>protonvpn-cli</code>, <code>nordvpn</code>) where chosen; provider APIs to mint WG configs/pick servers.</li>
+<li><strong>Egress</strong> (selective policy-routing): each active tunnel gets a routing table + an <code>ip rule</code> keyed on an <code>fwmark</code>; nftables masquerades marked traffic out the tunnel interface; a <strong>kill-switch</strong> drop rule blocks marked traffic when the tunnel is down (no leak). The gateway's own + Nebula traffic is unmarked → stays direct.</li>
+<li><strong>Routing a node's egress via a gateway:</strong> the assigned node's selected egress is sent over the <strong>Nebula overlay</strong> to the gateway's overlay IP (an overlay route), where the gateway marks + NATs it out the tunnel. Builds on the existing overlay routing/netstate (routing.rs). ANY/all-mesh = a mesh default; node-group = several nodes → one gateway.</li>
+</ul>
+<h3 id="credentials-distribution">Credentials / distribution</h3>
+<ul>
+<li>Tunnel configs/keys encrypted with <strong>age</strong>, stored in the mesh secret store, <strong>leader-managed</strong>: the leader pushes a tunnel's secret only to the gateway node(s) assigned to run it. Never in <code>ps</code>/logs.</li>
+</ul>
+<h3 id="health-failover">Health + failover</h3>
+<ul>
+<li>A checker per tunnel: handshake/liveness + <strong>curl the exit IP through the tunnel</strong> and compare to the provider's expected ASN/IP + a <strong>DNS-leak probe</strong>. On failure → fail over to the next tunnel in the route's chain; if none, the kill-switch blocks (no leak) + raise a <code>vpn/tunnel-down</code> alert. Exit-IP + health surface live in the UI.</li>
+</ul>
+<h3 id="bus-surface-rpcs">Bus surface (RPCs)</h3>
+<ul>
+<li><code>action/vpn/{list-tunnels, add-tunnel, update-tunnel, remove-tunnel, tunnel-up, tunnel-down, tunnel-status}</code> and <code>action/vpn/{list-routes, set-route, clear-route, route-status}</code>. Backend = the <code>vpn_gateway</code> worker + the secret store. The Workbench panels are thin renderers over these RPCs.</li>
+</ul>
+<h3 id="ui-world-class">UI (world-class)</h3>
+<ul>
+<li><strong>VPN panel</strong> (<code>panels/vpn.rs</code>): a grid of tunnel <strong>cards</strong> — provider logo, server/region, protocol badge (WG/OVPN), <strong>live exit-IP + a green/red status + throughput</strong>, a kill-switch toggle, up/down + edit. An <strong>add-tunnel wizard</strong>: pick provider → method (WG config / .ovpn / CLI / API) → paste config or auth → server/region → multi-instance name → verify (exit-IP check) → save (encrypts to the mesh secret).</li>
+<li><strong>Routing panel</strong> (<code>panels/routing.rs</code>, extended): an <strong>egress routing matrix</strong> (rows = nodes/groups, columns = gateway+tunnel, cells = the assignment with its failover chain + kill-switch flag), a <strong>topology/route map</strong> (mesh nodes → gateways → provider exit points; click an edge to assign/inspect), and an <strong>assign-route wizard</strong> (pick node(s)/ANY → gateway → primary tunnel → failover chain → kill-switch). A live "who exits where" summary (each node's current exit IP + provider).</li>
+<li>Carbon tokens only (§4); no raw hex.</li>
+</ul>
+<h2 id="acceptance-high-level-per-task-bullets-in-the-worklist">Acceptance (high level; per-task bullets in the worklist)</h2>
+<ul>
+<li>A node can define multiple VPN tunnels (any of the 5 providers + generic WG/OVPN, incl. the same provider twice) via the add-tunnel wizard; configs are stored encrypted + leader-distributed.</li>
+<li>The Routing panel assigns a node's / a group's / ANY's internet egress through a chosen gateway+tunnel with a failover chain + kill-switch; the assignment takes effect (the node's real exit IP becomes the provider's).</li>
+<li>A tunnel drop fails over down the chain; if none, egress is blocked (no WAN leak) + an alert fires; the exit-IP/leak check catches a silently-leaking tunnel.</li>
+<li>The VPN panel shows live per-tunnel exit-IP/status/throughput; the Routing map/matrix shows who exits where. All real (no stubs, §7).</li>
+</ul>
+<h2 id="risks-notes">Risks / notes</h2>
+<ul>
+<li><strong>Provider CLIs/APIs vary</strong> — ship WireGuard/OVPN config paths as the always-works baseline; CLI/API integrations are per-provider adapters added incrementally behind the generic path.</li>
+<li><strong>Policy-routing + Nebula interaction</strong> — the fwmark/table rules must not capture Nebula's own traffic (mesh must never tunnel through the VPN) or the overlay breaks; carve out the overlay subnet explicitly.</li>
+<li><strong>Kill-switch correctness</strong> — the drop rule must be leak-proof on tunnel flap (test with the tunnel killed mid-transfer).</li>
+<li><strong>Secrets</strong> — age-encrypted, leader-pushed, never logged; rotate on tunnel delete.</li>
+<li><strong>Multi-instance</strong> — only where the provider's ToS/keys allow concurrent sessions; the UI flags providers that forbid it.</li>
+</ul>
+<h2 id="out-of-scope-v1">Out of scope (v1)</h2>
+<ul>
+<li>Per-destination/domain split-tunnel routing (route scopes are per-node / group / ANY).</li>
+<li>Load-balancing a single route across tunnels (failover chain only).</li>
+<li>Inbound port-forwarding through the provider.</li>
+</ul>

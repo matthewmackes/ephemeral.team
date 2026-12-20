@@ -1,0 +1,221 @@
+<h1 id="digital-ocean-serverless-inference-model-catalog-integration">Digital Ocean Serverless Inference Model Catalog Integration</h1>
+<h2 id="overview">Overview</h2>
+<p>This document specifies the implementation of dynamic Digital Ocean Serverless Inference model catalog integration for MDE LLM-PROXY.</p>
+<h2 id="requirements-summary-from-user-answers">Requirements Summary (from user answers)</h2>
+<ol>
+<li><strong>Model Source</strong>: Digital Ocean API (dynamic fetch)</li>
+<li><strong>API Design</strong>: Endpoint parameter (<code>?available=true/false</code>)</li>
+<li><strong>UI Selection</strong>: Admin interface in web console</li>
+<li><strong>Cost Tracking</strong>: Auto-detect rates from Digital Ocean API</li>
+<li><strong>Model Discovery</strong>: Fetch at startup</li>
+<li><strong>Backward Compatibility</strong>: Replace hardcoded list with dynamic Digital Ocean list</li>
+<li><strong>Error Handling</strong>: Fall back to cached/last-known model list</li>
+</ol>
+<h2 id="technical-design">Technical Design</h2>
+<h3 id="1-digital-ocean-api-client">1. Digital Ocean API Client</h3>
+<pre><code class="language-python"># Pseudo-code for Digital Ocean API client
+class DigitalOceanModelsClient:
+    def __init__(self, api_token=None):
+        self.api_token = api_token or os.environ.get(&quot;DIGITALOCEAN_TOKEN&quot;)
+        self.base_url = &quot;https://api.digitalocean.com&quot;
+        self.cache_file = &quot;~/.cache/matts-value-set/do-models-cache.json&quot;
+        self.cache_ttl = 3600  # 1 hour
+
+    def fetch_available_models(self):
+        &quot;&quot;&quot;Fetch available models from Digital Ocean Serverless Inference API&quot;&quot;&quot;
+        # Implementation details
+        pass
+
+    def fetch_model_pricing(self, model_id):
+        &quot;&quot;&quot;Fetch pricing information for a specific model&quot;&quot;&quot;
+        pass
+
+    def get_cached_models(self):
+        &quot;&quot;&quot;Get models from cache if available and not expired&quot;&quot;&quot;
+        pass
+</code></pre>
+<h3 id="2-model-metadata-structure">2. Model Metadata Structure</h3>
+<pre><code class="language-json">{
+  &quot;models&quot;: [
+    {
+      &quot;id&quot;: &quot;deepseek-3.2&quot;,
+      &quot;name&quot;: &quot;DeepSeek V3.2&quot;,
+      &quot;provider&quot;: &quot;DigitalOcean&quot;,
+      &quot;type&quot;: &quot;text&quot;,  # &quot;text&quot; or &quot;image&quot;
+      &quot;context_window&quot;: 128000,
+      &quot;capabilities&quot;: [&quot;chat&quot;, &quot;completion&quot;],
+      &quot;pricing&quot;: {
+        &quot;input_per_mtok&quot;: 0.27,
+        &quot;output_per_mtok&quot;: 1.1,
+        &quot;image_per_unit&quot;: 0.08
+      },
+      &quot;enabled&quot;: true,
+      &quot;visible_in_ui&quot;: true,
+      &quot;last_updated&quot;: &quot;2026-07-07T15:30:00Z&quot;
+    }
+  ]
+}
+</code></pre>
+<h3 id="3-api-endpoint-changes">3. API Endpoint Changes</h3>
+<p><strong>Current</strong>: <code>/v1/models</code> returns all models<br>
+<strong>New</strong>: <code>/v1/models?available=true</code> returns only enabled models<br>
+<strong>New</strong>: <code>/v1/models?available=false</code> returns all models (admin view)</p>
+<pre><code class="language-python"># Example implementation in do-anthropic-proxy.py
+def handle_models_request(self):
+    available_only = self.query_params.get(&quot;available&quot;, &quot;true&quot;).lower() == &quot;true&quot;
+    models = self.get_all_models()
+
+    if available_only:
+        models = [m for m in models if m.get(&quot;enabled&quot;, True)]
+
+    return {
+        &quot;object&quot;: &quot;list&quot;,
+        &quot;data&quot;: models,
+        &quot;metadata&quot;: {
+            &quot;total_count&quot;: len(models),
+            &quot;available_count&quot;: len([m for m in models if m.get(&quot;enabled&quot;, True)]),
+            &quot;fetched_at&quot;: datetime.now().isoformat()
+        }
+    }
+</code></pre>
+<h3 id="4-admin-interface-design">4. Admin Interface Design</h3>
+<p>Add new admin section to web console:<br>
+- Model management panel<br>
+- Toggle visibility per model<br>
+- View model details and pricing<br>
+- Cache management controls</p>
+<pre><code class="language-html">&lt;!-- Example admin panel --&gt;
+&lt;div class=&quot;admin-panel&quot; style=&quot;display: none;&quot;&gt;
+  &lt;h2&gt;Model Management&lt;/h2&gt;
+  &lt;div class=&quot;model-list&quot;&gt;
+    &lt;div class=&quot;model-item&quot; v-for=&quot;model in allModels&quot;&gt;
+      &lt;input type=&quot;checkbox&quot; v-model=&quot;model.enabled&quot;&gt;
+      &lt;span&gt;{{ model.name }} ({{ model.id }})&lt;/span&gt;
+      &lt;span class=&quot;cost&quot;&gt;${{ model.pricing.input_per_mtok }}/M in, ${{ model.pricing.output_per_mtok }}/M out&lt;/span&gt;
+      &lt;button @click=&quot;toggleVisibility(model)&quot;&gt;Toggle UI&lt;/button&gt;
+    &lt;/div&gt;
+  &lt;/div&gt;
+  &lt;button @click=&quot;refreshModels&quot;&gt;Refresh from Digital Ocean&lt;/button&gt;
+  &lt;button @click=&quot;saveConfig&quot;&gt;Save Configuration&lt;/button&gt;
+&lt;/div&gt;
+</code></pre>
+<h3 id="5-configuration-system-integration">5. Configuration System Integration</h3>
+<p>Add to configuration file (<code>config/models.yaml</code> or similar):</p>
+<pre><code class="language-yaml">models:
+  enabled_models:
+    - deepseek-3.2
+    - deepseek-v4-pro
+    - glm-5
+  ui_visible_models:
+    - deepseek-3.2
+    - glm-5
+  cache_ttl_seconds: 3600
+  auto_refresh: true
+</code></pre>
+<h3 id="6-error-handling-strategy">6. Error Handling Strategy</h3>
+<ol>
+<li><strong>API failure</strong>: Use cached model list</li>
+<li><strong>Cache failure</strong>: Use hardcoded fallback models</li>
+<li><strong>Invalid model</strong>: Skip and log error</li>
+<li><strong>Rate limiting</strong>: Implement exponential backoff</li>
+</ol>
+<pre><code class="language-python">def get_models_with_fallback(self):
+    try:
+        models = self.fetch_available_models()
+        self.cache_models(models)
+        return models
+    except Exception as e:
+        logger.warning(f&quot;Failed to fetch models from Digital Ocean: {e}&quot;)
+        cached = self.get_cached_models()
+        if cached:
+            return cached
+        return self.get_hardcoded_models()  # Fallback to current list
+</code></pre>
+<h2 id="implementation-steps">Implementation Steps</h2>
+<h3 id="phase-1-core-integration-2-hours">Phase 1: Core Integration (2 hours)</h3>
+<ol>
+<li>Create Digital Ocean API client</li>
+<li>Implement model caching system</li>
+<li>Update <code>/v1/models</code> endpoint with filtering</li>
+<li>Add fallback mechanisms</li>
+</ol>
+<h3 id="phase-2-admin-interface-1-hour">Phase 2: Admin Interface (1 hour)</h3>
+<ol>
+<li>Add admin panel to web console</li>
+<li>Implement model toggle controls</li>
+<li>Add configuration persistence</li>
+<li>Add refresh controls</li>
+</ol>
+<h3 id="phase-3-cost-integration-1-hour">Phase 3: Cost Integration (1 hour)</h3>
+<ol>
+<li>Integrate pricing API</li>
+<li>Update cost tracking system</li>
+<li>Add pricing display</li>
+<li>Update budget enforcement</li>
+</ol>
+<h2 id="files-to-modify">Files to Modify</h2>
+<h3 id="primary">Primary:</h3>
+<ul>
+<li><code>do-anthropic-proxy.py</code> - API client and endpoint updates</li>
+<li><code>image-studio.py</code> - Admin interface additions</li>
+<li>Configuration files - Model settings storage</li>
+</ul>
+<h3 id="secondary">Secondary:</h3>
+<ul>
+<li><code>claude-DO.sh</code> - Model wrapper script updates</li>
+<li><code>CLAUDE.md</code> - Documentation updates</li>
+<li><code>README.md</code> - User documentation</li>
+</ul>
+<h2 id="dependencies">Dependencies</h2>
+<ol>
+<li><strong>Digital Ocean API access</strong>: Requires valid API token</li>
+<li><strong>Configuration system</strong>: For model visibility settings (INT-004)</li>
+<li><strong>Error handling</strong>: For robust fallback (INT-003)</li>
+</ol>
+<h2 id="testing-strategy">Testing Strategy</h2>
+<ol>
+<li><strong>Unit tests</strong>: API client, caching, filtering</li>
+<li><strong>Integration tests</strong>: Full endpoint testing</li>
+<li><strong>UI tests</strong>: Admin interface functionality</li>
+<li><strong>Error scenario tests</strong>: API failures, cache failures</li>
+</ol>
+<h2 id="migration-from-hardcoded-models">Migration from Hardcoded Models</h2>
+<ol>
+<li>Keep backward compatibility during transition</li>
+<li>Add migration script for existing configurations</li>
+<li>Document changes for users</li>
+<li>Provide fallback to hardcoded list if needed</li>
+</ol>
+<h2 id="security-considerations">Security Considerations</h2>
+<ol>
+<li><strong>API tokens</strong>: Secure storage and rotation</li>
+<li><strong>Admin access</strong>: Authentication for model management</li>
+<li><strong>Cache security</strong>: Protect cached model data</li>
+<li><strong>Rate limiting</strong>: Prevent abuse of Digital Ocean API</li>
+</ol>
+<h2 id="monitoring-and-logging">Monitoring and Logging</h2>
+<ol>
+<li><strong>Model fetch success/failure</strong>: Log API calls</li>
+<li><strong>Cache hits/misses</strong>: Track caching effectiveness</li>
+<li><strong>User model selections</strong>: Analytics on model usage</li>
+<li><strong>Error rates</strong>: Monitor for issues</li>
+</ol>
+<h2 id="future-enhancements">Future Enhancements</h2>
+<ol>
+<li><strong>Model categories</strong>: Group models by type/capability</li>
+<li><strong>Performance metrics</strong>: Track model performance</li>
+<li><strong>Auto-enable new models</strong>: Option to auto-enable new models</li>
+<li><strong>Model recommendations</strong>: Suggest models based on use case</li>
+</ol>
+<h2 id="references">References</h2>
+<ul>
+<li>Digital Ocean Serverless Inference API documentation</li>
+<li>Current model list in <code>do-anthropic-proxy.py</code></li>
+<li>Existing cost tracking system</li>
+<li>Web console architecture</li>
+</ul>
+<hr>
+<p><strong>Created</strong>: 2026-07-07<br>
+<strong>Last Updated</strong>: 2026-07-07<br>
+<strong>Related Task</strong>: INT-015<br>
+<strong>Priority</strong>: P1</p>

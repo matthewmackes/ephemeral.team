@@ -1,0 +1,134 @@
+<h1 id="wl-func-021-castdlnachromecast-runtime-audit-r2-2026-08-07">WL-FUNC-021 — cast/DLNA/Chromecast runtime audit r2 (2026-08-07)</h1>
+<p>Status: bounded read-only runtime discovery is now reproducible; physical<br>
+DLNA control, Chromecast CASTV2 control, mesh-owner casting, and live seat<br>
+handoff remain unproven. <code>WL-FUNC-021</code> remains <code>Remaining</code>.</p>
+<h2 id="scope-and-safety-boundary">Scope and safety boundary</h2>
+<p>This audit changed only the owned helper and this evidence file. It did not<br>
+edit source, <code>docs/platform/WORKLIST.md</code>, or prior evidence. No package was<br>
+installed, no service was restarted, no seat was rebooted, and no physical<br>
+renderer control request, CASTV2 request, playback request, or handoff action<br>
+was sent.</p>
+<h2 id="bounded-helper-improvement">Bounded helper improvement</h2>
+<p><code>install-helpers/verify-music-cast-loopback.sh</code> now has a separate<br>
+<code>--runtime-probe</code> mode. It performs exactly one read-only SSDP<br>
+<code>M-SEARCH</code> for <code>MediaRenderer</code> at <code>239.255.255.250:1900</code> and one read-only<br>
+mDNS PTR query for <code>_googlecast._tcp.local</code> at <code>224.0.0.251:5353</code>. The mDNS<br>
+socket joins UDP/5353 so multicast answers cannot be missed merely because a<br>
+diagnostic used an ephemeral source port. The probe listens for a bounded<br>
+3–15 seconds, caps stored records at 64 and datagrams at 8 KiB, decodes DNS<br>
+resource-record names/types, and reports <code>_googlecast</code> records separately.</p>
+<p>The mode sends no SOAP action and no CASTV2 command. A completed probe with<br>
+zero answers is an observation, not physical renderer acceptance. The helper<br>
+also retains the disposable loopback HTTP exchange and its explicit<br>
+non-finite/malformed seek refusals.</p>
+<p>Helper SHA-256 after this change:</p>
+<pre><code class="language-text">17cb44b4fb6b96306e39d2478648915f12d949cde3b79b5157fe2f205a5fb5fe  install-helpers/verify-music-cast-loopback.sh
+</code></pre>
+<h2 id="verification">Verification</h2>
+<p>Local helper gates:</p>
+<pre><code class="language-text">bash -n install-helpers/verify-music-cast-loopback.sh
+install-helpers/verify-music-cast-loopback.sh --self-test
+verify-music-cast-loopback: self-test passed
+
+shellcheck install-helpers/verify-music-cast-loopback.sh
+git diff --check -- install-helpers/verify-music-cast-loopback.sh
+</code></pre>
+<p>All four commands passed. The loopback self-test still requires discovery,<br>
+device description, <code>SetAVTransportURI</code>, <code>Play</code>, finite <code>Seek</code>, and HTTP 400<br>
+refusal for malformed and non-finite seeks; it verifies listener/thread<br>
+cleanup.</p>
+<p>The current cast contract suite ran on build-farm <code>.90</code> because BigBoy<br>
+<code>.130</code> was unavailable during this audit:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.90 \
+MCNF_BUILD_SLOT=music-cast-runtime-audit-20260807-r2 \
+install-helpers/xcp-build.sh cargo test -p mde-media-core cast -- --nocapture
+
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 230 filtered out
+</code></pre>
+<p>The suite covers bounded SSDP/mDNS projection, malformed target refusal,<br>
+ordered DLNA description → <code>SetAVTransportURI</code> → <code>Play</code> → <code>Seek</code>, truncated<br>
+success-response refusal, absent-renderer honesty, and typed Chromecast and<br>
+mesh gates. Current inspected source SHA-256:</p>
+<pre><code class="language-text">7fc7172e3ac83d8d4ef5de7298667240649183418405d85963acdcbe8cc0fa60  crates/desktop/mde-media-core/src/cast.rs
+</code></pre>
+<h2 id="read-only-runtime-results">Read-only runtime results</h2>
+<p>The helper was streamed over SSH to each authorized seat with<br>
+<code>MUSIC_CAST_RUNTIME_PROBE_SECONDS=3</code>. Both returned <code>status=completed</code>, no<br>
+probe errors, one SSDP query, one mDNS query, zero control requests, and no<br>
+mutations.</p>
+<table>
+<thead>
+<tr>
+<th>Seat</th>
+<th>Package</th>
+<th style="text-align: right;">SSDP packets</th>
+<th style="text-align: right;">mDNS packets</th>
+<th style="text-align: right;">mDNS query packets</th>
+<th style="text-align: right;">mDNS answer packets</th>
+<th style="text-align: right;"><code>_googlecast</code> records</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>seat15 (<code>172.20.0.15</code>)</td>
+<td><code>12.1.6-4.x86_64</code></td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">14</td>
+<td style="text-align: right;">6</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>Dell (<code>172.20.146.225</code>)</td>
+<td><code>12.1.6-5.x86_64</code></td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">19</td>
+<td style="text-align: right;">9</td>
+<td style="text-align: right;">10</td>
+<td style="text-align: right;">0</td>
+</tr>
+</tbody>
+</table>
+<p>The mDNS answer packets were unrelated multicast DNS traffic: the bounded<br>
+decoder found no owner or RDATA containing <code>googlecast</code>. The answer count<br>
+therefore does not promote either seat to Chromecast discovery acceptance.<br>
+No SSDP <code>MediaRenderer</code> response was observed on either seat. Read-only<br>
+listener inspection found no local TCP <code>:8009</code> or UDP <code>:1900</code> listener; UDP<br>
+<code>:5353</code> listeners were present as mDNS responders, which is not a Chromecast<br>
+CASTV2 receiver.</p>
+<p>Both seats had the expected runtime services healthy during inspection:</p>
+<pre><code class="language-text">seat15: mackesd active/running, NRestarts=0; user mde-musicd active/running, NRestarts=0
+Dell:   mackesd active/running, NRestarts=0; user mde-musicd active/running, NRestarts=0
+</code></pre>
+<p>No live control path was exercised after these read-only checks.</p>
+<h2 id="sourceruntime-acceptance-boundary">Source/runtime acceptance boundary</h2>
+<p>The inspected <code>crates/desktop/mde-media-core/src/cast.rs</code> contract remains<br>
+honest:</p>
+<ul>
+<li>DLNA/UPnP is a real live path, but requires an SSDP renderer response and a<br>
+  reachable device description exposing <code>AVTransport</code>.</li>
+<li>Chromecast discovery can project a target, but <code>NetworkCaster</code> returns a<br>
+  typed gate requiring the CASTV2 protobuf-over-TLS launch handshake on<br>
+<code>:8009</code>; it does not fake a successful cast.</li>
+<li>Mesh-node casting returns a typed gate requiring a target-node<br>
+  cast-receiver worker.</li>
+</ul>
+<p>Consequently, the current evidence proves the bounded implementation and the<br>
+absence of an advertised physical DLNA/Chromecast target on both inspected<br>
+seats. It does not prove renderer playback, Chromecast control, mesh-owner<br>
+yield, target resume, audible continuity, or a destination rendered frame.</p>
+<h2 id="blockers-and-next-evidence">Blockers and next evidence</h2>
+<ol>
+<li>A reachable physical DLNA/UPnP <code>MediaRenderer</code> must answer SSDP and accept<br>
+   the complete description plus ordered control exchange.</li>
+<li>A real Chromecast target and CASTV2 receiver implementation are required<br>
+   for Chromecast acceptance; current mDNS traffic contains no<br>
+<code>_googlecast</code> records.</li>
+<li>A mesh cast-receiver worker, two fresh admitted seats, and an authenticated<br>
+   idle target are required for live owner-yield/resume proof.</li>
+<li>Destination-side audio and rendered-frame evidence is still required for<br>
+   continuity acceptance.</li>
+</ol>
+<p>Conclusion: the runtime gap is now directly observable and fail-closed, but<br>
+the live cast/handoff acceptance boundary is unavailable on the current<br>
+network and seats. No claim of completion is made.</p>

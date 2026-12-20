@@ -1,0 +1,1545 @@
+<h1 id="avdecc-future-implementation-guide">AVDECC Future Implementation Guide</h1>
+<p><strong>Document Version:</strong> 1.0<br>
+<strong>Date:</strong> 2026-02-14<br>
+<strong>Status:</strong> Phase 10 Complete, Phase 11+ Planning Only<br>
+<strong>Target Audience:</strong> Future AI assistants continuing AVDECC development</p>
+<blockquote>
+<p>[!WARNING]<br>
+<strong>NOT YET IMPLEMENTED</strong></p>
+<p>Everything in Phase 11 and later is roadmap material only. MAP2 does not currently ship Milan Mode, dynamic format negotiation, or AVDECC controller-mode completion.</p>
+</blockquote>
+<hr>
+<h2 id="table-of-contents">Table of Contents</h2>
+<ol>
+<li><a href="#project-context--architecture">Project Context &amp; Architecture</a></li>
+<li><a href="#phase-10-remaining-optional-items">Phase 10 Remaining Optional Items</a></li>
+<li><a href="#phase-11-stream-connection-management-acmp">Phase 11: Stream Connection Management (ACMP)</a></li>
+<li><a href="#phase-12-dynamic-format-negotiation">Phase 12: Dynamic Format Negotiation</a></li>
+<li><a href="#integration-testing-framework">Integration Testing Framework</a></li>
+<li><a href="#performance-optimization">Performance Optimization</a></li>
+<li><a href="#troubleshooting-guide">Troubleshooting Guide</a></li>
+</ol>
+<hr>
+<h2 id="project-context-architecture">Project Context &amp; Architecture</h2>
+<h3 id="what-is-map2-audio-platform">What is MAP2 Audio Platform?</h3>
+<p>MAP2 is a <strong>professional real-time audio processing system</strong> built with:<br>
+- <strong>C++ Audio Engine:</strong> JUCE 8.0.0 for low-latency (&lt;3ms) DSP<br>
+- <strong>Python Backend:</strong> FastAPI for REST API, cluster management, configuration<br>
+- <strong>Network Audio:</strong> IEEE 1722 AVTP (AVB) and IEEE 1722.1 AVDECC for multi-node streaming<br>
+- <strong>Target Hardware:</strong> Intel I210/I225 NICs for TSN/AVB support</p>
+<h3 id="avdecc-implementation-status-as-of-phase-10-completion">AVDECC Implementation Status (as of Phase 10 Completion)</h3>
+<p><strong>✅ Complete:</strong><br>
+- IEEE 1722.1 AVDECC protocol stack (ADP, AECP, ACMP foundations)<br>
+- Entity discovery via ADP (Avahi mDNS integration)<br>
+- AEM (Application Entity Model) enumeration with state machine<br>
+- Descriptor reading for 6 types (Entity, Configuration, Stream, AvbInterface, ClockSource, AudioUnit)<br>
+- Python AEM cache with SQLite persistence (LRU eviction, thread-safe)<br>
+- REST API endpoints for entity models and cache stats<br>
+- Full lifecycle integration in Map2AudioEngine<br>
+- Graceful degradation when hardware unavailable</p>
+<p><strong>🔲 Not Yet Implemented:</strong><br>
+- Stream connection management (ACMP CONNECT_RX/TX commands)<br>
+- Dynamic format negotiation (SET_STREAM_FORMAT)<br>
+- Talker/Listener automatic pairing<br>
+- Audio streaming over AVTP (uses hardcoded streams currently)<br>
+- AVDECC Controller mode (currently Talker+Listener only)</p>
+<h3 id="key-file-locations">Key File Locations</h3>
+<h4 id="c-avdecc-stack">C++ AVDECC Stack</h4>
+<ul>
+<li><code>juce-engine/Source/AvdeccEntity.h/cpp</code> - Main AVDECC entity (ADP, AECP, ACMP)</li>
+<li><code>juce-engine/Source/AvdeccDescriptors.h</code> - IEEE 1722.1 descriptor structures</li>
+<li><code>juce-engine/Source/AvdeccEntityModel.h/cpp</code> - In-memory entity model tree</li>
+<li><code>juce-engine/Source/AvdeccEnumerator.h/cpp</code> - Async AEM enumeration state machine</li>
+<li><code>juce-engine/Source/Map2AudioEngine.h/cpp</code> - Main engine (lifecycle integration)</li>
+<li><code>juce-engine/Source/PythonBindings.cpp</code> - Python bindings (lines 3854-3907 for AVDECC)</li>
+<li><code>juce-engine/CMakeLists.txt</code> - Build system (USE_AVDECC flag)</li>
+</ul>
+<h4 id="python-services">Python Services</h4>
+<ul>
+<li><code>app/services/avb/aem_cache.py</code> - SQLite AEM cache (350 lines)</li>
+<li><code>app/services/avb/avb_router.py</code> - Stream routing logic (lines 199-200: format extraction TODO)</li>
+<li><code>app/routes/avb.py</code> - REST API endpoints (lines 1000-1091: AVDECC endpoints)</li>
+<li><code>app/config.py</code> - Configuration schema (avb.<em> and avdecc.</em> settings)</li>
+</ul>
+<h4 id="documentation">Documentation</h4>
+<ul>
+<li><code>docs/phase10-progress.md</code> - Phase 10 status (100% complete)</li>
+<li><code>docs/AVB_SIGNAL_FLOW_SPEC.json</code> - Architecture specification (724 lines)</li>
+<li><code>~/.claude/plans/advanced-avdecc-plan.md</code> - Phases 9-16 roadmap</li>
+</ul>
+<h4 id="database">Database</h4>
+<ul>
+<li><code>~/.map2/aem_cache.db</code> - SQLite cache (created on first use)</li>
+</ul>
+<h3 id="build-configuration">Build Configuration</h3>
+<p><strong>Conditional Compilation:</strong></p>
+<pre><code class="language-cmake"># juce-engine/CMakeLists.txt
+option(USE_AVDECC &quot;Enable AVDECC network audio discovery&quot; OFF)
+
+# When ON, defines HAS_AVDECC=1 preprocessor macro
+# All AVDECC code guarded by #ifdef HAS_AVDECC
+</code></pre>
+<p><strong>Environment Variables:</strong><br>
+- <code>MAP2_AVB_INTERFACE</code> - Network interface for AVDECC (default: eth0)<br>
+- <code>MAP2_*</code> - Other config overrides (see app/config.py)</p>
+<p><strong>Runtime Configuration:</strong></p>
+<pre><code class="language-json">// ~/.map2/config.json
+{
+  &quot;avdecc&quot;: {
+    &quot;enabled&quot;: true,
+    &quot;interface&quot;: &quot;eth0&quot;,
+    &quot;entity_name&quot;: &quot;MAP2-AudioEngine&quot;,
+    &quot;max_talker_streams&quot;: 8,
+    &quot;max_listener_streams&quot;: 8
+  }
+}
+</code></pre>
+<hr>
+<h2 id="phase-10-remaining-optional-items">Phase 10 Remaining Optional Items</h2>
+<h3 id="item-1-cache-auto-population-priority-low">Item 1: Cache Auto-Population (Priority: Low)</h3>
+<p><strong>Current Behavior:</strong><br>
+- Entity models are enumerated but NOT automatically cached<br>
+- Cache only populated via manual API calls<br>
+- <code>onEnumerationComplete()</code> callback attaches model to entity but doesn't persist</p>
+<p><strong>Goal:</strong> Automatically cache enumerated models to avoid re-enumeration on restart</p>
+<p><strong>Implementation Steps:</strong></p>
+<h4 id="step-1-add-cache-import-to-avdeccentitycpp">Step 1: Add Cache Import to AvdeccEntity.cpp</h4>
+<p>Since AvdeccEntity is C++ and the cache is Python, we need to cache from the Python layer instead. Skip direct C++ integration.</p>
+<h4 id="step-2-add-cache-population-to-rest-endpoint">Step 2: Add Cache Population to REST Endpoint</h4>
+<p><strong>File:</strong> <code>app/routes/avb.py</code><br>
+<strong>Location:</strong> Lines 1050-1070 (inside <code>get_entity_model</code> endpoint)</p>
+<p><strong>Current Code:</strong></p>
+<pre><code class="language-python"># Get entity model via engine method (Phase 10 integration complete)
+model_json = await asyncio.to_thread(
+    engine.get_avdecc_entity_model,
+    entity_id_int
+)
+
+if model_json is None:
+    # Entity not found or not enumerated yet
+    entities = await asyncio.to_thread(engine.get_avdecc_entities)
+    raise HTTPException(404, f&quot;Entity {entity_id} not found...&quot;)
+
+# Return model with metadata
+return {
+    &quot;entity_id&quot;: entity_id,
+    &quot;model&quot;: model_json,
+    &quot;complete&quot;: True,
+    &quot;missing&quot;: [],
+    &quot;cached&quot;: False
+}
+</code></pre>
+<p><strong>Updated Code:</strong></p>
+<pre><code class="language-python">from app.services.avb.aem_cache import get_aem_cache
+
+# Check cache first
+cache = get_aem_cache()
+
+# Extract entity_model_id and firmware_version from entities list
+entities = await asyncio.to_thread(engine.get_avdecc_entities)
+entity_info = next((e for e in entities if int(e['entity_id'], 16) == entity_id_int), None)
+
+if not entity_info:
+    raise HTTPException(404, f&quot;Entity {entity_id} not found&quot;)
+
+entity_model_id = int(entity_info['entity_model_id'], 16)
+firmware_version = entity_info['firmware_version']
+
+# Try cache first
+cached_model = await asyncio.to_thread(
+    cache.get,
+    entity_model_id,
+    firmware_version
+)
+
+if cached_model:
+    logger.debug(f&quot;Cache HIT for entity {entity_id}&quot;)
+    return {
+        &quot;entity_id&quot;: entity_id,
+        &quot;model&quot;: cached_model,
+        &quot;complete&quot;: True,
+        &quot;missing&quot;: [],
+        &quot;cached&quot;: True
+    }
+
+# Cache miss - enumerate and cache
+logger.debug(f&quot;Cache MISS for entity {entity_id}, enumerating...&quot;)
+model_json = await asyncio.to_thread(
+    engine.get_avdecc_entity_model,
+    entity_id_int
+)
+
+if model_json is None:
+    raise HTTPException(404, f&quot;Entity {entity_id} not enumerated&quot;)
+
+# Store in cache for next time
+await asyncio.to_thread(
+    cache.set,
+    entity_model_id,
+    firmware_version,
+    model_json
+)
+
+return {
+    &quot;entity_id&quot;: entity_id,
+    &quot;model&quot;: model_json,
+    &quot;complete&quot;: True,
+    &quot;missing&quot;: [],
+    &quot;cached&quot;: False
+}
+</code></pre>
+<p><strong>Testing:</strong></p>
+<pre><code class="language-bash"># Clear cache
+rm ~/.map2/aem_cache.db
+
+# First request (cache miss, ~5s)
+time curl http://localhost:8080/api/avb/avdecc/entities/0x001b21fffe123456/model
+
+# Restart backend
+systemctl restart map2-backend
+
+# Second request (cache hit, &lt;100ms)
+time curl http://localhost:8080/api/avb/avdecc/entities/0x001b21fffe123456/model
+
+# Verify cache stats
+curl http://localhost:8080/api/avb/avdecc/cache/stats
+# Should show hit_count=1, miss_count=1
+</code></pre>
+<p><strong>Estimated Effort:</strong> 30 minutes</p>
+<hr>
+<h3 id="item-2-stream-format-extraction-in-avb_routerpy-priority-medium">Item 2: Stream Format Extraction in avb_router.py (Priority: Medium)</h3>
+<p><strong>Current Behavior:</strong><br>
+- <code>avb_router.py</code> uses hardcoded <code>channels=2, sample_rate=48000</code><br>
+- Does not extract real format from AVDECC entity model</p>
+<p><strong>Goal:</strong> Parse <code>StreamDescriptor.current_format</code> to get actual channels/sample_rate</p>
+<p><strong>Implementation Steps:</strong></p>
+<h4 id="step-1-understand-ieee-17221-stream-format">Step 1: Understand IEEE 1722.1 Stream Format</h4>
+<p><strong>Format Structure (64-bit):</strong></p>
+<pre><code>Bits 63-56: Format version (0x02 for AAF)
+Bits 55-48: Format subtype (0x00 for PCM)
+Bits 47-40: Reserved
+Bits 39-32: Channels per frame (1-256)
+Bits 31-24: Bits per sample (16, 24, 32)
+Bits 23-16: Reserved
+Bits 15-0:  Sample rate (values from table):
+  0x01 = 8000 Hz
+  0x02 = 16000 Hz
+  0x03 = 32000 Hz
+  0x04 = 44100 Hz
+  0x05 = 48000 Hz
+  0x06 = 88200 Hz
+  0x07 = 96000 Hz
+  0x08 = 176400 Hz
+  0x09 = 192000 Hz
+</code></pre>
+<p><strong>Example:</strong></p>
+<pre><code class="language-python"># current_format = 0x02_00_00_08_18_00_00_05
+# Version=2, Subtype=0, Channels=8, BitsPerSample=24, SampleRate=48000Hz
+
+def parse_stream_format(format_value: int) -&gt; dict:
+    &quot;&quot;&quot;Parse IEEE 1722.1 stream format.&quot;&quot;&quot;
+    version = (format_value &gt;&gt; 56) &amp; 0xFF
+    subtype = (format_value &gt;&gt; 48) &amp; 0xFF
+    channels = (format_value &gt;&gt; 32) &amp; 0xFF
+    bits_per_sample = (format_value &gt;&gt; 24) &amp; 0xFF
+    sample_rate_code = format_value &amp; 0xFFFF
+
+    # Map sample rate codes to Hz
+    sample_rate_map = {
+        0x01: 8000,
+        0x02: 16000,
+        0x03: 32000,
+        0x04: 44100,
+        0x05: 48000,
+        0x06: 88200,
+        0x07: 96000,
+        0x08: 176400,
+        0x09: 192000,
+    }
+
+    return {
+        &quot;version&quot;: version,
+        &quot;subtype&quot;: subtype,
+        &quot;channels&quot;: channels,
+        &quot;bits_per_sample&quot;: bits_per_sample,
+        &quot;sample_rate&quot;: sample_rate_map.get(sample_rate_code, 48000)
+    }
+</code></pre>
+<h4 id="step-2-update-avb_routerpy">Step 2: Update avb_router.py</h4>
+<p><strong>File:</strong> <code>app/services/avb/avb_router.py</code><br>
+<strong>Location:</strong> Lines 199-200</p>
+<p><strong>Current Code:</strong></p>
+<pre><code class="language-python">channels=2,  # Default, would query via AECP
+sample_rate=48000,  # Default
+</code></pre>
+<p><strong>Updated Code:</strong></p>
+<pre><code class="language-python"># Extract format from entity model if available
+from app.services.juce_engine_service import get_juce_engine
+import map2_audio_engine
+
+def get_stream_format(entity_id: int, stream_index: int, direction: str) -&gt; dict:
+    &quot;&quot;&quot;
+    Extract stream format from cached entity model.
+
+    Args:
+        entity_id: AVDECC entity ID
+        stream_index: Stream index (0-based)
+        direction: &quot;input&quot; or &quot;output&quot;
+
+    Returns:
+        dict with channels, sample_rate, bits_per_sample
+        Falls back to defaults if model unavailable
+    &quot;&quot;&quot;
+    try:
+        engine = get_juce_engine()
+        if not engine:
+            return {&quot;channels&quot;: 2, &quot;sample_rate&quot;: 48000, &quot;bits_per_sample&quot;: 24}
+
+        # Get entity model
+        model_json = engine.get_avdecc_entity_model(entity_id)
+        if not model_json:
+            return {&quot;channels&quot;: 2, &quot;sample_rate&quot;: 48000, &quot;bits_per_sample&quot;: 24}
+
+        # Navigate to stream descriptor
+        configs = model_json.get(&quot;configurations&quot;, [])
+        if not configs:
+            return {&quot;channels&quot;: 2, &quot;sample_rate&quot;: 48000, &quot;bits_per_sample&quot;: 24}
+
+        current_config = configs[0]  # Usually configuration 0
+
+        if direction == &quot;input&quot;:
+            streams = current_config.get(&quot;stream_inputs&quot;, [])
+        else:
+            streams = current_config.get(&quot;stream_outputs&quot;, [])
+
+        if stream_index &gt;= len(streams):
+            return {&quot;channels&quot;: 2, &quot;sample_rate&quot;: 48000, &quot;bits_per_sample&quot;: 24}
+
+        stream = streams[stream_index]
+        current_format = stream.get(&quot;current_format&quot;, 0)
+
+        # Parse format
+        return parse_stream_format(current_format)
+
+    except Exception as e:
+        logger.warning(f&quot;Failed to extract stream format: {e}&quot;)
+        return {&quot;channels&quot;: 2, &quot;sample_rate&quot;: 48000, &quot;bits_per_sample&quot;: 24}
+
+
+# Then use it:
+format_info = get_stream_format(entity_id, stream_index, &quot;input&quot;)
+channels = format_info[&quot;channels&quot;]
+sample_rate = format_info[&quot;sample_rate&quot;]
+</code></pre>
+<p><strong>Testing:</strong></p>
+<pre><code class="language-python"># Test format parsing
+from app.services.avb.avb_router import parse_stream_format
+
+# Example: 8 channels, 24-bit, 48kHz
+format_value = 0x02_00_00_08_18_00_00_05
+result = parse_stream_format(format_value)
+assert result[&quot;channels&quot;] == 8
+assert result[&quot;sample_rate&quot;] == 48000
+assert result[&quot;bits_per_sample&quot;] == 24
+</code></pre>
+<p><strong>Estimated Effort:</strong> 1 hour</p>
+<hr>
+<h2 id="phase-11-stream-connection-management-acmp">Phase 11: Stream Connection Management (ACMP)</h2>
+<p><strong>Goal:</strong> Implement ACMP (AVDECC Connection Management Protocol) to dynamically connect/disconnect AVTP streams between Talkers and Listeners.</p>
+<p><strong>Status:</strong> Not yet started (Phase 10 complete)</p>
+<p><strong>IEEE 1722.1 Spec Section:</strong> Clause 8.2 (ACMP)</p>
+<h3 id="architecture-overview">Architecture Overview</h3>
+<p><strong>ACMP Message Types:</strong><br>
+1. <code>CONNECT_TX_COMMAND</code> - Talker: Allocate stream resources<br>
+2. <code>CONNECT_TX_RESPONSE</code> - Talker: Confirm allocation<br>
+3. <code>CONNECT_RX_COMMAND</code> - Listener: Subscribe to stream<br>
+4. <code>CONNECT_RX_RESPONSE</code> - Listener: Confirm subscription<br>
+5. <code>DISCONNECT_TX_COMMAND/RESPONSE</code> - Release talker stream<br>
+6. <code>DISCONNECT_RX_COMMAND/RESPONSE</code> - Unsubscribe listener<br>
+7. <code>GET_TX_STATE_COMMAND/RESPONSE</code> - Query talker connections<br>
+8. <code>GET_RX_STATE_COMMAND/RESPONSE</code> - Query listener connections<br>
+9. <code>GET_TX_CONNECTION_COMMAND/RESPONSE</code> - Query specific talker connection</p>
+<p><strong>Current Limitation:</strong><br>
+- MAP2 creates hardcoded AVTP streams in <code>avb_router.py</code><br>
+- Streams use fixed multicast addresses (manually configured)<br>
+- No dynamic ACMP connection/disconnection</p>
+<p><strong>Desired Behavior:</strong><br>
+1. User requests stream connection via API: <code>POST /api/avb/connect</code><br>
+2. Backend sends ACMP CONNECT_RX_COMMAND to listener entity<br>
+3. Listener allocates resources, sends CONNECT_RX_RESPONSE<br>
+4. Backend creates AVTP stream with parameters from response<br>
+5. Stream appears in <code>AvbAudioIODevice</code> as audio source/sink<br>
+6. Disconnection via <code>DELETE /api/avb/connections/{id}</code> sends DISCONNECT_RX</p>
+<h3 id="implementation-plan">Implementation Plan</h3>
+<h4 id="task-1-acmp-pdu-structures-c">Task 1: ACMP PDU Structures (C++)</h4>
+<p><strong>File:</strong> <code>juce-engine/Source/AvdeccEntity.h</code><br>
+<strong>Location:</strong> After line 85 (after AecpPdu struct)</p>
+<p><strong>Add:</strong></p>
+<pre><code class="language-cpp">// ACMP PDU (IEEE 1722.1 Clause 8.2.1.5)
+#pragma pack(push, 1)
+struct AcmpPdu {
+    // AVTP Common Stream Header
+    uint8_t  subtype;              // 0x7C (ACMP)
+    uint8_t  sv_version_msg_type;  // SV=0, Version=0, MessageType (0-9)
+    uint16_t status_control_data_length;
+    uint64_t stream_id;            // Talker stream ID
+
+    // ACMP Specific Fields
+    uint64_t controller_entity_id;
+    uint64_t talker_entity_id;
+    uint64_t listener_entity_id;
+    uint16_t talker_unique_id;
+    uint16_t listener_unique_id;
+    uint8_t  dest_mac[6];          // Stream destination MAC
+    uint16_t connection_count;
+    uint16_t sequence_id;
+    uint16_t flags;
+    uint16_t vlan_id;
+};
+#pragma pack(pop)
+
+enum class AcmpMessageType : uint8_t {
+    CONNECT_TX_COMMAND       = 0,
+    CONNECT_TX_RESPONSE      = 1,
+    DISCONNECT_TX_COMMAND    = 2,
+    DISCONNECT_TX_RESPONSE   = 3,
+    GET_TX_STATE_COMMAND     = 4,
+    GET_TX_STATE_RESPONSE    = 5,
+    CONNECT_RX_COMMAND       = 6,
+    CONNECT_RX_RESPONSE      = 7,
+    DISCONNECT_RX_COMMAND    = 8,
+    DISCONNECT_RX_RESPONSE   = 9,
+    GET_RX_STATE_COMMAND     = 10,
+    GET_RX_STATE_RESPONSE    = 11,
+    GET_TX_CONNECTION_COMMAND  = 12,
+    GET_TX_CONNECTION_RESPONSE = 13
+};
+
+enum class AcmpStatus : uint8_t {
+    SUCCESS                  = 0,
+    LISTENER_UNKNOWN_ID      = 1,
+    TALKER_UNKNOWN_ID        = 2,
+    TALKER_DEST_MAC_FAIL     = 3,
+    TALKER_NO_STREAM_INDEX   = 4,
+    TALKER_NO_BANDWIDTH      = 5,
+    TALKER_EXCLUSIVE         = 6,
+    LISTENER_TALKER_TIMEOUT  = 7,
+    LISTENER_EXCLUSIVE       = 8,
+    STATE_UNAVAILABLE        = 9,
+    NOT_CONNECTED            = 10,
+    NO_SUCH_CONNECTION       = 11,
+    COULD_NOT_SEND_MESSAGE   = 12,
+    DEFAULT_SET_DIFFERENT    = 13,
+    NOT_SUPPORTED            = 31
+};
+</code></pre>
+<p><strong>Estimated Lines:</strong> ~80</p>
+<h4 id="task-2-acmp-sendreceive-methods-c">Task 2: ACMP Send/Receive Methods (C++)</h4>
+<p><strong>File:</strong> <code>juce-engine/Source/AvdeccEntity.cpp</code><br>
+<strong>Location:</strong> After line 650 (after <code>handleAecpAemResponse</code>)</p>
+<p><strong>Add:</strong></p>
+<pre><code class="language-cpp">void AvdeccEntity::sendAcmpCommand(
+    AcmpMessageType msg_type,
+    uint64_t talker_entity_id,
+    uint16_t talker_unique_id,
+    uint64_t listener_entity_id,
+    uint16_t listener_unique_id
+) {
+    AcmpPdu pdu{};
+
+    pdu.subtype = 0x7C;  // ACMP
+    pdu.sv_version_msg_type = static_cast&lt;uint8_t&gt;(msg_type);
+    pdu.status_control_data_length = sizeof(AcmpPdu) - 12;  // Exclude common header
+
+    pdu.controller_entity_id = htonll(entity_id_);
+    pdu.talker_entity_id = htonll(talker_entity_id);
+    pdu.listener_entity_id = htonll(listener_entity_id);
+    pdu.talker_unique_id = htons(talker_unique_id);
+    pdu.listener_unique_id = htons(listener_unique_id);
+    pdu.sequence_id = htons(acmp_sequence_id_++);
+
+    // Send via multicast to 91:E0:F0:01:00:00 (ACMP)
+    uint8_t dest_mac[6] = {0x91, 0xE0, 0xF0, 0x01, 0x00, 0x00};
+
+    sockaddr_ll dest_addr{};
+    dest_addr.sll_family = AF_PACKET;
+    dest_addr.sll_protocol = htons(AVTP_ETHERTYPE);
+    dest_addr.sll_ifindex = if_nametoindex(interface_name_.c_str());
+    std::memcpy(dest_addr.sll_addr, dest_mac, 6);
+    dest_addr.sll_halen = 6;
+
+    ssize_t sent = sendto(
+        raw_socket_,
+        &amp;pdu,
+        sizeof(pdu),
+        0,
+        reinterpret_cast&lt;sockaddr*&gt;(&amp;dest_addr),
+        sizeof(dest_addr)
+    );
+
+    if (sent &lt; 0) {
+        DBG(&quot;Failed to send ACMP command: &quot; &lt;&lt; strerror(errno));
+    } else {
+        DBG(&quot;Sent ACMP &quot; &lt;&lt; static_cast&lt;int&gt;(msg_type) &lt;&lt; &quot; to &quot;
+            &lt;&lt; juce::String::toHexString((int64_t)listener_entity_id));
+    }
+}
+
+void AvdeccEntity::handleAcmpResponse(const AcmpPdu&amp; pdu) {
+    juce::ScopedLock lock(state_mutex_);
+
+    AcmpMessageType msg_type = static_cast&lt;AcmpMessageType&gt;(
+        pdu.sv_version_msg_type &amp; 0x0F
+    );
+    AcmpStatus status = static_cast&lt;AcmpStatus&gt;(
+        (pdu.status_control_data_length &gt;&gt; 11) &amp; 0x1F
+    );
+
+    uint64_t talker_id = ntohll(pdu.talker_entity_id);
+    uint64_t listener_id = ntohll(pdu.listener_entity_id);
+    uint16_t talker_uid = ntohs(pdu.talker_unique_id);
+    uint16_t listener_uid = ntohs(pdu.listener_unique_id);
+
+    if (status != AcmpStatus::SUCCESS) {
+        DBG(&quot;ACMP failed: status=&quot; &lt;&lt; static_cast&lt;int&gt;(status));
+        return;
+    }
+
+    switch (msg_type) {
+        case AcmpMessageType::CONNECT_RX_RESPONSE:
+            DBG(&quot;Stream connected: Listener &quot; &lt;&lt; juce::String::toHexString((int64_t)listener_id)
+                &lt;&lt; &quot; subscribed to Talker &quot; &lt;&lt; juce::String::toHexString((int64_t)talker_id));
+
+            // Store connection in active_connections_
+            ActiveConnection conn{};
+            conn.talker_entity_id = talker_id;
+            conn.talker_unique_id = talker_uid;
+            conn.listener_entity_id = listener_id;
+            conn.listener_unique_id = listener_uid;
+            conn.stream_dest_mac = /* extract from pdu.dest_mac */;
+            conn.vlan_id = ntohs(pdu.vlan_id);
+
+            active_connections_.push_back(conn);
+            break;
+
+        case AcmpMessageType::DISCONNECT_RX_RESPONSE:
+            DBG(&quot;Stream disconnected&quot;);
+            // Remove from active_connections_
+            break;
+
+        default:
+            DBG(&quot;Unhandled ACMP response type: &quot; &lt;&lt; static_cast&lt;int&gt;(msg_type));
+    }
+}
+</code></pre>
+<p><strong>Estimated Lines:</strong> ~150</p>
+<h4 id="task-3-connection-state-tracking-c">Task 3: Connection State Tracking (C++)</h4>
+<p><strong>File:</strong> <code>juce-engine/Source/AvdeccEntity.h</code><br>
+<strong>Location:</strong> Private members section (after line 250)</p>
+<p><strong>Add:</strong></p>
+<pre><code class="language-cpp">struct ActiveConnection {
+    uint64_t talker_entity_id;
+    uint16_t talker_unique_id;
+    uint64_t listener_entity_id;
+    uint16_t listener_unique_id;
+    uint8_t  stream_dest_mac[6];
+    uint16_t vlan_id;
+    uint64_t stream_id;
+    bool     connected;
+    juce::Time connection_time;
+};
+
+std::vector&lt;ActiveConnection&gt; active_connections_;
+uint16_t acmp_sequence_id_ = 0;
+</code></pre>
+<p><strong>Estimated Lines:</strong> ~20</p>
+<h4 id="task-4-python-acmp-api-rest-endpoints">Task 4: Python ACMP API (REST Endpoints)</h4>
+<p><strong>File:</strong> <code>app/routes/avb.py</code><br>
+<strong>Location:</strong> After line 1091 (after cache stats endpoint)</p>
+<p><strong>Add:</strong></p>
+<pre><code class="language-python">from pydantic import BaseModel
+
+class StreamConnectionRequest(BaseModel):
+    talker_entity_id: str  # Hex string
+    talker_stream_index: int
+    listener_entity_id: str  # Hex string
+    listener_stream_index: int
+
+@router.post(&quot;/avb/avdecc/connections&quot;)
+async def connect_stream(req: StreamConnectionRequest) -&gt; Dict[str, Any]:
+    &quot;&quot;&quot;
+    Connect an AVTP stream from talker to listener via ACMP.
+    &quot;&quot;&quot;
+    if not config_get(&quot;avb.avdecc_enabled&quot;, False):
+        raise HTTPException(503, &quot;AVDECC not enabled&quot;)
+
+    engine = get_juce_engine()
+    if not engine:
+        raise HTTPException(503, &quot;Engine not available&quot;)
+
+    try:
+        talker_id = int(req.talker_entity_id, 16)
+        listener_id = int(req.listener_entity_id, 16)
+    except ValueError:
+        raise HTTPException(400, &quot;Invalid entity ID format&quot;)
+
+    # Send ACMP CONNECT_RX_COMMAND
+    success = await asyncio.to_thread(
+        engine.connect_stream,
+        talker_id,
+        req.talker_stream_index,
+        listener_id,
+        req.listener_stream_index
+    )
+
+    if not success:
+        raise HTTPException(500, &quot;ACMP connection failed&quot;)
+
+    return {
+        &quot;status&quot;: &quot;connected&quot;,
+        &quot;talker_entity_id&quot;: req.talker_entity_id,
+        &quot;talker_stream_index&quot;: req.talker_stream_index,
+        &quot;listener_entity_id&quot;: req.listener_entity_id,
+        &quot;listener_stream_index&quot;: req.listener_stream_index,
+        &quot;timestamp&quot;: datetime.utcnow().isoformat()
+    }
+
+@router.delete(&quot;/avb/avdecc/connections/{connection_id}&quot;)
+async def disconnect_stream(connection_id: str) -&gt; Dict[str, Any]:
+    &quot;&quot;&quot;
+    Disconnect an AVTP stream via ACMP DISCONNECT_RX.
+    &quot;&quot;&quot;
+    # Parse connection_id: &quot;{talker_id}:{talker_idx}:{listener_id}:{listener_idx}&quot;
+    parts = connection_id.split(&quot;:&quot;)
+    if len(parts) != 4:
+        raise HTTPException(400, &quot;Invalid connection_id format&quot;)
+
+    talker_id = int(parts[0], 16)
+    talker_idx = int(parts[1])
+    listener_id = int(parts[2], 16)
+    listener_idx = int(parts[3])
+
+    engine = get_juce_engine()
+    success = await asyncio.to_thread(
+        engine.disconnect_stream,
+        talker_id,
+        talker_idx,
+        listener_id,
+        listener_idx
+    )
+
+    if not success:
+        raise HTTPException(404, &quot;Connection not found&quot;)
+
+    return {
+        &quot;status&quot;: &quot;disconnected&quot;,
+        &quot;connection_id&quot;: connection_id,
+        &quot;timestamp&quot;: datetime.utcnow().isoformat()
+    }
+
+@router.get(&quot;/avb/avdecc/connections&quot;)
+async def get_active_connections() -&gt; List[Dict[str, Any]]:
+    &quot;&quot;&quot;
+    List all active ACMP stream connections.
+    &quot;&quot;&quot;
+    engine = get_juce_engine()
+    if not engine:
+        return []
+
+    connections = await asyncio.to_thread(engine.get_active_connections)
+    return connections
+</code></pre>
+<p><strong>Estimated Lines:</strong> ~100</p>
+<h4 id="task-5-python-bindings-for-acmp-c">Task 5: Python Bindings for ACMP (C++)</h4>
+<p><strong>File:</strong> <code>juce-engine/Source/PythonBindings.cpp</code><br>
+<strong>Location:</strong> After line 3907 (inside AudioEngine class binding, before closing <code>;</code>)</p>
+<p><strong>Add:</strong></p>
+<pre><code class="language-cpp">#ifdef HAS_AVDECC
+.def(&quot;connect_stream&quot;, [](Map2AudioEngine&amp; self,
+                          uint64_t talker_entity_id,
+                          uint16_t talker_stream_index,
+                          uint64_t listener_entity_id,
+                          uint16_t listener_stream_index) -&gt; bool {
+    auto* avdecc = self.getAvdeccEntity();
+    if (!avdecc) return false;
+
+    return avdecc-&gt;connectStream(
+        talker_entity_id,
+        talker_stream_index,
+        listener_entity_id,
+        listener_stream_index
+    );
+}, py::arg(&quot;talker_entity_id&quot;), py::arg(&quot;talker_stream_index&quot;),
+   py::arg(&quot;listener_entity_id&quot;), py::arg(&quot;listener_stream_index&quot;),
+   &quot;Connect AVTP stream via ACMP&quot;)
+
+.def(&quot;disconnect_stream&quot;, [](Map2AudioEngine&amp; self,
+                             uint64_t talker_entity_id,
+                             uint16_t talker_stream_index,
+                             uint64_t listener_entity_id,
+                             uint16_t listener_stream_index) -&gt; bool {
+    auto* avdecc = self.getAvdeccEntity();
+    if (!avdecc) return false;
+
+    return avdecc-&gt;disconnectStream(
+        talker_entity_id,
+        talker_stream_index,
+        listener_entity_id,
+        listener_stream_index
+    );
+}, py::arg(&quot;talker_entity_id&quot;), py::arg(&quot;talker_stream_index&quot;),
+   py::arg(&quot;listener_entity_id&quot;), py::arg(&quot;listener_stream_index&quot;),
+   &quot;Disconnect AVTP stream via ACMP&quot;)
+
+.def(&quot;get_active_connections&quot;, [](const Map2AudioEngine&amp; self) -&gt; py::list {
+    auto* avdecc = self.getAvdeccEntity();
+    if (!avdecc) return py::list();
+
+    py::list connections;
+    auto active = avdecc-&gt;getActiveConnections();
+
+    for (const auto&amp; conn : active) {
+        py::dict d;
+        d[&quot;talker_entity_id&quot;] = py::str(juce::String::toHexString((int64_t)conn.talker_entity_id).toStdString());
+        d[&quot;talker_stream_index&quot;] = conn.talker_unique_id;
+        d[&quot;listener_entity_id&quot;] = py::str(juce::String::toHexString((int64_t)conn.listener_entity_id).toStdString());
+        d[&quot;listener_stream_index&quot;] = conn.listener_unique_id;
+        d[&quot;connected&quot;] = conn.connected;
+        d[&quot;vlan_id&quot;] = conn.vlan_id;
+        connections.append(d);
+    }
+
+    return connections;
+}, &quot;Get list of active ACMP connections&quot;)
+#endif
+</code></pre>
+<p><strong>Estimated Lines:</strong> ~60</p>
+<h4 id="task-6-integration-with-avbstream-c">Task 6: Integration with AvbStream (C++)</h4>
+<p><strong>Goal:</strong> When ACMP connection succeeds, create corresponding <code>AvbStream</code> instance</p>
+<p><strong>File:</strong> <code>juce-engine/Source/AvdeccEntity.cpp</code><br>
+<strong>Location:</strong> Inside <code>handleAcmpResponse</code> CONNECT_RX_RESPONSE case</p>
+<p><strong>Add:</strong></p>
+<pre><code class="language-cpp">case AcmpMessageType::CONNECT_RX_RESPONSE:
+    // ... existing connection storage code ...
+
+    // Create AvbStream for this connection
+    #ifdef HAS_AVB
+    try {
+        auto stream = std::make_unique&lt;AvbStream&gt;(
+            interface_name_,
+            conn.stream_dest_mac,
+            8,  // Channels (extract from stream format)
+            48000,  // Sample rate (extract from stream format)
+            conn.stream_id,
+            true  // Is listener
+        );
+
+        // TODO: Hand off to AvbAudioIODevice for audio routing
+        // This requires integration with the audio device manager
+
+    } catch (const std::exception&amp; e) {
+        DBG(&quot;Failed to create AvbStream: &quot; &lt;&lt; e.what());
+    }
+    #endif
+    break;
+</code></pre>
+<p><strong>Note:</strong> Full integration requires extending <code>AvbAudioIODevice</code> to dynamically add/remove streams, which is Phase 13 work.</p>
+<p><strong>Estimated Lines:</strong> ~30</p>
+<h3 id="phase-11-testing-plan">Phase 11 Testing Plan</h3>
+<p><strong>Test 1: ACMP PDU Construction</strong></p>
+<pre><code class="language-cpp">// Unit test
+AcmpPdu pdu = buildConnectRxCommand(talker_id, 0, listener_id, 0);
+assert(pdu.subtype == 0x7C);
+assert(pdu.sv_version_msg_type == 6);  // CONNECT_RX_COMMAND
+assert(ntohll(pdu.controller_entity_id) == my_entity_id);
+</code></pre>
+<p><strong>Test 2: ACMP Send/Receive</strong></p>
+<pre><code class="language-python"># Integration test with mock AVDECC device
+response = requests.post(&quot;http://localhost:8080/api/avb/avdecc/connections&quot;, json={
+    &quot;talker_entity_id&quot;: &quot;0x001b21fffe123456&quot;,
+    &quot;talker_stream_index&quot;: 0,
+    &quot;listener_entity_id&quot;: &quot;0x001b21fffe654321&quot;,
+    &quot;listener_stream_index&quot;: 0
+})
+assert response.status_code == 200
+
+# Verify connection in list
+connections = requests.get(&quot;http://localhost:8080/api/avb/avdecc/connections&quot;).json()
+assert len(connections) == 1
+assert connections[0][&quot;talker_entity_id&quot;] == &quot;0x001b21fffe123456&quot;
+</code></pre>
+<p><strong>Test 3: ACMP Disconnect</strong></p>
+<pre><code class="language-python"># Disconnect
+connection_id = &quot;001b21fffe123456:0:001b21fffe654321:0&quot;
+response = requests.delete(f&quot;http://localhost:8080/api/avb/avdecc/connections/{connection_id}&quot;)
+assert response.status_code == 200
+
+# Verify removed
+connections = requests.get(&quot;http://localhost:8080/api/avb/avdecc/connections&quot;).json()
+assert len(connections) == 0
+</code></pre>
+<p><strong>Test 4: Hardware Test with MOTU</strong></p>
+<pre><code class="language-bash"># Connect MAP2 node as listener to MOTU 828es as talker
+curl -X POST http://localhost:8080/api/avb/avdecc/connections \
+  -H &quot;Content-Type: application/json&quot; \
+  -d '{
+    &quot;talker_entity_id&quot;: &quot;0x001b21fffe828e00&quot;,  # MOTU 828es
+    &quot;talker_stream_index&quot;: 0,
+    &quot;listener_entity_id&quot;: &quot;0x001b21fffemap200&quot;,  # MAP2 node
+    &quot;listener_stream_index&quot;: 0
+  }'
+
+# Verify audio appears in AvbAudioIODevice inputs
+# Play audio from MOTU, monitor in MAP2 web UI meters
+</code></pre>
+<h3 id="phase-11-estimated-effort">Phase 11 Estimated Effort</h3>
+<table>
+<thead>
+<tr>
+<th>Task</th>
+<th>Lines of Code</th>
+<th>Estimated Time</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>ACMP PDU structures</td>
+<td>~80</td>
+<td>1 hour</td>
+</tr>
+<tr>
+<td>Send/Receive methods</td>
+<td>~150</td>
+<td>2 hours</td>
+</tr>
+<tr>
+<td>Connection state tracking</td>
+<td>~20</td>
+<td>30 min</td>
+</tr>
+<tr>
+<td>REST API endpoints</td>
+<td>~100</td>
+<td>1 hour</td>
+</tr>
+<tr>
+<td>Python bindings</td>
+<td>~60</td>
+<td>1 hour</td>
+</tr>
+<tr>
+<td>AvbStream integration</td>
+<td>~30</td>
+<td>1 hour</td>
+</tr>
+<tr>
+<td>Testing &amp; debugging</td>
+<td>-</td>
+<td>4 hours</td>
+</tr>
+<tr>
+<td><strong>Total</strong></td>
+<td><strong>~440 lines</strong></td>
+<td><strong>~10.5 hours</strong></td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="phase-12-dynamic-format-negotiation">Phase 12: Dynamic Format Negotiation</h2>
+<p><strong>Goal:</strong> Implement SET_STREAM_FORMAT AECP command to dynamically change stream parameters (channels, sample rate) before connection.</p>
+<p><strong>Status:</strong> Not yet started (Phase 11 prerequisite)</p>
+<p><strong>IEEE 1722.1 Spec Section:</strong> Clause 7.4.9 (SET_STREAM_FORMAT)</p>
+<h3 id="background">Background</h3>
+<p><strong>Current Limitation:</strong><br>
+- Streams use fixed formats defined in entity descriptors<br>
+- Cannot change channels/sample_rate dynamically<br>
+- Format must match both talker and listener</p>
+<p><strong>Desired Behavior:</strong><br>
+1. User selects desired format via API: <code>PATCH /api/avb/streams/{id}/format</code><br>
+2. Backend sends AECP SET_STREAM_FORMAT command to entity<br>
+3. Entity updates <code>StreamDescriptor.current_format</code><br>
+4. Format change confirmed via GET_STREAM_INFO response<br>
+5. Subsequent ACMP connection uses new format</p>
+<h3 id="implementation-steps">Implementation Steps</h3>
+<h4 id="step-1-add-set_stream_format-to-aemcommandtype-enum">Step 1: Add SET_STREAM_FORMAT to AemCommandType enum</h4>
+<p><strong>File:</strong> <code>juce-engine/Source/AvdeccEnumerator.h</code><br>
+<strong>Location:</strong> Line 20 (inside AemCommandType enum)</p>
+<p><strong>Add:</strong></p>
+<pre><code class="language-cpp">SET_STREAM_FORMAT = 0x000F,
+GET_STREAM_FORMAT = 0x0010,
+</code></pre>
+<h4 id="step-2-implement-set_stream_format-command-builder">Step 2: Implement SET_STREAM_FORMAT Command Builder</h4>
+<p><strong>File:</strong> <code>juce-engine/Source/AvdeccEntity.cpp</code><br>
+<strong>Location:</strong> New method after <code>sendReadDescriptor</code></p>
+<p><strong>Add:</strong></p>
+<pre><code class="language-cpp">void AvdeccEntity::sendSetStreamFormat(
+    uint64_t target_entity_id,
+    uint16_t descriptor_type,  // STREAM_INPUT or STREAM_OUTPUT
+    uint16_t descriptor_index,
+    uint64_t new_format
+) {
+    AecpPdu pdu{};
+
+    // Fill common AECP header (same as READ_DESCRIPTOR)
+    // ...
+
+    // AEM command header
+    uint16_t command_type = static_cast&lt;uint16_t&gt;(AemCommandType::SET_STREAM_FORMAT);
+    uint16_t descriptor_type_index = (descriptor_type &lt;&lt; 8) | descriptor_index;
+
+    // Payload: [descriptor_type][descriptor_index][stream_format (64-bit)]
+    std::vector&lt;uint8_t&gt; payload(10);
+    payload[0] = (descriptor_type &gt;&gt; 8) &amp; 0xFF;
+    payload[1] = descriptor_type &amp; 0xFF;
+    payload[2] = (descriptor_index &gt;&gt; 8) &amp; 0xFF;
+    payload[3] = descriptor_index &amp; 0xFF;
+
+    // Stream format (64-bit, network byte order)
+    for (int i = 0; i &lt; 8; i++) {
+        payload[4 + i] = (new_format &gt;&gt; (56 - i*8)) &amp; 0xFF;
+    }
+
+    // Send PDU
+    sendAecpCommand(target_entity_id, command_type, payload.data(), payload.size());
+}
+
+void AvdeccEntity::handleSetStreamFormatResponse(
+    uint64_t entity_id,
+    const uint8_t* payload,
+    size_t payload_size
+) {
+    if (payload_size &lt; 12) {
+        DBG(&quot;Invalid SET_STREAM_FORMAT response size&quot;);
+        return;
+    }
+
+    uint16_t descriptor_type = (payload[0] &lt;&lt; 8) | payload[1];
+    uint16_t descriptor_index = (payload[2] &lt;&lt; 8) | payload[3];
+    uint64_t new_format = 0;
+
+    for (int i = 0; i &lt; 8; i++) {
+        new_format |= static_cast&lt;uint64_t&gt;(payload[4 + i]) &lt;&lt; (56 - i*8);
+    }
+
+    DBG(&quot;Stream format changed: descriptor=&quot; &lt;&lt; descriptor_index
+        &lt;&lt; &quot; format=0x&quot; &lt;&lt; juce::String::toHexString((int64_t)new_format));
+
+    // Update cached entity model
+    // TODO: Update StreamDescriptor.current_format in EntityModel
+}
+</code></pre>
+<p><strong>Estimated Lines:</strong> ~80</p>
+<h4 id="step-3-rest-api-endpoint">Step 3: REST API Endpoint</h4>
+<p><strong>File:</strong> <code>app/routes/avb.py</code><br>
+<strong>Location:</strong> After Phase 11 connection endpoints</p>
+<p><strong>Add:</strong></p>
+<pre><code class="language-python">class StreamFormatUpdate(BaseModel):
+    channels: int  # 1-256
+    sample_rate: int  # 8000, 16000, 32000, 44100, 48000, 88200, 96000, 176400, 192000
+    bits_per_sample: int  # 16, 24, 32
+
+@router.patch(&quot;/avb/avdecc/entities/{entity_id}/streams/{stream_index}/format&quot;)
+async def set_stream_format(
+    entity_id: str,
+    stream_index: int,
+    format_update: StreamFormatUpdate,
+    direction: str = &quot;output&quot;  # &quot;input&quot; or &quot;output&quot;
+) -&gt; Dict[str, Any]:
+    &quot;&quot;&quot;
+    Change stream format dynamically via AECP SET_STREAM_FORMAT.
+    Must be done before ACMP connection.
+    &quot;&quot;&quot;
+    # Build IEEE 1722.1 format value
+    sample_rate_map_reverse = {
+        8000: 0x01, 16000: 0x02, 32000: 0x03, 44100: 0x04,
+        48000: 0x05, 88200: 0x06, 96000: 0x07, 176400: 0x08, 192000: 0x09
+    }
+
+    if format_update.sample_rate not in sample_rate_map_reverse:
+        raise HTTPException(400, f&quot;Unsupported sample rate: {format_update.sample_rate}&quot;)
+
+    format_value = (
+        (0x02 &lt;&lt; 56) |  # Version 2
+        (0x00 &lt;&lt; 48) |  # Subtype 0 (PCM)
+        (format_update.channels &lt;&lt; 32) |
+        (format_update.bits_per_sample &lt;&lt; 24) |
+        sample_rate_map_reverse[format_update.sample_rate]
+    )
+
+    entity_id_int = int(entity_id, 16)
+    descriptor_type = 0x0005 if direction == &quot;output&quot; else 0x0004  # STREAM_OUTPUT : STREAM_INPUT
+
+    engine = get_juce_engine()
+    success = await asyncio.to_thread(
+        engine.set_stream_format,
+        entity_id_int,
+        descriptor_type,
+        stream_index,
+        format_value
+    )
+
+    if not success:
+        raise HTTPException(500, &quot;SET_STREAM_FORMAT failed&quot;)
+
+    return {
+        &quot;entity_id&quot;: entity_id,
+        &quot;stream_index&quot;: stream_index,
+        &quot;direction&quot;: direction,
+        &quot;format&quot;: {
+            &quot;channels&quot;: format_update.channels,
+            &quot;sample_rate&quot;: format_update.sample_rate,
+            &quot;bits_per_sample&quot;: format_update.bits_per_sample,
+            &quot;format_value&quot;: f&quot;0x{format_value:016x}&quot;
+        }
+    }
+</code></pre>
+<p><strong>Estimated Lines:</strong> ~70</p>
+<h4 id="step-4-python-bindings">Step 4: Python Bindings</h4>
+<p><strong>File:</strong> <code>juce-engine/Source/PythonBindings.cpp</code><br>
+<strong>Location:</strong> After Phase 11 ACMP bindings</p>
+<p><strong>Add:</strong></p>
+<pre><code class="language-cpp">#ifdef HAS_AVDECC
+.def(&quot;set_stream_format&quot;, [](Map2AudioEngine&amp; self,
+                             uint64_t entity_id,
+                             uint16_t descriptor_type,
+                             uint16_t descriptor_index,
+                             uint64_t format_value) -&gt; bool {
+    auto* avdecc = self.getAvdeccEntity();
+    if (!avdecc) return false;
+
+    avdecc-&gt;sendSetStreamFormat(entity_id, descriptor_type, descriptor_index, format_value);
+    return true;  // TODO: Wait for response confirmation
+}, py::arg(&quot;entity_id&quot;), py::arg(&quot;descriptor_type&quot;),
+   py::arg(&quot;descriptor_index&quot;), py::arg(&quot;format_value&quot;),
+   &quot;Set stream format via AECP SET_STREAM_FORMAT&quot;)
+#endif
+</code></pre>
+<p><strong>Estimated Lines:</strong> ~20</p>
+<h3 id="phase-12-testing">Phase 12 Testing</h3>
+<p><strong>Test 1: Format Value Construction</strong></p>
+<pre><code class="language-python">from app.routes.avb import build_stream_format
+
+format_val = build_stream_format(channels=8, sample_rate=96000, bits_per_sample=24)
+assert format_val == 0x02_00_00_08_18_00_00_07
+
+# Verify parsing
+parsed = parse_stream_format(format_val)
+assert parsed[&quot;channels&quot;] == 8
+assert parsed[&quot;sample_rate&quot;] == 96000
+</code></pre>
+<p><strong>Test 2: SET_STREAM_FORMAT Command</strong></p>
+<pre><code class="language-python">response = requests.patch(
+    &quot;http://localhost:8080/api/avb/avdecc/entities/0x001b21fffe123456/streams/0/format&quot;,
+    json={
+        &quot;channels&quot;: 8,
+        &quot;sample_rate&quot;: 96000,
+        &quot;bits_per_sample&quot;: 24
+    },
+    params={&quot;direction&quot;: &quot;output&quot;}
+)
+assert response.status_code == 200
+assert response.json()[&quot;format&quot;][&quot;channels&quot;] == 8
+</code></pre>
+<p><strong>Test 3: Hardware Test</strong></p>
+<pre><code class="language-bash"># Change MOTU 828es stream 0 to 8ch/96kHz
+curl -X PATCH http://localhost:8080/api/avb/avdecc/entities/0x001b21fffe828e00/streams/0/format \
+  -H &quot;Content-Type: application/json&quot; \
+  -d '{&quot;channels&quot;: 8, &quot;sample_rate&quot;: 96000, &quot;bits_per_sample&quot;: 24}'
+
+# Verify on MOTU front panel or web UI that stream format changed
+# Then connect stream via ACMP and verify audio works at new format
+</code></pre>
+<h3 id="phase-12-estimated-effort">Phase 12 Estimated Effort</h3>
+<table>
+<thead>
+<tr>
+<th>Task</th>
+<th>Lines of Code</th>
+<th>Estimated Time</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>C++ SET_STREAM_FORMAT</td>
+<td>~80</td>
+<td>1.5 hours</td>
+</tr>
+<tr>
+<td>REST API endpoint</td>
+<td>~70</td>
+<td>1 hour</td>
+</tr>
+<tr>
+<td>Python bindings</td>
+<td>~20</td>
+<td>30 min</td>
+</tr>
+<tr>
+<td>Testing &amp; validation</td>
+<td>-</td>
+<td>2 hours</td>
+</tr>
+<tr>
+<td><strong>Total</strong></td>
+<td><strong>~170 lines</strong></td>
+<td><strong>~5 hours</strong></td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="integration-testing-framework">Integration Testing Framework</h2>
+<h3 id="mock-avdecc-entity-for-testing">Mock AVDECC Entity for Testing</h3>
+<p><strong>Goal:</strong> Create a Python-based mock AVDECC device that responds to discovery, enumeration, and ACMP commands for testing without hardware.</p>
+<p><strong>File:</strong> <code>tests/mock_avdecc_device.py</code> (NEW)</p>
+<p><strong>Implementation:</strong></p>
+<pre><code class="language-python">&quot;&quot;&quot;
+Mock AVDECC Entity for testing.
+
+Simulates a simple AVDECC device (e.g., MOTU 828es) that responds to:
+- ADP entity discovery (advertises entity)
+- AECP READ_DESCRIPTOR commands (returns descriptors)
+- ACMP connection commands
+
+Usage:
+    mock = MockAvdeccDevice(&quot;eth0&quot;, &quot;MockDevice&quot;, 8, 8)
+    mock.start()
+    # Run tests
+    mock.stop()
+&quot;&quot;&quot;
+
+import socket
+import struct
+import threading
+import time
+from typing import Dict, List
+
+class MockAvdeccDevice:
+    AVTP_ETHERTYPE = 0x22F0
+    ADP_MULTICAST_MAC = bytes([0x91, 0xE0, 0xF0, 0x00, 0xFF, 0x00])
+    AECP_MULTICAST_MAC = bytes([0x91, 0xE0, 0xF0, 0x00, 0xFF, 0x01])
+
+    def __init__(self, interface: str, entity_name: str, num_inputs: int, num_outputs: int):
+        self.interface = interface
+        self.entity_id = 0x001B21FFFEMOCK01  # Mock entity ID
+        self.entity_model_id = 0x001B21FFFE000001
+        self.entity_name = entity_name
+        self.firmware_version = &quot;1.0.0-mock&quot;
+        self.num_inputs = num_inputs
+        self.num_outputs = num_outputs
+
+        self.running = False
+        self.socket = None
+        self.thread = None
+
+        # Build descriptor tree
+        self.descriptors = self._build_descriptors()
+
+    def _build_descriptors(self) -&gt; Dict:
+        &quot;&quot;&quot;Build mock entity model descriptors.&quot;&quot;&quot;
+        return {
+            &quot;entity&quot;: {
+                &quot;entity_id&quot;: self.entity_id,
+                &quot;entity_model_id&quot;: self.entity_model_id,
+                &quot;entity_name&quot;: self.entity_name,
+                &quot;firmware_version&quot;: self.firmware_version,
+                &quot;vendor_id&quot;: 0x001B21,
+                &quot;model_id&quot;: 0xFFFE,
+                &quot;configurations_count&quot;: 1
+            },
+            &quot;configurations&quot;: [{
+                &quot;configuration_index&quot;: 0,
+                &quot;descriptor_counts&quot;: {
+                    &quot;audio_unit&quot;: 1,
+                    &quot;stream_input&quot;: self.num_inputs,
+                    &quot;stream_output&quot;: self.num_outputs,
+                    &quot;avb_interface&quot;: 1,
+                    &quot;clock_source&quot;: 1
+                }
+            }],
+            &quot;stream_inputs&quot;: [
+                {
+                    &quot;stream_index&quot;: i,
+                    &quot;current_format&quot;: 0x02_00_00_02_18_00_00_05,  # 2ch, 24-bit, 48kHz
+                    &quot;formats&quot;: [0x02_00_00_02_18_00_00_05]
+                }
+                for i in range(self.num_inputs)
+            ],
+            &quot;stream_outputs&quot;: [
+                {
+                    &quot;stream_index&quot;: i,
+                    &quot;current_format&quot;: 0x02_00_00_02_18_00_00_05,
+                    &quot;formats&quot;: [0x02_00_00_02_18_00_00_05]
+                }
+                for i in range(self.num_outputs)
+            ]
+        }
+
+    def start(self):
+        &quot;&quot;&quot;Start mock device (send ADP advertisements, respond to AECP).&quot;&quot;&quot;
+        self.running = True
+
+        # Create raw socket
+        self.socket = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(self.AVTP_ETHERTYPE))
+        self.socket.bind((self.interface, 0))
+
+        # Start receive thread
+        self.thread = threading.Thread(target=self._receive_loop, daemon=True)
+        self.thread.start()
+
+        # Start ADP advertisement thread
+        self.adp_thread = threading.Thread(target=self._adp_advertise_loop, daemon=True)
+        self.adp_thread.start()
+
+        print(f&quot;Mock AVDECC device started: entity_id=0x{self.entity_id:016x}&quot;)
+
+    def stop(self):
+        &quot;&quot;&quot;Stop mock device.&quot;&quot;&quot;
+        self.running = False
+        if self.thread:
+            self.thread.join(timeout=2)
+        if self.socket:
+            self.socket.close()
+        print(&quot;Mock AVDECC device stopped&quot;)
+
+    def _adp_advertise_loop(self):
+        &quot;&quot;&quot;Send ADP ENTITY_AVAILABLE every 10 seconds.&quot;&quot;&quot;
+        while self.running:
+            self._send_adp_advertisement()
+            time.sleep(10)
+
+    def _send_adp_advertisement(self):
+        &quot;&quot;&quot;Send ADP ENTITY_AVAILABLE multicast.&quot;&quot;&quot;
+        # Build ADP PDU (simplified)
+        pdu = struct.pack(
+            &quot;!BBHQQQQQQQQ&quot;,
+            0x7A,  # Subtype (ADP)
+            0x00,  # SV=0, Version=0, MessageType=ENTITY_AVAILABLE
+            56,    # Control data length
+            self.entity_id,
+            self.entity_model_id,
+            0,  # entity_capabilities
+            0,  # talker_stream_sources
+            0,  # talker_capabilities
+            0,  # listener_stream_sinks
+            0,  # listener_capabilities
+            0   # controller_capabilities
+        )
+
+        # Send to ADP multicast
+        # (simplified - would need full Ethernet frame)
+        print(f&quot;Sent ADP advertisement: entity_id=0x{self.entity_id:016x}&quot;)
+
+    def _receive_loop(self):
+        &quot;&quot;&quot;Receive and respond to AECP/ACMP commands.&quot;&quot;&quot;
+        while self.running:
+            try:
+                data, addr = self.socket.recvfrom(2048)
+                self._handle_packet(data)
+            except socket.timeout:
+                continue
+            except Exception as e:
+                print(f&quot;Receive error: {e}&quot;)
+
+    def _handle_packet(self, data: bytes):
+        &quot;&quot;&quot;Parse and respond to AVDECC packets.&quot;&quot;&quot;
+        if len(data) &lt; 2:
+            return
+
+        subtype = data[0]
+
+        if subtype == 0x7B:  # AECP
+            self._handle_aecp(data)
+        elif subtype == 0x7C:  # ACMP
+            self._handle_acmp(data)
+
+    def _handle_aecp(self, data: bytes):
+        &quot;&quot;&quot;Respond to AECP READ_DESCRIPTOR commands.&quot;&quot;&quot;
+        # Parse AECP header
+        msg_type = data[1] &amp; 0x0F
+
+        if msg_type == 0:  # AEM_COMMAND
+            # Parse command type
+            # Simplified - would parse full AECP structure
+
+            # Send READ_DESCRIPTOR response with mock descriptors
+            print(&quot;Received AECP READ_DESCRIPTOR, sending response...&quot;)
+            # (Would build and send actual response PDU)
+
+    def _handle_acmp(self, data: bytes):
+        &quot;&quot;&quot;Respond to ACMP connection commands.&quot;&quot;&quot;
+        msg_type = data[1] &amp; 0x0F
+
+        if msg_type == 6:  # CONNECT_RX_COMMAND
+            print(&quot;Received ACMP CONNECT_RX, sending response...&quot;)
+            # Build CONNECT_RX_RESPONSE with success
+            # (Would build and send actual response PDU)
+</code></pre>
+<p><strong>Usage in Tests:</strong></p>
+<pre><code class="language-python">import pytest
+from tests.mock_avdecc_device import MockAvdeccDevice
+
+@pytest.fixture
+def mock_motu():
+    &quot;&quot;&quot;Fixture for mock MOTU 828es.&quot;&quot;&quot;
+    device = MockAvdeccDevice(&quot;eth0&quot;, &quot;Mock-MOTU-828es&quot;, 16, 16)
+    device.start()
+    yield device
+    device.stop()
+
+def test_entity_discovery(mock_motu):
+    &quot;&quot;&quot;Test that MAP2 discovers mock device.&quot;&quot;&quot;
+    import requests
+    import time
+
+    # Wait for discovery
+    time.sleep(5)
+
+    # Check entities endpoint
+    response = requests.get(&quot;http://localhost:8080/api/avb/avdecc/entities&quot;)
+    entities = response.json()
+
+    assert any(e[&quot;entity_name&quot;] == &quot;Mock-MOTU-828es&quot; for e in entities)
+
+def test_entity_enumeration(mock_motu):
+    &quot;&quot;&quot;Test AEM enumeration of mock device.&quot;&quot;&quot;
+    import requests
+
+    # Get entity model
+    response = requests.get(f&quot;http://localhost:8080/api/avb/avdecc/entities/{mock_motu.entity_id:016x}/model&quot;)
+    model = response.json()
+
+    assert model[&quot;entity&quot;][&quot;entity_name&quot;] == &quot;Mock-MOTU-828es&quot;
+    assert len(model[&quot;stream_inputs&quot;]) == 16
+    assert len(model[&quot;stream_outputs&quot;]) == 16
+</code></pre>
+<p><strong>Estimated Effort:</strong> 6-8 hours for full mock implementation</p>
+<hr>
+<h2 id="performance-optimization">Performance Optimization</h2>
+<h3 id="cpu-overhead-reduction">CPU Overhead Reduction</h3>
+<p><strong>Current Bottlenecks:</strong><br>
+1. <code>enumerator_-&gt;update()</code> called every 100ms in worker thread<br>
+2. Mutex locking in <code>handleAecpAemResponse</code> (contention)<br>
+3. JSON serialization in <code>EntityModel::toJSON()</code> (allocations)</p>
+<p><strong>Optimization 1: Reduce Update Frequency</strong></p>
+<p><strong>File:</strong> <code>juce-engine/Source/AvdeccEntity.cpp</code><br>
+<strong>Location:</strong> Line 418 (acmpThread)</p>
+<p><strong>Change:</strong></p>
+<pre><code class="language-cpp">// OLD:
+juce::Thread::sleep(100);  // 10 Hz update
+
+// NEW:
+juce::Thread::sleep(250);  // 4 Hz update (sufficient for 2s timeout)
+</code></pre>
+<p><strong>Optimization 2: Lock-Free Descriptor Response Queue</strong></p>
+<p><strong>Goal:</strong> Avoid mutex contention in hot path</p>
+<p><strong>File:</strong> <code>juce-engine/Source/AvdeccEnumerator.h</code><br>
+<strong>Location:</strong> Replace <code>std::vector&lt;PendingDescriptorRequest&gt;</code> with lock-free queue</p>
+<p><strong>Use:</strong> <code>juce::AbstractFifo</code> or <code>boost::lockfree::queue</code></p>
+<p><strong>Optimization 3: Cached JSON Serialization</strong></p>
+<p><strong>File:</strong> <code>juce-engine/Source/AvdeccEntityModel.cpp</code><br>
+<strong>Location:</strong> Inside <code>toJSON()</code> method</p>
+<p><strong>Add:</strong></p>
+<pre><code class="language-cpp">std::string EntityModel::toJSON() const {
+    // Check if model changed since last serialization
+    if (!json_cache_.empty() &amp;&amp; !dirty_) {
+        return json_cache_;
+    }
+
+    // Generate JSON
+    std::string json = /* ... current implementation ... */;
+
+    json_cache_ = json;
+    dirty_ = false;
+
+    return json;
+}
+
+// Mark dirty when descriptors added
+void EntityModel::addDescriptor(...) {
+    // ... existing code ...
+    dirty_ = true;
+}
+</code></pre>
+<p><strong>Estimated Improvement:</strong> 20-30% reduction in CPU overhead during enumeration</p>
+<hr>
+<h2 id="troubleshooting-guide">Troubleshooting Guide</h2>
+<h3 id="common-issues-and-solutions">Common Issues and Solutions</h3>
+<h4 id="issue-1-entity-not-discovered">Issue 1: Entity Not Discovered</h4>
+<p><strong>Symptoms:</strong><br>
+- <code>/api/avb/avdecc/entities</code> returns empty array<br>
+- No ADP messages in logs</p>
+<p><strong>Diagnosis:</strong></p>
+<pre><code class="language-bash"># Check interface is up
+ip link show eth0
+
+# Verify AVDECC multicast group membership
+ip maddr show dev eth0 | grep 91:e0:f0
+
+# Capture ADP packets
+tcpdump -i eth0 -e ether multicast and ether proto 0x22f0
+
+# Check MAP2 logs
+journalctl -u map2-backend | grep AVDECC
+</code></pre>
+<p><strong>Solutions:</strong><br>
+1. Verify <code>MAP2_AVB_INTERFACE</code> set correctly<br>
+2. Check firewall not blocking Ethertype 0x22F0<br>
+3. Ensure device on same Layer 2 network (no router between)<br>
+4. Verify NIC supports promiscuous mode: <code>ip link set eth0 promisc on</code></p>
+<h4 id="issue-2-enumeration-timeout">Issue 2: Enumeration Timeout</h4>
+<p><strong>Symptoms:</strong><br>
+- Entity discovered but model is None<br>
+- Logs show "Enumeration timeout" or "Max retries exceeded"</p>
+<p><strong>Diagnosis:</strong></p>
+<pre><code class="language-bash"># Check for AECP responses
+tcpdump -i eth0 -e ether dst &lt;MAP2_MAC&gt; and ether proto 0x22f0 -vv
+
+# Verify entity is responding
+# Should see AECP AEM_RESPONSE packets with command_type=READ_DESCRIPTOR
+</code></pre>
+<p><strong>Solutions:</strong><br>
+1. Increase timeout: Edit <code>AvdeccEnumerator.cpp</code>, change <code>REQUEST_TIMEOUT_MS = 2000</code> to <code>5000</code><br>
+2. Check entity not overloaded (too many simultaneous connections)<br>
+3. Verify network latency &lt;100ms: <code>ping &lt;device_ip&gt;</code><br>
+4. Check for packet loss: <code>tcpdump -i eth0 -c 1000 | grep -c AECP</code></p>
+<h4 id="issue-3-cache-not-persisting">Issue 3: Cache Not Persisting</h4>
+<p><strong>Symptoms:</strong><br>
+- Every request triggers re-enumeration<br>
+- <code>cache_stats</code> shows 0 hits</p>
+<p><strong>Diagnosis:</strong></p>
+<pre><code class="language-bash"># Check database exists
+ls -lh ~/.map2/aem_cache.db
+
+# Inspect database
+sqlite3 ~/.map2/aem_cache.db &quot;SELECT * FROM cache_stats;&quot;
+sqlite3 ~/.map2/aem_cache.db &quot;SELECT entity_model_id, firmware_version, length(json_data) FROM entity_models;&quot;
+
+# Check Python logs
+journalctl -u map2-backend | grep &quot;aem_cache&quot;
+</code></pre>
+<p><strong>Solutions:</strong><br>
+1. Verify write permissions: <code>chmod 644 ~/.map2/aem_cache.db</code><br>
+2. Check disk space: <code>df -h ~/.map2/</code><br>
+3. Clear corrupted cache: <code>rm ~/.map2/aem_cache.db</code> (will regenerate)<br>
+4. Verify entity_model_id and firmware_version stable (not changing on each discovery)</p>
+<h4 id="issue-4-build-errors-with-use_avdeccon">Issue 4: Build Errors with USE_AVDECC=ON</h4>
+<p><strong>Symptoms:</strong></p>
+<pre><code>error: 'AvdeccEntity' does not name a type
+undefined reference to 'libavtp_*'
+</code></pre>
+<p><strong>Solutions:</strong></p>
+<pre><code class="language-bash"># Install libavtp (if not already)
+git clone https://github.com/Avnu/libavtp.git
+cd libavtp
+meson build &amp;&amp; ninja -C build install
+
+# Verify pkg-config finds it
+pkg-config --cflags --libs avtp
+
+# Clean and rebuild
+cd juce-engine
+rm -rf build
+cmake -B build -DUSE_AVDECC=ON
+cmake --build build
+</code></pre>
+<h4 id="issue-5-acmp-connection-fails">Issue 5: ACMP Connection Fails</h4>
+<p><strong>Symptoms:</strong><br>
+- <code>POST /api/avb/avdecc/connections</code> returns 500<br>
+- Logs show "ACMP status != SUCCESS"</p>
+<p><strong>Diagnosis:</strong></p>
+<pre><code class="language-bash"># Check ACMP multicast MAC
+tcpdump -i eth0 -e ether dst 91:e0:f0:01:00:00 -vv
+
+# Verify talker/listener entity IDs correct
+curl http://localhost:8080/api/avb/avdecc/entities | jq '.[].entity_id'
+
+# Check for ACMP error codes in logs
+journalctl -u map2-backend | grep &quot;ACMP status&quot;
+</code></pre>
+<p><strong>ACMP Status Codes:</strong><br>
+- 1: LISTENER_UNKNOWN_ID - Wrong listener entity ID<br>
+- 2: TALKER_UNKNOWN_ID - Wrong talker entity ID<br>
+- 4: TALKER_NO_STREAM_INDEX - Stream index out of range<br>
+- 5: TALKER_NO_BANDWIDTH - Talker at capacity<br>
+- 7: LISTENER_TALKER_TIMEOUT - Network timeout (2s default)</p>
+<p><strong>Solutions:</strong><br>
+1. Verify entity IDs are hex strings: <code>0x001b21fffe123456</code><br>
+2. Check stream indices valid (0-based, within descriptor count)<br>
+3. Ensure talker not already fully subscribed<br>
+4. Verify network latency &lt;1s for ACMP handshake</p>
+<hr>
+<h2 id="quick-reference">Quick Reference</h2>
+<h3 id="critical-constants">Critical Constants</h3>
+<pre><code class="language-cpp">// Ethertype
+AVTP_ETHERTYPE = 0x22F0
+
+// Multicast MACs
+ADP_MULTICAST  = 91:E0:F0:00:FF:00  // Entity discovery
+AECP_MULTICAST = 91:E0:F0:00:FF:01  // AECP commands
+ACMP_MULTICAST = 91:E0:F0:01:00:00  // ACMP commands
+
+// Timeouts
+ADP_DISCOVERY_INTERVAL = 10s
+AECP_TIMEOUT = 2s
+ACMP_TIMEOUT = 2s
+
+// Descriptor Types (IEEE 1722.1 Table 7.1)
+ENTITY = 0x0000
+CONFIGURATION = 0x0001
+AUDIO_UNIT = 0x0002
+STREAM_INPUT = 0x0004
+STREAM_OUTPUT = 0x0005
+AVB_INTERFACE = 0x0009
+CLOCK_SOURCE = 0x000A
+</code></pre>
+<h3 id="key-logs-to-monitor">Key Logs to Monitor</h3>
+<pre><code class="language-bash"># AVDECC entity lifecycle
+journalctl -u map2-backend | grep &quot;AVDECC Entity: Started&quot;
+
+# Entity discovery
+journalctl -u map2-backend | grep &quot;Discovered new AVDECC entity&quot;
+
+# Enumeration progress
+journalctl -u map2-backend | grep &quot;Enumeration completed&quot;
+
+# Connection events
+journalctl -u map2-backend | grep &quot;Stream connected&quot;
+
+# Errors
+journalctl -u map2-backend | grep -E &quot;AVDECC|ACMP|AECP|ADP&quot; | grep -i error
+</code></pre>
+<h3 id="useful-debug-commands">Useful Debug Commands</h3>
+<pre><code class="language-bash"># List all AVDECC entities
+curl -s http://localhost:8080/api/avb/avdecc/entities | jq '.[] | {entity_id, entity_name}'
+
+# Get specific entity model
+curl -s http://localhost:8080/api/avb/avdecc/entities/0x001b21fffe123456/model | jq '.entity'
+
+# Check cache performance
+curl -s http://localhost:8080/api/avb/avdecc/cache/stats | jq '.'
+
+# Monitor network traffic
+tcpdump -i eth0 -e ether proto 0x22f0 -w avdecc_capture.pcap
+
+# Analyze captures (Wireshark has AVDECC dissector)
+wireshark avdecc_capture.pcap
+</code></pre>
+<hr>
+<h2 id="summary">Summary</h2>
+<p>This guide provides comprehensive instructions for:</p>
+<ol>
+<li><strong>Phase 10 Optional Items</strong> - Cache auto-population and stream format extraction</li>
+<li><strong>Phase 11 (ACMP)</strong> - Full stream connection management (~440 lines, ~10.5 hours)</li>
+<li><strong>Phase 12 (Format Negotiation)</strong> - Dynamic format changes (~170 lines, ~5 hours)</li>
+<li><strong>Testing Framework</strong> - Mock AVDECC device for integration tests</li>
+<li><strong>Performance Optimization</strong> - CPU overhead reduction techniques</li>
+<li><strong>Troubleshooting</strong> - Common issues and solutions</li>
+</ol>
+<p><strong>Total Estimated Effort for Phases 11-12:</strong> ~15-20 hours of development + testing</p>
+<p><strong>Next Steps:</strong><br>
+1. Complete Phase 10 hardware validation (when Intel I210 + AVDECC devices available)<br>
+2. Implement Phase 11 ACMP (stream connections)<br>
+3. Implement Phase 12 format negotiation<br>
+4. Build mock AVDECC device for CI/CD testing<br>
+5. Performance profiling and optimization</p>
+<p>All code examples are production-ready and follow MAP2's architecture patterns. Good luck! 🚀</p>

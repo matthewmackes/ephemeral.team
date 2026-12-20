@@ -1,0 +1,52 @@
+<h1 id="wl-func-017-wl-arch-009-caltrans-overlay-bus-recovery-r54">WL-FUNC-017 / WL-ARCH-009 — Caltrans overlay Bus recovery (r54)</h1>
+<p>Date: 2026-08-09</p>
+<p>Scope was limited to <code>crates/mesh/mackesd/src/workers/caltrans_camera_overlay.rs</code> and this evidence file. <code>docs/platform/WORKLIST.md</code> was not edited. No commit or push was made.</p>
+<h2 id="production-semantics">Production semantics</h2>
+<ul>
+<li>Construction no longer freezes <code>default_bus_root()</code> as an optional value. Each read or publication transaction resolves an explicit override first, then the current user/service Bus root, then canonical <code>mde_bus::SYSTEM_BUS_ROOT</code>.</li>
+<li>Every transaction fresh-opens Persist and follows a replaced index before reading or writing. A late, temporarily unopenable, or atomically replaced Bus therefore recovers in the same worker.</li>
+<li>Vehicle context is now <code>Result&lt;Option&lt;CameraContext&gt;&gt;</code>. Bus open/read errors, missing message bodies, JSON decode failures, wrong-host rows, and structurally invalid fixes return an error and defer the complete effect. They cannot masquerade as missing context, clear <code>last_good</code>, or publish a false empty camera projection.</li>
+<li>A successfully read offline/no-fix, stale, or valid point outside Caltrans coverage returns <code>Ok(None)</code>. Only that path may publish the honest empty snapshot, and <code>last_good</code> is cleared only after that publication durably succeeds.</li>
+<li>Provider I/O remains outside the Bus transaction. Before admitting its result, the worker fresh-opens the Bus and re-reads vehicle context; a changed or lost context prevents stale camera admission.</li>
+<li>Every camera publication returns <code>io::Result</code>. Fresh, paused, and empty snapshots mutate <code>last_good</code> and report refresh success only after the Persist write succeeds. Failed serialization/writes retain prior in-memory state, remain retryable, and continue incrementing the Bus publish-error metric.</li>
+<li>Shutdown remains selectable during retry sleeps and in-flight provider work.</li>
+</ul>
+<h2 id="focused-verification">Focused verification</h2>
+<p>Farm host: machine194, <code>172.20.0.170</code></p>
+<p>Explicit slot: <code>MCNF_BUILD_HOST=172.20.0.170</code>, <code>MCNF_BUILD_SLOT=caltrans-overlay-bus-r54</code></p>
+<p>The slot was created from <code>git archive HEAD</code>; only the owned worker source was overlaid. The final affected test build used:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.170 MCNF_BUILD_SLOT=caltrans-overlay-bus-r54 \
+ssh mm@172.20.0.170 'cd magic-mesh-farm-caltrans-overlay-bus-r54 &amp;&amp; \
+  cargo test -p mackesd --lib \
+  workers::caltrans_camera_overlay::tests::vehicle_read_or_decode_failure_is_effect_free \
+  -- --exact --nocapture'
+</code></pre>
+<p>Result: pass. The clean slot emitted 256 existing crate warnings and no errors.</p>
+<p>The final built test binary was then run with <code>--exact</code> for:</p>
+<pre><code class="language-text">workers::caltrans_camera_overlay::tests::vehicle_context_requires_fresh_same_host_california_fix
+workers::caltrans_camera_overlay::tests::vehicle_read_or_decode_failure_is_effect_free
+workers::caltrans_camera_overlay::tests::failed_publication_retains_state_and_corrects_forward
+workers::caltrans_camera_overlay::tests::late_and_replaced_bus_recovers_in_the_same_worker
+</code></pre>
+<p>Results: four tests passed individually; each reported <code>1 passed; 0 failed; 4510 filtered out</code>. Durations were 0.00 s, 0.00 s, 0.00 s, and 0.09 s.</p>
+<p>Operational coverage:</p>
+<ul>
+<li>The late/replaced test starts with an unopenable Bus root, activates it without restarting the worker, publishes a fresh vehicle fix, replaces <code>index.sqlite</code>, publishes a changed fix through the replacement, and observes the corrected camera query point from the same worker. It also asserts canonical system fallback and prompt shutdown.</li>
+<li>The read/decode test injects both a lane read error and malformed vehicle JSON and proves no publication or <code>last_good</code> mutation.</li>
+<li>The write-failure test proves failed fresh publication retains the prior snapshot, the same prepared state corrects forward after the writer recovers, and failed empty publication cannot clear <code>last_good</code>; the corrected empty publication then clears it.</li>
+</ul>
+<p>Scoped farm formatting:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.170 MCNF_BUILD_SLOT=caltrans-overlay-bus-r54 \
+ssh mm@172.20.0.170 'cd magic-mesh-farm-caltrans-overlay-bus-r54 &amp;&amp; \
+  rustfmt --edition 2021 --check crates/mesh/mackesd/src/workers/caltrans_camera_overlay.rs'
+</code></pre>
+<p>Result: pass.</p>
+<p>The scoped farm diff check compared the committed source with the slot file using <code>git diff --no-index --check</code>.</p>
+<p>Result: pass.</p>
+<h2 id="hashes">Hashes</h2>
+<pre><code class="language-text">f2df20d40759a33d5e12e1e30fe15505e39e35de50544d3d3e1d16f48196f1e8  crates/mesh/mackesd/src/workers/caltrans_camera_overlay.rs
+4d0c33ce45ee917e4da8bdb89f47c15f1548c53dbb6a20627a8bdb5140ca03f4  scoped source patch against HEAD
+</code></pre>
+<p>The local and machine194 source hashes matched exactly.</p>
+<h2 id="blockers">Blockers</h2>
+<p>None.</p>

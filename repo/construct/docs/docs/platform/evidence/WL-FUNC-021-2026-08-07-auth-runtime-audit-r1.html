@@ -1,0 +1,148 @@
+<h1 id="wl-func-021-installed-seat-music-action-credential-runtime-audit-2026-08-07">WL-FUNC-021 — installed-seat Music action-credential runtime audit (2026-08-07)</h1>
+<p>Status: read-only audit. No seat, credential, secret, service, package, or<br>
+worklist file was mutated while collecting this evidence.</p>
+<h2 id="scope-and-verdict">Scope and verdict</h2>
+<p>This audit checked the installed Dell workstation (<code>mm@172.20.146.225</code>,<br>
+<code>DELL-LAPTOP</code>) and the release-5 RPM in<br>
+<code>/root/mcnf-release-artifacts/magic-mesh-12.1.6-5.x86_64.rpm</code>.</p>
+<p>Release 5 does expose the Music action-credential provisioning path:</p>
+<ul>
+<li><code>/usr/libexec/mackesd/provision-music-action-credential</code></li>
+<li><code>/usr/libexec/mackesd/music-action-credential.conf</code></li>
+<li><code>/usr/lib/systemd/system/mcnf-music-action-credential.service</code></li>
+<li><code>/opt/mcnf/automation/secrets/mcnf-secret.sh</code>, including its <code>rotate</code><br>
+  subcommand</li>
+</ul>
+<p>Dell has the release-5 package installed, but the path has not been<br>
+provisioned. The generated public key and encrypted private credential are<br>
+absent, the enabled oneshot is inactive, and the running user Music daemon<br>
+reports that mutation authorization is disabled. No live mutation was<br>
+authorized or attempted in this audit.</p>
+<h2 id="repository-and-package-checks">Repository and package checks</h2>
+<p>The following commands were run locally:</p>
+<pre><code class="language-text">bash -n install-helpers/provision-music-action-credential.sh &amp;&amp; \
+  install-helpers/provision-music-action-credential.sh --self-test
+  PASS — provision-music-action-credential: self-test passed
+
+rpm -qp --qf 'name=%{NAME}\nversion=%{VERSION}\nrelease=%{RELEASE}\narch=%{ARCH}\n' \
+  /root/mcnf-release-artifacts/magic-mesh-12.1.6-5.x86_64.rpm
+  name=magic-mesh
+  version=12.1.6
+  release=5
+  arch=x86_64
+
+sha256sum /root/mcnf-release-artifacts/magic-mesh-12.1.6-5.x86_64.rpm
+  44289cd2022aae466769061d058a7f68ed4168d6fb4e2b3bccd053cdb161c64e
+
+./install-helpers/verify-rpm-payload.sh payload \
+  /root/mcnf-release-artifacts/magic-mesh-12.1.6-5.x86_64.rpm
+  PASS — all payload, requirements, and size checks passed
+</code></pre>
+<p>The RPM query listed all four paths above and declared <code>age</code>, <code>curl</code>,<br>
+<code>libcurl.so.4()(64bit)</code>, and <code>openssl</code>. Its <code>%post</code> enables<br>
+<code>mcnf-music-action-credential.service</code> and globally enables <code>mde-musicd.service</code>;<br>
+it does not run the Music provisioner immediately.</p>
+<p>The RPM payload digests for the three package-owned provisioning files are:</p>
+<pre><code class="language-text">/usr/lib/systemd/system/mcnf-music-action-credential.service
+  336b73147807ad01a5f44dc54e5161c7e8e3248310722504510a9ab7a200408b
+/usr/libexec/mackesd/music-action-credential.conf
+  a8d7cc4b94e2aed02d142a86ec9b9bf449570342724c958a89e9f97db44ac155
+/usr/libexec/mackesd/provision-music-action-credential
+  b1d332be353a1b07e9546fbbfbd4226d945b488e23491e4cca7508e41b7c9423
+</code></pre>
+<h2 id="dell-read-only-results">Dell read-only results</h2>
+<p>Commands used the existing read-only SSH connection and did not invoke the<br>
+provisioner, <code>systemctl start/restart</code>, <code>rotate</code>, <code>put</code>, or <code>get</code>:</p>
+<pre><code class="language-text">ssh ... mm@172.20.146.225 hostname
+  DELL-LAPTOP
+
+ssh ... mm@172.20.146.225 rpm -q magic-mesh
+  magic-mesh-12.1.6-5.x86_64
+
+ssh ... mm@172.20.146.225 \
+  &quot;rpm -ql magic-mesh | grep -E 'provision-music-action-credential|music-action-credential|mde-musicd|mde-shell-egui' | sort&quot;
+  /usr/bin/mde-musicd
+  /usr/bin/mde-shell-egui
+  /usr/libexec/mackesd/music-action-credential.conf
+  /usr/libexec/mackesd/provision-music-action-credential
+  /usr/lib/systemd/system/mcnf-music-action-credential.service
+  /usr/lib/systemd/system/mde-shell-egui.service
+  /usr/lib/systemd/user/mde-musicd.service
+</code></pre>
+<p>The installed helper, template, and unit hashes exactly match the release-5<br>
+RPM payload hashes above. The installed helper, secret helper, and template<br>
+were executable/readable (<code>rc=0</code> for each <code>test</code>), and the packaged secret<br>
+helper is <code>root:root 0755</code>; <code>rpm -qf</code> identifies it as part of the same<br>
+release-5 RPM.</p>
+<p>The service and generated-file state was:</p>
+<pre><code class="language-text">systemctl is-enabled mcnf-music-action-credential.service
+  enabled
+systemctl is-active mcnf-music-action-credential.service
+  inactive
+systemctl show mcnf-music-action-credential.service \
+  -p ExecStart -p Result -p ActiveState -p SubState
+  ExecStart={ path=/usr/bin/timeout ; argv[]=/usr/bin/timeout --signal=TERM --kill-after=5s 30s /usr/libexec/mackesd/provision-music-action-credential --refresh ; ... }
+  Result=success
+  ActiveState=inactive
+  SubState=dead
+
+sudo -n stat -c '%U:%G %a %s %n' \
+  /etc/mde/music-action-public-key \
+  /etc/credstore.encrypted/music-action-private-key
+  /etc/mde/music-action-public-key — absent
+  /etc/credstore.encrypted/music-action-private-key — absent
+</code></pre>
+<p><code>/etc/credstore.encrypted</code> itself exists as <code>root:root 0700</code>. The shell unit's<br>
+installed drop-ins contain only the cloud and Browser-VM credentials; its<br>
+<code>DropInPaths</code> has no Music credential drop-in. The <code>mde-musicd</code> user unit is<br>
+enabled and running with <code>ExecStart=/usr/bin/mde-musicd serve</code> and<br>
+<code>MDE_BUS_ROOT=/run/mde-bus</code>. Its journal contains:</p>
+<pre><code class="language-text">mde_musicd::action_auth: music mutation authorization unavailable; mutations are disabled
+</code></pre>
+<p>This is consistent with the missing generated public key and is the expected<br>
+fail-closed state.</p>
+<h2 id="exact-live-command-and-authorization-boundary">Exact live command and authorization boundary</h2>
+<p>For an operator-authorized provisioning run when the sealed seed already<br>
+exists, the exact direct command is:</p>
+<pre><code class="language-bash">sudo -n /usr/libexec/mackesd/provision-music-action-credential --refresh
+</code></pre>
+<p>The package-defined systemd equivalent is:</p>
+<pre><code class="language-bash">sudo -n systemctl start mcnf-music-action-credential.service
+</code></pre>
+<p>Both commands materialize the encrypted root-shell credential, derive<br>
+<code>/etc/mde/music-action-public-key</code>, install the root-shell drop-in, and run a<br>
+daemon reload. <code>--refresh</code> does not restart the seat. <code>--init</code> is a separate,<br>
+high-impact bootstrap operation that creates the sealed seed only when it is<br>
+absent; it is not the normal rotation command. <code>--restart</code> additionally<br>
+<code>try-restart</code>s <code>mde-shell-egui.service</code> and can interrupt the active seat.</p>
+<p>The Dell privilege check was read-only:</p>
+<pre><code class="language-text">sudo -n -l
+  User mm may run the following commands on DELL-LAPTOP:
+    (ALL) ALL
+    (ALL) NOPASSWD: ALL
+</code></pre>
+<p>Thus the observed authorization boundary is the broad <code>mm</code> → root sudo policy,<br>
+not a narrow allowlist for this helper. This audit did not use that authority<br>
+to execute a mutating command.</p>
+<h2 id="rotation-sequence-and-remaining-package-gap">Rotation sequence and remaining package gap</h2>
+<p>The secret-store script defines rotation as <code>rotate &lt;name&gt;</code> with the new value<br>
+on stdin. The exact operator sequence, with the seed supplied out-of-band and<br>
+never placed in shell history or evidence, is:</p>
+<pre><code class="language-bash">printf '%s\n' '&lt;new-64-hex-seed-from-approved-secret-input&gt;' |
+  sudo -n /opt/mcnf/automation/secrets/mcnf-secret.sh rotate music/action-ed25519-seed
+sudo -n /usr/libexec/mackesd/provision-music-action-credential --restart
+sudo -n -u mm env XDG_RUNTIME_DIR=/run/user/1000 \
+  systemctl --user restart mde-musicd.service
+</code></pre>
+<p>The first command mutates the mesh secret; the second writes the new<br>
+host-bound credential/public key and restarts only the root shell; the third is<br>
+needed because <code>mde-musicd</code> loads the public key at daemon startup. The<br>
+release-5 package exposes all primitives but does not expose one atomic<br>
+Music-specific rotation/apply command, nor does the provisioner’s <code>--restart</code><br>
+path restart the user <code>mde-musicd</code> service. A future live rotation therefore<br>
+requires explicit approval for all three mutations and a post-rotation<br>
+authorized-mutation/refusal proof.</p>
+<h2 id="boundary-conclusion">Boundary conclusion</h2>
+<p>Release-5 package exposure is proven. Installed-seat provisioning and rotation<br>
+are not proven: Dell currently has no generated Music credential material, and<br>
+no mutating command was run under this audit’s read-only instruction.</p>

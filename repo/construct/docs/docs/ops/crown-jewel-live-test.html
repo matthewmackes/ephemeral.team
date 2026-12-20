@@ -1,0 +1,148 @@
+<h1 id="crown-jewel-live-etcdnebula-harness-wl-test-002">Crown-jewel live etcd/Nebula harness (WL-TEST-002)</h1>
+<p>The offline crown-jewel suites<br>
+(<code>crates/mesh/mackesd/tests/substrate_etcd.rs</code>,<br>
+<code>crates/mesh/mackesd/tests/integration_testcontainers.rs</code>) prove the real-etcd<br>
+leader election and the real-Nebula overlay path against <strong>disposable</strong> podman<br>
+containers they spin up and tear down themselves. They never touch the fleet.</p>
+<p>This runbook covers the other half of WL-TEST-002: the harness's <strong>first named<br>
+target — the existing live lighthouses</strong>. A single <code>#[ignore]</code> probe points the<br>
+production <code>mackesd_core</code> substrate client at a running etcd + a running<br>
+lighthouse and asserts the plane is actually alive.</p>
+<ul>
+<li><strong>Test:</strong> <code>live_fleet_etcd_quorum_and_nebula_overlay</code><br>
+  (<code>crates/mesh/mackesd/tests/live_fleet.rs</code>)</li>
+<li><strong>Lane:</strong> <code>automation/testing/crown-jewel-live.sh</code></li>
+<li><strong>Offline companions (unchanged):</strong> <code>substrate_etcd.rs</code> (real-etcd election)<br>
+  and <code>integration_testcontainers.rs</code> (real-Nebula overlay) — the<br>
+<code>--features docker-tests</code> disposable-container suites.</li>
+</ul>
+<h2 id="status-gated-stays-ignore">Status: GATED (stays <code>#[ignore]</code>)</h2>
+<p>Live execution needs a <strong>running fleet reachable over the overlay</strong> from the run<br>
+host. Until an operator runs it against the live lighthouses, the test carries<br>
+<code>#[ignore]</code> so it never runs in the normal suite, and the lane script <strong>refuses<br>
+to run</strong> until the fleet coordinates are set in the environment. Both are wired<br>
+now so the day the operator points it at the fleet it is a one-command run — no<br>
+code change. <strong>This session did not run it against live infra.</strong></p>
+<h2 id="what-it-asserts">What it asserts</h2>
+<p>Against the running fleet, in order (each prints a <code>CROWN-JEWEL-LIVE:</code> line):</p>
+<ol>
+<li><strong>etcd is reachable + quorate</strong> — the production client <code>connect</code>s, a real<br>
+<code>member_list</code> returns ≥1 member, and <code>status</code> reports a <strong>non-zero Raft<br>
+   leader</strong> (a converged cluster, not a split-brain / no-leader substrate).</li>
+<li><strong>the Nebula overlay is live</strong> — the replicated <code>/mesh/peers</code> directory is<br>
+   non-empty and ≥1 peer carries an <strong>overlay IP</strong>. A node can only publish<br>
+   itself there by heartbeating <em>over the overlay</em>, so this is overlay proof<br>
+   without needing the mesh CA.</li>
+<li><strong>the lighthouse underlay is up</strong> — a UDP probe to the lighthouse's Nebula<br>
+   port. On a <strong>closed</strong> port Linux returns ICMP port-unreachable<br>
+   (<code>ConnectionRefused</code>) → hard fail; a silent drop/timeout is the healthy case<br>
+   (Nebula ignores unauthenticated packets) and is recorded, not asserted.</li>
+</ol>
+<h2 id="fail-loud-never-a-false-green-load-bearing">Fail-loud, never a false green (load-bearing)</h2>
+<p>This is the ONBOARD-6 audit-gap net: a fleet whose unit tests are green but whose<br>
+substrate is dead. Two properties make a green result trustworthy:</p>
+<ul>
+<li><strong>Armed ⇒ fail loud.</strong> When <code>MCNF_LIVE_ETCD</code> / <code>MCNF_LIVE_LH</code> are set, an<br>
+  unreachable target <strong>panics</strong> with typed evidence — it never self-skips green.<br>
+  It <code>#[ignore]</code>-skips (green) only when the env is unset, i.e. in the normal<br>
+  suite.</li>
+<li><strong>The <code>xcp-build.sh</code> <code>remote()</code> false-green guard.</strong> <code>remote()</code> runs<br>
+<code>cargo …</code> over SSH with <strong>no <code>SendEnv</code>/inline env</strong>, so routing this test<br>
+  through <code>xcp-build.sh cargo</code> would <strong>strip</strong> <code>MCNF_LIVE_*</code> before the remote<br>
+  cargo process — the test would self-skip and cargo would exit 0: a green run<br>
+  that never touched the fleet (and a farm build VM is not on the overlay<br>
+  anyway). The lane therefore runs <code>cargo</code> <strong>directly</strong> (env in-process) and, as<br>
+  a backstop, greps the test's sentinel: if the log shows<br>
+<code>CROWN-JEWEL-LIVE: SKIP</code> (env didn't arrive) or lacks <code>CROWN-JEWEL-LIVE: PASS</code>,<br>
+  the lane <strong>fails loud</strong> instead of reporting a false green.</li>
+</ul>
+<h2 id="what-the-lane-captures">What the lane captures</h2>
+<p>Every run writes a timestamped forensic bundle to<br>
+<code>$MCNF_CJ_ARTIFACT_DIR/crown-jewel-live-&lt;UTC&gt;/</code><br>
+(default <code>~/mcnf-crown-jewel-artifacts/…</code>):</p>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>Contents</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>context.txt</code></td>
+<td>Run context — stamp, host, repo root, targets.</td>
+</tr>
+<tr>
+<td><code>etcd-member-list.txt</code></td>
+<td><code>etcdctl member list -w table</code> (read-only).</td>
+</tr>
+<tr>
+<td><code>etcd-endpoint-health.txt</code></td>
+<td><code>etcdctl endpoint health</code> per endpoint.</td>
+</tr>
+<tr>
+<td><code>etcd-endpoint-status.txt</code></td>
+<td><code>etcdctl endpoint status -w table</code> (leader, db size, revision).</td>
+</tr>
+<tr>
+<td><code>mesh-peers-directory.txt</code></td>
+<td><code>etcdctl get --prefix /mesh/peers/</code> — the live Nebula membership view.</td>
+</tr>
+<tr>
+<td><code>nebula-iface.txt</code></td>
+<td><code>ip -4 addr show nebula1</code> — this host's overlay address, if it is a mesh member.</td>
+</tr>
+<tr>
+<td><code>test-output.txt</code></td>
+<td>The full <code>--nocapture</code> probe log (the <code>CROWN-JEWEL-LIVE:</code> lines + any panic).</td>
+</tr>
+</tbody>
+</table>
+<p>Captures are best-effort: a missing <code>etcdctl</code> / <code>ip</code> is noted in-file and does<br>
+not abort the lane, so the test log is always produced.</p>
+<h2 id="pointing-it-at-the-fleet">Pointing it at the fleet</h2>
+<p>Two environment variables are required — the lane refuses to run without both:</p>
+<table>
+<thead>
+<tr>
+<th>Variable</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>MCNF_LIVE_ETCD</code></td>
+<td>Comma/space/newline list of etcd client endpoints on the overlay, e.g. <code>http://10.42.0.1:2379,http://10.42.0.2:2379</code>. Read-only.</td>
+</tr>
+<tr>
+<td><code>MCNF_LIVE_LH</code></td>
+<td>Lighthouse Nebula underlay address <code>host[:port]</code> (port defaults to <code>4242</code>), e.g. <code>10.42.0.1:4242</code>.</td>
+</tr>
+</tbody>
+</table>
+<p>Optional: <code>MCNF_CJ_ARTIFACT_DIR</code> (artifact parent dir), <code>ETCDCTL</code> (etcdctl<br>
+binary for the captures), <code>MCNF_CJ_CARGO</code> (cargo invocation — <strong>keep it local</strong>;<br>
+do not point it at an SSH/xcp-build wrapper or the sentinel guard will reject the<br>
+resulting stripped-env false green).</p>
+<p><strong>Run host:</strong> a mesh member (lighthouse / seat / control node) with real <code>cargo</code><br>
+and overlay reachability to the endpoints + lighthouse — <strong>not</strong> a farm build VM<br>
+(off-overlay, and <code>xcp-build.sh</code> would strip the env).</p>
+<h3 id="run-it-lane">Run it (lane)</h3>
+<pre><code class="language-sh">MCNF_LIVE_ETCD=http://10.42.0.1:2379,http://10.42.0.2:2379 \
+MCNF_LIVE_LH=10.42.0.1:4242 \
+  automation/testing/crown-jewel-live.sh
+</code></pre>
+<h3 id="run-it-directly">Run it directly</h3>
+<pre><code class="language-sh">MCNF_LIVE_ETCD=http://10.42.0.1:2379 MCNF_LIVE_LH=10.42.0.1:4242 \
+  cargo test -p mackesd --test live_fleet -- \
+  --ignored --nocapture --test-threads=1
+</code></pre>
+<p><code>--ignored</code> promotes the test; <code>--test-threads=1</code> keeps the live probe serial and<br>
+its <code>--nocapture</code> log readable. Run on a mesh host — the local <code>cargo</code> shim on a<br>
+farm build VM is a no-op, and its env would not be on the overlay.</p>
+<h2 id="beyond-this-slice">Beyond this slice</h2>
+<p>WL-TEST-002's full acceptance (spin disposable mesh nodes, run election →<br>
+overlay → enroll → recovery, tear down / revert snapshots, emit artifacts) is the<br>
+larger, farm-capacity + destructive-boundary gated build. This lane is the<br>
+live-lighthouse target of that harness plus its artifact-capture contract; the<br>
+disposable-node fixtures remain the <code>docker-tests</code> suites above.</p>

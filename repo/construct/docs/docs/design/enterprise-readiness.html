@@ -1,0 +1,734 @@
+<h1 id="mcnf-enterprise-readiness-verification">MCNF — Enterprise-Readiness Verification</h1>
+<blockquote>
+<p><strong>HISTORICAL / SUPERSEDED (2026-07-19):</strong> a point-in-time enterprise-readiness audit (workspace 10.0.0, 2026-06-09) that reasons about the retired <strong>LizardFS</strong> substrate and <code>mde-workbench</code> shell. The live substrate is <strong>etcd</strong> + <strong>Syncthing</strong> (<a href="substrate-v2.md"><code>substrate-v2.md</code></a>) and the live desktop is the egui-native shell <code>mde-shell-egui</code> (<a href="quasar-vdi-desktop.md"><code>quasar-vdi-desktop.md</code></a>). Current architecture is in <a href="../architecture.md"><code>../architecture.md</code></a>; open work is tracked in <a href="../platform/WORKLIST.md"><code>../platform/WORKLIST.md</code></a>.</p>
+<p><strong>Objective.</strong> Verify, without assumptions, whether this mesh platform deserves to be called<br>
+enterprise-grade; if it does not, produce the exact worklist required to make that claim true.</p>
+</blockquote>
+<p><strong>Method.</strong> Evidence-based audit of <code>/home/mm/magic-mesh</code> across installation, provisioning, the three<br>
+node types, configuration, testing, observability, security, reliability, UX, and documentation.<br>
+Every verdict below is anchored to a <code>file:line</code> fact found in the tree — nothing is marked Pass on<br>
+intent. Date: 2026-06-09. Workspace version 10.0.0.</p>
+<hr>
+<h2 id="1-platform-goal-verification-statement">1. Platform goal (verification statement)</h2>
+<p>MCNF is a <strong>secure, no-fixed-center workgroup mesh</strong> plus its native-Rust IBM-Carbon GUIs,<br>
+running on stock Fedora-Cosmic (<code>AI_GOVERNANCE.md</code> §0). Technically:</p>
+<ul>
+<li><strong>Problem solved.</strong> Give a small workgroup (sized for ≤ 8 peers — <code>ca/sign.rs</code>) an encrypted overlay<br>
+  network with shared storage, shared config/desired-state, and device integration, <strong>without a<br>
+  mandatory central controller</strong> — any node can author fleet state, any node can leave, the fabric<br>
+  heals.</li>
+<li><strong>Mesh model.</strong> A <strong>Nebula</strong> encrypted overlay (lighthouse-anchored discovery + hole-punching, with<br>
+  a lighthouse relay fallback). Identity is an Ed25519 node key; overlay membership is a Nebula peer<br>
+  cert signed by a mesh CA. Desired-state is a versioned baseline reconciled per-node (Ansible,<br>
+<code>magic-fleet</code>). Coordination (leader election, peer directory, health) runs on <strong>etcd</strong>; shared<br>
+  files sync over <strong>Syncthing</strong> on a plain <code>/mnt/mesh-storage</code> dir (SUBSTRATE-V2; LizardFS removed).<br>
+  The control-plane daemon is <code>mackesd</code>.</li>
+<li><strong>Node roles</strong> (<code>mde-role</code>: Lighthouse ⊂ Server ⊂ Workstation, strict supersets):</li>
+<li><strong>Lighthouse</strong> — the stable rendezvous + the CA signing root + control-plane visibility.</li>
+<li><strong>Headless / Server</strong> — always-on infra (fleet, mesh storage) with no GUI.</li>
+<li><strong>Workstation</strong> — a Cosmic desktop with the operator/user GUIs.</li>
+<li><strong>Expected UX.</strong> Provision a node in one guided step; it enrolls, pins its role, starts its services,<br>
+  and shows clear health/connection/error status with obvious recovery actions.</li>
+<li><strong>What "enterprise-grade" must mean here.</strong> Not complex — <strong>reliable, predictable, easy to operate</strong>:<br>
+  a repeatable installer, safe provisioning + decommission, enforced security controls, built-in<br>
+  testing, actionable observability, automatic recovery, and complete operator + end-user docs.</li>
+</ul>
+<p>The <strong>engineering core is real and well-built.</strong> The gap is that it is delivered as a <strong>Cargo<br>
+workspace of service-shaped binaries</strong>, not as an installable, operable, documented product.</p>
+<hr>
+<h2 id="2-enterprise-readiness-audit-by-category">2. Enterprise-readiness audit (by category)</h2>
+<h3 id="installation-fail">Installation — <strong>FAIL</strong></h3>
+<p>No installer of any kind. The only shell script in the tree is <code>install-helpers/lint-mesh-boundary.sh</code><br>
+(a CI lint gate, not an installer). No <code>Makefile</code>/<code>justfile</code>/<code>install.sh</code>. The only documented "install"<br>
+is <code>cargo build --workspace</code> (<code>README.md:46</code>), which does not check prerequisites (<code>gtk3-devel</code>,<br>
+<code>alsa-lib-devel</code>), OS, ports, permissions, or networking. No idempotent, scriptable, prerequisite-<br>
+validating install path exists.</p>
+<h3 id="packaging-fail-unbuilt-self-acknowledged-historical-resolved-pkg-110-shipped-packagemetadatagenerate-rpm-kickstart-github-hosted-repo-all-exist-under-packaging">Packaging — <strong>FAIL (unbuilt, self-acknowledged)</strong> <em>(historical — resolved: PKG-1..10 shipped; <code>[package.metadata.generate-rpm]</code> + kickstart + GitHub-hosted repo all exist under <code>packaging/</code>)</em></h3>
+<p>No <code>.spec</code>, no <code>[package.metadata.generate-rpm]</code>, no <code>cargo-deb</code>, no kickstart <code>.ks</code>, no COPR config,<br>
+no Containerfile. <code>docs/COMPLIANCE.md:85</code> confirms packaging is unbuilt; the entire PKG-1..10 epic is<br>
+open in the worklist.</p>
+<h3 id="systemd-boot-start-fail-historical-resolved-by-ent-6pkg-3-packagingsystemd-ships-mackesdservice-restarton-failure-mde-musicdservice-the-operator-enabled-voice-units">systemd / boot-start — <strong>FAIL</strong> <em>(historical — resolved by ENT-6/PKG-3: <code>packaging/systemd/</code> ships <code>mackesd.service</code> (Restart=on-failure) + <code>mde-musicd.service</code> + the operator-enabled voice units)</em></h3>
+<p>Zero <code>.service</code>/<code>.target</code>/<code>.socket</code>/<code>.timer</code>/<code>.preset</code> units ship. The binaries are service-shaped<br>
+(<code>mackesd serve</code> boots a tokio supervisor and blocks on SIGTERM behind the <code>async-services</code> feature;<br>
+<code>mde-bus daemon</code>, <code>magic-fleet watch</code>, <code>mde-musicd serve</code> are long-running) and several doc-comments<br>
+reference a <code>mackesd.service</code> / <code>journalctl -u mde-bus</code> — but <strong>no unit exists to start any of them at<br>
+boot, and nothing restarts <code>mackesd</code> if it crashes.</strong></p>
+<h3 id="provisioning-partial">Provisioning — <strong>PARTIAL</strong></h3>
+<ul>
+<li><strong>Node identity:</strong> automatic — <code>identity.rs:29</code> <code>NodeKey::generate()</code> (Ed25519, OS CSPRNG), node-id =<br>
+  SHA-256 of the pubkey; hardware fingerprint from <code>/etc/machine-id</code>.</li>
+<li><strong>Headless/Workstation join:</strong> <strong>good and retry-safe</strong> — <code>mackesd enroll --token mesh:&lt;id&gt;@&lt;ip&gt;:&lt;port&gt;#&lt;bearer&gt;</code><br>
+  writes an atomic <code>pending-enroll.json</code>, polls 30 s for a signed bundle; the lighthouse auto-signs<br>
+  (<code>nebula_csr_watcher</code>, 30 s tick) or an operator runs <code>mackesd ca sign-csr</code>. Idempotent; re-enroll by<br>
+  hardware fingerprint refreshes in place; a timeout returns an actionable error. <strong>Easy for a non-expert.</strong></li>
+<li><strong>Lighthouse (first node):</strong> <strong>PARTIAL / not easy</strong> — <code>mackesd ca mint</code> creates the CA, but there is<br>
+<strong>no single bootstrap command</strong>; the lighthouse "self-signs its own peer cert" only in prose<br>
+  (<code>nebula_enroll.rs:330</code>), and the self-enroll-with-overlay-IP step is not wired as a command. No<br>
+  "initialize new mesh vs join existing" gesture.</li>
+<li><strong>Role pinning:</strong> <strong>broken in practice</strong> — <code>mde-role::pin_at</code> enforces upgrade-only correctly but is<br>
+<strong>lib-only with no front-end</strong>; nothing in the repo (no installer, no <code>mackesd role pin</code>) ever writes<br>
+<code>/var/lib/mde/role.toml</code>. Every box therefore runs <strong>unpinned → defaults to Workstation</strong> (<code>worker_role.rs:69</code>).</li>
+<li><strong>Decommission:</strong> <strong>PARTIAL / unsafe-by-surprise</strong> — <code>mackesd decommission &lt;id&gt;</code> is a <strong>DB soft-delete<br>
+  only</strong>; it does NOT revoke the cert, ban the identity, or tear down local <code>/etc/nebula/</code>. Cert/trust<br>
+  revocation is a <strong>separate, uncoordinated</strong> <code>mackesd ca revoke</code>. A node "decommissioned" but not<br>
+  "revoked" keeps full mesh access (flat trust). Local teardown lives in an absent <code>mde-install</code>.</li>
+</ul>
+<h3 id="configuration-partial">Configuration — <strong>PARTIAL</strong></h3>
+<p>Config is file-based + human-readable (<code>role.toml</code>, Nebula configs, QNM-Shared JSON). Role config is<br>
+validated (upgrade-only, fail-closed load). But: there is a hardcoded lighthouse overlay IP<br>
+(<code>10.42.0.1</code>, <code>bin/mackesd.rs:2376</code>), the role file is never written by anything shipped, and there is<br>
+no documented config inventory, backup, or recovery story for non-CA config.</p>
+<h3 id="testing-partial">Testing — <strong>PARTIAL</strong></h3>
+<p>~3,900 unit tests across the workspace (strong: mackesd 1,265, mde-workbench 764, mde-bus 325). <strong>But<br>
+the only multi-node integration test (<code>integration_testcontainers.rs</code>) spins up the RETIRED<br>
+Headscale/Tailscale substrate</strong>, is behind an off-by-default <code>docker-tests</code> feature, and<br>
+<code>skip_if_no_docker!()</code> <strong>silently reports PASS</strong> with no daemon. <strong>No CI</strong> (<code>.github/workflows</code> absent).<br>
+No install / live-Nebula provisioning / upgrade / rollback testing. <code>failure_scenarios.rs</code> is in-process<br>
+diff-engine logic, not live-node failure simulation.</p>
+<h3 id="observability-partial">Observability — <strong>PARTIAL</strong></h3>
+<p>Signals exist (<code>heartbeat</code> 10 s → <code>health_reconciler</code> 5 s → <code>nodes.health</code> + <code>PeerStateChanged</code>;<br>
+Netdata per-node; <code>mesh_latency</code> — admittedly a <code>ping</code> <strong>placeholder</strong>) and are surfaced piecemeal via<br>
+CLI (<code>status</code>, <code>healthz</code>, <code>nodes</code>, <code>events</code>, <code>peers-why</code>) and several GUI panels. <strong>No consolidated<br>
+fleet-health view</strong> any node can produce (OBS-6 open). The GUI <strong>Logs panel reads dead desktop-era<br>
+paths</strong> (<code>~/.local/share/mackes-shell/mackes.log</code>, <code>journalctl -u sway</code>) — not mackesd's output.</p>
+<h3 id="security-fail-multiple-findings-that-would-fail-an-enterprise-review">Security — <strong>FAIL (multiple findings that would fail an enterprise review)</strong></h3>
+<ol>
+<li><strong>Enrollment auth is documented but NOT enforced.</strong> <code>sign_pending_csr</code> (<code>nebula_enroll.rs:571</code>) checks<br>
+   the ban list + 8-peer cap, then signs — it <strong>never compares the bearer/passcode against any issued<br>
+   allow-list</strong>, though <code>:67</code> and <code>:148</code> claim it does. There is no issued-bearer table. <strong>Anyone who<br>
+   can write a well-formed <code>pending-enroll.json</code> into QNM-Shared gets auto-signed a valid overlay cert.</strong><br>
+   The "shared passcode gate" is effectively absent at the enforcement point. <em>(Critical vulnerability.)</em></li>
+<li><strong>Flat trust (open-mesh).</strong> Any enrolled cert reaches every peer + every service; no per-service ACL,<br>
+   no segmentation (<code>ca/mod.rs:10</code>). One compromised node = full blast radius.</li>
+<li><strong>Revocation does not evict live nodes.</strong> <code>ca revoke</code> marks the DB + ban list + a best-effort bus<br>
+   event, but pushes <strong>no CRL/blocklist to the Nebula data plane</strong> — a revoked 365-day cert stays valid<br>
+   mesh-wide until expiry.</li>
+<li><strong>Backup passphrase + placement.</strong> <code>MDE_BACKUP_PASSPHRASE</code> is read from the process env (the header<br>
+   tells operators to put it in a systemd <code>Environment=</code> line — world-readable via <code>systemctl show</code>),<br>
+   and the sealed <strong>CA bundle is replicated to every node</strong> via QNM-Shared. Secrecy reduces to that env var.</li>
+<li><strong>sshd flat-open</strong> on the overlay to all peers, no ACL, by directive (<code>sshd_overlay_bind.rs:242</code>).</li>
+<li><strong>Root apply + unsigned revisions.</strong> <code>magic-fleet</code> renders <code>become:true</code> plays applied as root; revision<br>
+   election is newest-wins with <strong>no signature check</strong> of the author. Latent (not yet gossip-auto-wired;<br>
+   today via <code>ansible-pull</code> from an operator URL), but a RISK the moment gossip-apply lands.</li>
+<li><strong>Audit gaps.</strong> The fleet <code>events</code> table IS hash-chained + <code>audit-verify</code>-able (strong) — but security<br>
+   events (enroll/sign/revoke/rotate) go to <code>tracing</code> only, the network-state <code>audit_log.rs</code> JSONL has no<br>
+   chain, and the KDC <code>.also_log</code> authz hook is a <strong>no-op stub</strong>.</li>
+<li><strong>No per-role hardening.</strong> The Lighthouse (CA root, highest value) carries the same flat trust + exposure<br>
+   as any worker node. <em>(Mitigations that ARE correct: CA key sealing 0600 + owner-check; systemd-creds<br>
+   passcode-at-rest design — though unwired; argv-vector shell-outs — no command injection found.)</em></li>
+</ol>
+<h3 id="reliability-partial">Reliability — <strong>PARTIAL</strong></h3>
+<p>Nebula gives genuine peer-direct survival of a lighthouse outage (direct UDP primary, relay fallback;<br>
+<code>nebula.service</code> preserved on demotion). But the mackesd worker supervisor is a <strong>"Phase A" stub</strong> —<br>
+fixed 250 ms back-off, <strong>no max-restarts, no circuit-breaker</strong> (<code>workers/mod.rs:430</code>) — and <strong>nothing<br>
+restarts <code>mackesd</code> itself</strong> (no systemd unit). Auto-reconnect after a blip is delegated entirely to<br>
+Nebula; there's no app-level reconnect/health-driven re-handshake. Backup/restore mechanism is decent<br>
+(sealed CA + meshfs snapshot, tamper-checked <code>state-restore</code>) but <strong>opt-in, single-copy, no DR runbook.</strong></p>
+<h3 id="user-experience-partial">User experience — <strong>PARTIAL</strong></h3>
+<p>Strong CLI verb surface on <code>mackesd</code> (~50 verbs incl. <code>enroll</code>, <code>ca *</code>, <code>decommission</code>, <code>reenroll</code>,<br>
+<code>state-restore</code>, <code>healthz</code>, <code>reconcile</code>, <code>revisions</code>, <code>nodes</code>, <code>events</code>). <strong>But none of the enterprise<br>
+lifecycle gestures exist as a clean named command:</strong> no <code>install</code>, <code>provision</code>, <code>doctor</code>/self-test<br>
+(<code>healthz</code> is shallow), <code>join</code> (it's <code>enroll</code>), unified <code>test connectivity</code>, <code>logs</code>, <code>repair</code>, or<br>
+<code>leave</code>/<code>uninstall</code>. <code>magic-fleet</code> has no clap help at all. No guided setup; ops documentation is absent.</p>
+<h3 id="documentation-fail-for-operations">Documentation — <strong>FAIL for operations</strong></h3>
+<p><code>README.md</code> is build/architecture only. <code>DISCLAIMER.md</code> still titled <strong>"Mackes Workstation"</strong> (stale) and<br>
+<strong>explicitly says "not for production"</strong> and disclaims recovery/HA. No install guide, operator runbook,<br>
+per-node-type setup guide, troubleshooting guide, or DR runbook. Code points at a <code>docs/help/mesh-recovery.md</code><br>
+that <strong>does not exist</strong>.</p>
+<hr>
+<h2 id="3-node-type-verification">3. Node-type verification</h2>
+<h3 id="lighthouse-node-partial-fail-on-operability">Lighthouse node — <strong>PARTIAL → FAIL on operability</strong></h3>
+<table>
+<thead>
+<tr>
+<th>Need</th>
+<th>Verdict</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>One-command/guided creation</td>
+<td><strong>FAIL</strong></td>
+<td><code>ca mint</code> only; self-cert prose-only; no bootstrap command</td>
+</tr>
+<tr>
+<td>Identity generation</td>
+<td><strong>PASS</strong></td>
+<td><code>identity.rs:29</code>, <code>ca/mint.rs:46</code></td>
+</tr>
+<tr>
+<td>Secure bootstrap</td>
+<td><strong>PARTIAL</strong></td>
+<td>CA key sealed 0600; but role never pinned, enrollment gate unenforced</td>
+</tr>
+<tr>
+<td>Static/discoverable endpoint</td>
+<td><strong>PARTIAL</strong></td>
+<td>overlay IP hardcoded <code>10.42.0.1</code></td>
+</tr>
+<tr>
+<td>Health check</td>
+<td><strong>PARTIAL</strong></td>
+<td><code>healthz</code> shallow</td>
+</tr>
+<tr>
+<td>Logs</td>
+<td><strong>PARTIAL</strong></td>
+<td>tracing, no unit/journal wiring, GUI panel reads dead paths</td>
+</tr>
+<tr>
+<td>Restart behaviour</td>
+<td><strong>FAIL</strong></td>
+<td>no systemd unit; supervisor stub</td>
+</tr>
+<tr>
+<td>Backup/restore</td>
+<td><strong>PARTIAL</strong></td>
+<td>sealed backup + <code>state-restore</code>; opt-in, single-copy</td>
+</tr>
+<tr>
+<td>Replacement</td>
+<td><strong>FAIL</strong></td>
+<td>uncommanded, undocumented; runbook file missing</td>
+</tr>
+<tr>
+<td>Multi-lighthouse</td>
+<td><strong>FAIL</strong></td>
+<td>roster supports it; <code>--lighthouse</code> flag "future", not implemented</td>
+</tr>
+<tr>
+<td>Operator docs</td>
+<td><strong>FAIL</strong></td>
+<td>none</td>
+</tr>
+</tbody>
+</table>
+<h3 id="headless-server-node-partial-best-of-the-three">Headless / Server node — <strong>PARTIAL (best of the three)</strong></h3>
+<table>
+<thead>
+<tr>
+<th>Need</th>
+<th>Verdict</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>CLI install</td>
+<td><strong>FAIL</strong></td>
+<td>no installer (binary builds only)</td>
+</tr>
+<tr>
+<td>Non-interactive provisioning</td>
+<td><strong>PARTIAL</strong></td>
+<td><code>enroll --token</code> is scriptable; but role not pinned</td>
+</tr>
+<tr>
+<td>Secure enrollment</td>
+<td><strong>FAIL (security)</strong></td>
+<td>flow works + retry-safe, but bearer never validated at signing</td>
+</tr>
+<tr>
+<td>Automatic service start</td>
+<td><strong>FAIL</strong></td>
+<td>no systemd unit</td>
+</tr>
+<tr>
+<td>Mesh-join verification</td>
+<td><strong>PARTIAL</strong></td>
+<td>enroll returns success/timeout; no <code>test connectivity</code></td>
+</tr>
+<tr>
+<td>Remote management</td>
+<td><strong>PARTIAL</strong></td>
+<td>sshd-on-overlay + CLI; flat-open, no ACL</td>
+</tr>
+<tr>
+<td>Logging</td>
+<td><strong>PARTIAL</strong></td>
+<td>tracing only</td>
+</tr>
+<tr>
+<td>Self-test</td>
+<td><strong>PARTIAL</strong></td>
+<td><code>healthz</code>; no <code>doctor</code></td>
+</tr>
+<tr>
+<td>Update</td>
+<td><strong>FAIL</strong></td>
+<td>no packaging/update path (PKG open)</td>
+</tr>
+<tr>
+<td>Decommission</td>
+<td><strong>PARTIAL</strong></td>
+<td><code>decommission</code>+<code>ca revoke</code> uncoordinated; no local teardown</td>
+</tr>
+</tbody>
+</table>
+<h3 id="workstation-node-partial">Workstation node — <strong>PARTIAL</strong></h3>
+<table>
+<thead>
+<tr>
+<th>Need</th>
+<th>Verdict</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Simple installer</td>
+<td><strong>FAIL</strong></td>
+<td>none</td>
+</tr>
+<tr>
+<td>Guided setup</td>
+<td><strong>FAIL</strong></td>
+<td>no first-run chooser (PKG-5 open)</td>
+</tr>
+<tr>
+<td>Status display</td>
+<td><strong>PARTIAL</strong></td>
+<td>workbench panels (mesh_topology/health_check/drift)</td>
+</tr>
+<tr>
+<td>Connection visibility</td>
+<td><strong>PARTIAL</strong></td>
+<td><code>PeerStateChanged</code>→home panel</td>
+</tr>
+<tr>
+<td>Friendly errors</td>
+<td><strong>PARTIAL</strong></td>
+<td>enroll errors are clear; broader flows not surfaced in GUI</td>
+</tr>
+<tr>
+<td>Local diagnostics</td>
+<td><strong>PARTIAL</strong></td>
+<td>scattered CLI probes; no unified panel</td>
+</tr>
+<tr>
+<td>User-safe defaults</td>
+<td><strong>PARTIAL</strong></td>
+<td>unpinned→Workstation; flat trust</td>
+</tr>
+<tr>
+<td>Reconnect/repair/remove cleanly</td>
+<td><strong>FAIL</strong></td>
+<td>no repair/leave; reconnect = Nebula only</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="4-enterprise-readiness-scorecard">4. Enterprise readiness scorecard</h2>
+<table>
+<thead>
+<tr>
+<th>Area</th>
+<th>Current state</th>
+<th>Enterprise expectation</th>
+<th>Status</th>
+<th>Evidence</th>
+<th>Risk</th>
+<th>Required fix</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Installation</td>
+<td>none (cargo build only)</td>
+<td>idempotent, prereq-checking installer</td>
+<td><strong>FAIL</strong></td>
+<td>only <code>lint-mesh-boundary.sh</code></td>
+<td>Cannot deploy repeatably</td>
+<td>PKG-1/2 + an <code>install</code>/bootstrap</td>
+</tr>
+<tr>
+<td>Provisioning</td>
+<td>enroll works; role unpinned</td>
+<td>guided, role-pinned, retry-safe</td>
+<td><strong>PARTIAL</strong></td>
+<td><code>enroll --token</code> ok; <code>pin</code> lib-only</td>
+<td>Boxes default to Workstation</td>
+<td>Role-pin front-end + chooser</td>
+</tr>
+<tr>
+<td>Lighthouse creation</td>
+<td><code>ca mint</code> only</td>
+<td>one bootstrap command + replacement</td>
+<td><strong>FAIL</strong></td>
+<td>self-cert prose-only</td>
+<td>No clean first-node / replacement</td>
+<td><code>mackesd mesh init</code> + runbook</td>
+</tr>
+<tr>
+<td>Headless creation</td>
+<td>enroll scriptable; no unit</td>
+<td>CLI install + auto-start</td>
+<td><strong>PARTIAL</strong></td>
+<td>no installer/unit</td>
+<td>Manual, non-bootable</td>
+<td>Installer + service</td>
+</tr>
+<tr>
+<td>Workstation creation</td>
+<td>no guided setup</td>
+<td>first-run wizard</td>
+<td><strong>FAIL</strong></td>
+<td>PKG-5 open</td>
+<td>Non-experts blocked</td>
+<td>Cosmic first-run chooser</td>
+</tr>
+<tr>
+<td>Authentication</td>
+<td>Nebula cert</td>
+<td>enforced enrollment auth</td>
+<td><strong>FAIL</strong></td>
+<td>bearer never checked (<code>nebula_enroll.rs:571</code>)</td>
+<td><strong>Unauthorized enrollment</strong></td>
+<td>Enforce the bearer at signing</td>
+</tr>
+<tr>
+<td>Authorization</td>
+<td>flat trust</td>
+<td>least-privilege/segmentation</td>
+<td><strong>FAIL</strong></td>
+<td><code>ca/mod.rs:10</code></td>
+<td>Full blast radius</td>
+<td>Per-service scopes (or accept + document risk)</td>
+</tr>
+<tr>
+<td>Key management</td>
+<td>CA key 0600 ok; backup passphrase in env</td>
+<td>sealed, least-exposure</td>
+<td><strong>PARTIAL</strong></td>
+<td><code>seal.rs</code> ok; <code>nebula_ca_backup.rs:152</code></td>
+<td>Master passphrase leak</td>
+<td>systemd-creds for backup passphrase</td>
+</tr>
+<tr>
+<td>Configuration</td>
+<td>file-based, validated</td>
+<td>versioned, backed-up, recoverable</td>
+<td><strong>PARTIAL</strong></td>
+<td>role.toml never written</td>
+<td>Role gating theoretical</td>
+<td>Write role.toml at provision</td>
+</tr>
+<tr>
+<td>Testing</td>
+<td>unit-rich; no CI; retired integ. test</td>
+<td>CI + live-Nebula integ. + install/upgrade</td>
+<td><strong>PARTIAL</strong></td>
+<td>OBS-1/2/3 open</td>
+<td>Regressions ship</td>
+<td>CI + Nebula harness</td>
+</tr>
+<tr>
+<td>Observability</td>
+<td>piecemeal; no fleet view</td>
+<td>single fleet-health view</td>
+<td><strong>PARTIAL</strong></td>
+<td>OBS-6 open; <code>mesh_latency</code> placeholder</td>
+<td>Hard to operate</td>
+<td>Mesh Health panel + <code>fleet status</code> CLI</td>
+</tr>
+<tr>
+<td>Logging</td>
+<td>text tracing; dead GUI panel</td>
+<td>structured, centralized/accessible</td>
+<td><strong>PARTIAL</strong></td>
+<td><code>panels/logs.rs</code> dead paths</td>
+<td>Can't diagnose</td>
+<td><code>logs</code> command + fix panel + OBS-5</td>
+</tr>
+<tr>
+<td>Upgrade</td>
+<td>none (no packaging)</td>
+<td>safe, tested upgrades</td>
+<td><strong>FAIL</strong></td>
+<td>PKG open</td>
+<td>No update path</td>
+<td>Packaging + upgrade tests</td>
+</tr>
+<tr>
+<td>Rollback</td>
+<td>revision-level only</td>
+<td>tested rollback</td>
+<td><strong>PARTIAL</strong></td>
+<td><code>revisions rollback</code> exists; untested</td>
+<td>Risky changes</td>
+<td>Rollback tests</td>
+</tr>
+<tr>
+<td>Recovery</td>
+<td><code>state-restore</code>; no runbook</td>
+<td>documented DR</td>
+<td><strong>PARTIAL</strong></td>
+<td>runbook missing</td>
+<td>Tribal recovery</td>
+<td>DR runbook + multi-copy backup</td>
+</tr>
+<tr>
+<td>Documentation</td>
+<td>build/arch only</td>
+<td>full ops + user docs</td>
+<td><strong>FAIL</strong></td>
+<td>README only; DISCLAIMER stale</td>
+<td>Unoperable by others</td>
+<td>Ops + user docs</td>
+</tr>
+<tr>
+<td>User experience</td>
+<td>rich CLI; no lifecycle verbs</td>
+<td>obvious operate flow</td>
+<td><strong>PARTIAL</strong></td>
+<td>no doctor/repair/leave</td>
+<td>Steep</td>
+<td><code>meshctl</code>-style lifecycle UX</td>
+</tr>
+<tr>
+<td>Security hardening</td>
+<td>flat, no per-role</td>
+<td>hardened, per-role, revocable</td>
+<td><strong>FAIL</strong></td>
+<td>§2 security list</td>
+<td>Multiple review failures</td>
+<td>Enrollment auth, CRL eviction, hardening</td>
+</tr>
+<tr>
+<td>Operational readiness</td>
+<td>binaries only</td>
+<td>installable, observable, recoverable</td>
+<td><strong>FAIL</strong></td>
+<td>sum of above</td>
+<td>Not operable as a product</td>
+<td>The ENTERPRISE epic below</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Pass count: 0 full-Pass areas.</strong> Strong PARTIALs (enrollment flow, audit chain, unit tests, restore<br>
+mechanism) sit on top of FAIL-level operability and security-enforcement gaps.</p>
+<hr>
+<h2 id="5-gaps">5. Gaps</h2>
+<h3 id="critical-blockers-must-fix-before-enterprise-grade-is-even-arguable">Critical blockers (must fix before "enterprise-grade" is even arguable)</h3>
+<ol>
+<li><strong>Enrollment authentication is not enforced</strong> (<code>nebula_enroll.rs:571</code>). <em>Risk: unauthorized nodes<br>
+   join.</em> Fix: validate the bearer against an issued-but-unredeemed allow-list at <code>sign_pending_csr</code> +<br>
+   the auto-signer; single-use bearers. Verify: an enroll with a wrong/replayed bearer is refused (test).</li>
+<li><strong>No installer / packaging / systemd units</strong> (PKG-1..10). <em>Risk: cannot deploy or boot repeatably.</em><br>
+   Fix: the PKG epic. Verify: <code>dnf install magic-mesh</code> → reboot → <code>mackesd.service</code> active.</li>
+<li><strong>Role is never pinned</strong> (lib-only <code>pin_at</code>). <em>Risk: every node silently runs as Workstation.</em> Fix: a<br>
+<code>mackesd role pin</code> front-end + the install chooser write <code>role.toml</code>. Verify: a Headless install gates<br>
+   to rank-1 workers.</li>
+<li><strong>Revocation doesn't evict live nodes</strong> (<code>revoke.rs</code>). <em>Risk: a compromised cert stays valid up to a<br>
+   year.</em> Fix: push a Nebula <code>pki.blocklist</code> to the data plane on revoke + reload. Verify: a revoked<br>
+   node can no longer reach peers within N seconds.</li>
+<li><strong>No operations / DR documentation</strong> (and <code>DISCLAIMER.md</code> says "not for production"). <em>Risk: not<br>
+   operable by anyone but the author; no recovery path.</em> Fix: install guide + per-role runbook + DR<br>
+   runbook. Verify: a new admin provisions all three node types from docs alone.</li>
+</ol>
+<h3 id="high-priority-gaps">High-priority gaps</h3>
+<ol start="6">
+<li><strong>No crash-restart for <code>mackesd</code></strong> (no unit) + <strong>supervisor is a 250 ms fixed-retry stub</strong> (no<br>
+   max-restarts/circuit-breaker, <code>workers/mod.rs:430</code>). Fix: ship <code>mackesd.service</code> (Restart=on-failure)<br>
+   + implement bounded exponential back-off + circuit-breaker.</li>
+<li><strong><code>decommission</code> ≠ <code>ca revoke</code></strong> (uncoordinated; soft-delete leaves trust). Fix: a single<br>
+<code>mackesd leave</code>/<code>decommission</code> that revokes + bans + tears down local state; link the two.</li>
+<li><strong>Lighthouse bootstrap + replacement uncommanded/undocumented</strong>; <strong>multi-lighthouse <code>--lighthouse</code><br>
+   flag unimplemented</strong>. Fix: <code>mackesd mesh init</code> + a replacement runbook + the roster flag.</li>
+<li><strong>No CI; the one integration test targets the retired Headscale/Tailscale substrate, off-by-default,<br>
+   silent-skip</strong> (OBS-1/3). Fix: retarget to Nebula containers, hard-fail on daemon-absent, GH Actions.</li>
+<li><strong>Backup passphrase in env + single-copy replicated bundle.</strong> Fix: systemd-creds for the passphrase;<br>
+    multi-copy / off-mesh backup option.</li>
+<li><strong>No unified observability</strong> (<code>fleet status</code> CLI + Mesh Health panel; <code>mesh_latency</code> is a <code>ping</code><br>
+    placeholder). Fix: OBS-6 + a <code>mackesd fleet status</code> that any node can run.</li>
+</ol>
+<h3 id="medium-priority">Medium-priority</h3>
+<ol start="12">
+<li><strong>No <code>doctor</code>/<code>test</code>/<code>logs</code>/<code>repair</code> lifecycle commands</strong> — scattered probes only. Fix: a <code>meshctl</code>-style<br>
+    facade (see §8).</li>
+<li><strong>GUI Logs panel reads dead desktop paths</strong> (<code>mackes-shell</code>/sway). Fix: read mackesd tracing/journald.</li>
+<li><strong>Flat trust + sshd flat-open + root apply + unsigned revisions</strong> — accept-and-document, or add<br>
+    per-service scopes + revision signing before gossip-apply is wired.</li>
+<li><strong>Security-event audit is <code>tracing</code>-only</strong> (no chain). Fix: append enroll/sign/revoke/rotate to the<br>
+    hash-chained <code>events</code> table; wire the KDC <code>.also_log</code>.</li>
+</ol>
+<h3 id="polish-usability">Polish / usability</h3>
+<ol start="16">
+<li><code>DISCLAIMER.md</code> stale name ("Mackes Workstation"). 17. <code>magic-fleet</code> has no <code>--help</code>. 18. Hardcoded<br>
+overlay IP <code>10.42.0.1</code>. 19. README has no deploy section. 20. Config inventory/backup undocumented.</li>
+</ol>
+<hr>
+<h2 id="6-acceptance-criteria-each-testable">6. Acceptance criteria (each testable)</h2>
+<ul>
+<li><strong>Fresh install</strong> — <em>Req:</em> one command installs all node software on a clean Fedora-Cosmic box. <em>Test:</em><br>
+<code>dnf install magic-mesh</code> (from the GitHub-hosted dnf repo — superseded COPR, operator decision 2026-06-10) on a fresh VM. <em>Expected:</em> binaries + <code>mackesd.service</code><br>
+  present; <code>systemctl status mackesd</code> shows loaded; prerequisites validated or pulled as deps.</li>
+<li><strong>Lighthouse creation</strong> — <em>Req:</em> one guided command stands up a new mesh's first node. <em>Test:</em><br>
+<code>mackesd mesh init --workgroup acme</code>. <em>Expected:</em> CA minted, role pinned Lighthouse, self peer-cert +<br>
+  overlay IP issued, <code>nebula.service</code> up, a join token printed.</li>
+<li><strong>Headless join</strong> — <em>Test:</em> <code>mackesd enroll --token &lt;t&gt;</code> on a Server box. <em>Expected:</em> signed bundle in<br>
+  ≤30 s, role pinned Server, rank-1 workers running, <code>mackesd healthz</code> green; a <strong>wrong</strong> token is refused.</li>
+<li><strong>Workstation join</strong> — <em>Test:</em> the Cosmic first-run chooser → pick Workstation + paste token.<br>
+<em>Expected:</em> enrolled, GUIs launch, mesh status shows connected.</li>
+<li><strong>Multi-node mesh validation</strong> — <em>Test:</em> <code>mackesd fleet status</code> on any node. <em>Expected:</em> all peers<br>
+  Online with versions + leader; a connectivity self-test passes peer-to-peer.</li>
+<li><strong>Node restart</strong> — <em>Test:</em> <code>kill -9 mackesd</code>. <em>Expected:</em> systemd restarts it ≤ N s; workers resume;<br>
+  no manual repair.</li>
+<li><strong>Node replacement</strong> — <em>Test:</em> destroy the Lighthouse, restore on a new box from backup. <em>Expected:</em><br>
+  per the DR runbook, CA restored, mesh signing resumes; documented end-to-end.</li>
+<li><strong>Failed provisioning recovery</strong> — <em>Test:</em> interrupt enrollment mid-flight, re-run. <em>Expected:</em> idempotent<br>
+  completion, no duplicate identity.</li>
+<li><strong>Security validation</strong> — <em>Test:</em> attempt enroll with an invalid/replayed bearer; revoke a node then<br>
+  probe peer reachability. <em>Expected:</em> enroll refused; revoked node evicted from the data plane ≤ N s.</li>
+<li><strong>Logging validation</strong> — <em>Test:</em> <code>mackesd logs --since 1h</code> (or <code>journalctl -u mackesd</code>). <em>Expected:</em><br>
+  structured, queryable, current logs.</li>
+<li><strong>Operator documentation</strong> — <em>Test:</em> a new admin provisions all three node types using only the docs.<br>
+<em>Expected:</em> success without reading source.</li>
+<li><strong>End-user documentation</strong> — <em>Test:</em> a non-expert connects a Workstation from the user guide. <em>Expected:</em><br>
+  connected; can see status + reconnect.</li>
+<li><strong>Uninstall / decommission</strong> — <em>Test:</em> <code>mackesd leave</code>. <em>Expected:</em> cert revoked + banned, node removed<br>
+  from roster, local <code>/etc/nebula/</code> + keys + role wiped; <code>dnf remove magic-mesh</code> clean.</li>
+</ul>
+<hr>
+<h2 id="7-implementation-worklist-lifted-to-docsworklistmd-as-the-enterprise-epic">7. Implementation worklist (lifted to <code>docs/WORKLIST.md</code> as the ENTERPRISE epic)</h2>
+<p>The enterprise gaps <strong>overlap the existing survey epics</strong> (PKG = installation/packaging/role-chooser;<br>
+OBS = testing/CI/observability; SEC = parts of security; FLEET-PHASE-G = the control plane). This report<br>
+adds the <strong>enterprise-specific tasks the survey did not capture</strong> — see ENT-1..14 in <code>docs/WORKLIST.md</code>.<br>
+Highlights (full detail + acceptance in the worklist):</p>
+<ul>
+<li><strong>ENT-1 (CRITICAL): enforce the enrollment bearer</strong> at <code>sign_pending_csr</code> + the auto-signer (issued,<br>
+  single-use allow-list). <em>mackesd ca/enroll.</em> Test: wrong/replayed bearer refused.</li>
+<li><strong>ENT-2 (CRITICAL): write <code>role.toml</code> at provision</strong> — <code>mackesd role pin</code> + chooser. Test: Server box<br>
+  gates to rank-1.</li>
+<li><strong>ENT-3 (CRITICAL): revocation evicts the data plane</strong> — push Nebula <code>pki.blocklist</code> + reload on revoke.</li>
+<li><strong>ENT-4: <code>mackesd mesh init</code></strong> — one-command Lighthouse bootstrap (mint + self-cert + role-pin + start).</li>
+<li><strong>ENT-5: unify <code>mackesd leave</code>/<code>decommission</code></strong> — revoke + ban + local teardown in one verb.</li>
+<li><strong>ENT-6: <code>mackesd.service</code> + worker-supervisor hardening</strong> (Restart=on-failure; bounded back-off + circuit-breaker).</li>
+<li><strong>ENT-7: <code>mackesd doctor</code></strong> — unified self-test (identity, role, nebula, peers, storage, services).</li>
+<li><strong>ENT-8: <code>mackesd fleet status</code></strong> — any-node whole-fleet view (peers/versions/leader/health).</li>
+<li><strong>ENT-9: <code>mackesd logs</code></strong> + fix the GUI Logs panel to read mackesd output.</li>
+<li><strong>ENT-10: connectivity self-test</strong> — <code>mackesd test connectivity</code> peer-to-peer.</li>
+<li><strong>ENT-11: DR runbook + multi-copy/off-mesh backup + systemd-creds passphrase.</strong></li>
+<li><strong>ENT-12: operator + end-user documentation</strong> (install, per-role setup, troubleshooting, DR).</li>
+<li><strong>ENT-13: replace <code>mesh_latency</code> ping placeholder</strong> with the real transport probe.</li>
+<li><strong>ENT-14: security-event audit</strong> (enroll/sign/revoke/rotate → hash-chained <code>events</code>; wire KDC <code>.also_log</code>).</li>
+</ul>
+<p>These compose with the survey epics; the <strong>single biggest unlocks</strong> are the PKG epic (makes it<br>
+deployable) and ENT-1/3 (makes it securely enrollable + revocable).</p>
+<hr>
+<h2 id="8-verification-commands-proposed-meshctl-style-facade">8. Verification commands (proposed <code>meshctl</code>-style facade)</h2>
+<p>The lifecycle gestures don't exist as named commands today. Recommend a thin facade (a <code>meshctl</code> binary<br>
+or <code>mackesd</code> subcommands) so operators don't memorize ~50 verbs:</p>
+<pre><code class="language-bash">meshctl install --role lighthouse|server|workstation   # ENT/PKG — does not exist
+meshctl status                                          # ~ mackesd status (shallow today)
+meshctl doctor                                          # ENT-7 — does not exist (closest: healthz)
+meshctl provision --role server --token &lt;t&gt;             # ~ mackesd enroll --token (rename/guide)
+meshctl join --token &lt;t&gt;                                # ~ mackesd enroll --token
+meshctl test connectivity|dns|firewall                  # ENT-10 — scattered probes only today
+meshctl logs [--since 1h]                               # ENT-9 — does not exist
+meshctl fleet status                                    # ENT-8 — does not exist
+meshctl repair                                          # ~ magic-fleet heal / mackesd reconcile
+meshctl leave|decommission                              # ENT-5 — split + incomplete today
+meshctl mesh init                                       # ENT-4 — does not exist (ca mint only)
+</code></pre>
+<p>Today's real equivalents: <code>mackesd enroll|ca *|decommission|reenroll|state-restore|healthz|reconcile|
+revisions|nodes|events|peers-why</code>, <code>magic-fleet apply|heal|converge|watch|elect</code>. The gap is a<br>
+<em>coherent operator UX over them</em>, not raw capability.</p>
+<hr>
+<h2 id="9-verdict-prototype-with-enterprise-direction">9. Verdict — <strong>Prototype with enterprise direction</strong></h2>
+<p><strong>Not enterprise-grade yet — and not "nearly."</strong> The platform has a genuinely strong engineering core:<br>
+a no-fixed-center Nebula control plane with real crypto (Ed25519/AES-256-GCM/RSA-4096, correct CA-key<br>
+sealing), a retry-safe token enrollment flow, a hash-chained verifiable fleet-event audit log, a<br>
+tamper-checked backup/restore primitive, ~3,900 unit tests, and a rich CLI. That is well above<br>
+hobby-grade. But it fails the enterprise bar on the things enterprise specifically means:</p>
+<ul>
+<li><strong>It cannot be installed or booted as a product</strong> — no installer, no packaging, no systemd units, no CI.</li>
+<li><strong>Its primary security control is not implemented</strong> — the enrollment bearer is never checked, so the<br>
+  authentication boundary is "can you write to the shared dir," not "do you hold the passcode."</li>
+<li><strong>It cannot securely off-board</strong> — revocation is bookkeeping that doesn't evict a live node.</li>
+<li><strong>It cannot be operated by anyone but its author</strong> — role-pinning is never wired, lifecycle commands<br>
+  (doctor/logs/repair/leave) don't exist as such, and there is <strong>zero operations/DR documentation</strong> (the<br>
+  DISCLAIMER itself says "not for production").</li>
+</ul>
+<p><strong>What must be true before the claim is honest</strong> (minimum bar): (1) the PKG epic — one installable,<br>
+self-starting RPM with a working role chooser; (2) ENT-1 — enforce the enrollment bearer; (3) ENT-2 —<br>
+actually pin the role at provision; (4) ENT-3 — revocation that evicts the data plane; (5) ENT-5 — a<br>
+clean <code>leave</code>; (6) ENT-6 — <code>mackesd.service</code> + a real supervisor; (7) ENT-7/8/9 — doctor/fleet-status/logs;<br>
+(8) OBS CI + a live-Nebula integration test; (9) ENT-12 — operator + DR documentation. Until those land,<br>
+"enterprise-grade" is an intention, not a fact.</p>
+<p>The good news: the survey already specified most of this (PKG, OBS, SEC, FLEET-PHASE-G), and the<br>
+enterprise-specific remainder is the bounded ENT-1..14 list above. The path is clear and the core is<br>
+sound — it's a <strong>prototype with a credible, well-scoped route to enterprise-grade</strong>, not a rewrite.</p>
+<hr>
+<h2 id="10-corrective-decisions-locked-2026-06-09">10. Corrective decisions (locked 2026-06-09)</h2>
+<p>Ten decision-forks locking <em>how</em> the gaps get fixed (→ the ENT tasks + governance §8):</p>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Issue</th>
+<th>Decision</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>C1</td>
+<td>enrollment bearer unenforced (ENT-1)</td>
+<td><strong>single-use issued-bearer allow-list</strong> at signing</td>
+</tr>
+<tr>
+<td>C2</td>
+<td>revocation doesn't evict (ENT-3)</td>
+<td><strong>nebula <code>pki.blocklist</code> + reload</strong> on revoke</td>
+</tr>
+<tr>
+<td>C3</td>
+<td>unpinned → Workstation (ENT-2)</td>
+<td><strong>refuse to start</strong> until a role is pinned (fail closed)</td>
+</tr>
+<tr>
+<td>C4</td>
+<td>no lifecycle commands (ENT-7/8/9/10)</td>
+<td>a <strong><code>meshctl</code> operator facade</strong> (ENT-15)</td>
+</tr>
+<tr>
+<td>C5</td>
+<td>no crash-restart + supervisor stub (ENT-6)</td>
+<td><strong>systemd unit + hardened in-process supervisor</strong></td>
+</tr>
+<tr>
+<td>C6</td>
+<td>decommission ≠ revoke (ENT-5)</td>
+<td><strong>both</strong> self-service <code>leave</code> + operator decommission</td>
+</tr>
+<tr>
+<td>C7</td>
+<td>flat trust</td>
+<td><strong>keep open-mesh, document the blast radius</strong> (governance §8)</td>
+</tr>
+<tr>
+<td>C8</td>
+<td>backup passphrase in env (ENT-11)</td>
+<td><strong>systemd-creds</strong> passphrase (keep single QNM copy)</td>
+</tr>
+<tr>
+<td>C9</td>
+<td>"not for production"</td>
+<td><strong>production workgroup-grade (≤8 peers)</strong> (governance §8)</td>
+</tr>
+<tr>
+<td>C10</td>
+<td>security events untracked (ENT-14)</td>
+<td><strong>hash-chained <code>events</code></strong> + wire KDC <code>.also_log</code></td>
+</tr>
+</tbody>
+</table>
+<p>The minimum path to honestly claim the standard: <strong>PKG</strong> (deployable) + <strong>ENT-1/2/3</strong> (secure<br>
+enroll/role/revoke) + <strong>ENT-5/6/7/8/9</strong> (leave + resilience + operator UX) + <strong>OBS CI</strong> + <strong>ENT-12</strong><br>
+(docs + positioning). The trust model and ≤8-peer envelope are now fixed in <code>AI_GOVERNANCE.md §8</code>.</p>
+<hr>
+<p><em>Verification complete: installation, provisioning, all three node roles, configuration, testing,<br>
+observability, security, reliability, UX, and documentation reviewed; scorecard, gaps, acceptance<br>
+criteria, worklist, verification commands, verdict, and corrective decisions produced. No step was<br>
+skipped; nothing was marked Pass without evidence.</em></p>

@@ -1,0 +1,726 @@
+<blockquote>
+<p><strong>HISTORICAL / SUPERSEDED (2026-07-22):</strong> interface-paradigm design retired by the PLATFORM-INTERFACES standard (Apple-HIG-principled Construct + Car); see <a href="../design/platform-interfaces.md">docs/design/platform-interfaces.md</a>. Archived; do not implement from this document.</p>
+</blockquote>
+<h1 id="frontdoor-the-magic-mesh-front-door-app-menu-redesign">FRONTDOOR — the Magic Mesh Front Door (App Menu redesign)</h1>
+<blockquote>
+<p><strong>HISTORICAL / SUPERSEDED IN PART (2026-07-19):</strong> the Front Door concept lives on, but this doc's implementation is the retired <code>mde-workbench</code> launcher. The live desktop is the egui-native, DRM-native shell <code>mde-shell-egui</code> — see <a href="quasar-vdi-desktop.md"><code>quasar-vdi-desktop.md</code></a>. Read the <code>mde-workbench</code>/iced crate references below as historical.</p>
+<p>Design locks from the 100-question survey, 2026-06-25. Supersedes the old<br>
+<code>mde-workbench</code> launcher. Authority: <code>AI_GOVERNANCE.md</code> §0 (Secure, Simple,<br>
+No-Fixed-Center), §4 (Carbon), §6 (mesh boundary), §7 (Definition of Done).</p>
+</blockquote>
+<h2 id="vision">Vision</h2>
+<p>The <strong>Front Door</strong> is the primary interface to the mesh and the local OS — a single<br>
+surface that is <strong>Windows 10 Start</strong> when summoned as a panel and <strong>iPadOS home</strong><br>
+when toggled full-screen, rendered fast on a custom <strong>wgpu</strong> path (the 4-second menu<br>
+dies). It is Carbon-skinned, expressive, and alive: it floats over the blurred live<br>
+mesh wallpaper, and a proactive AI agent — <strong>Copilot</strong> — lives <em>in the tiles</em>,<br>
+reading the whole mesh and able to operate it end-to-end with one click. DevOps and<br>
+Data Center are front-and-center. The feel is powerful, seamless, and ceremony-free.</p>
+<h2 id="the-100-locks">The 100 locks</h2>
+<h3 id="layout-shell">Layout &amp; shell</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Q1</td>
+<td>Layout paradigm</td>
+<td><strong>Two-pane: left rail + live-tile grid</strong> (Win10 Start)</td>
+</tr>
+<tr>
+<td>Q86/89</td>
+<td>Full-screen mode</td>
+<td><strong>iPadOS home</strong>: paged rounded-icon grid + widgets, <strong>no dock</strong></td>
+</tr>
+<tr>
+<td>Q5</td>
+<td>Left rail</td>
+<td>Identity + power + pinned + <strong>DevOps + Data Center</strong> sections</td>
+</tr>
+<tr>
+<td>Q29</td>
+<td>Window form</td>
+<td><strong>Panel default + full-screen toggle</strong></td>
+</tr>
+<tr>
+<td>Q85</td>
+<td>Summon</td>
+<td><strong>Super / Win key</strong></td>
+</tr>
+<tr>
+<td>Q98</td>
+<td>Omnibox position</td>
+<td><strong>Top of panel, full-width</strong></td>
+</tr>
+<tr>
+<td>Q72</td>
+<td>Binary</td>
+<td><strong>Keep <code>mde-workbench</code> name</strong> (drop-in), RPM unchanged</td>
+</tr>
+<tr>
+<td>Q41</td>
+<td>Where built</td>
+<td><strong>Refactor <code>mde-workbench</code> in place</strong></td>
+</tr>
+<tr>
+<td>Q57</td>
+<td>Rollout</td>
+<td><strong>Replace the old launcher directly; remove at parity</strong></td>
+</tr>
+<tr>
+<td>Q84</td>
+<td>Backdrop</td>
+<td><strong>Blur/dim the live mesh wallpaper</strong> behind the panel</td>
+</tr>
+</tbody>
+</table>
+<h3 id="look-motion-performance">Look, motion, performance</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Q13</td>
+<td>Render path</td>
+<td><strong>Custom wgpu renderer for the grid</strong> (embedded in the iced shell)</td>
+</tr>
+<tr>
+<td>Q4</td>
+<td>Perf approach</td>
+<td><strong>Rebuild on a lighter render path</strong></td>
+</tr>
+<tr>
+<td>Q28</td>
+<td>Speed budget</td>
+<td><strong>&lt;1s</strong> open-to-interactive</td>
+</tr>
+<tr>
+<td>Q60</td>
+<td>Perf tracking</td>
+<td><strong>None</strong> (the rebuild carries it; no CI perf gate)</td>
+</tr>
+<tr>
+<td>Q92</td>
+<td>Tile loading</td>
+<td><strong>Skeleton placeholders</strong> while data streams (no layout shift)</td>
+</tr>
+<tr>
+<td>Q23</td>
+<td>Theme</td>
+<td><strong>Follow OS / auto</strong> (light/dark)</td>
+</tr>
+<tr>
+<td>Q65</td>
+<td>Accent</td>
+<td><strong>Carbon Blue 60</strong></td>
+</tr>
+<tr>
+<td>Q24</td>
+<td>Motion</td>
+<td><strong>Expressive</strong> (characterful)</td>
+</tr>
+<tr>
+<td>Q75</td>
+<td>Polish</td>
+<td><strong>Rich</strong> — animations + sound + haptics</td>
+</tr>
+<tr>
+<td>Q77</td>
+<td>Sound</td>
+<td><strong>Subtle Carbon cues, mutable</strong></td>
+</tr>
+<tr>
+<td>Q80</td>
+<td>Density</td>
+<td><strong>Comfortable default + compact toggle</strong></td>
+</tr>
+</tbody>
+</table>
+<h3 id="tiles-widgets">Tiles &amp; widgets</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Q6</td>
+<td>Default tiles</td>
+<td><strong>Live mesh/DevOps widgets + app launchers</strong></td>
+</tr>
+<tr>
+<td>Q99</td>
+<td>Widget set</td>
+<td>Mesh map, build/farm, alerts, node health, Copilot, system</td>
+</tr>
+<tr>
+<td>Q21</td>
+<td>Tile sizes</td>
+<td><strong>4 sizes (small/med/wide/large), resizable, snap-grid</strong></td>
+</tr>
+<tr>
+<td>Q22</td>
+<td>Tile updates</td>
+<td><strong>Event-driven via mde-bus</strong> + slow-poll fallback</td>
+</tr>
+<tr>
+<td>Q42</td>
+<td>Tile data source</td>
+<td><strong>mde-bus topics, backed by mackesd workers</strong></td>
+</tr>
+<tr>
+<td>Q45</td>
+<td>Tile click</td>
+<td><strong>Opens a detail view</strong></td>
+</tr>
+<tr>
+<td>Q49</td>
+<td>Detail view</td>
+<td><strong>An actions menu</strong></td>
+</tr>
+<tr>
+<td>Q79</td>
+<td>Arrangement</td>
+<td><strong>Settings-panel managed</strong></td>
+</tr>
+<tr>
+<td>Q35</td>
+<td>Grouping</td>
+<td><strong>Auto-grouped by category</strong></td>
+</tr>
+<tr>
+<td>Q59</td>
+<td>Custom tiles</td>
+<td><strong>Copilot authors a tile from any data/command</strong></td>
+</tr>
+<tr>
+<td>Q31</td>
+<td>Catalog</td>
+<td><strong>Full suite</strong> (incl. music/files/voice)</td>
+</tr>
+<tr>
+<td>Q40</td>
+<td>Existing apps</td>
+<td><strong>Stay standalone</strong>; Front Door launches them</td>
+</tr>
+<tr>
+<td>Q64</td>
+<td>Recents</td>
+<td><strong>None</strong></td>
+</tr>
+</tbody>
+</table>
+<h3 id="search">Search</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Q20</td>
+<td>Scope</td>
+<td><strong>Unified: apps + files + mesh + AI answers</strong></td>
+</tr>
+<tr>
+<td>Q47</td>
+<td>Search + AI</td>
+<td><strong>Instant local results; AI answer streams in below</strong></td>
+</tr>
+<tr>
+<td>Q81</td>
+<td>Ranking</td>
+<td><strong>AI ranks everything</strong></td>
+</tr>
+<tr>
+<td>Q58</td>
+<td>Command syntax</td>
+<td><strong>None</strong> (pure natural input)</td>
+</tr>
+</tbody>
+</table>
+<h3 id="the-ai-copilot">The AI — Copilot</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Q39</td>
+<td>Name</td>
+<td><strong>Copilot</strong></td>
+</tr>
+<tr>
+<td>Q2</td>
+<td>Modality</td>
+<td><strong>Ambient / contextual</strong> (no central bar)</td>
+</tr>
+<tr>
+<td>Q7</td>
+<td>Surface</td>
+<td><strong>Proactive inline suggestions</strong></td>
+</tr>
+<tr>
+<td>Q19</td>
+<td>Suggestion home</td>
+<td><strong>Inline on the relevant tile</strong></td>
+</tr>
+<tr>
+<td>Q61</td>
+<td>Proactivity</td>
+<td><strong>Moderate</strong> — high-confidence, high-impact only</td>
+</tr>
+<tr>
+<td>Q9</td>
+<td>Engine</td>
+<td><strong>Context feed → codex → ranked suggestion cards</strong></td>
+</tr>
+<tr>
+<td>Q62</td>
+<td>Learning</td>
+<td><strong>Explicit thumbs up/down only</strong></td>
+</tr>
+<tr>
+<td>Q30</td>
+<td>Follow-up</td>
+<td><strong>Click a suggestion → task-scoped mini-conversation</strong></td>
+</tr>
+<tr>
+<td>Q88</td>
+<td>Memory</td>
+<td><strong>Full durable transcript</strong></td>
+</tr>
+<tr>
+<td>Q37</td>
+<td>Value</td>
+<td><strong>Ops fixes + optimizations</strong></td>
+</tr>
+<tr>
+<td>Q50</td>
+<td>Tone</td>
+<td>(implicit) expert ops peer</td>
+</tr>
+<tr>
+<td>Q55</td>
+<td>Voice</td>
+<td><strong>Optional push-to-talk + spoken summaries</strong> (mde-voice-hud)</td>
+</tr>
+<tr>
+<td>Q33</td>
+<td>Offline</td>
+<td><strong>Graceful degrade</strong> — everything but AI keeps working</td>
+</tr>
+</tbody>
+</table>
+<h3 id="codex-backend">Codex backend</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Q3</td>
+<td>Backend shape</td>
+<td><strong>mackesd <code>copilot</code> worker</strong> wrapping codex</td>
+</tr>
+<tr>
+<td>Q43</td>
+<td>Worker</td>
+<td><strong>New mackesd <code>copilot</code> worker + bus ask/act topic</strong></td>
+</tr>
+<tr>
+<td>Q73</td>
+<td>Host</td>
+<td><strong>The leader only</strong></td>
+</tr>
+<tr>
+<td>Q78</td>
+<td>Failover</td>
+<td><strong>Follows the leader; state in etcd; seamless</strong></td>
+</tr>
+<tr>
+<td>Q14</td>
+<td>Codex mode</td>
+<td><strong>Non-interactive <code>exec</code> per request, sandboxed</strong></td>
+</tr>
+<tr>
+<td>Q100</td>
+<td>Source</td>
+<td><strong>External dependency, pulled at runtime</strong></td>
+</tr>
+<tr>
+<td>Q15</td>
+<td>Auth</td>
+<td><strong>Leader-managed sealed mesh secret</strong></td>
+</tr>
+<tr>
+<td>Q93</td>
+<td>Rotation</td>
+<td><strong>Set once</strong></td>
+</tr>
+<tr>
+<td>Q87</td>
+<td>Model tier</td>
+<td><strong>Tiered: fast for suggestions, strong for actions/edits</strong></td>
+</tr>
+<tr>
+<td>Q16</td>
+<td>Grounding</td>
+<td><strong>System state dumped as context</strong></td>
+</tr>
+<tr>
+<td>Q69</td>
+<td>Context scope</td>
+<td><strong>Full mesh state every request</strong></td>
+</tr>
+<tr>
+<td>Q95</td>
+<td>Data reach</td>
+<td><strong>Everything incl. file contents</strong></td>
+</tr>
+</tbody>
+</table>
+<h3 id="capabilities-execution">Capabilities &amp; execution</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Q8</td>
+<td>OS reach</td>
+<td><strong>Full ops + confirm gate on destructive</strong></td>
+</tr>
+<tr>
+<td>Q52</td>
+<td>Copilot tools</td>
+<td><strong>Everything incl. editing configs/code</strong></td>
+</tr>
+<tr>
+<td>Q53</td>
+<td>Code edits</td>
+<td><strong>Propose diff → review + apply → git-committed</strong></td>
+</tr>
+<tr>
+<td>Q17</td>
+<td>Execution path</td>
+<td><strong>Via a mackesd action worker</strong> (typed, audited)</td>
+</tr>
+<tr>
+<td>Q10</td>
+<td>Confirm gate</td>
+<td><strong>Preview/diff + 1-click; typed-confirm for high-risk</strong></td>
+</tr>
+<tr>
+<td>Q44</td>
+<td>Confirm preview</td>
+<td><strong>Commands + target node(s) + effect + dry-run</strong></td>
+</tr>
+<tr>
+<td>Q46</td>
+<td>Guardrails</td>
+<td><strong>Trust the model + audit</strong> (gate guards destructive only)</td>
+</tr>
+<tr>
+<td>Q18</td>
+<td>Mesh reach</td>
+<td><strong>Whole-mesh broadcast</strong> (default)</td>
+</tr>
+<tr>
+<td>Q70</td>
+<td>Broadcast safety</td>
+<td><strong>Same confirm as single-node</strong> (blast radius shown)</td>
+</tr>
+<tr>
+<td>Q32</td>
+<td>Cross-node</td>
+<td><strong>A tile can target any node; result returns</strong></td>
+</tr>
+<tr>
+<td>Q74</td>
+<td>Remote launch</td>
+<td><strong>Ops headless on the node; GUI apps local on remote data</strong></td>
+</tr>
+<tr>
+<td>Q54</td>
+<td>Provisioning</td>
+<td><strong>Drives the tofu/autoscaler</strong> (operator-gated apply)</td>
+</tr>
+<tr>
+<td>Q67</td>
+<td>Action failure</td>
+<td><strong>Inline error + Copilot diagnoses + fix/retry</strong></td>
+</tr>
+<tr>
+<td>Q66</td>
+<td>Long ops</td>
+<td><strong>Progress tile/strip + cancel + notify</strong></td>
+</tr>
+<tr>
+<td>Q25</td>
+<td>Authz</td>
+<td><strong>Role-gated</strong>: Wkstn/Server full, Lighthouse read-only</td>
+</tr>
+<tr>
+<td>Q26</td>
+<td>Audit</td>
+<td><strong>Suggestion + action + confirm → mesh audit plane</strong></td>
+</tr>
+</tbody>
+</table>
+<h3 id="surfaces-devops-data-center">Surfaces — DevOps &amp; Data Center</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Q11</td>
+<td>DevOps lead</td>
+<td><strong>Build/CI + 1-click deploy/rollback + farm utilization</strong></td>
+</tr>
+<tr>
+<td>Q50d</td>
+<td>DevOps actions</td>
+<td>build, deploy, rollback, logs, rerun-failed</td>
+</tr>
+<tr>
+<td>Q12</td>
+<td>Data Center lead</td>
+<td><strong>Live topology + per-node health + 1-click node actions</strong></td>
+</tr>
+<tr>
+<td>Q51</td>
+<td>DC actions</td>
+<td><strong>Full lifecycle</strong> incl. provision/destroy + cutover helpers</td>
+</tr>
+<tr>
+<td>Q38</td>
+<td>Alerts</td>
+<td><strong>Alerts tile + AI triage</strong> (cluster, explain, one-click fix)</td>
+</tr>
+<tr>
+<td>Q63</td>
+<td>Notifications</td>
+<td><strong>Keep notifyd separate</strong></td>
+</tr>
+<tr>
+<td>Q36</td>
+<td>Power</td>
+<td><strong>Local power + a separate mesh-power tile</strong></td>
+</tr>
+</tbody>
+</table>
+<h3 id="platform-identity-prefs">Platform, identity, prefs</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Q48</td>
+<td>Settings</td>
+<td><strong>In-menu panel + mesh-synced prefs</strong></td>
+</tr>
+<tr>
+<td>Q56</td>
+<td>Prefs sync</td>
+<td><strong>etcd coordination plane</strong></td>
+</tr>
+<tr>
+<td>Q82</td>
+<td>Multi-user</td>
+<td><strong>Single shared layout per node</strong></td>
+</tr>
+<tr>
+<td>Q91</td>
+<td>Lock</td>
+<td><strong>Locks with the session; actions need unlock</strong></td>
+</tr>
+<tr>
+<td>Q83</td>
+<td>Telemetry</td>
+<td><strong>None</strong></td>
+</tr>
+<tr>
+<td>Q94</td>
+<td>Accessibility</td>
+<td><strong>Visual-only for now</strong></td>
+</tr>
+<tr>
+<td>Q34</td>
+<td>Keyboard</td>
+<td><strong>Mouse-primary, basic keyboard</strong></td>
+</tr>
+<tr>
+<td>Q68</td>
+<td>Persistent applet</td>
+<td><strong>No</strong> — full menu only (summoned)</td>
+</tr>
+<tr>
+<td>Q27</td>
+<td>First run</td>
+<td><strong>Guided: AI greets + auto-builds tiles from the mesh</strong></td>
+</tr>
+<tr>
+<td>Q71</td>
+<td>Onboarding tour</td>
+<td><strong>None</strong> (discoverable)</td>
+</tr>
+</tbody>
+</table>
+<h3 id="delivery">Delivery</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Q76</td>
+<td>Scope</td>
+<td><strong>Everything at once</strong> (one release)</td>
+</tr>
+<tr>
+<td>Q97</td>
+<td>Build order</td>
+<td><strong>Parallel tracks merged together</strong></td>
+</tr>
+<tr>
+<td>Q96</td>
+<td>DoD</td>
+<td><strong>Build + test + Carbon-token clean + runtime-reachable smoke</strong></td>
+</tr>
+</tbody>
+</table>
+<h2 id="architecture">Architecture</h2>
+<pre><code>            ┌──────────────────────── mde-workbench (refactored, drop-in) ───────────────────────┐
+            │  iced shell  +  CUSTOM WGPU GRID RENDERER  (kills the 4s; &lt;1s; skeletons)           │
+            │  PANEL  = Win10 Start (left rail + live-tile grid)   |   FULL-SCREEN = iPadOS home   │
+            │  Carbon, follow-OS theme, Blue 60, expressive motion, rich polish, mesh-wallpaper bg │
+            │  ┌ left rail: identity · power(+mesh tile) · pinned · DevOps · Data Center ┐         │
+            │  ┌ top omnibox: unified apps+files+mesh+AI, AI-ranked, instant + AI-stream ┐         │
+            │  ┌ tiles/widgets: 4 sizes, snap-grid, auto-grouped, click→actions menu      ┐        │
+            │       │ subscribe (event-driven + slow poll)                                         │
+            └───────┼──────────────────────────────────────────────────────────────────────────┘
+                    │ mde-bus topics
+            ┌───────▼─────────── mackesd workers (per node) ───────────────────────────────────┐
+            │  tile-data workers · action worker (typed, AUDITED) · copilot worker (LEADER only) │
+            │     copilot: codex `exec` per req (external, runtime) · sealed mesh-secret key      │
+            │     · tiered model · full-mesh-state context · tools: read/run/script/edit-code     │
+            │     · proactive ranked suggestions → bus → inline tile cards (thumbs feedback)       │
+            └───────┼──────────────────────────┼────────────────────────────┼────────────────────┘
+                    │ etcd (prefs, transcripts, │ mesh audit plane           │ tofu/autoscaler
+                    │  leader, copilot state)    │ (suggestion+action+confirm)│ (provision/destroy)
+</code></pre>
+<ul>
+<li><strong>One surface, two modes.</strong> <code>mde-workbench</code> refactored in place; the slow launcher<br>
+  is deleted at parity. Super/Win summons the <strong>panel</strong> (Win10 two-pane); a toggle<br>
+  goes <strong>full-screen</strong> (iPadOS paged icon-grid + widgets, no dock).</li>
+<li><strong>Render.</strong> A custom <strong>wgpu</strong> renderer draws the tile/icon grid inside the iced<br>
+  shell — the perf rebuild. Target &lt;1s cold; skeleton placeholders; no layout shift.</li>
+<li><strong>Tiles</strong> subscribe to <strong>mde-bus</strong> topics fed by per-node mackesd workers; 4<br>
+  resizable sizes on a snap-grid, auto-grouped, arranged in the settings panel;<br>
+  click opens a detail <strong>actions menu</strong>. Copilot can author new tiles on request.</li>
+<li><strong>Copilot</strong> runs as a <strong>mackesd worker on the leader</strong> (state in etcd, follows<br>
+  leadership). It wraps <strong>openai/codex</strong> (external, pulled at runtime) in sandboxed<br>
+<code>exec</code> per request, keyed by a <strong>sealed leader-managed mesh secret</strong>, tiered model,<br>
+  grounded by a <strong>full-mesh-state context dump</strong> (reads everything incl. files).<br>
+  It is <strong>proactive</strong> (moderate): ranked suggestion cards appear <strong>inline on the<br>
+  relevant tile</strong>; clicking one opens a task <strong>mini-conversation</strong> (durable transcript,<br>
+  thumbs feedback). Offline → graceful degrade (everything else still works).</li>
+<li><strong>Execution.</strong> Approved actions run through a <strong>mackesd action worker</strong> (typed,<br>
+  audited). Default reach is <strong>whole-mesh broadcast</strong>; the standard confirm applies<br>
+  with the <strong>blast radius shown</strong>, and a <strong>preview/diff (commands + targets + effect +<br>
+  dry-run) with typed-confirm guards destructive ops</strong>. Otherwise low-friction<br>
+  (trust + full audit to the mesh audit plane). Role-gated (Lighthouse read-only).</li>
+<li><strong>DevOps</strong> = build/CI + 1-click build/deploy/rollback/logs/rerun + farm util.<br>
+<strong>Data Center</strong> = live topology + node health + 1-click full lifecycle (join/drain/<br>
+  restart/<strong>provision/destroy</strong> via the tofu/autoscaler) + cutover helpers.</li>
+<li><strong>Alerts</strong> tile with AI triage; notifyd stays separate. <strong>Voice</strong> optional via<br>
+  mde-voice-hud. Prefs/layout/transcripts in <strong>etcd</strong>. Locks with the session.</li>
+</ul>
+<h2 id="build-tracks-parallel-merged-into-one-release">Build tracks (parallel, merged into one release)</h2>
+<ol>
+<li><strong>Shell + perf</strong> — wgpu grid renderer, the two render modes, &lt;1s open, skeletons.</li>
+<li><strong>Tiles + data</strong> — tile model, mde-bus data workers, widget set, detail actions menu.</li>
+<li><strong>Search</strong> — unified omnibox, AI-ranked, instant-local + AI-stream.</li>
+<li><strong>DevOps surface</strong> — build/CI tiles + 1-click pipeline actions + farm util.</li>
+<li><strong>Data Center surface</strong> — topology + health + node-lifecycle actions (tofu/autoscaler).</li>
+<li><strong>Copilot worker</strong> — mackesd leader worker, codex exec, sealed key, bus ask/act, suggestions.</li>
+<li><strong>Action worker + confirm gate</strong> — typed/audited execution, preview/diff, whole-mesh, audit.</li>
+<li><strong>Copilot capabilities</strong> — read/run/script + code-edit (diff→apply→git), failure diagnosis.</li>
+<li><strong>Platform</strong> — settings + etcd prefs sync, theme/motion/sound/polish, wallpaper backdrop, lock.</li>
+<li><strong>Rollout</strong> — replace the old launcher, parity check, remove dead code.</li>
+</ol>
+<h2 id="acceptance-dod-7-visual-gate-lifted">Acceptance (DoD — §7, visual gate lifted)</h2>
+<ul>
+<li>Builds + <code>cargo test</code> green; <code>cargo clippy</code> clean; <strong>no raw hex / scattered metrics</strong><br>
+  outside <code>mde-theme</code> tokens (§4); <code>lint-mesh-boundary.sh</code> clean (§6).</li>
+<li><strong>Runtime-reachable smoke</strong>: the binary launches both modes; tiles render with live<br>
+  data; search returns ranked results; a DevOps and a Data Center 1-click action each<br>
+  execute through the action worker and log to the audit plane; a Copilot suggestion<br>
+  appears and its action runs through the confirm gate.</li>
+<li>Cold open <strong>&lt;1s</strong> (the 4s is gone) — measured by hand at smoke time (no CI perf gate).</li>
+<li>No stubs / <code>todo!()</code> / dead modules; every surface reachable from the binary.</li>
+</ul>
+<h2 id="risks">Risks</h2>
+<ul>
+<li><strong>wgpu-in-iced integration</strong> is the hardest unknown — embedding a custom GPU grid<br>
+  renderer in the iced shell. De-risk first (track 1) before layering features.</li>
+<li><strong>codex pulled at runtime</strong> + <strong>reads file contents</strong> + <strong>whole-mesh broadcast with<br>
+  standard confirm</strong> is a powerful, low-friction posture. Mitigations in scope: the<br>
+  destructive-op typed-confirm + dry-run preview, role-gating (Lighthouse read-only),<br>
+  and full audit. Prompt-injection on a file-reading, code-editing agent is a live<br>
+  risk accepted by the "trust + audit" lock — the audit plane is the backstop.</li>
+<li><strong>Leader-only Copilot</strong> concentrates AI on one node; mitigated by etcd state +<br>
+  seamless follow-the-leader, but a leaderless window pauses AI (UI degrades, not breaks).</li>
+<li><strong>"Everything at once"</strong> is a large release; the parallel tracks keep each<br>
+  independently testable so integration is incremental even though the cut is one.</li>
+</ul>
+<h2 id="out-of-scope-this-epic">Out of scope (this epic)</h2>
+<ul>
+<li>Accessibility beyond visual (deferred — Q94); deep keyboard nav (Q34 mouse-primary).</li>
+<li>Telemetry/usage analytics (Q83 none); recents/history (Q64 none); onboarding tour (Q71).</li>
+<li>Persistent taskbar applet (Q68); notifyd replacement (Q63 stays separate).</li>
+<li>Per-user isolation (Q82 single shared layout); codex key rotation tooling (Q93 set-once).</li>
+</ul>

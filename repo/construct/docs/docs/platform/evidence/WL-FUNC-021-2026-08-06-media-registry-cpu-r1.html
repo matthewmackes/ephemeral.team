@@ -1,0 +1,23 @@
+<h1 id="wl-func-021-media-registry-failed-probe-backoff-2026-08-06">WL-FUNC-021 — Media registry failed-probe backoff (2026-08-06)</h1>
+<p><code>MediaRegistryWorker</code> probes the local Navidrome port before publishing the<br>
+typed media registration. A persistently absent local service previously caused<br>
+that network probe to run on every 30-second tick on every media-capable seat.</p>
+<h2 id="change">Change</h2>
+<p>The worker now retains the honest <code>down</code> registration but backs off repeated<br>
+failed health probes at 30/60/120/240/300 seconds. A healthy probe or an<br>
+operator-configured record resets the delay to the normal 30-second cadence.<br>
+The shutdown select remains responsive, and no credentials or service state<br>
+are inferred from the backoff.</p>
+<p>Implementation: <code>crates/mesh/mackesd/src/workers/media_registry.rs</code>.</p>
+<h2 id="verification">Verification</h2>
+<p>Farm <code>.50</code>, slot <code>media-registry-cpu-r1</code>:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.50 MCNF_BUILD_SLOT=media-registry-cpu-r1 \
+./install-helpers/xcp-build.sh cargo test -p mackesd \
+workers::media_registry::tests::failed_health_probes_use_a_bounded_retry_ladder \
+--features async-services --locked -- --nocapture
+</code></pre>
+<p>Result: <strong>1 passed, 0 failed</strong>; 4,390 library tests filtered and all other<br>
+filtered targets passed with zero selected failures. Existing unrelated<br>
+warnings were unchanged.</p>
+<p>The source change is not installed on a live seat in this evidence slice, so<br>
+post-install CPU improvement remains an explicit acceptance gate.</p>

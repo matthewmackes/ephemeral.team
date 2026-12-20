@@ -1,0 +1,40 @@
+<h1 id="wl-func-021-cast-seek-rollback-2026-08-07">WL-FUNC-021 cast seek rollback — 2026-08-07</h1>
+<h2 id="material-finding">Material finding</h2>
+<p><code>NetworkCaster::cast_dlna</code> started the renderer with <code>Play</code> before applying a<br>
+non-zero resume position. A rejected or unreachable <code>Seek</code> therefore returned a<br>
+typed failure while leaving the renderer playing from the wrong position. This<br>
+was a real S5 cast correctness gap, independent of Dell availability.</p>
+<h2 id="production-change">Production change</h2>
+<p><code>crates/desktop/mde-media-core/src/cast.rs</code> now preserves the original <code>Seek</code><br>
+failure and sends a bounded best-effort DLNA <code>Stop</code> rollback after <code>Play</code> has<br>
+already succeeded. A rollback failure is not substituted for the useful seek<br>
+error. The new <code>soap_stop</code> builder is covered by the network fixture.</p>
+<h2 id="fixture-proof">Fixture proof</h2>
+<p><code>cast::tests::failed_dlna_seek_stops_renderer_before_reporting_rejection</code> runs a<br>
+local TCP renderer fixture that accepts:</p>
+<ol>
+<li>device description;</li>
+<li><code>SetAVTransportURI</code>;</li>
+<li><code>Play</code>;</li>
+<li>a <code>500 Seek Not Supported</code> response; and</li>
+<li>the compensating <code>Stop</code> request.</li>
+</ol>
+<p>The test asserts the returned error names <code>Seek</code> and that the fifth request is<br>
+the <code>Stop</code> SOAP action.</p>
+<h2 id="farm-gates">Farm gates</h2>
+<ul>
+<li><code>.90</code>, <code>MCNF_BUILD_SLOT=media-cast-suite-r1</code>:<br>
+<code>cargo test -p mde-media-core cast::tests -- --nocapture</code> — <strong>27 passed, 0 failed</strong>.</li>
+<li><code>.90</code>, <code>MCNF_BUILD_SLOT=media-cast-seek-final-r1</code>:<br>
+<code>cargo test -p mde-media-core failed_dlna_seek_stops_renderer_before_reporting_rejection -- --nocapture</code> — <strong>1 passed, 0 failed</strong>.</li>
+<li><code>.50</code>, <code>MCNF_BUILD_SLOT=media-cast-fmt-r3</code>: file-scoped<br>
+<code>rustfmt --edition 2021 --check crates/desktop/mde-media-core/src/cast.rs</code> — <strong>passed</strong>.</li>
+</ul>
+<p>The package-wide formatter remains unsuitable as a gate for this isolated<br>
+change because dirty, pre-existing <code>roaming.rs</code> edits are not rustfmt-clean;<br>
+the changed file itself is clean.</p>
+<h2 id="remaining-live-proof">Remaining live proof</h2>
+<p>Dell remains unreachable (<code>No route to host</code>), and no physical DLNA renderer is<br>
+available on the farm. The live renderer cast, Chromecast/mesh receiver path,<br>
+and installed two-seat owner-yield/handoff proof therefore remain open; this<br>
+fixture proves only the source-level rollback behavior.</p>

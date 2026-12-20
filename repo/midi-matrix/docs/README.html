@@ -1,0 +1,167 @@
+<h1 id="mackes-midi-matrix">mackes-midi-matrix</h1>
+<p><code>mackes-midi-matrix</code> is a Fedora Linux MIDI routing and controller-management application written in Rust. It combines a persistent MIDI daemon with a terminal user interface (TUI), giving musicians and technicians a single place to route MIDI, manage device profiles, work with SysEx, and recall scenes.</p>
+<p>The daemon owns MIDI I/O and continues running when the TUI exits, while the operator interface communicates with it through a local IPC contract. Core behavior is kept in reusable crates so routing, configuration, profiles, scenes, and UI behavior can be tested independently.</p>
+<h2 id="project-status">Project status</h2>
+<p>This repository is in foundation implementation and integration work toward v1.0. The current release line is <code>0.1.11</code>. Hardware and network interoperability features are deliberately opt-in until they have the required documentation, fixtures, and validation evidence.</p>
+<h2 id="what-it-provides">What it provides</h2>
+<ul>
+<li>Persistent <code>mackes-midi-matrixd</code> daemon for MIDI I/O and routing.</li>
+<li><code>mackes-midi-matrix</code> terminal application for operator control.</li>
+<li>Typed domain model for ports, routes, messages, devices, profiles, and scenes.</li>
+<li>JSON5 configuration with schema validation and configuration hashing.</li>
+<li>Device profiles and scenes for repeatable controller mappings and states.</li>
+<li>SysEx and device-control foundations with safeguards around writes.</li>
+<li>Local IPC separating the UI lifecycle from the daemon lifecycle.</li>
+<li>Simulator-first tests that do not require physical hardware.</li>
+</ul>
+<h2 id="architecture">Architecture</h2>
+<p>The Cargo workspace contains two applications and shared crates:</p>
+<table>
+<thead>
+<tr>
+<th>Component</th>
+<th>Responsibility</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>apps/mackes</code></td>
+<td>TUI/CLI operator application (<code>mackes-midi-matrix</code>)</td>
+</tr>
+<tr>
+<td><code>apps/mackesd</code></td>
+<td>Persistent MIDI daemon (<code>mackes-midi-matrixd</code>)</td>
+</tr>
+<tr>
+<td><code>crates/domain</code></td>
+<td>Shared domain types and contracts</td>
+</tr>
+<tr>
+<td><code>crates/config</code></td>
+<td>JSON5 loading, validation, and hashing</td>
+</tr>
+<tr>
+<td><code>crates/ipc</code></td>
+<td>Local daemon/client communication</td>
+</tr>
+<tr>
+<td><code>crates/midi-engine</code></td>
+<td>Routing, native ALSA production adapters, optional midir rollback</td>
+</tr>
+<tr>
+<td><code>crates/profiles</code></td>
+<td>Device profile loading and behavior contracts</td>
+</tr>
+<tr>
+<td><code>crates/scene-engine</code></td>
+<td>Scene state and recall logic</td>
+</tr>
+<tr>
+<td><code>crates/tui</code></td>
+<td>Reusable terminal UI components</td>
+</tr>
+<tr>
+<td><code>crates/testkit</code></td>
+<td>Fakes, fixtures, and deterministic test support</td>
+</tr>
+</tbody>
+</table>
+<p>See <code>WORKLIST.md</code> and <code>docs/decisions/</code> for governing decisions and contracts.</p>
+<h2 id="language-and-tools">Language and tools</h2>
+<ul>
+<li><strong>Language:</strong> Rust, edition 2021</li>
+<li><strong>Build:</strong> Cargo; pinned development toolchain Rust 1.97.1; crate MSRV Rust 1.85</li>
+<li><strong>Platform:</strong> Fedora Linux 44, x86_64</li>
+<li><strong>MIDI:</strong> native ALSA Sequencer on Fedora (daemon-owned); optional midir rollback and virtual ports for tests</li>
+<li><strong>TUI:</strong> <code>ratatui</code> and <code>crossterm</code></li>
+<li><strong>Data:</strong> Serde, JSON/JSON5, and SHA-256 via <code>sha2</code></li>
+<li><strong>IPC/Unix integration:</strong> <code>nix</code> and local Unix socket contracts</li>
+<li><strong>Quality tooling:</strong> Rustfmt, Clippy, Cargo tests, Python 3 checks, and release scripts</li>
+</ul>
+<h2 id="getting-started">Getting started</h2>
+<p>The governed WYSIWYG platform plan, Luna task packets, device feature inventory, and technical<br>
+source audit are in <a href="docs/wysiwyg-platform-epic.md"><code>docs/wysiwyg-platform-epic.md</code></a> and<br>
+<a href="docs/device-feature-inventory.md"><code>docs/device-feature-inventory.md</code></a>. The canonical backlog is<br>
+<a href="WORKLIST.md"><code>WORKLIST.md</code></a>, where W144–W152 track delivery and qualification.</p>
+<p>Install the Fedora prerequisites described in <a href="docs/tooling.md"><code>docs/tooling.md</code></a>, then verify the repository:</p>
+<pre><code class="language-bash">./scripts/verify-repository.sh
+</code></pre>
+<p>Build and run either application:</p>
+<pre><code class="language-bash">cargo build --workspace --all-targets
+cargo run --package mackes-midi-matrix
+cargo run --package mackesd
+</code></pre>
+<p>Launch the interactive terminal UI with <code>mackes-midi-matrix</code> (or <code>mackes-midi-matrix tui</code>).<br>
+The primary shell has five task sections: Live, Map Controls, Scenes, Devices, and System.<br>
+Use the arrow keys (or <code>h</code>/<code>j</code>/<code>k</code>/<code>l</code>) to move, <code>Enter</code> to select, <code>Esc</code> to go back, and <code>?</code><br>
+for contextual help. Map Controls exposes controller assignments in musical language and<br>
+supports immediate enable/disable (<code>e</code>), curve (<code>c</code>), inversion (<code>i</code>), explicit replacement<br>
+(<code>r</code> twice), deletion (<code>x</code>), and bounded Undo (<code>u</code>). The previous numbered workspaces remain<br>
+available only as a compatibility path while legacy capabilities are being rehomed under System.<br>
+The UI restores the terminal state on normal and error exits.</p>
+<p>Scenes can also be selected exactly from the CLI with <code>mackes-midi-matrix scene select &lt;scene-id&gt;</code>;<br>
+the daemon validates the active catalog and persists the selection.<br>
+Executable MIDI actions can be added atomically with <code>scene action-add &lt;config&gt; &lt;project&gt; &lt;scene&gt;
+&lt;action-id&gt; &lt;description&gt; &lt;destination&gt; &lt;midi-hex&gt; [--unsafe]</code>; the payload may be a valid CC,<br>
+Program Change, note, or framed SysEx message.<br>
+Use <code>--depends-on=&lt;action-id&gt;</code> to place the new action after an existing action in the scene plan.<br>
+Remove an action with <code>scene action-remove &lt;config&gt; &lt;project&gt; &lt;scene&gt; &lt;action-id&gt;</code>; removal is<br>
+rejected when another action depends on it.<br>
+Scene action records may additionally declare a validated <code>destination</code> and complete MIDI <code>message</code><br>
+payload for executable scene operations; legacy metadata-only actions remain supported.</p>
+<p>For system-wide installation and service operation, see <a href="docs/installation-fedora.md"><code>docs/installation-fedora.md</code></a>.</p>
+<h3 id="device-and-sysex-commands">Device and SysEx commands</h3>
+<p>The CLI exposes the same daemon-owned validation boundary used by the TUI. Device controls<br>
+require a profile control label, a one-based channel, a value within the profile range, a<br>
+registered output endpoint, and an explicit confirmation flag:</p>
+<pre><code class="language-bash">mackes-midi-matrix device-control eventide.micropitch Mix 1 64 &lt;output-id&gt; --confirm
+mackes-midi-matrix device-query &lt;profile-id&gt; &lt;query-id&gt;
+</code></pre>
+<p>Raw SysEx is bounded to 1–1024 bytes, must be written as framed <code>F0 ... F7</code> hexadecimal, and<br>
+also requires explicit confirmation and a registered output:</p>
+<pre><code class="language-bash">mackes-midi-matrix sysex &lt;output-id&gt; &quot;F0 7D 01 02 F7&quot; --confirm
+</code></pre>
+<p>Both commands fail closed for unknown profiles or controls, invalid MIDI ranges, malformed<br>
+SysEx, unavailable destinations, or missing confirmation. Querying devices and inspecting<br>
+Route inspection remains read-only; <code>routes apply &lt;routes.json&gt;</code> performs an explicit,<br>
+bounded atomic route replacement through the daemon.</p>
+<h2 id="verification-and-testing">Verification and testing</h2>
+<p>The default suite is deterministic and must not require hardware, network peers, privileged paths, sleeps, or external services:</p>
+<pre><code class="language-bash">cargo fmt --check
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo test --workspace --all-features
+</code></pre>
+<p>Hardware and RTP/network interoperability tests are ignored by default, require explicit features and named targets, and follow the safety rules in <a href="docs/testing.md"><code>docs/testing.md</code></a> and <a href="docs/hardware-qualification.md"><code>docs/hardware-qualification.md</code></a>.</p>
+<h2 id="test-release-qualification">Test-release qualification</h2>
+<p>The current release is <code>0.1.11</code>. Recreate its Fedora/Linux x86_64 bundle with:</p>
+<p>The published release is available at<br>
+<a href="https://github.com/matthewmackes/mackes-midi-matrix/releases/tag/v0.1.11"><code>v0.1.11</code></a>,<br>
+with assets named <code>mackes-midi-matrix-0.1.11-linux-x86_64.tar.gz</code> and its <code>.sha256</code><br>
+manifest.</p>
+<pre><code class="language-bash">cargo build --workspace --release --locked
+bash scripts/package-release.sh 0.1.11
+(cd dist &amp;&amp; sha256sum -c mackes-midi-matrix-0.1.11-linux-x86_64.tar.gz.sha256)
+</code></pre>
+<p>The bundle contains both binaries, the Fedora installer and service unit, the locked dependency<br>
+file, documentation, license, release notes, and a checksum manifest. The automated release gate<br>
+verifies formatting, repository policy, workspace tests and documentation,<br>
+strict Clippy, optimized routing throughput, hermetic integration scenarios, and installer<br>
+preflight. Physical MIDI cabling, device writes, independent RTP-MIDI peers, and long-duration<br>
+hardware/network soaks remain explicit post-release qualification activities.</p>
+<h2 id="safety-and-contributing">Safety and contributing</h2>
+<p>Hardware writes, bulk dumps, and dense MIDI traffic are potentially destructive. Such tests are opt-in, display their exact destination and operation, and require explicit confirmation. Do not guess vendor SysEx bytes, checksums, LED messages, or reply semantics: changes must be supported by cited documentation, redacted fixtures, or physical validation.</p>
+<p>Read <code>WORKLIST.md</code>, relevant ADRs, and <a href="CONTRIBUTING.md"><code>CONTRIBUTING.md</code></a> before contributing. Security concerns belong in <a href="SECURITY.md"><code>SECURITY.md</code></a>. The project is licensed under the MIT License (<code>LICENSE</code>).</p>
+<p>The five-section navigation migration is tracked in <a href="docs/task-capability-parity.md"><code>docs/task-capability-parity.md</code></a>;<br>
+legacy capabilities remain available until their parity row is proven.<br>
+The first-time operator walkthrough and rollback notes are in<br>
+<a href="docs/release-notes-0.1.11.md"><code>docs/release-notes-0.1.11.md</code></a>.</p>
+<h2 id="goals">Goals</h2>
+<ol>
+<li>Provide reliable, low-latency MIDI routing on Fedora Linux.</li>
+<li>Make complex controller setups reproducible through profiles and scenes.</li>
+<li>Keep the MIDI service available independently of the terminal UI.</li>
+<li>Make device-control and SysEx workflows observable, reviewable, and safe.</li>
+<li>Support deterministic simulator-based development before hardware testing.</li>
+<li>Build a maintainable Rust foundation for future hardware and RTP-MIDI interoperability.</li>
+</ol>
+<p>Near-term work is tracked in <a href="WORKLIST.md"><code>WORKLIST.md</code></a>, the canonical implementation backlog.</p>

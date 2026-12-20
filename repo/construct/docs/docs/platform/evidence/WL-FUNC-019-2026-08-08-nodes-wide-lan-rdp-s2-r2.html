@@ -1,0 +1,38 @@
+<h1 id="wl-func-019-nodes-wide-lan-rdp-correction-2026-08-08">WL-FUNC-019 Nodes wide-LAN RDP correction — 2026-08-08</h1>
+<h2 id="live-diagnosis">Live diagnosis</h2>
+<p>The active seat at <code>172.20.0.15</code> and Dell at <code>172.20.146.225</code> both carry the<br>
+physical LAN as <code>172.20.0.0/16</code>. Their probe logs correctly refuse an automatic<br>
+65,536-address sweep and report that ordinary passive RDP does not advertise a<br>
+discoverable service. Neither node has an operator <code>probe-targets.toml</code> entry.</p>
+<p>The seat's resolved physical-neighbor set contained six addresses. A bounded<br>
+TCP 3389 check of exactly those observed addresses found no open RDP listener,<br>
+and neither current probe inventory contained an RDP service. This means the<br>
+specific Windows address was not observable from the available live evidence;<br>
+its IP is still required for an explicit-target live round trip if it remains<br>
+quiet.</p>
+<h2 id="nodes-path-defect-and-correction">Nodes-path defect and correction</h2>
+<p>The Nodes producer did not consume the probe resolver's wide-LAN fallback. Its<br>
+active <code>unit_aggregator::lan_scan</code> always swept only the <code>/24</code> derived from the<br>
+local address and rejected ARP/mDNS candidates in every other <code>/24</code>, even when<br>
+the host's real interface prefix was <code>/16</code>. Thus an already-observed Windows<br>
+host could enter <code>probe-inventory.json</code> yet remain absent from Nodes.</p>
+<p>The Nodes scan environment now imports only the shared resolver's validated,<br>
+bounded wide-LAN neighbors. Those candidates have already passed physical<br>
+interface, real-prefix, unicast, self, duplicate, and 128-entry limit checks;<br>
+Nodes fingerprints them against its existing bounded port set, including RDP<br>
+on TCP 3389. It does not expand or sweep the <code>/16</code>.</p>
+<h2 id="verification">Verification</h2>
+<ul>
+<li>Farm 9 (<code>.50</code>), isolated slot <code>func019-win-nodes-fmt-r1</code>: targeted<br>
+<code>rustfmt --check</code> passed for <code>unit_aggregator/lan_scan.rs</code>.</li>
+<li>Farm 193 (<code>.90</code>), warm isolated slot <code>arch010-small-profile-r2</code>: focused test<br>
+<code>observed_wide_lan_neighbor_reaches_rdp_fingerprint</code> passed, one passed and<br>
+  zero failed. The fixture places the node at <code>172.20.146.225</code>, the observed<br>
+  Windows host at <code>172.20.145.77</code>, and proves RDP classification across the<br>
+  otherwise-discarded <code>/24</code> boundary.</li>
+</ul>
+<h2 id="remaining-boundary">Remaining boundary</h2>
+<p>This source correction is not yet installed on a seat. A completely quiet<br>
+Windows host cannot be inferred without an address or advertisement; provide<br>
+its IP through the governed explicit-target route, then install a corrected<br>
+build and capture the Nodes-to-RDP live round trip before closing FUNC-019.</p>

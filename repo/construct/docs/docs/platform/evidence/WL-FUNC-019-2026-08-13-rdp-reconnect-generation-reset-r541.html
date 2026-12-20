@@ -1,0 +1,38 @@
+<h1 id="wl-func-019-windows-rdp-reconnect-generation-reset-r541">WL-FUNC-019 — Windows RDP reconnect generation reset (r541)</h1>
+<h2 id="production-result">Production result</h2>
+<p><code>mde-vdi-rdp</code> now opens each successfully authenticated RDP transport as a new<br>
+one-use state generation. Before the replacement transport receives focus, the<br>
+session discards queued clicks, keys, synthesized held modifiers, and cached<br>
+pointer position from the retired connection. It also replaces the old Windows<br>
+framebuffer with an opaque-black full-damage frame until the new transport<br>
+paints.</p>
+<p>This closes a reconnect race where input queued immediately before disconnect<br>
+could otherwise act on a different Windows screen, and where pixels from the<br>
+retired connection could remain visible without evidence from the replacement<br>
+transport. Failed handshakes do not reset the retained session because the<br>
+generation boundary runs only after the new handshake succeeds.</p>
+<p>The hostile regression paints an old-generation pixel, queues Ctrl+A and a<br>
+pointer move, enters a replacement generation, and proves that no input,<br>
+modifier, pointer, or pixel authority survives. It then proves the first new key<br>
+is cleanly admitted without the retired Ctrl state.</p>
+<h2 id="farm-evidence">Farm evidence</h2>
+<ul>
+<li><code>.170</code>, slot 1: exact focused regression passed 1/1:<br>
+<code>cargo test -p mde-vdi-rdp --features live-connect session::tests::replacement_connection_cannot_replay_retired_input_or_pixels -- --exact --nocapture</code>.</li>
+<li>BigBoy <code>.130</code>, slot 1: strict all-target/all-feature Clippy passed:<br>
+<code>cargo clippy -p mde-vdi-rdp --all-targets --all-features -- -D warnings</code>.</li>
+<li>BigBoy <code>.130</code>, slot 1: production all-target/all-feature build passed:<br>
+<code>cargo build -p mde-vdi-rdp --all-targets --all-features</code>.</li>
+<li><code>.170</code>, slot 2: package <code>cargo fmt -p mde-vdi-rdp -- --check</code> was run once<br>
+  and remains red on pre-existing Rust 1.94 formatting drift in <code>clipboard.rs</code>,<br>
+<code>lib.rs</code>, and regions of <code>session.rs</code> outside this slice. No unrelated<br>
+  formatting rewrite was taken.</li>
+<li>Scoped <code>git diff --check</code> passed for both production files and this evidence.</li>
+</ul>
+<h2 id="remaining-func-019-acceptance">Remaining FUNC-019 acceptance</h2>
+<p>Pre-release work still includes the final audit of universal-resource action<br>
+routes and any concrete Windows RDP clipboard/lifecycle/readiness gaps outside<br>
+this reconnect boundary. The first full release must carry the signed runtime<br>
+and publisher credentials. Authenticated Windows login/render, reconnect,<br>
+clipboard/input, recovery, and one-node live acceptance remain deferred and<br>
+non-blocking until after that release.</p>

@@ -1,0 +1,50 @@
+<h1 id="avdecc-mock-harness-runbook">AVDECC Mock Harness Runbook</h1>
+<p>Date: 2026-02-22<br>
+Worklist tasks: <code>T015</code>, <code>T016</code></p>
+<h2 id="purpose">Purpose</h2>
+<p>Provide deterministic AVDECC workflow validation in CI/hardware-light environments for:<br>
+- ADP discovery<br>
+- AECP READ_DESCRIPTOR<br>
+- AECP GET/SET stream format<br>
+- ACMP CONNECT/DISCONNECT</p>
+<p>The harness uses an in-memory packet transport by default and includes an optional raw-socket responder for local privileged testing.</p>
+<h2 id="mock-pdu-framing">Mock PDU Framing</h2>
+<p>The mock codec now uses IEEE 1722.1-inspired binary PDUs (no JSON body framing):</p>
+<ul>
+<li>Header layout: <code>subtype (0x7A)</code> + <code>version</code> + <code>message_type</code> + <code>status</code> + <code>payload_length</code></li>
+<li>Message families covered: ADP, AECP, ACMP, and error frames</li>
+<li>Payloads use fixed-width binary fields (<code>uint16/uint64</code>) plus bounded length-prefixed UTF-8 strings where needed</li>
+<li>In-memory transport remains default/CI-safe; raw-socket path continues to wrap the same binary PDUs in Ethernet frames</li>
+</ul>
+<h2 id="files">Files</h2>
+<ul>
+<li>Mock harness: <code>tests/mock_avdecc_device.py</code></li>
+<li>Integration tests: <code>tests/test_avdecc_mock_integration.py</code></li>
+<li>Cache lifecycle tests: <code>tests/test_avdecc_aem_cache.py</code></li>
+</ul>
+<h2 id="ci-safe-invocation-recommended">CI-safe invocation (recommended)</h2>
+<pre><code class="language-bash">pytest tests/test_avdecc_mock_integration.py -m avdecc_mock -q
+pytest tests/test_avdecc_aem_cache.py -q
+pytest tests/test_avdecc_mock_packet_codec.py -m avdecc_mock -q
+</code></pre>
+<p>These commands do not require AVB hardware and should pass in regular CI runners.</p>
+<h2 id="optional-raw-socket-validation">Optional raw-socket validation</h2>
+<p>Raw responder checks are permission-gated. When CAP_NET_RAW/root is unavailable, raw-socket tests skip with explicit reason.</p>
+<pre><code class="language-bash">MAP2_AVDECC_MOCK_INTERFACE=lo pytest tests/test_avdecc_mock_integration.py -k raw_socket -q
+</code></pre>
+<p>If permission is available, the test starts/stops <code>RawSocketAvdeccResponder</code>.<br>
+If unavailable, skip behavior is expected and not a failure.</p>
+<h2 id="troubleshooting">Troubleshooting</h2>
+<ul>
+<li><code>CAP_NET_RAW or root privileges are required</code></li>
+<li>Run raw-socket checks with elevated privileges or keep using CI-safe in-memory mode.</li>
+<li><code>No such device</code> for interface</li>
+<li>Set <code>MAP2_AVDECC_MOCK_INTERFACE</code> to a valid local interface (for example <code>lo</code> or a test NIC).</li>
+<li><code>unsupported descriptor_type</code></li>
+<li>Use supported descriptor families in tests: <code>entity</code>, <code>configuration</code>, <code>stream_input</code>, <code>stream_output</code>.</li>
+</ul>
+<h2 id="notes">Notes</h2>
+<ul>
+<li>Profiles are deterministic (<code>8x8</code> and <code>16x16</code>) for repeatable stream-index coverage.</li>
+<li>Route-level integration test (<code>test_mock_harness_routes_cover_discovery_model_format_and_acmp</code>) validates that mock workflows drive backend AVDECC endpoints without hardware.</li>
+</ul>

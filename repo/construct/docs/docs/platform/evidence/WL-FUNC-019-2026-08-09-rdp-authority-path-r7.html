@@ -1,0 +1,68 @@
+<h1 id="wl-func-019-authenticated-windows-rdp-path-audit-2026-08-09">WL-FUNC-019 authenticated Windows RDP path audit — 2026-08-09</h1>
+<h2 id="outcome">Outcome</h2>
+<p>The live credential implementation is not the reason the discovered target<br>
+fails to ask for a Windows login. The production Chooser already prompts for an<br>
+external endpoint with no sealed credential, keeps the password in a masked and<br>
+Debug-redacted buffer, and passes it only in memory to the RDP client.</p>
+<p>The discovered resource card cannot safely reach that path yet. It is admitted<br>
+as an approval-gated <code>Desktop</code> with a capability-bound RDP <code>Connect</code> action, but<br>
+the active resource UI renders a non-service card as inspection-only. Treating<br>
+that catalog card as an operator-authored <code>Manual</code> source was rejected during<br>
+this audit because it would:</p>
+<ul>
+<li>make publisher-owned identity and endpoint data editable/removable through<br>
+  the manual-source preferences and add/remove actions; and</li>
+<li>bypass the existing accepted-receipt resource router.</li>
+</ul>
+<p>No production code was changed. The unsafe projection was removed before this<br>
+evidence was recorded.</p>
+<h2 id="production-authority-path">Production authority path</h2>
+<ol>
+<li><code>ChooserState::default</code> constructs <code>ResourceBrowserState</code> with only the<br>
+   fixed <code>resource-publisher-hmac</code> systemd credential. Without a valid detached<br>
+   publisher proof, the catalog remains an explicit read-only compatibility<br>
+   view and cannot drive actions.</li>
+<li>The probed trusted-LAN RDP card declares <code>AuthStatus::Required</code>,<br>
+<code>AuthMethod::LocalApproval</code>, and <code>Connect/RequiresApproval</code> bound to the exact<br>
+   RDP transport and native client fingerprints.</li>
+<li>The daemon resource router supports typed VDI Connect and routes an accepted<br>
+   request only to the VDI session authority. It rejects any card action whose<br>
+   availability is not <code>Ready</code>.</li>
+<li>The shell resource publisher currently has Workload and Android authority<br>
+   request variants, but no VDI request/receipt path and no local-approval<br>
+   transition that republishes the same card action as <code>Ready</code>.</li>
+<li>Only after an accepted, fully correlated VDI receipt may the existing<br>
+   external-endpoint flow resolve the Windows login. An absent credential raises<br>
+   the masked prompt; a bare mesh identity is rejected by live RDP; the secret is<br>
+   exposed only when constructing <code>RdpConfig</code> in memory.</li>
+</ol>
+<p>A card click by itself is therefore not treated as execution of local approval.<br>
+The repository already has a stronger receipt router, and bypassing it would<br>
+violate the capability/action generation boundary.</p>
+<h2 id="focused-farm-verification">Focused farm verification</h2>
+<p>Machine 196 (<code>172.20.0.196</code>), slot <code>func019-rdp-auth-r7</code>:</p>
+<ul>
+<li>resource publisher credential loader exact/bounded/non-following refusal:<br>
+  2 passed;</li>
+<li>external endpoint with no sealed credential raises the one-time prompt:<br>
+  1 passed;</li>
+<li>live RDP rejects mesh identity without a guest OS login:<br>
+  1 passed with <code>live-vdi</code>;</li>
+<li>exact VDI Connect routes only through the session authority:<br>
+  1 passed in the <code>mackesd</code> async-services library;</li>
+<li>stale or unavailable resource actions fail closed:<br>
+  1 passed in the same authority suite.</li>
+</ul>
+<p>The first accidental <code>--exact</code> invocation matched zero tests and is excluded;<br>
+the corrected focused invocation above passed one test. No broad suite, live<br>
+seat restart, credential mutation, or RDP login attempt was performed.</p>
+<h2 id="remaining-live-inputs-and-implementation-blocker">Remaining live inputs and implementation blocker</h2>
+<p>Authenticated render proof for <code>172.20.146.54:3389</code> requires all of:</p>
+<ul>
+<li>the approved <code>resource/publisher-hmac</code> secret distributed to the seat;</li>
+<li>a typed local-approval transition plus shell VDI invocation/accepted-receipt<br>
+  handoff for the exact catalog revision, card, action, transport, and client;</li>
+<li>an operator-supplied Windows username and password through the masked prompt.</li>
+</ul>
+<p>The publisher HMAC and Windows password are independent credentials. Neither was<br>
+invented, read, persisted, logged, or installed by this audit.</p>

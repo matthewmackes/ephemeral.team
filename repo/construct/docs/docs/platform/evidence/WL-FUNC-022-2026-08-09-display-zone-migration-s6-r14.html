@@ -1,0 +1,50 @@
+<h1 id="wl-func-022-s6-display-zone-migration-hard-cut-r14-2026-08-09">WL-FUNC-022 S6 display-zone migration hard cut r14 — 2026-08-09</h1>
+<h2 id="scope">Scope</h2>
+<p>This checkpoint implements the narrow upgrade hard cut for the shell-owned<br>
+display-zone preference. It does not claim the rest of S6 or FUNC-022 complete.</p>
+<ul>
+<li><code>settings-clock.json</code> now stores a named IANA zone string, not the retired<br>
+  five-variant <code>ClockZone</code> enum or an atomic numeric index.</li>
+<li>Exactly the five serialized legacy values migrate once:<br>
+<code>eastern_standard</code> → <code>America/New_York</code>, <code>central_standard</code> →<br>
+<code>America/Chicago</code>, <code>mountain_standard</code> → <code>America/Denver</code>,<br>
+<code>pacific_standard</code> → <code>America/Los_Angeles</code>, and <code>utc</code> → <code>UTC</code>.</li>
+<li>Migration writes pretty JSON to a sibling temporary file and renames it over<br>
+<code>settings-clock.json</code>. A failed replacement falls back safely instead of<br>
+  claiming a migration that was not persisted.</li>
+<li>Unknown legacy-looking values, malformed JSON, unknown fields, and IANA names<br>
+  absent from Jiff's configured zoneinfo database fail to the deterministic<br>
+  Eastern default without rewriting the rejected file.</li>
+<li>The migration reads only the explicit <code>settings-clock.json</code> path. A focused<br>
+  fixture places <code>timers-alarms.json</code> beside it and proves that file remains<br>
+  byte-for-byte untouched. No alarm or timer is imported into the daemon Clock<br>
+  database.</li>
+<li>Live display offsets continue to come from workspace-pinned Jiff and platform<br>
+  zoneinfo. The old enum/index timezone authority was removed; the five visible<br>
+  Settings choices are now labels over IANA identifiers only.</li>
+</ul>
+<h2 id="focused-farm-verification">Focused farm verification</h2>
+<p>Host: machine 9 (<code>172.20.0.50</code>)</p>
+<p>Slot: <code>func022-zone-migration-r14</code></p>
+<p>Commands:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.50 MCNF_BUILD_SLOT=func022-zone-migration-r14 install-helpers/xcp-build.sh cargo test --locked -p mde-shell-egui persisted_config_tests::clock_config_ -- --nocapture
+MCNF_BUILD_HOST=172.20.0.50 MCNF_BUILD_SLOT=func022-zone-migration-r14 install-helpers/xcp-build.sh cargo test --locked -p mde-shell-egui timers::tests::exact_iana_zoneinfo_handles_dst_and_refuses_unknown_zones -- --exact --nocapture
+MCNF_BUILD_HOST=172.20.0.50 MCNF_BUILD_SLOT=func022-zone-migration-r14 install-helpers/xcp-build.sh cargo test --locked -p mde-shell-egui timers::tests::shell_has_no_scheduling_or_store_authority -- --exact --nocapture
+ssh machine-9 'rustfmt --edition 2021 --check crates/desktop/mde-shell-egui/src/timers.rs crates/desktop/mde-shell-egui/src/system/mod.rs'
+</code></pre>
+<p>Results:</p>
+<ul>
+<li>display-zone migration/refusal/non-import tests: <strong>3 passed, 0 failed</strong>;</li>
+<li>exact Jiff IANA/DST/refusal test: <strong>1 passed, 0 failed</strong>;</li>
+<li>shell scheduling/store-authority guard: <strong>1 passed, 0 failed</strong>;</li>
+<li>changed-file Rust formatting check: <strong>passed</strong>;</li>
+<li><code>git diff --check</code>: <strong>passed</strong>.</li>
+</ul>
+<p>The focused build emitted existing workspace warning debt, including warnings<br>
+from concurrently edited device-control files; no warning was introduced as a<br>
+failure or treated as proof for this checkpoint.</p>
+<h2 id="remaining-blockers">Remaining blockers</h2>
+<p>FUNC-022 remains <code>Remaining</code>. S6 still needs package/service and documentation<br>
+cutover, installed payload checks, fresh-install and upgrade proof, and named<br>
+live-seat/fleet evidence. Other epic gaps listed in the active worklist also<br>
+remain outside this checkpoint.</p>

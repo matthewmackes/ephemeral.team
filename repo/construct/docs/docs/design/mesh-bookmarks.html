@@ -1,0 +1,620 @@
+<h1 id="mesh-browser-bookmarks-synced-bookmarks-a-sandboxed-servo-browser-an-ad-blocker-service-bookmarks-110">Mesh Browser + Bookmarks — synced bookmarks, a sandboxed Servo browser, an ad-blocker service (BOOKMARKS-1..10)</h1>
+<blockquote>
+<p><strong>Status: LOCKED 2026-07-02</strong> — a 100-question operator survey (+ the earlier core<br>
+survey), evolved live from a "Vault" brief. A Browser-owned bookmark panel in the<br>
+magic-mesh shell: import bookmarks from every major browser, manage them as a<br>
+mesh-synced CRDT collection, browse the web in an <strong>out-of-process sandboxed Servo<br>
+engine</strong>, all filtered by a <strong>mesh-wide ad-blocker service</strong>.</p>
+<p><strong>⚠️ PIVOTS captured (operator, mid-survey):</strong><br>
+- <strong>NO credential/password handling at all.</strong> The Firefox NSS/logins/Primary-Password<br>
+  half of the original brief is <strong>dropped entirely</strong> — bookmarks only, no password<br>
+  reading, no <code>libnss3</code>, no saving passwords anywhere.<br>
+- The Servo side is a <strong>real interactive browser</strong> (links, tabs, address bar,<br>
+  back/forward, JS-on), not a read-only preview.<br>
+- <strong>Carbon Design</strong> for the GUI (via the platform §4 mde-egui <code>Style</code> tokens).<br>
+- Build <strong>all-at-once</strong>, <strong>fleet-wide default-on</strong> at release; Servo <strong>always in the<br>
+  workspace build</strong>.</p>
+<p><strong>Integration pivot 2026-08-07:</strong> the Browser now owns the bookmark/provider panel;<br>
+there is no separate Bookmark shell surface or standalone bookmark client. The<br>
+collection, worker, and Bus contracts remain unchanged, with no data migration or<br>
+legacy route redirect.</p>
+</blockquote>
+<h2 id="the-locks-grouped">The locks (grouped)</h2>
+<h3 id="bookmarks-model-crdt">Bookmarks — model + CRDT</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Q1</td>
+<td>Per-bookmark <strong>UUID</strong> minted at creation (the CRDT key).</td>
+</tr>
+<tr>
+<td>Q2</td>
+<td><strong>Strict tree</strong>, one parent per item.</td>
+</tr>
+<tr>
+<td>Q3</td>
+<td><strong>Fractional indexing</strong> (LSEQ-style order keys) for manual order — drag = one op, no renumber storms.</td>
+</tr>
+<tr>
+<td>Q4</td>
+<td><strong>No tombstones — LWW on delete</strong> (operator's call; accepted resurrection edge).</td>
+</tr>
+<tr>
+<td>Q5</td>
+<td><strong>Hybrid Logical Clock</strong> (wall+counter+node-id) decides LWW.</td>
+</tr>
+<tr>
+<td>Q6</td>
+<td>Favicons in a <strong>content-addressed, deduped store</strong>, synced lazily.</td>
+</tr>
+<tr>
+<td>Q7</td>
+<td>Fields: title, url, favicon-ref, tags, notes, added+modified, source.</td>
+</tr>
+<tr>
+<td>Q8/Q61</td>
+<td><strong>One shared collection for the whole mesh</strong> (all users).</td>
+</tr>
+<tr>
+<td>Q64</td>
+<td>Each op carries <strong>author user-id + node-id</strong>; the worker only writes ops for the local authenticated user.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="import">Import</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Q9</td>
+<td><strong>Manual file/dir picker + format auto-detect</strong> (no auto-scan). If a dir holds multiple profiles, list them; else import the file.</td>
+</tr>
+<tr>
+<td>R1/Q13</td>
+<td>Importers: <strong>Firefox <code>places.sqlite</code> (bookmarks only), Chromium <code>Bookmarks</code> JSON, universal Netscape HTML</strong> (Safari via its HTML export — no native plist).</td>
+</tr>
+<tr>
+<td>Q11</td>
+<td>Firefox tags → <code>tags[]</code> on the bookmark (not tag-folders).</td>
+</tr>
+<tr>
+<td>Q12</td>
+<td>Chromium roots → named subfolders (<code>Bookmarks Bar</code>/<code>Other</code>/<code>Mobile</code>) under <code>Imported/&lt;Browser&gt;</code>.</td>
+</tr>
+<tr>
+<td>Q14</td>
+<td><strong>Full HTML parse</strong> (nested folders + titles + dates + tags/icons).</td>
+</tr>
+<tr>
+<td>Q15</td>
+<td>Dedup by <strong>normalized URL</strong> (lowercase host, strip trailing-slash + fragment + tracking params).</td>
+</tr>
+<tr>
+<td>Q16</td>
+<td>Import collision → <strong>keep existing in place</strong>, refresh title/favicon, don't duplicate; add only new URLs. Idempotent re-import.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="mesh-sync">Mesh sync</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Q17</td>
+<td><strong>Per-node append-only op segments</strong> in a Syncthing-shared folder; peers replay + CRDT-merge (no file conflicts).</td>
+</tr>
+<tr>
+<td>Q18</td>
+<td><strong>All enrolled nodes</strong> by default, opt-out per node.</td>
+</tr>
+<tr>
+<td>Q19</td>
+<td>New node <strong>replays all segments</strong> to converge (no special bootstrap RPC).</td>
+</tr>
+<tr>
+<td>Q20</td>
+<td><strong>Snapshot + prune superseded ops</strong>, bounded tail (prune horizon &gt; max offline window).</td>
+</tr>
+<tr>
+<td>Q21</td>
+<td><strong>Offline-first</strong>: edit freely offline, subtle freshness indicator, silent CRDT converge on reconnect.</td>
+</tr>
+<tr>
+<td>Q22</td>
+<td><strong>In-memory indexed tree + virtualized render + incremental merge</strong> (snappy at 10k+).</td>
+</tr>
+<tr>
+<td>Q23</td>
+<td><strong>Silent LWW</strong> but a transient "changed elsewhere" flag on the item.</td>
+</tr>
+<tr>
+<td>Q24</td>
+<td>Rides the <strong>existing encrypted mesh Syncthing substrate</strong>; all enrolled members read/write.</td>
+</tr>
+<tr>
+<td>Q90</td>
+<td>Ops <strong>flushed periodically</strong> (in-memory + periodic flush durability).</td>
+</tr>
+<tr>
+<td>Q91</td>
+<td>Sync down → <strong>full local editing continues</strong>, "not syncing" indicator, auto-resume.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="manager-ui-carbon-4">Manager UI (Carbon §4)</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Carbon</td>
+<td><strong>Carbon Design via mde-egui <code>Style</code> tokens</strong> (type/spacing/DANGER-WARN-OK color ramp) — no raw hex; matches the platform §4 discipline + the honest-empty-state idiom.</td>
+</tr>
+<tr>
+<td>Q25</td>
+<td><strong>Left folder-tree + main list + preview/detail pane</strong> (three regions).</td>
+</tr>
+<tr>
+<td>Q26</td>
+<td>Add via <strong>+ dialog, add-from-preview, paste-URL, keyboard shortcut</strong>.</td>
+</tr>
+<tr>
+<td>Q27</td>
+<td>Search = <strong>title + URL</strong> (live).</td>
+</tr>
+<tr>
+<td>Q28</td>
+<td><strong>Tags kept from import (searchable-later), no active tags UI</strong> (trimmed).</td>
+</tr>
+<tr>
+<td>Q29</td>
+<td><strong>Drag reorder + drag-onto-folder move</strong> (incl. multi-select), reuse the shell DnD.</td>
+</tr>
+<tr>
+<td>Q30</td>
+<td>Folders: <strong>create/rename/nest/delete</strong> (confirm on non-empty), reorder.</td>
+</tr>
+<tr>
+<td>Q31</td>
+<td><strong>Manual order default + optional sort-by</strong> name/url/added/recent (view pref, per-folder).</td>
+</tr>
+<tr>
+<td>Q32</td>
+<td><strong>Ctrl/Shift multi-select → bulk</strong> move/delete/open-all/copy-URLs.</td>
+</tr>
+<tr>
+<td>Q79</td>
+<td>Bookmark open: <strong>double-click → new browser tab</strong>; single-click selects.</td>
+</tr>
+<tr>
+<td>Q89</td>
+<td><strong>Clean distinct honest error/empty states</strong> (match the platform <code>honest_*_state</code> idiom + Style DANGER/WARN).</td>
+</tr>
+</tbody>
+</table>
+<h3 id="the-servo-browser-interactive">The Servo browser (interactive)</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Q2(orig)</td>
+<td><strong>Out-of-process Servo helper</strong> (<code>mde-web-preview</code> bin); surface talks IPC + gets the texture.</td>
+</tr>
+<tr>
+<td>Q33</td>
+<td>A <strong>real interactive browser</strong> — clickable links, navigation, back/forward, address bar.</td>
+</tr>
+<tr>
+<td>Q34</td>
+<td><strong>Multiple tabs</strong> (one Servo instance, per-tab WebViews).</td>
+</tr>
+<tr>
+<td>Q35</td>
+<td>Full chrome: <strong>address bar + back/forward/reload/stop + progress + title + ad-block toggle/count</strong>.</td>
+</tr>
+<tr>
+<td>Q36</td>
+<td><strong>JS on by default</strong> (interactive browser).</td>
+</tr>
+<tr>
+<td>Q72</td>
+<td>Media/canvas/WebGL: <strong>support what Servo supports, honest degrade</strong>.</td>
+</tr>
+<tr>
+<td>Q65</td>
+<td><strong>Track Servo monthly</strong> releases.</td>
+</tr>
+<tr>
+<td>Q66</td>
+<td><strong>GPU required</strong> (wgpu); policy disables the browser on GPU-less nodes.</td>
+</tr>
+<tr>
+<td>Q68</td>
+<td><strong>Lazy first-launch</strong> ("starting browser…") + keep one warm helper.</td>
+</tr>
+<tr>
+<td>Q4(orig)</td>
+<td>Preview/browse <strong>off by default until the user acts</strong>; URL allowlist; honest offline.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="security-sandbox-privacy">Security / sandbox / privacy</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Q37</td>
+<td>Helper sandbox: <strong>user namespace + seccomp-bpf + minimal caps + no-new-privs</strong>.</td>
+</tr>
+<tr>
+<td>Q38</td>
+<td><strong>Network egress UNRESTRICTED</strong> (only the ad-blocker filters) — ⚠️ <strong>accepted residual risk</strong> (a compromised engine keeps network reach; full containment would need the declined egress proxy).</td>
+</tr>
+<tr>
+<td>Q39</td>
+<td>FS: <strong>read-only minimal rootfs + private tmpfs; NO home / mesh-keys / data</strong>.</td>
+</tr>
+<tr>
+<td>Q40</td>
+<td>Blast radius: <strong>contained to the throwaway sandbox</strong> (no identity, no persistence, killed per-session).</td>
+</tr>
+<tr>
+<td>Q53</td>
+<td><strong>One sandboxed process per tab</strong>, torn down per session.</td>
+</tr>
+<tr>
+<td>Q54</td>
+<td><strong>Zero telemetry</strong> (no engine phone-home; only page loads).</td>
+</tr>
+<tr>
+<td>Q55</td>
+<td><strong>System-CA TLS</strong>, HTTPS-preferred with honest warnings on plain-HTTP / cert errors.</td>
+</tr>
+<tr>
+<td>Q56</td>
+<td><strong>Downloads → quarantine folder; no uploads; no file://</strong>.</td>
+</tr>
+<tr>
+<td>Q67</td>
+<td><strong>Per-tab cgroup memory+CPU cap + layout-thread cap</strong>; kill + honest "used too much".</td>
+</tr>
+<tr>
+<td>Q69</td>
+<td><strong>Deny all sensitive web permissions</strong> (geo/cam/mic/notif/…), no prompts.</td>
+</tr>
+<tr>
+<td>Q70</td>
+<td>Popups → <strong>new tab</strong>, auto-popups blocked.</td>
+</tr>
+<tr>
+<td>Q71</td>
+<td><strong>Standard clipboard API</strong> (operator's call — noted minor mesh-secret-in-clipboard leak risk).</td>
+</tr>
+<tr>
+<td>Q73</td>
+<td><strong>First-party session cookies, block third-party, clear on close</strong>.</td>
+</tr>
+<tr>
+<td>Q74</td>
+<td><strong>In-session back/forward only, NO persistent history</strong> (private-by-default).</td>
+</tr>
+<tr>
+<td>Q75</td>
+<td><strong>Referrer-trim (origin-only) + basic fingerprint reduction</strong>.</td>
+</tr>
+<tr>
+<td>Q76</td>
+<td><strong>Generic non-identifying UA</strong> (never leaks node/mesh).</td>
+</tr>
+<tr>
+<td>Q80</td>
+<td><strong>No per-URL browsing audit</strong> (privacy-first); only ad-blocker stats + policy/security events logged.</td>
+</tr>
+<tr>
+<td>Q95</td>
+<td><code>unsafe</code> <strong>confined to named modules</strong> (Servo FFI / shm / sandbox setup), review comments, denied elsewhere.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="ad-blocker-service">Ad-blocker service</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>R6</td>
+<td>A mackesd <strong>ad-filter service</strong> + <code>adblock-rust</code> in the helper, blocking at Servo's network layer.</td>
+</tr>
+<tr>
+<td>Q41</td>
+<td><strong>EasyList + EasyPrivacy + uBlock base bundled + operator-addable custom lists</strong>.</td>
+</tr>
+<tr>
+<td>Q42/Q57</td>
+<td><strong>Network request-blocking + cosmetic element-hiding</strong> (injected user-stylesheet, JS-off-safe).</td>
+</tr>
+<tr>
+<td>Q43/Q60</td>
+<td><strong>Leader compiles the serialized engine once, replicates the blob</strong> over Syncthing; nodes load prebuilt.</td>
+</tr>
+<tr>
+<td>Q44</td>
+<td><strong>Per-site allowlist synced mesh-wide</strong>, block-on-by-default.</td>
+</tr>
+<tr>
+<td>Q59</td>
+<td><strong>Best-effort anti-adblock</strong> lists, no arms race.</td>
+</tr>
+<tr>
+<td>Q58</td>
+<td><strong>Per-page count + global/per-domain stats</strong>, fleet-rolled-up.</td>
+</tr>
+<tr>
+<td>Q77</td>
+<td><strong>Mesh/overlay domains always allowed + never ad-blocked</strong> (built-in allowlist).</td>
+</tr>
+<tr>
+<td>Q92</td>
+<td>Fetch fail → <strong>last-synced then bundled seed lists</strong>, honest staleness indicator.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="mesh-service-architecture-fleet">Mesh service architecture + fleet</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Q45</td>
+<td><strong>Separate <code>bookmarks</code> + <code>adfilter</code> mackesd workers</strong> (Syncthing-synced); the Servo helper is a <strong>spawned bin</strong>, not a worker.</td>
+</tr>
+<tr>
+<td>Q46</td>
+<td><strong>Fleet policy</strong> (mesh-wide): per-role browser enable/disable, force ad-blocker on, URL allowlist, custom lists.</td>
+</tr>
+<tr>
+<td>Q62</td>
+<td>Policy <strong>enforced by the local worker/launcher</strong> (not just hidden in the UI).</td>
+</tr>
+<tr>
+<td>Q63</td>
+<td>Disable → <strong>stop sync + hide the Browser bookmark panel, retain local data</strong> (re-enable resumes); separate explicit purge.</td>
+</tr>
+<tr>
+<td>Q47</td>
+<td><strong>Leader / Media-style role fetches</strong> filter updates; <strong>failover</strong> to another eligible node.</td>
+</tr>
+<tr>
+<td>Q48</td>
+<td>Per-node service state + stats <strong>published to the Workbench fleet view</strong>.</td>
+</tr>
+<tr>
+<td>Q78</td>
+<td>Browser is a <strong>local shell surface only</strong> (not injected into VMs); the collection still syncs mesh-wide.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="servo-engineering-ipc">Servo engineering + IPC</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Q49</td>
+<td><strong>Dedicated Unix-domain socket per helper session</strong>, typed length-prefixed messages (not the mesh Bus).</td>
+</tr>
+<tr>
+<td>Q50</td>
+<td><strong>Shared memory (shm/dmabuf)</strong> for the frame; surface uploads to a texture on paint-ready (not every frame).</td>
+</tr>
+<tr>
+<td>Q51</td>
+<td>Crash → <strong>honest "page crashed" state + respawn on reload</strong>; other tabs unaffected.</td>
+</tr>
+<tr>
+<td>Q52</td>
+<td><strong>Servo always in the workspace build</strong> (⚠️ accepted farm build-time + image-size cost).</td>
+</tr>
+</tbody>
+</table>
+<h3 id="packaging-testing-rollout">Packaging + testing + rollout</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Q81</td>
+<td>Declare Servo's <strong>runtime libs as RPM requires</strong> (mesa/vulkan/fontconfig/freetype/…); bundle seed filter lists; <strong>no firefox/nss deps</strong>.</td>
+</tr>
+<tr>
+<td>Q82</td>
+<td>Ship a <strong>confined enforcing SELinux domain</strong> for the helper.</td>
+</tr>
+<tr>
+<td>Q83</td>
+<td>Helper <strong>in the base bootc image</strong>, runtime-gated by policy.</td>
+</tr>
+<tr>
+<td>Q84</td>
+<td>Produce <strong>design doc + THREAT_MODEL + CHANGELOG</strong> (Servo pin + accepted risks).</td>
+</tr>
+<tr>
+<td>Q93</td>
+<td>Layered tests: <strong>CRDT convergence property-tests + import fixtures + headless Servo frame-arrival + egui snapshot</strong>.</td>
+</tr>
+<tr>
+<td>Q94</td>
+<td><strong>Standard build/test/clippy gates</strong> (operator declined the extra security-review checklist).</td>
+</tr>
+<tr>
+<td>Q96</td>
+<td><strong>§7 runtime-reachable, no stubs</strong>; live edges honestly gated.</td>
+</tr>
+<tr>
+<td>Q97/Q99</td>
+<td>Build <strong>all-at-once</strong>; <strong>fleet-wide default-on</strong> at release.</td>
+</tr>
+<tr>
+<td>Q100</td>
+<td>Out-of-scope confirmed (below).</td>
+</tr>
+</tbody>
+</table>
+<h2 id="architecture">Architecture</h2>
+<pre><code>Browser-owned panel (mde-shell-egui, Carbon §4)         mackesd (mesh tier)
+┌───────────────────────────────────────────┐          ┌───────────────────────────────┐
+│ folder tree · list · detail/browser pane   │ action/  │ bookmarks worker              │
+│ browser: tabs · addr bar · back/fwd · adblk│ bookmarks│  · UUID/tree/HLC CRDT ops      │
+│ import (file-pick) · search · bulk · DnD    │──────────▶  · per-node segments (Syncthing)│
+│ honest error/empty states                   │◀──────────  · replay-merge · snapshot-prune│
+└──────┬──────────────────────┬───────────────┘ state/*  └───────────────────────────────┘
+       │ FileOps? no.         │ per-session Unix socket + shm/dmabuf
+ mde-bookmarks (lib)          │                          ┌───────────────────────────────┐
+  · tree + CRDT + importers   │            action/adfilter│ adfilter worker               │
+  · content-addr favicons     ▼                          │  · lists+custom · leader-compile│
+              mde-web-preview (sandboxed bin, per tab)    │  · serialized-engine blob sync │
+              · Servo (JS-on, tabs, nav) · adblock-rust   │  · per-site allowlist (synced) │
+              · userns+seccomp+SELinux · cgroup caps      │  publishes state/adfilter/*    │
+              · zero-telemetry · deny-perms · no-persist  └───────────────────────────────┘
+              · shm frame → surface texture               (fleet policy governs both, worker-enforced)
+</code></pre>
+<h2 id="the-units-bookmarks-110">The units (BOOKMARKS-1..10)</h2>
+<ul>
+<li><strong>BOOKMARKS-1 — model + CRDT.</strong> <code>mde-bookmarks</code> lib: UUID tree, HLC, fractional-index order,<br>
+  LWW-delete, op set + merge, op attribution (user+node), content-addressed favicon store. Pure,<br>
+  property-tested for convergence.</li>
+<li><strong>BOOKMARKS-2 — bookmarks worker + mesh sync.</strong> mackesd <code>bookmarks</code> worker: per-node op segments<br>
+  over the encrypted Syncthing share, replay-merge, snapshot+prune, in-memory index, periodic-flush<br>
+  durability, offline-first, <code>action/bookmarks/*</code> + <code>state/bookmarks/*</code>. Two-node convergence test.</li>
+<li><strong>BOOKMARKS-3 — importers.</strong> Firefox sqlite (bookmarks only) / Chromium JSON / universal HTML;<br>
+  file/dir picker + auto-detect; FF-tags→tags, Chromium-roots→subfolders; normalized dedup;<br>
+  idempotent <code>Imported/&lt;Browser&gt;</code>. Fixture-tested per format. <strong>No logins/cookies/history.</strong></li>
+<li><strong>BOOKMARKS-4 — Browser-owned bookmark panel (Carbon §4).</strong> Three-region; folder CRUD; manual+sort order;<br>
+  title+url search; multi-select bulk; DnD; add paths; favicon render; honest error/empty states<br>
+  (platform idiom). egui snapshot tests.</li>
+<li><strong>BOOKMARKS-5 — the <code>mde-web-preview</code> Servo browser (bin).</strong> Interactive Servo (JS-on, tabs, nav,<br>
+  media), the OS sandbox (userns+seccomp+SELinux, process-per-tab, cgroup caps), zero-telemetry,<br>
+  system-CA TLS, deny-perms, cookie/history/UA policy, lazy+warm launch, GPU-required. Headless test:<br>
+  about:blank → a frame on the shm channel.</li>
+<li><strong>BOOKMARKS-6 — IPC + shm texture bridge.</strong> Per-session Unix socket (typed frames) + shm/dmabuf<br>
+  frame transport; input forwarding (pixels_per_point); crash→honest-state+respawn; navigation chrome<br>
+  wiring.</li>
+<li><strong>BOOKMARKS-7 — the ad-filter service + engine.</strong> mackesd <code>adfilter</code> worker (bundled+custom lists,<br>
+  leader-compile serialized engine, Syncthing sync, per-site allowlist synced, anti-adblock, staleness<br>
+  fallback, <code>state/adfilter/*</code>) + <code>adblock-rust</code> in the helper (network + cosmetic user-stylesheet,<br>
+  mesh-domain exemption, blocked stats). Rule-match folds unit-tested.</li>
+<li><strong>BOOKMARKS-8 — fleet policy + observability.</strong> Mesh policy (per-role browser enable, forced<br>
+  ad-blocker, URL allowlist, custom lists) worker/launcher-enforced; per-node state+stats to the<br>
+  Workbench fleet view.</li>
+<li><strong>BOOKMARKS-9 — packaging + docs.</strong> Servo runtime-lib RPM requires + bundled seed lists; confined<br>
+  enforcing SELinux domain; base-image + policy gating; THREAT_MODEL + CHANGELOG. DoD: <code>rpm -qlp</code><br>
+  ships <code>mde-web-preview</code>; base workspace build green.</li>
+<li><strong>BOOKMARKS-10 — mesh integration.</strong> Send-in-Chat a bookmark (reuse the NOTIFY-CHAT message-kind),<br>
+  copy-URL to the shell clipboard, add-bookmark-from the current page.</li>
+</ul>
+<p><strong>Serialization</strong>: 1 first; 2/3 on 1 (parallel — worker vs importers); 4 on 1/2's state; 5 (Servo<br>
+bin) independent — the heavy long pole (route to BigBoy); 6 needs 4+5; 7 = adfilter worker (parallel)<br>
++ the helper engine (after 5); 8 after 2/7; 9 after 5; 10 onto 4. Most of 1/2/3/4/7-worker/8/10 is<br>
+Servo-free; only 5/6/7-engine/9 carry the Servo compile.</p>
+<h2 id="acceptance-epic-level-runtime-observable">Acceptance (epic-level, runtime-observable)</h2>
+<ol>
+<li>Import from a picked browser file lands bookmarks under <code>Imported/&lt;Browser&gt;</code>, normalized-deduped,<br>
+   idempotent; logins/cookies/history never touched.</li>
+<li>Edits on node A converge on node B (CRDT); concurrent edits converge; offline edits merge on<br>
+   reconnect; sync-down keeps local editing working.</li>
+<li>The browser navigates real sites (links/tabs/back-fwd/address bar, JS on), runs in the OS sandbox<br>
+   (verify userns+seccomp active, process-per-tab), with zero telemetry + deny-all-perms + no<br>
+   persistent history/cookies.</li>
+<li>The ad-blocker (default on) blocks ad/tracker requests (count&gt;0) + hides cosmetic elements while<br>
+   the page renders; lists are leader-compiled + synced mesh-wide; per-site allowlist works; mesh<br>
+   domains are never blocked.</li>
+<li>Fleet policy disables the browser on a disallowed role (worker-enforced) + forces the ad-blocker;<br>
+   per-node stats appear in the Workbench.</li>
+<li>The base workspace/RPM build is green; the RPM ships <code>mde-web-preview</code> + the SELinux policy + seed<br>
+   lists; a crash in one tab doesn't take down the shell.</li>
+</ol>
+<h2 id="risks-out-of-scope">Risks / out of scope</h2>
+<ul>
+<li><strong>Risks / accepted tradeoffs</strong>: <strong>unrestricted network egress</strong> (Q38 — a compromised engine keeps<br>
+  network reach; documented residual risk); <strong>standard clipboard API</strong> (Q71 — page-readable clipboard<br>
+  on a node holding mesh secrets); <strong>Servo always-in-build</strong> (Q52 — farm build-time + image size);<br>
+<strong>track-monthly Servo</strong> (API churn); LWW-delete resurrection edge (Q4); Servo rendering fidelity<br>
+  (younger engine — heavy sites/media may not fully work). The sandbox (userns/seccomp/SELinux/<br>
+  cgroups/no-FS/no-identity, process-per-tab, zero-telemetry, deny-perms) contains the rest.</li>
+<li><strong>Out of scope</strong>: ANY credential/password/cookie-jar/history persistence; uploads (downloads only to<br>
+  quarantine); the browser inside VM sessions; live-watch import (on-demand only); a standalone window<br>
+  (shell surface only); requiring Firefox/NSS installed; CA-signed anything; the egress proxy<br>
+  (declined); perfect anti-fingerprint/anti-adblock.</li>
+</ul>
+<h2 id="enterprise-delight-addenda-survey-round-2-in-progress-e1e25">Enterprise + delight addenda (survey round 2 — in progress, E1..E25)</h2>
+<blockquote>
+<p>A second operator survey (25 Q) hardening the browser to enterprise-class + delightful.<br>
+Locked so far (E1–E8) + two concrete UI revisions:</p>
+</blockquote>
+<ul>
+<li><strong>Tabs = a LEFT vertical tab rail</strong> (revises Q34/Q35's top strip) — tabs stack down the left<br>
+  side of the GUI; the address/nav chrome stays on top. Pairs well with tab-heavy enterprise use.</li>
+<li><strong>New-tab / home page = a Carbon-themed card grid of the mesh's published services</strong> (E4) — the<br>
+  new-tab page reads the mesh service registry (music.mesh, the Workbench, and any published<br>
+<code>&lt;svc&gt;.mesh</code>) and renders each as a clickable Carbon card the browser opens. A mesh-native<br>
+  service launcher, not a blank page. Operator-brandable.</li>
+<li><strong>E1 — Managed layer:</strong> operator-pushed <strong>managed bookmarks + locked settings</strong> (read-only,<br>
+  undeletable, fleet-synced, worker-enforced) distinct from users' own editable bookmarks.</li>
+<li><strong>E2 — No kiosk mode</strong> (full browser always).</li>
+<li><strong>E3 — Direct connection only</strong> (no corporate proxy).</li>
+<li><strong>E5 — CA trust:</strong> trust the <strong>mesh CA + operator-addable enterprise CAs</strong> on top of the system<br>
+  bundle (internal/mesh HTTPS services are first-class, no warnings).</li>
+<li><strong>E6 — Never audit</strong> (privacy-only; no per-URL browsing log, no toggle).</li>
+<li><strong>E7 — mTLS client-cert:</strong> present the <strong>node/mesh identity</strong> as a client cert to mesh/allowlisted<br>
+  services that request one (SSO-style access to internal services; never to public sites).</li>
+<li><strong>E8 — Session hygiene:</strong> policy idle <strong>auto-lock + clear-session-on-close</strong> + a manual<br>
+  "end session / clear" button (shared-terminal safety; composes with the ephemeral default).</li>
+</ul>
+<p><em>(E9–E25 pending: reading/viewing delight, productivity/navigation, tab/session UX, theming,<br>
+accessibility — to be appended when the survey resumes.)</em></p>

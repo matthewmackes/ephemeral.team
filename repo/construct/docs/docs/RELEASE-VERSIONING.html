@@ -1,0 +1,155 @@
+<h1 id="platform-release-versioning">Platform release versioning</h1>
+<p>The next production release is <code>13.0.0</code>, published as <code>magic-mesh-v13.0.0</code>.<br>
+It targets Fedora 44 on x86_64. ARM64 is not part of this release envelope.<br>
+Android/Cuttlefish capability is deferred beyond <code>13.0.0</code> and is not a release<br>
+role, input, or acceptance gate.</p>
+<p>The <code>13.0.0</code> release contains exactly six canonical roles:<br>
+Workstation RPM, Server RPM, Lighthouse RPM, Browser VM, App VM, and bootc<br>
+image. Historical seven-role/Cuttlefish previews remain non-promotable.</p>
+<p>This document defines the release identity contract for Magic Mesh. There is<br>
+one numeric release source: the <code>version</code> field under <code>[workspace.package]</code> in<br>
+the repository-root <code>Cargo.toml</code>.</p>
+<p>Do not create a second version constant in a shell helper, Rust crate, RPM<br>
+recipe, welcome message, GUI, or documentation. A label such as a codename or<br>
+channel is presentation metadata; it is not an alternate release number.</p>
+<h2 id="the-source-of-truth">The source of truth</h2>
+<p><code>Cargo.toml</code> → <code>[workspace.package]</code> → <code>version</code> is the authoritative platform<br>
+release version. Workspace crates that ship with the platform inherit it with<br>
+<code>version.workspace = true</code>. The three intentionally isolated browser helper<br>
+workspaces cannot inherit across Cargo workspace roots; their package versions<br>
+are synchronized to this value and their lockfiles carry the resulting package<br>
+metadata. The value is a SemVer-compatible release identity; it is the value<br>
+that must remain consistent across builds and installations.</p>
+<p>The RPM may add packaging metadata after that version:</p>
+<pre><code class="language-text">&lt;Cargo workspace version&gt;-&lt;RPM release&gt;.&lt;architecture&gt;
+</code></pre>
+<p>The RPM <code>VERSION</code> must equal the Cargo workspace version. The RPM <code>RELEASE</code> is<br>
+only the packaging iteration and must not be used as a substitute for the<br>
+platform version.</p>
+<h2 id="surface-contract">Surface contract</h2>
+<table>
+<thead>
+<tr>
+<th>Surface</th>
+<th>Required source or reflection</th>
+<th>Verification</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Cargo/workspace</td>
+<td>Root <code>Cargo.toml</code> <code>[workspace.package].version</code></td>
+<td><code>install-helpers/check-release-version-surfaces.sh --repo .</code></td>
+</tr>
+<tr>
+<td>Rust build identity</td>
+<td><code>CARGO_PKG_VERSION</code>, exposed by <code>mde-theme::brand::build</code></td>
+<td><code>mackesd --version</code> and <code>mde-shell-egui --version</code></td>
+</tr>
+<tr>
+<td>About page</td>
+<td>The shared <code>mde-theme</code> build identity, including its version line</td>
+<td>Open About and compare its Version/build fields with the CLI</td>
+</tr>
+<tr>
+<td>Watermark and splash</td>
+<td>The shared <code>mde-theme</code> release identity</td>
+<td>Render the shell and compare the visible release line with About</td>
+</tr>
+<tr>
+<td>RPM</td>
+<td>Cargo package metadata emitted by the RPM build</td>
+<td><code>rpm -qp --qf '%{VERSION}-%{RELEASE}.%{ARCH}\n' &lt;candidate.rpm&gt;</code></td>
+</tr>
+<tr>
+<td>Bash welcome</td>
+<td>The installed node's release snapshot/package metadata</td>
+<td>Compare the welcome version with <code>rpm -q --qf '%{VERSION}\n' magic-mesh</code></td>
+</tr>
+<tr>
+<td><code>mesh-help</code></td>
+<td>Installed RPM metadata; no embedded version literal</td>
+<td>The Platform release line and <code>rpm -q magic-mesh</code> agree</td>
+</tr>
+<tr>
+<td>Isolated browser helpers</td>
+<td>Root release, mirrored only because Cargo uses separate workspace roots</td>
+<td>Compare their manifest versions to the root before the browser RPM cut</td>
+</tr>
+</tbody>
+</table>
+<p>The CLI, About, watermark, and splash must not hand-format a numeric version.<br>
+They consume the shared build identity so a single Cargo bump updates all of<br>
+those compiled surfaces. The welcome path is an installed-node reflection: its<br>
+reported release must come from the installed package/status metadata and must<br>
+match the RPM <code>VERSION</code>. <code>mesh-help</code> explicitly queries the installed RPM and<br>
+prints the full package identity (<code>VERSION-RELEASE.ARCH</code>) without knowing a<br>
+particular release number.</p>
+<h3 id="intentional-non-release-package-boundaries">Intentional non-release package boundaries</h3>
+<p>The following workspace packages are internal libraries or test-only helpers,<br>
+not independently published release roles: <code>mde-kdc-host</code>, <code>mde-kdc-proto</code>,<br>
+<code>magic-fleet</code>, and <code>mackes-transport</code> retain <code>0.0.0</code>; the isolated Maps<br>
+verifier (<code>packaging/maps/verifier</code>, package <code>verify-offline-map-catalog</code>)<br>
+retains <code>0.0.0</code>. They are included in the source workspace for dependency and<br>
+test resolution, but no standalone artifact, RPM, image, or runtime version<br>
+surface is produced for them. The shipped <code>mde-role-chooser</code> and the isolated<br>
+browser helper workspaces inherit the platform version:</p>
+<ul>
+<li><code>install-helpers/browser-vm-production-control</code></li>
+<li><code>install-helpers/browser-vm-production-control/guest-controller</code></li>
+<li><code>install-helpers/serve-browser-vm-performance-rdp</code></li>
+</ul>
+<p><code>mcnf-cuttlefish-guest</code> remains a root workspace member and therefore inherits<br>
+the platform version. It is not a <code>13.0.0</code> release role. Android/Cuttlefish is<br>
+Deferred and must not appear in preflight or the six-role set.</p>
+<p><code>install-helpers/check-release-version-surfaces.sh</code> is the machine check for<br>
+this contract. It reads <code>cargo metadata</code> plus the isolated manifests/lockfiles<br>
+and refuses any version other than the workspace release or a documented<br>
+boundary. It does not freeze source or admit release inputs.</p>
+<h2 id="bump-procedure">Bump procedure</h2>
+<ol>
+<li>Edit only the <code>version</code> value in the root <code>Cargo.toml</code> workspace package<br>
+   section for the platform release bump. Do not copy that number into runtime<br>
+   code or helper scripts.</li>
+<li>Confirm workspace inheritance:</li>
+</ol>
+<p><code>bash
+   install-helpers/check-release-version-surfaces.sh --repo .</code></p>
+<p>That helper runs <code>cargo metadata --no-deps --format-version 1</code> and refuses<br>
+   any shipped package that is not the workspace release, unless it is an<br>
+   intentionally excluded documented boundary.</p>
+<p>For the isolated browser helpers, update their manifest/lockfile package<br>
+   metadata to the same root value; those copies are Cargo packaging metadata,<br>
+   not alternate platform release authorities.<br>
+3. Run the required farm build/test gates from the repository's build<br>
+   environment instructions. Include the release RPM lane; the candidate RPM<br>
+   is the package-level proof of the release.<br>
+4. Inspect the candidate RPM before promotion:</p>
+<p><code>bash
+   rpm -qp --qf '%{VERSION}\n' &lt;candidate.rpm&gt;
+   rpm -qp --qf '%{VERSION}-%{RELEASE}.%{ARCH}\n' &lt;candidate.rpm&gt;</code></p>
+<p>The first command must equal the workspace version. The second command is<br>
+   the exact artifact identity to record for promotion and rollback.<br>
+5. After installation, verify the installed reflection surfaces:</p>
+<p><code>bash
+   rpm -q --qf '%{VERSION}-%{RELEASE}.%{ARCH}\n' magic-mesh
+   mackesd --version
+   mde-shell-egui --version
+   mesh-help</code></p>
+<p>Confirm that the CLI, About page, watermark/splash, welcome message, and<br>
+<code>mesh-help</code> all identify the same platform release. A mismatch is a release<br>
+   blocker, not a cosmetic documentation issue.<br>
+6. Record the candidate's RPM NEVRA, checksum, build evidence, and promotion<br>
+   result in the existing release evidence/worklist system. Do not add a<br>
+   second active version ledger.</p>
+<h2 id="review-guardrails">Review guardrails</h2>
+<ul>
+<li>Search for newly introduced numeric release literals outside the workspace<br>
+  package version before merging.</li>
+<li>Keep package release iterations separate from platform version bumps.</li>
+<li>Preserve historical artifact names and evidence when they describe a past<br>
+  build; historical records are not runtime release sources.</li>
+<li>Validate the installed RPM, not only a source checkout: source-only checks<br>
+  cannot prove what the welcome script, CLI, or package metadata will show on a<br>
+  seat.</li>
+</ul>

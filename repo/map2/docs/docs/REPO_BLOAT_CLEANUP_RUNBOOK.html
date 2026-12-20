@@ -1,0 +1,94 @@
+<h1 id="repository-bloat-cleanup-runbook">Repository Bloat Cleanup Runbook</h1>
+<h2 id="scope">Scope</h2>
+<p><code>T082-subD</code> exists because the source repository still carries tracked build and dependency artifacts that materially slow clone, CI checkout, and tooling scans.</p>
+<p>Current tracked inventory on <code>2026-03-10</code>:</p>
+<ul>
+<li><code>node_modules/</code>: <code>8401</code> tracked files</li>
+<li><code>juce-engine/build*</code>: <code>1783</code> tracked files at the engine root</li>
+<li><code>juce-engine/**/build*</code>: <code>3986</code> tracked files in nested JUCE/plugin build trees</li>
+<li><code>juce-engine/IntelliFX8VoiceChorusPlugin</code>: <code>171</code> tracked files</li>
+<li><code>juce-engine/TweedBassmanPlugin</code>: <code>171</code> tracked files</li>
+<li><code>data/repair-backups</code>: <code>9</code> tracked files</li>
+</ul>
+<p>Notes:</p>
+<ul>
+<li>The nested build-tree count overlaps the plugin-directory counts; do not sum these rows naively.</li>
+<li>This host does not currently have <code>git-filter-repo</code> installed, so the destructive rewrite step remains blocked here until the tool is installed or the rewrite is run from a prepared mirror clone.</li>
+<li><code>scripts/prepare_repo_bloat_rewrite_window.py</code> can now generate a rewrite-window bundle containing a guarded helper shell script, collaborator notice, and readiness summary.</li>
+</ul>
+<h2 id="guardrails-added-now">Guardrails added now</h2>
+<p>The root <code>.gitignore</code> now blocks re-addition of the identified bloat classes:</p>
+<ul>
+<li><code>node_modules/</code></li>
+<li><code>juce-engine/build*/</code></li>
+<li><code>juce-engine/**/build*/</code></li>
+<li><code>juce-engine/IntelliFX8VoiceChorusPlugin/</code></li>
+<li><code>juce-engine/TweedBassmanPlugin/</code></li>
+<li><code>data/repair-backups/</code></li>
+</ul>
+<p>This does not remove existing history. It only prevents future accidental recommits once the index/history cleanup is executed.</p>
+<h2 id="recommended-execution-model">Recommended execution model</h2>
+<p>Run the destructive rewrite from a fresh mirror clone, not from a day-to-day working tree.</p>
+<h3 id="prerequisites">Prerequisites</h3>
+<ul>
+<li>Freeze new pushes to <code>master</code> on both <code>origin</code> and <code>gitlab</code></li>
+<li>Notify all collaborators that history will be rewritten</li>
+<li>Ensure <code>MAP2-RELEASES</code> nightly flow is already functional before rewriting source history</li>
+<li>Install <code>git-filter-repo</code></li>
+</ul>
+<p>Optional prep bundle from any repo checkout:</p>
+<pre><code class="language-bash">python3 scripts/prepare_repo_bloat_rewrite_window.py \
+  --output-dir docs/fit-for-purpose-evidence/&lt;YYYYMMDD&gt;/t082-rewrite-window
+</code></pre>
+<p>This writes:</p>
+<ul>
+<li><code>run_repo_bloat_rewrite_window.sh</code></li>
+<li><code>T082_REPO_REWRITE_COLLABORATOR_NOTICE.md</code></li>
+<li><code>t082-rewrite-window-plan.json</code></li>
+<li><code>T082_REPO_BLOAT_REWRITE_WINDOW_PLAN.md</code></li>
+</ul>
+<p>Example install options:</p>
+<pre><code class="language-bash">pipx install git-filter-repo
+# or
+python3 -m pip install --user git-filter-repo
+</code></pre>
+<h3 id="mirror-clone-workflow">Mirror-clone workflow</h3>
+<pre><code class="language-bash">git clone --mirror git@github.com:matthewmackes/map2-audio.git map2-audio-cleanup.git
+cd map2-audio-cleanup.git
+</code></pre>
+<p>If you prepared a bundle earlier, copy or regenerate it against the mirror clone and run the generated helper from there:</p>
+<pre><code class="language-bash">MAP2_REWRITE_CONFIRM=YES MAP2_REWRITE_PUSH=1 \
+  ./run_repo_bloat_rewrite_window.sh &quot;$(pwd)&quot;
+</code></pre>
+<h3 id="rewrite-command">Rewrite command</h3>
+<pre><code class="language-bash">git filter-repo \
+  --path-glob 'node_modules/**' \
+  --path-glob '*/node_modules/**' \
+  --path-glob 'juce-engine/build*/**' \
+  --path-glob 'juce-engine/**/build*/**' \
+  --path-glob 'juce-engine/IntelliFX8VoiceChorusPlugin/**' \
+  --path-glob 'juce-engine/TweedBassmanPlugin/**' \
+  --path-glob 'data/repair-backups/**' \
+  --invert-paths
+</code></pre>
+<h3 id="post-rewrite-verification">Post-rewrite verification</h3>
+<pre><code class="language-bash">git count-objects -vH
+git log --stat -1
+</code></pre>
+<h3 id="force-push-both-remotes">Force-push both remotes</h3>
+<pre><code class="language-bash">git push origin --force --all
+git push origin --force --tags
+git push gitlab --force --all
+git push gitlab --force --tags
+</code></pre>
+<h3 id="collaboration-recovery-steps">Collaboration recovery steps</h3>
+<p>Every collaborator must re-clone or hard-reset to the rewritten history before resuming work.</p>
+<h2 id="acceptance-criteria-for-final-unblock">Acceptance criteria for final unblock</h2>
+<p><code>T082-subD</code> can move from blocked to done only when all of the following are true:</p>
+<ul>
+<li>rewrite executed from a prepared clone with the target paths removed from history</li>
+<li>both <code>origin</code> and <code>gitlab</code> force-pushed successfully</li>
+<li>collaborators informed and migrated to the rewritten history</li>
+<li>follow-up clone/checkout timing is materially improved</li>
+<li>no listed bloat paths remain tracked in fresh history</li>
+</ul>

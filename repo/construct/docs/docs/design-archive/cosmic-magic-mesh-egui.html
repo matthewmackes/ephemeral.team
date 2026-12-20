@@ -1,0 +1,302 @@
+<blockquote>
+<p><strong>HISTORICAL / SUPERSEDED (2026-07-22):</strong> interface-paradigm design retired by the PLATFORM-INTERFACES standard (Apple-HIG-principled Construct + Car); see <a href="../design/platform-interfaces.md">docs/design/platform-interfaces.md</a>. Archived; do not implement from this document.</p>
+</blockquote>
+<h1 id="e12-forked-cosmic-magic-mesh-one-egui-native-mesh-desktop-os">E12 — Forked-COSMIC + Magic-Mesh → one egui-native mesh desktop OS</h1>
+<blockquote>
+<p>⚠️ <strong>SUPERSEDED IN PART (2026-06-30, same day).</strong> The <strong>forked-compositor</strong> model<br>
+in this doc (locks 1/5/6/12 — vendor <code>cosmic-comp</code>, compositor-up desktop,<br>
+mesh-aware compositor) is <strong>RETIRED</strong>. A 50-question follow-up survey replaced it<br>
+with a <strong>thin-client VDI / egui-on-DRM</strong> desktop: the host owns the DRM seat with<br>
+<strong>no compositor</strong> and brokers VM desktops. The authoritative E12 desktop design is<br>
+now <strong><a href="quasar-vdi-desktop.md"><code>quasar-vdi-desktop.md</code></a></strong>. What carries forward from<br>
+this doc: <strong>egui as the one toolkit</strong> (lock 2), the <strong>fresh egui-native <code>Style</code></strong><br>
+(locks 3/9), and <strong>egui built-in motion</strong> (lock 10) — i.e. the <code>mde-egui</code> harness,<br>
+which landed as E12-1.</p>
+<p><strong>Status:</strong> LOCKED (design) · 2026-06-30 · 4-round / 16-question <code>/plan</code> survey.<br>
+<strong>Supersedes:</strong> the Cosmic-era desktop locks (<code>AI_GOVERNANCE.md</code> §4/§5/§6, E11).<br>
+<strong>Series:</strong> opens <strong>MCNF 12.0</strong> (current tip: 11.2.0). Codename <strong>"Construct"</strong><br>
+(operator-confirmed 2026-06-30).<br>
+<strong>Authority:</strong> Memory &gt; <code>AI_GOVERNANCE.md</code> &gt; this doc &gt; <code>docs/WORKLIST.md</code> body<br>
+(newest wins). Tasks: <code>docs/WORKLIST.md</code> → <code>## E12</code> section.</p>
+</blockquote>
+<h2 id="what-this-is">What this is</h2>
+<p>A new platform that <strong>merges the upstream COSMIC desktop source and the<br>
+Magic-Mesh (MCNF) platform into one forked, mesh-native Fedora-Cosmic desktop<br>
+OS, with its entire UI refactored from libcosmic/iced to egui.</strong> It is the<br>
+<strong>E12 pivot</strong>: where E11 <em>ended</em> the labwc desktop and made MCNF a tenant of<br>
+upstream Cosmic, E12 <strong>forks Cosmic into the repo</strong> and makes the desktop a<br>
+first-class, mesh-aware part of the platform — every surface an egui Wayland<br>
+client.</p>
+<p>This is a clean break from three E11 locks: the libcosmic/iced toolkit (§4),<br>
+"Cosmic provides the desktop, MCNF integrates into it" (§5), and the<br>
+mesh/desktop boundary (§6). The mesh substrate (§1), the Bus (§2), the crypto<br>
+locks (§3), the Definition of Done (§7), the trust envelope (§8), the planes<br>
+(§9), and the build environment (§10) <strong>carry forward unchanged.</strong></p>
+<h2 id="locked-decisions-the-survey">Locked decisions (the survey)</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Fork</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td><strong>Merge scope</strong></td>
+<td><strong>Full COSMIC fork</strong> — <code>cosmic-comp</code> (smithay compositor) + <code>cosmic-panel</code> + <code>cosmic-session</code> + <code>cosmic-settings</code> vendored into the repo, rebased on a pinned upstream. The platform <em>is</em> a desktop OS, compositor up.</td>
+</tr>
+<tr>
+<td>2</td>
+<td><strong>egui driver</strong></td>
+<td><strong>One toolkit everywhere</strong> — egui is the single rendering idiom for app windows, shell chrome, panel, and HUD/overlays.</td>
+</tr>
+<tr>
+<td>3</td>
+<td><strong>Carbon fate</strong></td>
+<td><strong>Fresh egui-native design</strong> — strict IBM Carbon is <strong>retired</strong>; §4 rewritten around the new language.</td>
+</tr>
+<tr>
+<td>4</td>
+<td><strong>Migration</strong></td>
+<td><strong>Big-bang rewrite</strong> — freeze the iced surfaces, rewrite all in egui, one cutover (no mixed-toolkit period).</td>
+</tr>
+<tr>
+<td>5</td>
+<td><strong>Render path</strong></td>
+<td><strong>All egui as Wayland clients</strong> — the forked <code>cosmic-comp</code> stays a <em>pure</em> compositor (no embedded UI); shell + panel + apps are <strong>eframe</strong> clients; the shell is independently restartable.</td>
+</tr>
+<tr>
+<td>6</td>
+<td><strong>Boundary</strong></td>
+<td><strong>Layered tiers</strong> — <code>mesh-substrate ⊂ platform-services ⊂ desktop-shell</code>; dependencies point only inward; lint-gated (new gate replaces <code>lint-mesh-boundary.sh</code>).</td>
+</tr>
+<tr>
+<td>7</td>
+<td><strong>Distribution</strong></td>
+<td><strong>RPM layer on stock Fedora-Cosmic + integrated spin.</strong> The egui clients install onto stock Cosmic as an RPM layer; the forked compositor ships in the spin. Headless Server/Lighthouse: mesh-only RPM set.</td>
+</tr>
+<tr>
+<td>8</td>
+<td><strong>Identity</strong></td>
+<td><strong>Evolve MCNF → 12.0 series</strong> (codename proposed "Construct"); package/repo id stays <code>magic-mesh</code>. The "C" in MCNF now means <em>our forked Cosmic</em>, not <em>runs on Cosmic</em>.</td>
+</tr>
+<tr>
+<td>9</td>
+<td><strong>Design source</strong></td>
+<td><strong>egui <code>Style</code> IS the source</strong> — one shared <code>Style</code>/<code>Visuals</code> module; <strong>no token crate, no raw-literal lint gate.</strong></td>
+</tr>
+<tr>
+<td>10</td>
+<td><strong>Motion</strong></td>
+<td><strong>egui built-ins</strong> (<code>animate_bool</code> / <code>ctx</code> animation) + a small shared duration+easing table; no bespoke motion module/gate.</td>
+</tr>
+<tr>
+<td>11</td>
+<td><strong>Accessibility</strong></td>
+<td><strong>Deferred</strong> — out of cutover scope (revisit post-stabilization).</td>
+</tr>
+<tr>
+<td>12</td>
+<td><strong>Mesh desktop</strong></td>
+<td><strong>Compositor/session become mesh-aware</strong> — per-peer workspaces, mesh overlays/HUD, desktop-state topics on the substrate (etcd + Syncthing); <code>mackesd</code> supervises the session. This is what earns the compositor fork.</td>
+</tr>
+<tr>
+<td>13</td>
+<td><strong>Packaging</strong></td>
+<td><strong>Keep one-RPM + install-time role chooser</strong> (headless + stock-Cosmic layer); <strong>add a Fedora-Cosmic kickstart</strong> for the integrated spin. gh-pages dnf repo unchanged.</td>
+</tr>
+<tr>
+<td>14</td>
+<td><strong>Sequencing</strong></td>
+<td><strong>Shared <code>mde-egui</code> harness + <code>Style</code> first</strong>, then fan the surface rewrites across the build farm in parallel.</td>
+</tr>
+<tr>
+<td>15</td>
+<td><strong>In-flight work</strong></td>
+<td><strong>Abandon the iced GUI backlog entirely</strong> (incl. unfinished PEERS GUI). All GUI effort → egui. Non-GUI mesh logic is untouched and <strong>extended</strong> (per lock 12).</td>
+</tr>
+<tr>
+<td>16</td>
+<td><strong>Governance</strong></td>
+<td><strong>Full <code>AI_GOVERNANCE.md</code> rewrite</strong> around E12; the Cosmic-era desktop text is archived as heritage.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="resulting-architecture">Resulting architecture</h2>
+<pre><code>                         MCNF 12.0 &quot;Construct&quot; — one repo, three tiers
+  ┌─────────────────────────────────────────────────────────────────────┐
+  │  desktop-shell    (egui eframe Wayland clients — restartable)        │
+  │    mde-shell-egui · mde-panel-egui · mde-workbench · mde-files ·     │
+  │    mde-music · mde-voice-hud · mde-role-chooser   (all egui)         │
+  │    + forked compositor:  cosmic-comp (pure, mesh-aware)             │
+  │      cosmic-panel-fork · cosmic-session-fork · cosmic-settings-fork  │
+  │                              │  deps point inward  ▼                 │
+  ├─────────────────────────────────────────────────────────────────────┤
+  │  platform-services   mackesd · mde-bus · magic-fleet · mde-enroll · │
+  │                       session-supervisor · desktop-state worker      │
+  │                              │  deps point inward  ▼                 │
+  ├─────────────────────────────────────────────────────────────────────┤
+  │  mesh-substrate      Nebula overlay · etcd · Syncthing · CA/KDC      │
+  └─────────────────────────────────────────────────────────────────────┘
+        lint: a dependency edge that points OUTWARD (substrate→services,
+              services→shell) is a CI failure.
+</code></pre>
+<ul>
+<li><strong>Compositor.</strong> Fork <code>cosmic-comp</code> (smithay) into <code>crates/desktop/</code> (or a<br>
+<code>cosmic/</code> vendor tree), pinned to a known-good upstream tag, rebased forward<br>
+  on a cadence. It stays a <strong>pure compositor</strong> — no UI is embedded in it. Its<br>
+<em>fork value</em> is mesh-awareness (lock 12): per-peer workspaces, mesh overlays,<br>
+  desktop-state surfaced from etcd/Syncthing. <code>mackesd</code> supervises the session<br>
+  (start/restart/health) as a platform-service.</li>
+<li><strong>UI.</strong> Every surface is an <strong>eframe</strong> (egui + winit + wgpu) Wayland client on<br>
+  a shared <strong><code>mde-egui</code></strong> harness: the client runner + the single shared<br>
+<code>Style</code>/<code>Visuals</code> module + the duration/easing table. Because the clients are<br>
+  portable Wayland clients, the <em>same binaries</em> run on the forked compositor (the<br>
+  spin) and on <strong>stock</strong> upstream <code>cosmic-comp</code> (the RPM layer).</li>
+<li><strong>Design system.</strong> Fresh, egui-native. The shared <code>Style</code>/<code>Visuals</code> module is<br>
+  the single source — a Rust module, not a token crate. No raw-literal lint gate.</li>
+<li><strong>Mesh substrate.</strong> Unchanged (§1–§3). <em>Extended</em> by desktop-state Bus topics<br>
+  and a session-supervisor worker in <code>mackesd</code>.</li>
+</ul>
+<h3 id="crate-level-disposition">Crate-level disposition</h3>
+<table>
+<thead>
+<tr>
+<th>Today (libcosmic/iced)</th>
+<th>E12</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>mde-workbench</code></td>
+<td><strong>Rewrite</strong> in egui on <code>mde-egui</code>.</td>
+</tr>
+<tr>
+<td><code>mde-files</code></td>
+<td><strong>Rewrite</strong> in egui (drop the cosmic-files fork lineage).</td>
+</tr>
+<tr>
+<td><code>mde-music</code></td>
+<td><strong>Rewrite</strong> in egui.</td>
+</tr>
+<tr>
+<td><code>mde-voice-hud</code></td>
+<td><strong>Rewrite</strong> in egui.</td>
+</tr>
+<tr>
+<td><code>mde-cosmic-applet</code></td>
+<td><strong>Rewrite</strong> as <code>mde-panel-egui</code> widget(s) (egui panel client).</td>
+</tr>
+<tr>
+<td><code>mde-role-chooser</code></td>
+<td><strong>Rewrite</strong> in egui (first-boot client).</td>
+</tr>
+<tr>
+<td><code>mde-theme</code> (Carbon tokens + <code>carbon.rs</code>/<code>palette.rs</code>/<code>motion.rs</code>/<code>density.rs</code>…)</td>
+<td><strong>Retire.</strong> Replaced by the <code>mde-egui</code> shared <code>Style</code>. Salvage only non-visual helpers if any.</td>
+</tr>
+<tr>
+<td><code>mde-card</code></td>
+<td><strong>Retire/absorb</strong> — its render path is iced; logic (<code>probe</code>) folds into the relevant egui surface or a core crate.</td>
+</tr>
+<tr>
+<td>—</td>
+<td><strong>New:</strong> <code>mde-egui</code> (harness + Style), <code>mde-shell-egui</code>, <code>mde-panel-egui</code>.</td>
+</tr>
+<tr>
+<td>—</td>
+<td><strong>New (forked):</strong> <code>cosmic-comp</code>, <code>cosmic-panel</code>, <code>cosmic-session</code>, <code>cosmic-settings</code>.</td>
+</tr>
+<tr>
+<td><code>mackesd</code>, <code>mde-bus</code>, <code>magic-fleet</code>, <code>mde-enroll</code>, <code>mackes-*</code>, <code>kdc/*</code>, <code>mde-musicd</code>, <code>mde-notify</code>, <code>mde-role</code>, <code>mde-disclaimer</code></td>
+<td><strong>Keep</strong> (non-GUI). <code>mackesd</code> gains the session-supervisor + desktop-state worker.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="lint-gate-disposition">Lint-gate disposition</h3>
+<ul>
+<li><strong>Retire:</strong> <code>lint-carbon-tokens.sh</code>, <code>lint-motion.sh</code>, <code>lint-libcosmic-rev.sh</code>,<br>
+<code>lint-no-cratesio-iced.sh</code> (all libcosmic/Carbon-specific).</li>
+<li><strong>Replace:</strong> <code>lint-mesh-boundary.sh</code> → a <strong>layered-tiers</strong> gate enforcing the<br>
+  inward-only dependency direction across the three tiers.</li>
+<li><strong>Keep:</strong> <code>lint-bus-names.sh</code> (§2), <code>lint-shared-substrate.sh</code> (§1).</li>
+</ul>
+<h2 id="acceptance-criteria-epic-level-runtime-observable-per-7">Acceptance criteria (epic-level, runtime-observable per §7)</h2>
+<ol>
+<li>The whole workspace builds with <strong>zero libcosmic/iced dependency</strong> (the four<br>
+   retired gates' subjects are gone); <code>grep -r libcosmic crates/</code> is empty.</li>
+<li>The forked <code>cosmic-comp</code> builds from the in-repo source and starts a session;<br>
+<code>cargo tree</code> shows it pinned to the recorded upstream rev.</li>
+<li>Each of the 6 rewritten surfaces launches as an <strong>egui Wayland client</strong>,<br>
+   renders through the shared <code>Style</code>, and performs its core function live<br>
+   (Workbench drives the planes over the Bus; files browse+transfer; music<br>
+   plays; voice registers+dials; panel shows mesh status; role-chooser pins a<br>
+   role). No <code>todo!()</code>, no stub arms, no mockups (§7 holds).</li>
+<li>Running on <strong>stock</strong> Fedora-Cosmic (RPM layer), the egui surfaces launch and<br>
+   work; running on the <strong>forked</strong> compositor (spin), the same binaries plus the<br>
+   mesh-aware behaviors (per-peer workspaces, mesh overlay) work.</li>
+<li>The layered-tiers lint passes and <strong>fails</strong> on a planted outward edge<br>
+   (substrate→services or services→shell).</li>
+<li>The kickstart produces a bootable spin with the forked compositor + the egui<br>
+   client set; the RPM still installs the role chooser + headless set on stock<br>
+   Cosmic.</li>
+<li><code>mackesd</code> supervises the desktop session (kill the shell client → it<br>
+   restarts) and publishes desktop-state to a Bus topic a peer can read.</li>
+<li><code>AI_GOVERNANCE.md</code> is the E12 rewrite; About/greeter reads <code>MCNF 12.0
+   "&lt;codename&gt;"</code>; the package/repo id is still <code>magic-mesh</code>.</li>
+</ol>
+<h2 id="build-sequencing-lock-14">Build sequencing (lock 14)</h2>
+<ol>
+<li><strong><code>mde-egui</code> harness + shared <code>Style</code></strong> — the foundation (Wayland-client<br>
+   runner, <code>Style</code>/<code>Visuals</code>, duration/easing table, a11y-stub).</li>
+<li><strong>Fork the COSMIC desktop stack</strong> into the repo, pinned + building (parallel<br>
+   with 1).</li>
+<li><strong>Fan the 6 surface rewrites</strong> across the farm in parallel, each on the<br>
+   harness (worktree-isolated per §10.0).</li>
+<li><strong>Mesh-aware compositor</strong> + <code>mackesd</code> session-supervisor + desktop-state.</li>
+<li><strong>Layered-tiers lint</strong> + retire the four obsolete gates.</li>
+<li><strong>Packaging</strong> — kickstart spin + RPM/role-chooser update for the new client<br>
+   set.</li>
+<li><strong>Decommission</strong> the iced crates + <code>mde-theme</code>; remove the abandoned iced GUI<br>
+   backlog from the worklist.</li>
+<li><strong>Identity</strong> — 12.0 codename, About/greeter, version bump, governance rewrite<br>
+   landed.</li>
+</ol>
+<h2 id="risks">Risks</h2>
+<ul>
+<li><strong>R1 — Compositor-fork maintenance.</strong> Forking <code>cosmic-comp</code> (smithay) takes on<br>
+  a heavy upstream-tracking burden the E11 pivot deliberately shed. Mitigate:<br>
+  pin to a tag, keep the fork <em>pure</em> (mesh-awareness as additive layers), rebase<br>
+  on a cadence, document the delta.</li>
+<li><strong>R2 — Big-bang cutover risk.</strong> All 6 surfaces switch toolkit at once with no<br>
+  fallback. Mitigate: harness-first de-risks the shared path; per-surface farm<br>
+  parallelism; each surface gated on §7 before the cutover merges.</li>
+<li><strong>R3 — Losing libcosmic's a11y/cosmic-text for free.</strong> egui must re-prove text<br>
+  shaping; a11y is <em>deferred</em> (lock 11) — a known, accepted gap to revisit.</li>
+<li><strong>R4 — Dropping the token/lint discipline (locks 9/10).</strong> No raw-literal gate<br>
+  means cross-surface visual drift is possible. Accepted as the §0-Simple lever;<br>
+  the shared <code>Style</code> module is the discipline.</li>
+<li><strong>R5 — Fresh design language (lock 3).</strong> Retiring Carbon discards a large,<br>
+  tested design investment. Accepted; the new language is the new identity.</li>
+<li><strong>R6 — Abandoning unfinished iced work (lock 15)</strong> strands partial PEERS GUI.<br>
+  Mitigate: the non-GUI PEERS data/Bus layer is preserved and feeds the egui<br>
+  rewrite.</li>
+</ul>
+<h2 id="out-of-scope-this-epic">Out of scope (this epic)</h2>
+<ul>
+<li>Accessibility / accesskit wiring (deferred, lock 11).</li>
+<li>A token-crate design system or raw-literal lint gate (explicitly dropped).</li>
+<li>Hyperscale / &gt;3-LH / multi-tenant (§8 envelope unchanged).</li>
+<li>Mesh substrate redesign (§1 unchanged; only additive desktop-state topics).</li>
+<li>Immutable/bootc imaging (packaging stays RPM + kickstart spin, lock 13).</li>
+</ul>
+<h2 id="open-item-resolved">Open item — resolved</h2>
+<ul>
+<li><strong>Codename for the 12.0 series.</strong> <strong>Confirmed "Construct"</strong> (operator, 2026-06-30).<br>
+  The package/repo id stays <code>magic-mesh</code>. Per operator go-ahead, the E12<br>
+  governance rewrite was applied to <code>AI_GOVERNANCE.md</code> and this design doc landed<br>
+  at plan-lock time, so <strong>E12-0 is complete</strong>; E12-1…E12-12 remain the execution<br>
+  backlog.</li>
+</ul>

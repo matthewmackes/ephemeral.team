@@ -1,0 +1,87 @@
+<h1 id="security">Security</h1>
+<p>This setup is intended for local or trusted-host use. The proxy binds to <code>127.0.0.1</code> by default. Non-loopback proxy binds require <code>MATTS_PROXY_AUTH_TOKEN</code> or <code>--inbound-auth-token</code>, and clients must send <code>x-matts-proxy-token</code> or <code>Authorization: Bearer ...</code>.</p>
+<p>The project threat model is maintained in <code>docs/THREAT_MODEL.md</code>. Governance<br>
+locks for secrets, runtime state, cost safety, and definition of done are in<br>
+<code>GOVERNANCE.md</code>.</p>
+<h2 id="reporting-a-vulnerability">Reporting A Vulnerability</h2>
+<p>Do not open a public issue containing access keys, DigitalOcean tokens, console<br>
+URLs with tokens, Dedicated endpoint credentials, trace logs, billing payloads,<br>
+or private source code.</p>
+<p>Report privately through the repository's GitHub security advisory flow when it<br>
+is enabled, or contact the repository owner directly. Include the affected<br>
+component, commit/version, impact, and reproduction steps. Redact credentials<br>
+and account-specific identifiers.</p>
+<h2 id="access-key">Access Key</h2>
+<p>The launcher does not ship with a default model access key. Provide a key by writing the token file below, or set <code>MATTS_VALUE_SET_ALLOW_KEY_OVERRIDE=1</code> with <code>MATTS_VALUE_SET_ACCESS_KEY</code> for an intentional one-run override. If neither source is present, the launcher exits before starting the proxy.</p>
+<p>The default token file is:</p>
+<pre><code class="language-text">$HOME/.mcnf-do-model-access-token
+</code></pre>
+<p>When the launcher writes the token file, it creates it with <code>0600</code> permissions. The Console model-access audit can also use <code>MODEL_ACCESS_KEY</code>, <code>DIGITALOCEAN_MODEL_ACCESS_KEY</code>, <code>MATTS_VALUE_SET_ACCESS_TOKEN</code>, the default token file, a project-local <code>.mcnf-do-model-access-token</code>, or <code>/root/.mcnf-do-model-access-token</code> depending on how the host is operated.</p>
+<h2 id="sensitive-data">Sensitive Data</h2>
+<p>Treat these as sensitive:</p>
+<ul>
+<li>MDE LLM-PROXY access keys</li>
+<li>DigitalOcean API tokens and account metadata</li>
+<li>Dedicated Inference public/private endpoint FQDNs, access tokens, CA certificates, VPC UUIDs, inference IDs, and raw DigitalOcean payloads</li>
+<li>token files</li>
+<li>usage logs containing prompts or output</li>
+<li>trace files containing routing, prompt, model, cost, or latency detail</li>
+<li>generated images</li>
+<li>project source code sent through Claude Code</li>
+<li>runtime model registry edits when they reveal private account access policy</li>
+</ul>
+<h2 id="defaults">Defaults</h2>
+<ul>
+<li>Proxy bind address: <code>127.0.0.1</code></li>
+<li>Proxy port: <code>18081</code></li>
+<li>Proxy inbound auth for non-loopback binds: <code>MATTS_PROXY_AUTH_TOKEN</code> or <code>--inbound-auth-token</code></li>
+<li>V2 FastAPI/React console bind address: <code>0.0.0.0</code> from <code>matts-v2-console.py</code> unless overridden</li>
+<li>V2 FastAPI/React console default port: <code>18182</code></li>
+<li>V2 console auth token file: <code>$HOME/.cache/matts-value-set/studio/console-auth-token</code></li>
+<li>V2 console auth sessions file: <code>$HOME/.cache/matts-value-set/studio/auth-sessions.json</code></li>
+<li>Model access audit state file: <code>$HOME/.cache/matts-value-set/studio/model-access-state.json</code></li>
+<li>V2 run workspace database: <code>$HOME/.cache/matts-value-set/studio/v2-run.sqlite3</code></li>
+<li>V2 Console TUI audit file: <code>$HOME/.cache/matts-value-set/studio/tui-audit.jsonl</code></li>
+<li>Token file: <code>$HOME/.mcnf-do-model-access-token</code></li>
+<li>Usage file: <code>$HOME/.cache/matts-value-set/usage.jsonl</code></li>
+<li>Budget file: <code>$HOME/.cache/matts-value-set/budgets.json</code></li>
+<li>Dedicated Inference state file: <code>$HOME/.cache/matts-value-set/studio/dedicated-inference.json</code></li>
+<li>Dedicated Inference publishable template: <code>config/dedicated-inference.example.json</code></li>
+<li>Active model registry schema: <code>schema_version</code> <code>1</code></li>
+<li>Audit log: <code>$HOME/.cache/matts-value-set/studio/audit.jsonl</code></li>
+<li>Provider-supplied image URLs: fetched only over <code>https</code> (<code>file://</code>, <code>http://</code>, and other schemes are rejected), capped at 25 MB, and persisted only when the response content-type is <code>image/*</code></li>
+</ul>
+<p>The repository should contain schemas, defaults, and examples. Runtime state belongs under <code>$HOME/.cache/matts-value-set/</code> or an explicit operator-provided path. Do not commit live cloud resource metadata, endpoint credentials, generated auth tokens, traces, usage logs, wallpaper cache files, or tmux session registries.</p>
+<p>For protected project trees, run the launcher as the user that can read the project:</p>
+<pre><code class="language-bash">sudo -H /home/mm/DO-ClaudeCode-Proxy/claude-DO.sh --project-dir /path/to/protected/project
+</code></pre>
+<p>The V2 console accepts <code>?token=...</code> only as a browser bootstrap convenience. The frontend stores a discovered token in browser storage, scrubs the token from the address bar with <code>history.replaceState</code>, and sends API requests with the <code>x-matts-console-token</code> header. Operators can also paste the console token into the in-app Sign In dialog when opening a scrubbed URL in a new browser/profile. Native browser WebSocket clients cannot set arbitrary headers, so terminal/TUI WebSocket routes still accept a query-token compatibility fallback; keep token auth enabled for any network-facing use and treat copied WebSocket URLs as sensitive.</p>
+<p>The V2 web console includes embedded Claude Code terminals. The interactive terminal WebSocket (<code>GET /ws/tmux</code>) requires the <code>tmux_control</code> permission, the same scope as the REST tmux and terminal routes: owner/admin tokens and the <code>operator</code>, <code>model_admin</code>, and <code>infra_admin</code> roles qualify, while tokens without <code>tmux_control</code> (for example <code>viewer</code> or <code>billing_admin</code>) are rejected with HTTP 403 before the WebSocket upgrade and before any PTY is attached. Terminal attach, denied attach, and detach events are appended to the audit log as <code>tmux.ws_attach</code> / <code>tmux.ws_detach</code> records containing the tmux session name, actor identity, and close reason; keystrokes and screen content are never written to the audit log. To rotate the console token, stop the console and remove:</p>
+<pre><code class="language-text">$HOME/.cache/matts-value-set/studio/console-auth-token
+</code></pre>
+<p>Model access audit state can reveal which models a key is allowed to use. Treat <code>access_status</code>, Dedicated routing state, and model audit output as operational metadata even when no raw token is present. Do not commit <code>model-access-state.json</code> or <code>model-access-drift.json</code>.</p>
+<h2 id="console-roles">Console Roles</h2>
+<p>The generated console token is an owner token. Optional scoped role tokens can be supplied with <code>MATTS_CONSOLE_ROLE_TOKENS_JSON</code>, <code>MATTS_CONSOLE_ROLE_TOKENS_FILE</code>, or the <code>auth.role_tokens</code> object in <code>config/console.json</code>.</p>
+<p>Example role-token file:</p>
+<pre><code class="language-json">{
+  &quot;token-value-here&quot;: {&quot;id&quot;: &quot;operator-a&quot;, &quot;roles&quot;: [&quot;operator&quot;]},
+  &quot;infra-token-here&quot;: {&quot;id&quot;: &quot;infra-a&quot;, &quot;roles&quot;: [&quot;infra_admin&quot;]}
+}
+</code></pre>
+<p>Built-in roles:</p>
+<ul>
+<li><code>viewer</code>: read console, trace, and billing views</li>
+<li><code>operator</code>: viewer plus model use, eval runs, and tmux control</li>
+<li><code>model_admin</code>: operator plus model registry, proxy sync, and key audit</li>
+<li><code>billing_admin</code>: billing views and budget updates</li>
+<li><code>infra_admin</code>: operator plus Dedicated Inference and budget administration</li>
+<li><code>owner</code> / <code>admin</code>: all permissions</li>
+</ul>
+<p>Sensitive actions are permission-checked and appended to the audit log. This includes model registry changes, model access audits, Dedicated build/teardown/policy actions, budget updates, billing reports, eval runs, tmux control, terminal reads/writes, cost-bearing chat and image generation (<code>model_use</code>), the state-mutating serverless-catalog refresh GET, and interactive terminal WebSocket attach/detach on <code>/ws/tmux</code>. A <code>viewer</code> token cannot spend budget through chat/image generation or read live terminal contents; those require <code>operator</code>/<code>model_use</code> or <code>tmux_control</code>.</p>
+<p>The V2 React console uses the same role/capability model for <code>/v2/*</code> routes. The standing Console TUI bridge is read-only unless the actor has <code>tui.control</code>; control leases and denied writes are written to the TUI audit log. Operate actions such as automation dispatch, rollback apply, CI launch, review updates, and model deprecation migrations are capability-gated before reaching the legacy service adapter.</p>
+<p>Rotate scoped role tokens by replacing the JSON/file/config entry, restarting the console, and removing the old token from the configured role-token source.</p>
+<p>JWT sessions are issued by <code>POST /api/v1/auth/session</code> for an already authenticated owner or scoped role token. Access tokens are short-lived; refresh tokens rotate on every refresh and are invalid after replay, expiration, revocation, or owner-token rotation. Active session metadata is stored in <code>auth-sessions.json</code> with <code>0600</code> permissions and should be treated as sensitive runtime state. Use <code>POST /api/v1/auth/revoke</code> to revoke a session and delete <code>auth-sessions.json</code> to clear all sessions during incident response.</p>
+<h2 id="frontend-dependency-audit">Frontend Dependency Audit</h2>
+<p>Clean V2 frontend installs are lockfile-reproducible: the launcher, V2 browser smoke, and release gate use <code>npm ci --no-audit</code> when <code>frontend/package-lock.json</code> exists and <code>frontend/node_modules</code> is missing. Plain <code>npm install --no-audit</code> is reserved for trees without a lockfile. Install steps skip npm's implicit audit output because the release gate enforces the explicit production audit check below.</p>
+<p>The release gate enforces shipped React dependency hygiene with <code>npm audit --omit=dev</code> through <code>scripts/check-v2-frontend-audit.py</code>. Current production dependencies are expected to audit clean.</p>
+<p>A full frontend <code>npm audit</code> can report Vite/esbuild development-server advisories while the host uses the current Node 16 toolchain. The first Vite line that clears those development-only findings requires Node 18+ or Node 20+, so treat the Vite dev server as a local trusted tool and serve production operators only through <code>matts-v2-console.py</code> and the built <code>frontend/dist</code> assets until the Node baseline is upgraded.</p>

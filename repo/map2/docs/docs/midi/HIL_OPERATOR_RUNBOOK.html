@@ -1,0 +1,307 @@
+<h1 id="t2459-hil-operator-runbook">T2459 HIL Operator Runbook</h1>
+<p><strong>Worklist anchor:</strong> parent epic <code>T2459-H</code> (MIDI Backend Unification).<br>
+<strong>Purpose:</strong> single page that an operator on the bench follows to close any of the four hardware-bound acceptance gates that remain on T2459.<br>
+<strong>State (2026-05-07):</strong> every code-side slice across H1–H7 is shipped on <code>master</code>. What remains is HIL evidence. This doc is the entire operator surface for that.</p>
+<hr>
+<h2 id="index-pick-the-gate-youre-closing-today">Index — pick the gate you're closing today</h2>
+<table>
+<thead>
+<tr>
+<th>Gate</th>
+<th>Closes</th>
+<th>What you need on the bench</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="#a--meloaudio-commander-hil-closes-t2459-h3--t2459-h3-cfg-phase-7">§A — MeloAudio Commander HIL</a></td>
+<td>T2459-H3 + T2459-H3-CFG-Phase-7</td>
+<td>MeloAudio MIDI Commander, USB cable</td>
+</tr>
+<tr>
+<td><a href="#b--multi-device-hil-closes-t2459-h4">§B — Maschine + MPX-1 + IntelFX HIL</a></td>
+<td>T2459-H4</td>
+<td>Whichever of {Maschine MK1, Lexicon MPX-1, Rocktron IntelFX} you have</td>
+</tr>
+<tr>
+<td><a href="#c--map2midicontroller-retirement-soak-closes-t2459-h6">§C — Map2MidiController retirement soak</a></td>
+<td>T2459-H6</td>
+<td>UA-1000, 30 minutes uninterrupted, no specific MIDI device required</td>
+</tr>
+<tr>
+<td><a href="#d--ump--midi-20-round-trip-closes-t2459-h5-ump-gate">§D — UMP / MIDI 2.0 round-trip</a></td>
+<td>T2459-H5 (UMP gate only)</td>
+<td>A MIDI-2.0-capable device + libremidi build with validated UMP I/O</td>
+</tr>
+<tr>
+<td><a href="#e--pipewire-ump-midi2-substrate-decision-closes-t2459-h7-pw-ump">§E — PipeWire UMP-MIDI2 substrate decision</a></td>
+<td>T2459-H7-PW-UMP</td>
+<td>Operator decision (no bench step until path is locked)</td>
+</tr>
+</tbody>
+</table>
+<p>After every gate you close: dual-push, flip the worklist task to <code>[✓] Done</code>, and update the closeout doc cross-references.</p>
+<hr>
+<h2 id="universal-pre-flight-every-gate">Universal pre-flight (every gate)</h2>
+<p>Run these once at session start to make sure the platform is in a known-good state before you touch hardware.</p>
+<pre><code class="language-bash"># 1. Backend service is up and writable.
+systemctl status map2-backend.service
+journalctl -u map2-backend.service --since &quot;10 min ago&quot; | tail -50
+
+# 2. Controller-host UDS path is bindable (the supervisor needs /run/map2/).
+ls -la /run/map2/
+# expect: drwxrwxr-x  ... map2:map2
+
+# 3. Frontend serving on :3000.
+curl -s -o /dev/null -w '%{http_code}\n' http://localhost:3000/
+# expect: 200
+
+# 4. ALSA + PipeWire are healthy.
+aplay -l
+pw-cli info 0 | grep -E '(core.version|core.daemon)'
+
+# 5. Engine + controller-host built fresh.
+ls -la juce-engine/build/map2_audio_engine* juce-engine/build/map2-controller-host
+</code></pre>
+<p>If any of these fail, fix them before continuing. None of the HIL gates can close on a degraded substrate.</p>
+<hr>
+<h2 id="a-meloaudio-commander-hil-closes-t2459-h3-t2459-h3-cfg-phase-7">A — MeloAudio Commander HIL (closes T2459-H3 + T2459-H3-CFG-Phase-7)</h2>
+<p><strong>Goal:</strong> prove the physical Commander drives a <code>chain.bypass.toggle</code> (and a tuner-on action) end-to-end through the new pipeline:<br>
+device → libremidi → controller-host → mapping engine → engine_command → dispatcher → audio engine.</p>
+<p>You can close this gate via <strong>either</strong> path; pick one. Both satisfy the parent T2459-H3 acceptance text.</p>
+<h3 id="path-a1-stock-firmware-discovery-recommended-no-flash">Path A1 — Stock-firmware discovery (recommended, no flash)</h3>
+<ol>
+<li>Connect the Commander on USB. Confirm it enumerates as USB ID <code>2eee:0301</code>.</li>
+<li>Open the Configurator at <code>http://localhost:3000/midi/devices/meloaudio-midi-commander/configurator</code>.</li>
+<li>Status card should report <code>STOCK</code>. If it reports <code>NOT_PRESENT</code> or <code>UNKNOWN</code>, fix detection before continuing — see <a href="MELOAUDIO_COMMANDER_CONFIGURATOR.md"><code>MELOAUDIO_COMMANDER_CONFIGURATOR.md</code></a> §4.1.</li>
+<li>Open the Discovery tab → "Run Wizard". Press each control on the prompt.</li>
+<li>Wizard saves an override at <code>~/.map2/devices/meloaudio-commander-discovered.yaml</code>. Check it exists and matches what you pressed.</li>
+<li>With the override loaded, press the footswitch you mapped to chain bypass. Verify in the audio path UI that the chain toggles. Repeat for tuner-on.</li>
+<li>Capture evidence:</li>
+</ol>
+<p><code>bash
+   D=$(date +%Y%m%d)
+   E="docs/fit-for-purpose-evidence/${D}/t2459h3-cfg-meloaudio-commander"
+   mkdir -p "${E}"
+   cp ~/.map2/devices/meloaudio-commander-discovered.yaml "${E}/"
+   journalctl -u map2-backend.service --since "10 min ago" &gt; "${E}/backend.log"
+   journalctl --user -u map2-controller-host --since "10 min ago" &gt; "${E}/controller-host.log" 2&gt;&amp;1 || \
+     journalctl -u map2-controller-host --since "10 min ago" &gt; "${E}/controller-host.log"
+   amidi -p hw:N,0,0 --dump --timeout 5 &gt; "${E}/alsa_midi_dump.txt"  # adjust hw:N to your card
+   echo "Path: A1 (stock + discovery override)" &gt; "${E}/SUMMARY.md"</code></p>
+<h3 id="path-a2-custom-firmware-one-time-flash-gold-standard">Path A2 — Custom-firmware (one-time flash, gold-standard)</h3>
+<ol>
+<li>Connect the Commander; confirm <code>STOCK</code>.</li>
+<li>Open Configurator → Firmware tab.</li>
+<li>Click "Install Custom Firmware". Acknowledge the warranty modal.</li>
+<li>Follow the prompt to put the device in DFU mode. Status changes to <code>DFU_BOOTLOADER</code>.</li>
+<li>Pre-check section confirms <code>dfu-util</code> + bundled <code>.dfu</code> + udev rules. Click "Flash".</li>
+<li>Wait for the Carbon <code>&lt;ProgressIndicator&gt;</code> to traverse <code>PRE_CHECK → ERASING → WRITING → VERIFYING → RESETTING → COMPLETE</code>.</li>
+<li>Device resets; status changes to <code>CUSTOM</code>.</li>
+<li>Click "Push MAP2 Canonical Config".</li>
+<li>With the canonical mapping live, press the footswitch mapped to chain bypass. Verify the chain toggles. Repeat for tuner-on.</li>
+<li>
+<p>Capture evidence:</p>
+<p><code>bash
+D=$(date +%Y%m%d)
+E="docs/fit-for-purpose-evidence/${D}/t2459h3-cfg-meloaudio-commander"
+mkdir -p "${E}"
+journalctl -u map2-backend.service --since "30 min ago" &gt; "${E}/backend.log"
+journalctl -u map2-controller-host --since "30 min ago" &gt; "${E}/controller-host.log"
+amidi -p hw:N,0,0 --dump --timeout 5 &gt; "${E}/alsa_midi_dump.txt"
+echo "Path: A2 (custom firmware + canonical config push)" &gt; "${E}/SUMMARY.md"</code></p>
+</li>
+</ol>
+<h3 id="closing-the-gate">Closing the gate</h3>
+<ul>
+<li>Add screenshots (or screen recording) of the chain bypass + tuner-on response in the audio engine UI. PNG / MP4 under the same <code>${E}/</code> directory.</li>
+<li>Worklist: edit <code>T2459-H3</code> and <code>T2459-H3-CFG</code> notes — flip both to <code>[✓] Done</code>, reference the evidence dir.</li>
+<li><code>git add</code> the evidence dir + worklist edit; commit + dual-push.</li>
+</ul>
+<hr>
+<h2 id="b-multi-device-hil-closes-t2459-h4">B — Multi-device HIL (closes T2459-H4)</h2>
+<p><strong>Goal:</strong> prove every device that drove a MIDI flow before the device-pack migration still drives it after, through libremidi + the mapping engine. The acceptance text in T2459-H4 says "every device that drove a MIDI flow before this subtask still drives it after."</p>
+<p>You can run this gate with whichever subset of {Maschine MK1, Lexicon MPX-1, Rocktron IntelFX} you have on the bench. Close per-device gates as you can; the parent task closes when at least the Maschine MK1 path is verified (the largest migration).</p>
+<h3 id="b1-maschine-mk1">B1 — Maschine MK1</h3>
+<ol>
+<li>Power on the Maschine MK1 over USB.</li>
+<li>Open the Maschine surface at <code>http://localhost:3000/devices/maschine-mk1/</code>.</li>
+<li>With <code>MAP2_MASCHINE_HOST_CLIENT_TRANSPORT=1</code> set in the controller-host environment, confirm <code>journalctl -u map2-controller-host</code> shows the daemon enumerating MK1 controls and the host-client transport handshake completing.</li>
+<li>Press each pad. Verify the audio engine receives the pad-trigger event (<code>audio.pad.&lt;N&gt;.trigger</code>).</li>
+<li>Turn each rotary encoder. Verify the corresponding <code>audio.macro.*</code> / <code>audio.master.volume</code> / <code>audio.transport.tempo</code> action fires.</li>
+<li>Press transport buttons. Verify <code>audio.transport.*</code>.</li>
+<li>Press group + LCD-side buttons. Verify <code>audio.group.*</code> / <code>audio.lcd.*</code>.</li>
+<li>Capture evidence:</li>
+</ol>
+<p><code>bash
+   D=$(date +%Y%m%d)
+   E="docs/fit-for-purpose-evidence/${D}/t2459h4-maschine-mk1"
+   mkdir -p "${E}"
+   journalctl -u map2-controller-host --since "20 min ago" &gt; "${E}/controller-host.log"
+   journalctl -u map2-backend.service --since "20 min ago" &gt; "${E}/backend.log"</code></p>
+<h3 id="b2-lexicon-mpx-1">B2 — Lexicon MPX-1</h3>
+<ol>
+<li>Power on the MPX-1; confirm it appears as <code>Lexicon MPX-1</code> ALSA seq client.</li>
+<li>Open the MPX-1 surface at <code>http://localhost:3000/devices/mpx-1/</code>.</li>
+<li>Press front-panel CC controls (Adjust, Bypass, Tap). Verify they map to the device-pack profile.</li>
+<li>Send a program change via PC; verify the program change registers.</li>
+<li>Send a <code>.syx</code> import via the librarian; confirm the JS-runtime tag-extraction path fires (look for <code>MAP2_SYSEX_PARSER_USE_JS_RUNTIME</code> heritage in the log if the env var is set, or unset to use Python-side).</li>
+<li>Capture evidence under <code>docs/fit-for-purpose-evidence/&lt;YYYYMMDD&gt;/t2459h4-mpx1/</code>.</li>
+</ol>
+<h3 id="b3-rocktron-intelfx">B3 — Rocktron IntelFX</h3>
+<ol>
+<li>Power on the IntelFX; confirm ALSA seq enumeration.</li>
+<li>Open the IntelFX surface at <code>http://localhost:3000/devices/intelfx/</code>.</li>
+<li>Same control + PC + SysEx coverage as MPX-1.</li>
+<li>Capture evidence under <code>docs/fit-for-purpose-evidence/&lt;YYYYMMDD&gt;/t2459h4-intelfx/</code>.</li>
+</ol>
+<h3 id="closing-the-gate_1">Closing the gate</h3>
+<ul>
+<li>Worklist: edit <code>T2459-H4</code> notes — flip to <code>[✓] Done</code> once Maschine is verified. Note which of {MPX-1, IntelFX} were also verified in this session vs deferred.</li>
+<li>Commit + dual-push.</li>
+</ul>
+<hr>
+<h2 id="c-map2midicontroller-retirement-soak-closes-t2459-h6">C — Map2MidiController retirement soak (closes T2459-H6)</h2>
+<p><strong>Goal:</strong> 30-min soak with the controller-host driving synthetic MIDI through the shm event ring on an OFF-build engine, with <code>--threshold-max-xruns 0 --threshold-max-peak-jitter-ms 0.35</code>. After pass, atomic deletion PR per <a href="MAP2MIDICONTROLLER_RETIREMENT.md"><code>MAP2MIDICONTROLLER_RETIREMENT.md</code></a> §4.</p>
+<h3 id="c1-pre-flight">C1 — Pre-flight</h3>
+<pre><code class="language-bash"># Build the OFF configuration.
+cmake -B juce-engine/build -DMAP2_USE_LEGACY_MIDI_CONTROLLER=OFF
+cmake --build juce-engine/build --target map2_audio_engine
+
+# Confirm the symbol is gone.
+nm -D juce-engine/build/*map2_audio_engine* | grep -i Map2MidiController || echo &quot;OK: no symbols&quot;
+
+# Restart the backend so it loads the OFF build.
+sudo systemctl restart map2-backend.service
+</code></pre>
+<h3 id="c2-run-the-soak">C2 — Run the soak</h3>
+<p>One command:</p>
+<pre><code class="language-bash">./scripts/run_t2459h6_retirement_soak.sh
+</code></pre>
+<p>This runs the full 30-min H6 gate. The script pre-flights the controller-host service + OFF-build artifact, then invokes the soak with every threshold the worklist task pins. Outputs land under <code>docs/fit-for-purpose-evidence/&lt;YYYYMMDD&gt;/</code>.</p>
+<p>For a 5-min smoke (NOT a gate run, but useful for checking the daemon is plumbed before committing 30 minutes):</p>
+<pre><code class="language-bash">./scripts/run_t2459h6_retirement_soak.sh --quick
+</code></pre>
+<p>To preview the python invocation without running it:</p>
+<pre><code class="language-bash">MAP2_DRY_RUN=1 ./scripts/run_t2459h6_retirement_soak.sh
+</code></pre>
+<h3 id="c3-pass-criteria">C3 — Pass criteria</h3>
+<p>The soak emits a JSON artifact under <code>docs/fit-for-purpose-evidence/&lt;YYYYMMDD&gt;/</code>. Open it and confirm:</p>
+<pre><code class="language-json">{
+  &quot;overall_pass&quot;: true,
+  &quot;metadata&quot;: {
+    &quot;midi_driver&quot;: {
+      &quot;events_pushed&quot;: &lt;number ≥ 30 * 1800 * 0.95 = 51300&gt;,
+      ...
+    },
+    ...
+  },
+  ...
+}
+</code></pre>
+<h3 id="c4-after-pass-atomic-deletion-pr">C4 — After pass: atomic deletion PR</h3>
+<p>Follow <a href="MAP2MIDICONTROLLER_RETIREMENT.md"><code>MAP2MIDICONTROLLER_RETIREMENT.md</code></a> §4 verbatim. The deletion is <strong>one atomic commit</strong>:</p>
+<ol>
+<li><code>rm juce-engine/Source/Controllers/Midi/Map2MidiController.cpp</code></li>
+<li><code>rm juce-engine/Source/Controllers/Midi/Map2MidiController.h</code></li>
+<li>Edit <code>juce-engine/CMakeLists.txt</code> per §4 step 3.</li>
+<li>Edit <code>juce-engine/Source/Controllers/Map2ControllerFactory.cpp</code> per §4 step 4.</li>
+<li>Edit <code>juce-engine/tests/Map2ControllerTests.cpp</code> per §4 step 4.</li>
+<li>Update <code>tests/test_map2midicontroller_caller_audit_t2459h6.py</code> per §4 step 5.</li>
+<li>Move the timing-graph artifact under <code>docs/fit-for-purpose-evidence/&lt;YYYYMMDD&gt;/t2459h6-shm-ring/</code>.</li>
+<li>Edit <code>docs/CLAUDE.md</code> Gotchas to retire the <em>"MIDI Device Selection Requires ALSA Subscriptions"</em> note (the <code>Map2MidiController.cpp</code> reference is now stale).</li>
+<li>Edit <code>docs/PROJECT_WORKLIST.md</code>: flip <code>T2459-H6</code> to <code>[✓] Done</code>.</li>
+<li><code>git add</code> everything, commit (HEREDOC body), dual-push.</li>
+</ol>
+<h3 id="c5-rollback-if-soak-regresses-or-post-deletion-symptoms-appear">C5 — Rollback (if soak regresses or post-deletion symptoms appear)</h3>
+<p>Per <code>MAP2MIDICONTROLLER_RETIREMENT.md</code> §<code>Rollback procedure</code>:</p>
+<pre><code class="language-bash">git revert &lt;deletion-commit&gt;
+cmake -B juce-engine/build -DMAP2_USE_LEGACY_MIDI_CONTROLLER=ON
+cmake --build juce-engine/build --target map2_audio_engine
+sudo systemctl restart map2-backend.service
+</code></pre>
+<p>File the regression on the worklist and re-open <code>T2459-H6</code>.</p>
+<hr>
+<h2 id="d-ump-midi-20-round-trip-closes-t2459-h5-ump-gate">D — UMP / MIDI 2.0 round-trip (closes T2459-H5 UMP gate)</h2>
+<p><strong>Goal:</strong> drive a MIDI 2.0 / UMP-shaped event end-to-end and verify the platform handles it through the host's libremidi UMP I/O, the slot-flag-tagged shm ring, the IPC additive <code>format="ump"</code> field, and the recorder.</p>
+<p><strong>Status as of 2026-05-07:</strong> double-blocked. (1) The vendored libremidi v5.1.0 does not yet expose a hardware-validated UMP input/output API on this platform; (2) bench MIDI-2.0-capable hardware is not available. The engine-side plumbing (classifier, slot discriminator, IPC additive, host-client <code>send_ump</code>) is shipped and tested; the gate is hardware + libremidi.</p>
+<h3 id="d1-when-to-attempt-this-gate">D1 — When to attempt this gate</h3>
+<p>Open <code>T2459-H5</code> UMP gate work only when <strong>both</strong> of:</p>
+<ul>
+<li>libremidi vNEXT (≥ next minor that exposes a validated UMP I/O API for the JACK / PipeWire backends — track upstream)</li>
+<li>A MIDI-2.0-capable device on the bench (e.g., a UMP-capable controller or a MAP2 host running both the recorder and a synthetic UMP injector against itself)</li>
+</ul>
+<p>are true.</p>
+<h3 id="d2-steps-forward-looking">D2 — Steps (forward-looking)</h3>
+<ol>
+<li>Bump vendored libremidi to a UMP-validated version. Update <code>juce-engine/external/libremidi/</code> per its own update doc.</li>
+<li>Connect the MIDI-2.0 device. Confirm <code>journalctl -u map2-controller-host</code> shows the device enumerated as UMP-capable.</li>
+<li>Drive a UMP packet (any of MT 0x1 / 0x2 / 0x4 → RT path or MT 0x0 / 0x3 / 0x5 → control path).</li>
+<li>Verify the recorder captures it with <code>format=ump</code> in the artifact.</li>
+<li>Verify <code>GET /api/v2/midi/ump/capabilities</code> reports <code>data.host_side.validated_io: true</code>.</li>
+<li>Capture evidence under <code>docs/fit-for-purpose-evidence/&lt;YYYYMMDD&gt;/t2459h5-ump-roundtrip/</code>.</li>
+</ol>
+<h3 id="d3-closing-the-gate">D3 — Closing the gate</h3>
+<ul>
+<li>Worklist: flip <code>T2459-H5</code> to <code>[✓] Done</code>, note the libremidi version that unblocked the gate.</li>
+<li>Commit + dual-push.</li>
+</ul>
+<hr>
+<h2 id="e-pipewire-ump-midi2-substrate-decision-closes-t2459-h7-pw-ump">E — PipeWire UMP-MIDI2 substrate decision (closes T2459-H7-PW-UMP)</h2>
+<p><strong>Not a bench gate.</strong> This is an operator decision step. Pick one of the four resolution paths in <a href="T2459_H7_PW_UMP_DECISION.md"><code>T2459_H7_PW_UMP_DECISION.md</code></a>:</p>
+<table>
+<thead>
+<tr>
+<th>Path</th>
+<th>Effort</th>
+<th>Recommended?</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1. PipeWire upstream patch</td>
+<td>XS source / months calendar</td>
+<td>parallel — long-term right answer</td>
+</tr>
+<tr>
+<td>2. MAP2 substrate adapter daemon</td>
+<td>L</td>
+<td>hold in reserve</td>
+</tr>
+<tr>
+<td>3. Backend-priority bypass</td>
+<td>S — 3-5 days</td>
+<td>✅ <strong>recommended immediate ship</strong></td>
+</tr>
+<tr>
+<td>4. Direct ALSA-raw fallback</td>
+<td>already shipped</td>
+<td>n/a</td>
+</tr>
+</tbody>
+</table>
+<p>Once a path is locked, work opens against <code>T2459-H7-PW-UMP</code> per the implementation plan in §5 of the decision doc. Bench evidence then closes it the same way as §A–§D above.</p>
+<hr>
+<h2 id="universal-closeout-pattern">Universal closeout pattern</h2>
+<p>When you close any gate (§A / §B / §C / §D / §E):</p>
+<ol>
+<li><strong>Evidence captured</strong> under <code>docs/fit-for-purpose-evidence/&lt;YYYYMMDD&gt;/&lt;task&gt;/</code> (logs, screenshots, artifacts).</li>
+<li><strong>Worklist updated</strong> in <code>docs/PROJECT_WORKLIST.md</code> — flip status, add a completion note with the evidence dir, the date, and a one-line summary.</li>
+<li><strong>Closeout doc cross-referenced</strong> in <code>docs/midi/T2459H_CLOSEOUT.md</code> if the gate closes a major sub-task.</li>
+<li><strong>Single commit</strong> per CLAUDE.md §0.4, descriptive commit message focused on <strong>why</strong> the gate closed (not what changed in the doc).</li>
+<li><strong>Dual-push</strong> per CLAUDE.md §0.2: <code>git push origin master &amp;&amp; git push gitlab master</code>.</li>
+<li><strong>Verify</strong> both remotes received it (<code>git log origin/master..master</code> empty; <code>git log gitlab/master..master</code> empty).</li>
+</ol>
+<p>If you close all of §A + §B + §C + §D in one bench session, batch them into separate commits so the worklist history reads cleanly per gate.</p>
+<hr>
+<h2 id="cross-references">Cross-references</h2>
+<ul>
+<li><a href="T2459H_CLOSEOUT.md"><code>T2459H_CLOSEOUT.md</code></a> — parent epic state across H1–H7.</li>
+<li><a href="MELOAUDIO_COMMANDER_CONFIGURATOR.md"><code>MELOAUDIO_COMMANDER_CONFIGURATOR.md</code></a> — Phase 1–6 architecture.</li>
+<li><a href="MELOAUDIO_COMMANDER_FIRMWARE.md"><code>MELOAUDIO_COMMANDER_FIRMWARE.md</code></a> — stock-mode reference + install runbook.</li>
+<li><a href="MAP2MIDICONTROLLER_RETIREMENT.md"><code>MAP2MIDICONTROLLER_RETIREMENT.md</code></a> — H6 deletion runbook.</li>
+<li><a href="MASCHINE_MK1_HID_MIGRATION.md"><code>MASCHINE_MK1_HID_MIGRATION.md</code></a> — Maschine HID/USB migration arc (H4 prereq).</li>
+<li><a href="T2459_H7_PW_UMP_DECISION.md"><code>T2459_H7_PW_UMP_DECISION.md</code></a> — substrate decision doc.</li>
+<li><a href="MIDI_BACKEND.md"><code>MIDI_BACKEND.md</code></a> — overall backend architecture.</li>
+<li>Worklist: <a href="../PROJECT_WORKLIST.md"><code>PROJECT_WORKLIST.md</code></a> — search for <code>T2459-H*</code> anchors.</li>
+</ul>

@@ -1,0 +1,51 @@
+<h1 id="wl-arch-009-s1s4-nebula-dispatcher-ownership-2026-08-09">WL-ARCH-009 S1/S4 Nebula dispatcher ownership — 2026-08-09</h1>
+<h2 id="correction">Correction</h2>
+<p>The process-local <code>nebula-signal-dispatcher</code> was absent from the canonical<br>
+registry and bypassed the group-admission guard. Consequently, each of the six<br>
+<code>mackesd serve --group</code> services opened a dispatcher against the same Bus topic,<br>
+although only Control's enrollment watcher and Observation's health reconciler<br>
+produce through their respective in-memory sender slots.</p>
+<p>The start now has two explicit adapter identities:</p>
+<ul>
+<li><code>nebula_control_signal_dispatcher</code>, owned only by Control;</li>
+<li><code>nebula_observation_signal_dispatcher</code>, owned only by Observation.</li>
+</ul>
+<p>Both are <code>ResponderThread</code> rows with bounded registry contracts and literal<br>
+runtime-roster registrations. Actions, Data, Compute, and Integrations fail<br>
+closed before opening a dispatcher. Keeping two identities preserves both<br>
+process-local producers without pretending an in-memory channel crosses the<br>
+service boundary.</p>
+<p>The bidirectional responder source guard now covers both starts. A negative<br>
+regression checks each identity against all six groups and admits exactly its<br>
+declared producer group.</p>
+<h2 id="focused-farm-verification">Focused farm verification</h2>
+<p>Machine 196 (<code>172.20.0.196</code>), slot<br>
+<code>arch009-nebula-dispatch-r95</code>:</p>
+<ul>
+<li><code>cargo test -p mackesd process_group_thread_admission_tests -- --nocapture</code>:<br>
+  4 passed, 0 failed, 56 bin tests filtered. This covers accepted/hostile group<br>
+  argv, bidirectional responder registration/guard equality, and both dispatcher<br>
+  identities against all six groups.</li>
+<li>The canonical inventory-hash bootstrap produced<br>
+<code>2a444300c05136dbdbe08420d7fce51efc7e9cc418b7adf1031ceed41e6588c4</code> from<br>
+  all 145 rows and the value is pinned in source.</li>
+<li>The final worker-role rerun could not relink after the cold target reduced<br>
+<code>.196</code> to less than 1 GiB free; <code>mold</code> reported a full output filesystem.<br>
+  Therefore no final passing hash rerun or package/live claim is made.</li>
+<li><code>git diff --check</code> passed locally. No package was built and no host was<br>
+  deployed or restarted.</li>
+</ul>
+<h2 id="remaining-s1s4-gaps">Remaining S1/S4 gaps</h2>
+<ul>
+<li><code>WorkerSpec</code> still leaves typed publications, subscriptions, dependencies,<br>
+  and action descriptors empty, so capability ownership is not complete.</li>
+<li><code>worker-runtime-status</code> remains uncensused and every grouped process writes<br>
+  the same <code>/run/mde/mackesd-status.json</code>; it still needs one aggregate authority<br>
+  or group-specific outputs plus a fold.</li>
+<li>Other daemon infrastructure starts (service-key retry, etcd startup probe,<br>
+  watchdog, and signal thread) remain outside the worker registry and need an<br>
+  explicit worker-versus-process-infrastructure policy and drift guard.</li>
+<li>A corrected package and live six-cgroup census/restart proof remain required<br>
+  before S4 can claim fleet isolation and recovery.</li>
+</ul>
+<p>WL-ARCH-009 remains <code>Remaining</code>.</p>

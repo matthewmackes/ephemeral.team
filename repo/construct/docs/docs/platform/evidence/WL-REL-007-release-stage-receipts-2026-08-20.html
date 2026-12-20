@@ -1,0 +1,39 @@
+<h1 id="wl-rel-007-evidence-candidate-bound-release-stage-resume">WL-REL-007 evidence — candidate-bound release-stage resume</h1>
+<p>Date: 2026-08-20<br>
+Scope: <code>automation/promotion/</code> orchestration and helper files only<br>
+Status: focused implementation evidence; not production-release evidence</p>
+<h2 id="exact-gap">Exact gap</h2>
+<p><code>mcnf-promotion-cycle.sh</code> previously appended gate lines to<br>
+<code>evidence.jsonl</code>, but stage execution had no owner claim and the cycle did not<br>
+recheck that the current checkout still matched the source revision bound into<br>
+the receipts. After an interruption, another coordinator could repeat a stage<br>
+or resume a receipt against a moved checkout.</p>
+<h2 id="implemented-behavior">Implemented behavior</h2>
+<p><code>release-stage-journal.sh</code> now writes one atomic <code>ReleaseStageReceiptV1</code> JSON<br>
+receipt per stage, keyed to the candidate RPM SHA-256 and source revision. A receipt is written<br>
+only after the stage returns successfully. Each next stage requires a passing<br>
+receipt for the same candidate from its declared predecessor; an existing<br>
+different receipt cannot be replaced. <code>mcnf-promotion-cycle.sh cycle</code> uses the<br>
+journal to skip completed matching stages and resume at the first incomplete<br>
+stage. The journal is execution state under <code>MCNF_PROMOTION_STATE_DIR</code>, not a<br>
+substitute for signed production evidence. Before any stage, the coordinator<br>
+now atomically claims <code>&lt;stage&gt;.owner.json</code>; a different owner or source cannot<br>
+run that stage. The coordinator also compares the repository's current <code>HEAD</code><br>
+to <code>MCNF_RELEASE_SOURCE_REVISION</code> before resuming or advancing, so a moved<br>
+checkout fails closed instead of reusing a stale receipt.</p>
+<h2 id="focused-regression-verification">Focused regression verification</h2>
+<p>Farm lane: <code>172.20.0.90</code>, slot <code>2</code> (admitted with 19G free; 5/10 farm slots<br>
+were active at topology inspection).</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.90 MCNF_BUILD_SLOT=2 install-helpers/xcp-build.sh sync
+ssh -i ~/.ssh/mackes_mesh_ed25519 mm@172.20.0.90 \
+  'cd ~/magic-mesh-farm-2 &amp;&amp;
+  automation/promotion/release-stage-journal.sh self-test'
+release-stage-journal: ALL PASS
+</code></pre>
+<p>The self-test covers receipt creation, matching-stage idempotent resume,<br>
+predecessor enforcement, candidate mismatch refusal, competing-owner refusal,<br>
+and owner schema presence. Local <code>bash -n</code>, <code>git diff --check</code>, and the same<br>
+journal self-test also passed.</p>
+<p>No provider, signing key, live topology, installed seat, publication, or<br>
+production evidence was fabricated or asserted by this change. Full<br>
+WL-REL-007 remains open pending its real six-role release chain and gates.</p>

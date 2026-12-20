@@ -1,0 +1,210 @@
+<h1 id="build-platform-fast-builds-least-ai-tokens-internal-e2efeaturestability-testing">Build Platform — fast builds, least AI tokens, internal e2e/feature/stability testing</h1>
+<p><em>Design locked 2026-06-22 (4-Q survey). Builds on the FARM-AUTO substrate + the<br>
+4-node IaC farm (XEN-HOME-SERVICES/.50, KVM-XCP1/.90, XEN-BIGBOY/.130, XEN-194/.170 —<br>
+9 heavy build slots; canonical roster <code>install-helpers/farm-topology.sh</code>) and the<br>
+bottleneck analysis that preceded it.</em></p>
+<h2 id="goal">Goal</h2>
+<p>Turn the worklist → working signed RPM as fast and cheaply as possible: builds<br>
+happen because the worklist changed (not because an AI triggered them), the AI<br>
+spends tokens only on <strong>design</strong> and <strong>failure triage</strong>, and correctness is proven<br>
+by <strong>internal</strong> install / feature / stability testing on real VMs — no external CI,<br>
+no human in the build loop.</p>
+<h2 id="design-locks">Design locks</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+<th>Why</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Canonical trigger lane</td>
+<td><strong>GitOps reconciler on a timer</strong> (<code>FARM-AUTO-4</code>)</td>
+<td>Autonomous, zero-AI, worklist-driven — lowest token cost. The other 4 capabilities stay available (Forgejo for push-CI, mackesd/Bus for events) but the reconciler is the default the platform is built around.</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Build-speed investment</td>
+<td><strong>Shared <code>sccache</code></strong> (only)</td>
+<td>Cold cargo-target was the dominant per-job latency; a shared cache lets any node reuse compiled artifacts. Per-node slots / warm-image / more-nodes are deferred (see Out-of-scope).</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Test gate rigor + timing</td>
+<td><strong>On-demand + nightly</strong></td>
+<td>Heavy e2e/feature/stability tests run nightly + on manual trigger and <strong>never block a build</strong>. The fast path (build+unit) stays fast; safety net runs off the critical path.</td>
+</tr>
+<tr>
+<td>4</td>
+<td>E2E test environment</td>
+<td><strong>Snapshot-reset VM pool from <code>MDE-VM-golden</code></strong></td>
+<td>OpenTofu spins clean VMs, installs the real RPM, runs acceptance, destroys them — real, isolated, reproducible; matches DEVOPS-SUBSTRATE.</td>
+</tr>
+<tr>
+<td>5</td>
+<td>AI role boundary <em>(defaulted from "least tokens")</em></td>
+<td><strong>Design + failure-triage only</strong></td>
+<td>The fleet runs build/test/report autonomously; AI is invoked to design new work or diagnose a red result — never to dispatch or babysit a build.</td>
+</tr>
+<tr>
+<td>6</td>
+<td>Build cadence/artifact <em>(defaulted)</em></td>
+<td>Per-crate fast path on change + <strong>nightly RPM cut</strong> + operator <code>/release</code></td>
+<td>Fast feedback per change; the real install artifact (the signed RPM) is produced nightly and at release.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="architecture">Architecture</h2>
+<pre><code>worklist @farm jobs ──(reconciler timer, no AI)──▶ farm-dispatch ──▶ build on fleet (sccache-warm)
+                                                                          │  results → Bus/panel
+   nightly ──▶ RPM cut ──▶ snapshot-reset VM pool (tofu) ──▶ install + feature + stability acceptance ──▶ nightly report
+</code></pre>
+<h3 id="a-the-canonical-lane-build-fast-no-ai">A. The canonical lane (build fast, no AI)</h3>
+<p>The <code>mcnf-farm-reconcile.timer</code> (FARM-AUTO-4) converges the worklist's active<br>
+<code>@farm</code> jobs onto the fleet every N min, idempotently (skips fresh results).<br>
+Per-crate <code>cargo build</code>/<code>test</code>/<code>clippy</code> jobs are the <strong>L0</strong> gate — fast feedback,<br>
+fully fleet-side. The AI never triggers a build; it tags a worklist task <code>@farm:{…}</code><br>
+(design) and reads the result only if asked (triage).</p>
+<h3 id="b-build-speed-shared-sccache">B. Build speed — shared sccache</h3>
+<ul>
+<li><code>sccache</code> on every build VM, pointed at a <strong>shared backend</strong> on the control host<br>
+  (an <code>sccache</code> server / a Mesh-Sync or NFS dir) so a crate compiled on any node<br>
+  is reused on every node. <code>RUSTC_WRAPPER=sccache</code> baked into the toolchain<br>
+  (Ansible) + the dispatch env.</li>
+<li>Kills the cold-target latency that dominated the production run. Measured target:<br>
+  a fresh-VM build of <code>mackesd</code>/<code>mde-workbench</code> from a warm cache ≪ the cold time.</li>
+</ul>
+<h3 id="c-the-internal-testing-pyramid-on-demand-nightly-on-the-vm-pool">C. The internal testing pyramid (on-demand + nightly, on the VM pool)</h3>
+<table>
+<thead>
+<tr>
+<th>Tier</th>
+<th>When</th>
+<th>What</th>
+<th>Where</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>L0 build+unit</strong></td>
+<td>every change (reconciler)</td>
+<td><code>cargo build</code>/<code>test</code>/<code>clippy</code>/<code>fmt</code> + mesh-boundary + Carbon-token lints, per crate</td>
+<td>build VMs (sccache)</td>
+</tr>
+<tr>
+<td><strong>L1 install (e2e)</strong></td>
+<td>nightly + on-demand</td>
+<td>cut the RPM → clean VM from <code>MDE-VM-golden</code> → <strong>install the RPM</strong> → assert: services up, role chooser, <code>found</code>/<code>join</code> enrol, overlay forms</td>
+<td>snapshot-reset VM pool</td>
+</tr>
+<tr>
+<td><strong>L2 feature</strong></td>
+<td>nightly + on-demand</td>
+<td>per-feature <strong>runtime-observable</strong> acceptance (the §7 bullets): a service exposes, mesh-DNS resolves, a GUI binary launches, etc.</td>
+<td>VM pool / small ephemeral mesh</td>
+</tr>
+<tr>
+<td><strong>L3 stability</strong></td>
+<td>nightly/weekly</td>
+<td><strong>soak</strong> (daemon footprint flat under sustained traffic — the BUS-RETENTION pattern), <strong>chaos</strong> (destroy a lighthouse → no FUSE wedge, failover holds — the INCIDENT-WEDGE lesson), <strong>reboot-recovery</strong> (BOOT-REC: mounts/overlay self-heal)</td>
+<td>VM pool</td>
+</tr>
+<tr>
+<td>All tiers write results to the <strong>Bus</strong> (<code>event/farm/*</code>, <code>event/test/*</code>) → the</td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>Workbench Build panel (FARM-AUTO-5) + a nightly summary. L1–L3 never block L0.</td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<h3 id="d-the-token-budget-model-least-ai-tokens">D. The token-budget model (least AI tokens)</h3>
+<ul>
+<li><strong>No AI in the build/test loop</strong> — the reconciler + VM pool run on timers; the AI<br>
+  is not a scheduler.</li>
+<li><strong>AI offloads, never compiles</strong> — when the AI does need a build (design/verify),<br>
+  one <code>farm-dispatch</code> call runs it on the fleet; the AI pays a tool-call, not a<br>
+  compile.</li>
+<li><strong>Failures pull the AI in, success is silent</strong> — a red nightly raises a Bus alert;<br>
+  the AI is invoked to triage only then.</li>
+<li><strong>Heavy work is nightly, not per-turn</strong> — install/feature/stability never run in an<br>
+  AI turn.</li>
+</ul>
+<h2 id="bottleneck-disposition">Bottleneck → disposition</h2>
+<table>
+<thead>
+<tr>
+<th>Bottleneck (found)</th>
+<th>This plan</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Cold cargo target</td>
+<td><strong>Fixed</strong> — shared sccache (lock 2)</td>
+</tr>
+<tr>
+<td>Per-job rsync</td>
+<td>Mitigated by sccache (less to rebuild); a shared source is a later option</td>
+</tr>
+<tr>
+<td>Node-count ceiling / whole-node lock / coarse scheduling</td>
+<td><strong>Deferred</strong> (Out-of-scope) — per-node slots + more nodes are the next lever once sccache lands</td>
+</tr>
+<tr>
+<td>RAM cap per node</td>
+<td>Respected — slots (deferred) would be memory-sized</td>
+</tr>
+<tr>
+<td>Control-host hub</td>
+<td>Acceptable at this scale; the pull-agent lane (#3) is the escape hatch if it bites</td>
+</tr>
+<tr>
+<td>Runner serialization (#2)</td>
+<td>N/A — reconciler is canonical, not Forgejo</td>
+</tr>
+<tr>
+<td><strong>Dependency-gating (the real ceiling)</strong></td>
+<td><strong>Acknowledged, not a compute problem</strong> — the platform parallelizes <em>verification</em>; gated tasks (iced-0.14, live-fleet, operator inputs) stay serial. The plan does not pretend to fix this.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="acceptance-criteria-each-runtime-observable">Acceptance criteria (each runtime-observable)</h2>
+<ul>
+<li>A worklist <code>@farm</code> tag → a build on the fleet within one reconciler interval, <strong>no<br>
+  AI involved</strong>; result on the Bus + panel.</li>
+<li>A second build of the same crate on a <em>different</em> VM reuses the sccache (cache-hit<br>
+  rate observable via <code>sccache --show-stats</code>).</li>
+<li>A nightly run: RPM cut → clean VM install → install+feature acceptance → report,<br>
+  with a red result raising a Bus alert.</li>
+<li>A stability run kills a lighthouse and asserts no fleet-wide FUSE wedge + failover.</li>
+<li>An AI session can go from "tag a task" to "read pass/fail" spending only a tag edit</li>
+<li>one status read — no compile tokens.</li>
+</ul>
+<h2 id="risks">Risks</h2>
+<ul>
+<li><strong>sccache cache poisoning / staleness</strong> — pin the toolchain (already 1.94.0); scope<br>
+  the cache by rustc version + target.</li>
+<li><strong>VM-pool flakiness</strong> — snapshot-reset must be hermetic (fresh VM per run) or L1/L2<br>
+  go flaky; reuse the proven golden-template + NM-keyfile path.</li>
+<li><strong>Nightly drift</strong> — if nightly is red for days unnoticed, the safety net rots;<br>
+  the Bus alert + a visible panel badge are load-bearing.</li>
+<li><strong>sccache won't help the linker</strong> — mold/gold link time is separate; sccache caches<br>
+  compilation, not linking.</li>
+</ul>
+<h2 id="out-of-scope-now-explicit-not-forgotten">Out of scope (now — explicit, not forgotten)</h2>
+<ul>
+<li>Per-node job slots, warm-target golden image, more nodes/hardware (the next<br>
+  build-speed levers after sccache proves out).</li>
+<li>Forgejo-per-job ephemeral runners; mackesd-native event triggering as the default.</li>
+<li>Fixing dependency-gating (a planning/sequencing problem, not a build-platform one).</li>
+</ul>

@@ -1,0 +1,674 @@
+<h1 id="react-web-audit-map2-audio-platform">React Web Audit — MAP2 Audio Platform</h1>
+<p><strong>Date:</strong> 2026-04-28<br>
+<strong>Scope:</strong> <code>web/src/</code> React codebase (1,259 source files) + production build artifacts<br>
+<strong>Method:</strong> Six parallel lens-audits (architecture / fit-for-purpose / dead-code / anti-patterns / latency / build-health), each producing file:line-cited findings with severity and effort.</p>
+<h2 id="errata-added-during-execution">Errata (added during execution)</h2>
+<p>While acting on the punch list, three findings were checked against the actual code and proved to be partially or fully wrong. Corrections:</p>
+<ul>
+<li><strong>Dead-2a (<code>viewedNodeStore</code> orphaned):</strong> ❌ <strong>Incorrect.</strong> The store has ~25 active consumers across pages, hooks, the global nav (<code>NodeNavBar</code>/<code>NodeMiniCard</code>/<code>NodeNavChip</code>), <code>AppShell</code>, <code>PlatformModal</code>, and every major workspace. It is shared infrastructure that <em>both</em> <code>NodeNavChip</code> (kept) and <code>NodeContextPicker</code> (deprecated) read from. <strong>Do not delete the store.</strong></li>
+<li><strong>Punch-list #2 (replace <code>NodeContextPicker</code> with <code>NodeNavChip</code>):</strong> ⚠️ <strong>Not API-compatible — but resolved.</strong> Reading the global nav showed that <code>NodeNavBar</code> already derives <code>pageKey</code> from the URL and that clicking any <code>NodeNavChip</code> opens a <code>NodeMiniCard</code> whose "Set as page node" button writes the same <code>viewedNodeStore[pageKey]</code> the workspaces read. So the picker was <em>redundant</em> in-page UI, not orphaned-after-replacement. Action taken: removed picker render slots from both workspaces, deleted the picker directory + tests + dead CSS rules, refreshed <code>DesktopExperience.snapshot.test</code> (the only diff was cascading <code>useId()</code> renumbering after removing two <code>&lt;Dropdown&gt;</code> instances).</li>
+<li><strong>Lat-5 (<code>useVuMeters</code> peakHold "spread every 33 ms"):</strong> ⚠️ <strong>Overstated.</strong> The code already gates <code>setPeakHold</code> behind a per-channel exceed check, so a new state object is only committed when at least one channel exceeds the prior peak. Real wins: (a) avoid the unconditional <code>{ ...peakHold }</code> spread when no channel exceeds, (b) skip the 2-s reset commit when post-decay values match. Severity Low/S, not High/S. <strong>Fixed.</strong></li>
+<li><strong>Build-2 / Punch-list #4 ("<code>snapshotNames</code> 458 KB chunk → JSON asset"):</strong> ❌ <strong>Wrong diagnosis, right outcome.</strong> The chunk was <em>named</em> <code>snapshotNames</code> (Vite picks the seed module's name), but the actual ~458 KB / 158 KB gzip mass was the <strong>entire <code>@faker-js/faker</code> library</strong> pulled in by <code>snapshotNames.ts:1</code> to power three trivial helpers: <code>shuffle</code>, <code>arrayElement</code>, <code>string.alphanumeric</code>. There was no data table to extract. Real fix: replace the three call sites with ~20 LOC of vanilla <code>Math.random</code> and drop the import. Bundle savings as predicted (~158.5 KB gzip), via a totally different mechanism. <strong>Also retroactively justifies Round-1's <code>@faker-js/faker</code> removal from <code>package.json</code></strong> — without this fix that change would have broken <code>npm ci</code>. <strong>Fixed.</strong></li>
+<li><strong><code>@faker-js/faker</code> package-json removal (Round 1, Dead-3):</strong> ⚠️ <strong>Was a latent CI break until fixed in Round 4.</strong> <code>package.json</code> had it removed but <code>web/src/app/utils/snapshotNames.ts:1</code> was still importing it; build only kept passing because <code>web/node_modules/@faker-js/</code> was still on disk from before the removal. Resolved transitively by Build-2 fix above; verify by re-running <code>npm ci</code> from a clean state.</li>
+<li><strong>Lat-3 / Punch-list #6 (<code>ToastsPresenter</code> debounce):</strong> ❌ <strong>Misdiagnosis — not a bug.</strong> <a href="../../web/src/app/components/presenters/ToastsPresenter.tsx"><code>ToastsPresenter.tsx</code></a> does not "create a new toast per event." It is a derived-state reconciliation pattern: <code>pushNotification</code> is an upsert keyed by stable <code>decision.eventId</code>, and the dismissal loop reconciles toasts no longer in the current decision set. The real per-event work is upstream in <a href="../../web/src/app/hooks/usePlatformEventDecisions.ts#L19-L22"><code>usePlatformEventDecisions.ts:19-22</code></a> (Lat-7), and that recompute is already gated by Round 1's <code>eventsAreEqual</code> ref-identity fix. Adding a debounce here would introduce visible latency to real-time alerts (<code>audio.xrun</code>, <code>node.offline</code>, <code>failover.initiated</code>) for no measurable gain. <strong>Skipped intentionally.</strong></li>
+<li><strong>Build-1 / Lat-1 / Punch-list #9 (<code>App.js</code> chunk split):</strong> ❌ <strong>Severity overstated, fix forbidden.</strong> App.js is 629 KB / <strong>174 KB gzip</strong> — gzip transfer cost is what matters, and 174 KB on a Carbon + React + Router + Query shell is the expected floor (Carbon alone is ~120 KB gzip). The audit's two proposed fixes don't apply: (a) <code>ReactQueryDevtools</code> is <strong>already</strong> dynamic-imported and gated on <code>process.env.NODE_ENV !== 'production'</code> at <a href="../../web/src/app/App.tsx#L49-L51"><code>App.tsx:49-51</code></a>, so Vite tree-shakes it from prod entirely; (b) <code>splitVendorChunkPlugin</code> / broader vendor splits are <strong>explicitly forbidden</strong> by a [HIGH] gotcha in <a href="../../docs/CLAUDE.md"><code>docs/CLAUDE.md</code></a> — past attempt caused <code>Cannot read properties of undefined (reading 'forwardRef')</code> because Carbon/Recharts/ReactFlow/MUI all ride the React init graph. Vite config's existing surgical manualChunks (<code>monaco</code>, <code>xterm</code>, <code>reactflow+dagre</code>, <code>framer-motion</code>) is the deliberate maximum-safe split. Outcome: bumped <code>chunkSizeWarningLimit</code> from 600 → 700 to clear the (cosmetic) build warning honestly and documented why in the config. The "Critical" framing in Lat-1 was wrong; severity should have been Low (cosmetic build noise). <strong>Resolved by config; no chunk surgery.</strong></li>
+</ul>
+<hr>
+<h2 id="top-10-punch-list">Top 10 Punch List</h2>
+<p>Ordered by <code>severity × effort⁻¹</code> — what to fix first for maximum return per unit work. Each item links to the full finding below.</p>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Finding</th>
+<th>Sev</th>
+<th>Effort</th>
+<th>File / Where</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>✅ <strong>Done.</strong> <code>JSON.stringify</code> ref-identity short-circuit in <code>eventsAreEqual</code></td>
+<td>High (was Critical)</td>
+<td>S</td>
+<td><a href="../../web/src/app/stores/platformEventStore.ts#L55"><code>platformEventStore.ts:55</code></a> — Lat-2</td>
+</tr>
+<tr>
+<td>2</td>
+<td>✅ <strong>Done.</strong> Removed <code>NodeContextPicker</code> from both workspaces; deleted picker dir; refreshed DesktopExperience snapshots. Operators switch nodes via the global nav (<code>NodeNavBar</code> → <code>NodeMiniCard</code> → "Set as page node"), which writes the same <code>viewedNodeStore[pageKey]</code> the workspaces read.</td>
+<td>Critical</td>
+<td>M</td>
+<td><a href="../../web/src/app/components/ManagementWorkspace/ManagementWorkspace.tsx"><code>ManagementWorkspace.tsx</code></a>, <a href="../../web/src/app/components/NetworkDiscovery/NetworkDiscoveryWorkspace.tsx"><code>NetworkDiscoveryWorkspace.tsx</code></a> — Dead-1a</td>
+</tr>
+<tr>
+<td>3</td>
+<td>✅ <strong>Done.</strong> <code>bootedAt</code> switched to <code>useRef</code> (clarity fix; behavior unchanged)</td>
+<td>Low (was High)</td>
+<td>S</td>
+<td><a href="../../web/src/app/components/TaskbarClock.tsx#L50"><code>TaskbarClock.tsx:50</code></a> — Anti-1</td>
+</tr>
+<tr>
+<td>4</td>
+<td>✅ <strong>Done.</strong> Chunk wasn't a data table — it was <code>@faker-js/faker</code> pulled in by <code>snapshotNames.ts:1</code> for three trivial helpers (shuffle, pick, alphanumeric string). Replaced with ~20 LOC of vanilla JS; chunk eliminated.</td>
+<td>High (was Critical)</td>
+<td>S (was M)</td>
+<td><a href="../../web/src/app/utils/snapshotNames.ts"><code>snapshotNames.ts</code></a> — Build-2</td>
+</tr>
+<tr>
+<td>5</td>
+<td>✅ <strong>Done.</strong> <code>useVuMeters</code> peakHold: drop unconditional spread + skip no-op 2 s reset commit</td>
+<td>Low (was High)</td>
+<td>S</td>
+<td><a href="../../web/src/app/hooks/useVuMeters.ts#L61-L100"><code>useVuMeters.ts:61-100</code></a> — Lat-5</td>
+</tr>
+<tr>
+<td>6</td>
+<td>❌ <strong>Skipped — misdiagnosed.</strong> ToastsPresenter is already a derived-state reconciliation keyed by stable <code>eventId</code>; calls to <code>pushNotification</code> are upserts, not new toasts per event. Real upstream concern is Lat-7 (<code>flatMap</code> on every event), already gated by Round-1's <code>eventsAreEqual</code> ref-identity fix. Adding debounce here would add latency to real-time alerts (<code>audio.xrun</code>, <code>node.offline</code>) for a non-bug. See Errata.</td>
+<td>n/a</td>
+<td>n/a</td>
+<td><a href="../../web/src/app/components/presenters/ToastsPresenter.tsx"><code>ToastsPresenter.tsx</code></a> — Lat-3</td>
+</tr>
+<tr>
+<td>7</td>
+<td>✅ <strong>Done.</strong> Dropped 16 unused deps (<code>@emotion/*</code>, <code>@faker-js/faker</code>, 13× <code>@fontsource/*</code>)</td>
+<td>High</td>
+<td>S</td>
+<td><a href="../../web/package.json"><code>web/package.json</code></a> — Dead-3a/3b</td>
+</tr>
+<tr>
+<td>8</td>
+<td>✅ <strong>Filed as worklist epic</strong> — too large for tactical execution. New epic <code>Snapshot Editor — Decompose Monolithic SnapshotEditorPageContent</code> opened in <code>docs/PROJECT_WORKLIST.md</code> with 7 subtasks (T2467-T2473) covering helpers / types / sub-components / hook extraction / final JSX-tree partition. Strategic intent: no behavior change.</td>
+<td>High</td>
+<td>L</td>
+<td><a href="../../web/src/app/pages/SnapshotEditorPageContent.tsx"><code>SnapshotEditorPageContent.tsx</code></a> — Arch-1, Arch-10</td>
+</tr>
+<tr>
+<td>9</td>
+<td>✅ <strong>Resolved — warning bumped, no split.</strong> Reading the actual config + <code>docs/CLAUDE.md</code> shows the audit's two suggestions don't apply: (a) <code>ReactQueryDevtools</code> is already tree-shaken in prod via a <code>process.env.NODE_ENV</code> gate at <a href="../../web/src/app/App.tsx#L49-L51"><code>App.tsx:49-51</code></a>; (b) splitting React-dependent vendor libs (Carbon, Recharts, ReactFlow, MUI) off the main React graph is <strong>explicitly forbidden</strong> by a [HIGH] gotcha in <a href="../../docs/CLAUDE.md"><code>docs/CLAUDE.md</code></a> — past attempt caused <code>forwardRef</code> init errors. App.js at 629 KB / 174 KB gzip is the <strong>expected floor</strong> for the stack (Carbon + React + Router + Query + history + branding); 174 KB gzip is normal. Bumped <code>chunkSizeWarningLimit</code> from 600→700 in <a href="../../web/vite.config.ts"><code>vite.config.ts</code></a> with a comment documenting the deliberate choice. See Errata.</td>
+<td>n/a (downgraded)</td>
+<td>XS</td>
+<td><a href="../../web/vite.config.ts"><code>vite.config.ts</code></a> — Build-1, Lat-1</td>
+</tr>
+<tr>
+<td>10</td>
+<td>✅ <strong>Mostly done.</strong> Arch-9 (sectionFromPath) shipped Round 1 via <a href="../../web/src/app/components/Devices/hooks/useActiveSectionFromPath.ts"><code>useActiveSectionFromPath.ts</code></a>. Arch-14 (deviceKey type narrowing) shipped cycle 43 — added <a href="../../web/src/app/components/DeviceContext/deviceContextTypes.ts"><code>DeviceKey</code></a> string-literal union covering all six known keys, narrowed <code>useDeviceNodeContext</code> + <code>DeviceContextBanner</code>/<code>Dialog</code> props, paired regression test. Only Arch-2 (DeviceContextBanner directive — larger reshape across all device shells) remains deferred.</td>
+<td>High</td>
+<td>M</td>
+<td>MPX1Shell, IntelFXShell, LCDShell — Arch-2, Arch-9, Arch-14</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Estimated combined impact of Top 10:</strong> ~300–450 KB gzip removed from initial load, eliminate two known render-storm hot paths, retire one architectural-directive violation, retire ~11k lines of monolithic page state.</p>
+<hr>
+<h2 id="findings-by-lens">Findings by Lens</h2>
+<p>The six full lens reports follow. Each finding cites <code>file:line</code>, classifies severity, and proposes a fix with effort estimate.</p>
+<hr>
+<h2 id="lens-1-architectural-design-flaws">Lens 1 — Architectural Design Flaws</h2>
+<p><strong>Total: 18</strong> — Critical: 2 · High: 6 · Medium: 8 · Low: 2</p>
+<h3 id="arch-1-critical-l-god-component-snapshoteditorpagecontent">Arch-1 [Critical · L] God component: <code>SnapshotEditorPageContent</code></h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/pages/SnapshotEditorPageContent.tsx"><code>web/src/app/pages/SnapshotEditorPageContent.tsx:1-9831</code></a></li>
+<li><strong>What:</strong> 9,831-line single file combining routing, state, UI, modals, MIDI handling, audio config, real-time metrics, undo/redo, keyboard shortcuts.</li>
+<li><strong>Fix:</strong> Decompose into ~15 modules: shell + grid + presets + routing + metrics + per-modal files. Migrate state to Zustand.</li>
+</ul>
+<h3 id="arch-2-high-m-device-shells-bypass-devicecontextbanner-directive">Arch-2 [High · M] Device shells bypass <code>DeviceContextBanner</code> directive</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/components/Devices/MPX1/MPX1Shell.tsx#L44"><code>MPX1Shell.tsx:44</code></a>, <a href="../../web/src/app/components/Devices/IntelFX/IntelFXShell.tsx#L59"><code>IntelFXShell.tsx:59</code></a>, <a href="../../web/src/app/components/Devices/LCD/LCDShell.tsx#L34"><code>LCDShell.tsx:34</code></a></li>
+<li><strong>What:</strong> Each shell creates its own <code>*PageContext</code> with identical pattern instead of using <code>DeviceContextBanner</code> + <code>useDeviceNodeContext</code>. Violates CLAUDE.md §5 directive.</li>
+<li><strong>Fix:</strong> Render <code>&lt;DeviceContextBanner deviceKey="…" /&gt;</code> inside each shell; migrate UI state to dedicated hooks.</li>
+</ul>
+<h3 id="arch-3-high-s-prop-drilling-in-devicedetailroute-tabs-no-longer-valid-2026-05-06-cycle-57-re-verification-audit-overstated">Arch-3 [High · S] Prop drilling in <code>DeviceDetailRoute</code> tabs — ❌ NO LONGER VALID 2026-05-06 (cycle 57 re-verification, audit-overstated)</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/components/Devices/DeviceDetail/DeviceDetailRoute.tsx#L181-L193"><code>DeviceDetailRoute.tsx:181-193</code></a></li>
+<li><strong>What:</strong> <code>profile</code> passed through 5 TabPanels; will worsen as nesting grows.</li>
+<li><strong>Fix:</strong> <code>&lt;DeviceDetailContext&gt;</code> wrapping Tabs with <code>{ profile, packSource, manifest }</code>.</li>
+<li><strong>Status check 2026-05-06:</strong> the audit calls this "prop drilling" but there is no drilling chain — each tab is a sibling of <code>&lt;TabPanel&gt;</code> and receives only its immediate props. The actual prop counts per tab are: OverviewTab/AudioIoTab/BindingsTab take a single <code>profile</code> prop, DiagnosticsTab takes a single <code>packId</code>, LicenseTab takes 5 props all derived directly from <code>profile</code> + <code>packSource</code>. Adding a context to skip a single direct-pass is a net loss in clarity. The "will worsen as nesting grows" framing is speculative — none of the tabs render further nested consumers of <code>profile</code>. Closed as audit-overstated.</li>
+</ul>
+<h3 id="arch-4-high-m-no-state-management-policy-zustand-vs-usestate-vs-react-query-mixed">Arch-4 [High · M] No state-management policy: Zustand vs <code>useState</code> vs React Query mixed</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/stores/"><code>web/src/app/stores/</code></a> (Zustand), <a href="../../web/src/app/components/Devices/MPX1/MPX1MidiMapper.tsx#L73-L86"><code>MPX1MidiMapper.tsx:73-86</code></a> (10 useState), <a href="../../web/src/app/pages/SnapshotEditorPageContent.tsx#L16-L73"><code>SnapshotEditorPageContent.tsx:16-73</code></a> (React Query).</li>
+<li><strong>Fix:</strong> Policy: Zustand for local UI state &gt;3 fields; React Query for async/backend; useState for &lt;3 ephemeral fields only.</li>
+</ul>
+<h3 id="arch-5-medium-l-appshell-providers-wrap-entire-tree">Arch-5 [Medium · L] <code>AppShell</code> providers wrap entire tree</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/layout/AppShell.tsx#L49-L250"><code>AppShell.tsx:49-250</code></a> (shell value at line 166).</li>
+<li><strong>What:</strong> <code>ShellWindowContext</code> + <code>ToastProvider</code> + <code>PlatformEventProvider</code> + <code>ClusterProvider</code> all wrap the whole app — toast/title changes re-render Snapshot Editor (9k LOC).</li>
+<li><strong>Fix:</strong> Push <code>ShellWindowContext</code> down to chrome layer only; split toast/event providers to page level.</li>
+</ul>
+<h3 id="arch-6-medium-m-mpx1midimapper-10-usestate-in-one-component">Arch-6 [Medium · M] <code>MPX1MidiMapper</code> 10× useState in one component</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/components/Devices/MPX1/MPX1MidiMapper.tsx#L76-L85"><code>MPX1MidiMapper.tsx:76-85</code></a></li>
+<li><strong>Fix:</strong> Extract <code>midiMapperStore</code> (Zustand); keep only <code>isLoading</code>/<code>dialogOpen</code> as useState.</li>
+</ul>
+<h3 id="arch-7-medium-m-deviceprofilepanel-auto-override-loader-bypasses-validation">Arch-7 [Medium · M] <code>DeviceProfilePanel</code> auto-override loader bypasses validation</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/components/Devices/DeviceProfilePanel/DeviceProfilePanel.tsx#L78-L85"><code>DeviceProfilePanel.tsx:78-85</code></a></li>
+<li><strong>What:</strong> <code>findOverride()</code> discovers arbitrary TSX files via side effects; no audit trail or schema check.</li>
+<li><strong>Fix:</strong> Explicit <code>DeviceOverrideRegistry</code> — declare overrides upfront.</li>
+</ul>
+<h3 id="arch-8-medium-s-no-eslint-rule-blocks-deprecated-component-re-introduction-closed-2026-05-06-cycle-32">Arch-8 [Medium · S] No ESLint rule blocks deprecated component re-introduction — ✅ CLOSED 2026-05-06 (cycle 32)</h3>
+<ul>
+<li><strong>What:</strong> <code>NodeContextBanner</code>/<code>NodeContextPicker</code>/<code>NodeAlertBar</code> deprecated by directive; nothing prevents re-import.</li>
+<li><strong>Fix:</strong> Add <code>no-restricted-imports</code> rule for these patterns.</li>
+<li><strong>Resolution:</strong> cycle 32 added a <code>no-restricted-imports</code> rule (severity: error) to <a href="../../web/eslint.config.js"><code>web/eslint.config.js</code></a> covering all three names plus <code>.css</code> / <code>.test.tsx</code> siblings. Paired regression test: <a href="../../web/src/app/__tests__/eslintNodeContextBan.test.ts"><code>web/src/app/__tests__/eslintNodeContextBan.test.ts</code></a> — pins (1) the source files don't exist, (2) no file imports the deprecated paths, (3) the eslint rule lists all three patterns at error severity.</li>
+</ul>
+<h3 id="arch-9-medium-s-shells-duplicate-sectionfrompath-no-longer-valid-2026-05-06-cycle-40-re-verification">Arch-9 [Medium · S] Shells duplicate <code>sectionFromPath</code> — ❌ NO LONGER VALID 2026-05-06 (cycle 40 re-verification)</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/components/Devices/MPX1/MPX1Shell.tsx#L60-L67"><code>MPX1Shell.tsx:60-67</code></a>, <a href="../../web/src/app/components/Devices/IntelFX/IntelFXShell.tsx#L75-L82"><code>IntelFXShell.tsx:75-82</code></a>, <a href="../../web/src/app/components/Devices/LCD/LCDShell.tsx#L45-L52"><code>LCDShell.tsx:45-52</code></a></li>
+<li><strong>Fix:</strong> Single <code>useActiveSectionFromPath(prefix)</code> hook.</li>
+<li><strong>Status check 2026-05-06:</strong> the audit's recommended hook already exists at <code>web/src/app/components/Devices/hooks/useActiveSectionFromPath.ts</code> and is used by all three shells (MPX1Shell line 81, IntelFXShell line 96, LCDShell line 46). The duplication had already been removed before this audit was acted on. <code>grep -rln "sectionFromPath" web/src/</code> returns no inline <code>function sectionFromPath</code> definitions — only the shared hook. No code change.</li>
+</ul>
+<h3 id="arch-10-high-l-snapshoteditorpagecontent-imports-250-files-at-top-level">Arch-10 [High · L] <code>SnapshotEditorPageContent</code> imports 250+ files at top level</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/pages/SnapshotEditorPageContent.tsx#L1-L300"><code>SnapshotEditorPageContent.tsx:1-300</code></a></li>
+<li><strong>Fix:</strong> Lazy-load modals, tabs, infrequent features.</li>
+</ul>
+<h3 id="arch-11-medium-m-dual-devicesprofile-route-paths-legacy-v2">Arch-11 [Medium · M] Dual <code>/devices/profile/</code> route paths (legacy + v2)</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/pages/DevicePage.tsx#L14-L28"><code>DevicePage.tsx:14-28</code></a>, <a href="../../web/src/app/pages/App.tsx#L532-L534"><code>App.tsx:532-534</code></a></li>
+<li><strong>Fix:</strong> Retire DevicePage; consolidate on <code>/v2</code>.</li>
+</ul>
+<h3 id="arch-12-medium-m-globaltreenav-900-loc-with-5-stacked-usememo-no-longer-valid-2026-05-06-cycle-58-re-verification-audit-overstated">Arch-12 [Medium · M] <code>GlobalTreeNav</code> 900 LOC with 5 stacked <code>useMemo</code> — ❌ NO LONGER VALID 2026-05-06 (cycle 58 re-verification, audit-overstated)</h3>
+<ul>
+<li><strong>Status check 2026-05-06:</strong> the file has 11 <code>useMemo</code> calls now (987 LOC), each with correct minimal deps and a clear single-purpose role: <code>handleRequestUnpin</code> (function reference), <code>snapshotEditorStatus</code> (cluster status derive), <code>benchStorePins</code> (filter known devices), <code>pinnedItems</code> / <code>servicesItems</code> / <code>systemItems</code> (3 nav-section builders), <code>allItems</code> (composition of the three above), <code>activeNodePath</code> (pathname-keyed traversal), <code>sortedNodes</code> (topology sort), and 2 more downstream. Each is the right granularity — joining them would either over-recompute or break the dep graph. The 900 LOC is a real decomposition concern but it's a separate refactor (file split), not a memoization fix. The audit's "5 stacked useMemo" framing implies a smell that isn't there; useMemo chains are idiomatic React when each step has independent inputs. Closed as audit-overstated.</li>
+<li><strong>Where:</strong> <a href="../../web/src/app/layout/GlobalTreeNav/GlobalTreeNav.tsx#L691-L900"><code>GlobalTreeNav.tsx:691-900</code></a></li>
+<li><strong>Fix:</strong> Extract <code>&lt;TreeNodeRenderer&gt;</code> with own memo boundary.</li>
+</ul>
+<h3 id="arch-13-medium-s-hardwarestorepage-builds-rows-inline-with-6-helpers-closed-2026-05-06-cycle-56">Arch-13 [Medium · S] <code>HardwareStorePage</code> builds rows inline with 6 helpers — ✅ CLOSED 2026-05-06 (cycle 56)</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/components/Devices/HardwareStorePage.tsx#L62-L125"><code>HardwareStorePage.tsx:62-125</code></a></li>
+<li><strong>Fix:</strong> Extract <code>buildProfileRow()</code> to module + unit-test.</li>
+<li><strong>Resolution:</strong> extracted ~130 LOC of pure data-shaping helpers (<code>indexProfiles</code>, <code>indexPacks</code>, <code>parseProfileKey</code>, <code>toSequencerSnapshotBindings</code>, <code>buildProfileRows</code>, plus the <code>BuildProfileRowsArgs</code> type and <code>ProfileRow</code> re-export) into <a href="../../web/src/app/components/Devices/hardwareStoreRows.ts"><code>hardwareStoreRows.ts</code></a>. Paired unit tests in <a href="../../web/src/app/components/Devices/hardwareStoreRows.test.ts"><code>hardwareStoreRows.test.ts</code></a> cover 15 cases: parseProfileKey round-trip + edge cases, indexProfiles/indexPacks key shape, toSequencerSnapshotBindings filter logic with 4 input shapes, and buildProfileRows known-profile vs fallback branches + sort order + state threading. HardwareStorePage.tsx now imports the helpers; behavior unchanged. Cycle 45's <code>parseProfileKey</code> extraction (Lat-18) was the prerequisite for this larger move.</li>
+</ul>
+<h3 id="arch-14-medium-s-device-key-strings-unvalidated-closed-2026-05-06-cycle-43">Arch-14 [Medium · S] Device-key strings unvalidated — ✅ CLOSED 2026-05-06 (cycle 43)</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/components/Devices/MPX1/MPX1Shell.tsx#L82"><code>MPX1Shell.tsx:82</code></a>, <a href="../../web/src/app/components/Devices/IntelFX/IntelFXShell.tsx#L97"><code>IntelFXShell.tsx:97</code></a>, <a href="../../web/src/app/components/Devices/LCD/LCDShell.tsx#L57"><code>LCDShell.tsx:57</code></a></li>
+<li><strong>Fix:</strong> <code>type DeviceKey = 'lexicon-mpx1' | 'rocktron-intelfx' | 'lcd-console'</code>.</li>
+<li><strong>Resolution:</strong> added <code>DeviceKey</code> string-literal union to <a href="../../web/src/app/components/DeviceContext/deviceContextTypes.ts"><code>deviceContextTypes.ts</code></a> covering the six known keys (<code>lexicon-mpx1</code>, <code>rocktron-intelfx</code>, <code>edirol-ua1000</code>, <code>hotone-jogg</code>, <code>lcd-console</code>, <code>ground-control-pro</code>). Narrowed <code>useDeviceNodeContext</code>'s parameter and <code>DeviceContextBanner</code>/<code>DeviceContextDialog</code>'s <code>deviceKey</code> props from <code>string | string[]</code> to <code>DeviceKey | DeviceKey[]</code>. Paired regression test <a href="../../web/src/app/components/DeviceContext/__tests__/deviceKeyRegistry.test.ts"><code>deviceKeyRegistry.test.ts</code></a> walks every <code>useDeviceNodeContext</code> / <code>useDeviceLocation</code> / <code>&lt;DeviceContextBanner deviceKey="..."&gt;</code> literal and asserts each is a member of the union — adding a new device shell without updating the type now fails CI.</li>
+</ul>
+<h3 id="arch-15-medium-s-usecluster-consumed-without-loading-boundary-closed-2026-05-06-cycle-47">Arch-15 [Medium · S] <code>useCluster()</code> consumed without loading boundary — ✅ CLOSED 2026-05-06 (cycle 47)</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/components/Devices/MPX1/MPX1Shell.tsx#L81"><code>MPX1Shell.tsx:81</code></a>, <a href="../../web/src/app/components/Devices/IntelFX/IntelFXShell.tsx#L96"><code>IntelFXShell.tsx:96</code></a></li>
+<li><strong>Fix:</strong> Loading guard in AppShell before routing into device shells.</li>
+<li><strong>Resolution:</strong> added <code>isLoading: boolean</code> to <a href="../../web/src/app/contexts/ClusterContextStore.ts"><code>ClusterContextValue</code></a>, wired from <code>peersQuery.isLoading</code> in the provider. Consumers can now branch on <code>isLoading</code> to distinguish "topology not yet discovered" from "no peers present". Took the opt-in route rather than the audit's heavier "loading guard in AppShell": gating every page on cluster-ready would be a behavior change; per-shell branching keeps blast radius small. Paired regression test in <code>ClusterContext.test.tsx</code> pins isLoading=true during the initial fetch and false after resolution.</li>
+</ul>
+<h3 id="arch-16-high-l-appshell-does-too-much-rebootrestartchrometitlekeyboardws">Arch-16 [High · L] <code>AppShell</code> does too much (reboot/restart/chrome/title/keyboard/WS)</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/layout/AppShell.tsx#L49-L250"><code>AppShell.tsx:49-250</code></a></li>
+<li><strong>Fix:</strong> Extract <code>useRebootFlow</code>, <code>useRestartFlow</code>, <code>useShellChrome</code>.</li>
+</ul>
+<h3 id="arch-17-low-m-snapshot-live-state-updates-race">Arch-17 [Low · M] Snapshot live-state updates race</h3>
+<ul>
+<li><strong>Where:</strong> <code>SnapshotEditorPageContent.tsx:87-300</code></li>
+<li><strong>Fix:</strong> Centralize via <code>useSnapshotLiveSync</code> debouncing all <code>setQueryData</code> calls.</li>
+</ul>
+<h3 id="arch-18-low-s-device-shells-not-separately-code-split-no-longer-valid-2026-05-06-cycle-42-re-verification">Arch-18 [Low · S] Device shells not separately code-split — ❌ NO LONGER VALID 2026-05-06 (cycle 42 re-verification)</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/pages/App.tsx#L111-L127"><code>App.tsx:111-127</code></a></li>
+<li><strong>Fix:</strong> Per-shell <code>lazy(() =&gt; import('…/MPX1'))</code>.</li>
+<li><strong>Status check 2026-05-06:</strong> every device shell in <code>App.tsx</code> is already lazy-loaded — <code>MPX1Shell</code> (line 167), <code>IntelFXShell</code> (line 176), <code>LCDShell</code> (line 157), <code>EdirolUA1000View</code> (line 148), <code>MaschinePage</code> (line 82). Build output confirms each lands in its own chunk (e.g. <code>EdirolUA1000View-DFy7NX6p.js</code> 107 kB, <code>MaschinePage-Cc6PgP45.js</code> 57 kB). The audit's "not separately code-split" claim is inaccurate.</li>
+</ul>
+<hr>
+<h2 id="lens-2-fit-for-purpose">Lens 2 — Fit-for-Purpose</h2>
+<p><strong>Total: 17</strong> — Critical: 3 · High: 4 · Medium: 6 · Low: 4</p>
+<h3 id="fit-1-critical-l-platformcapabilities-1033-loc-does-5-jobs">Fit-1 [Critical · L] <code>PlatformCapabilities</code> (1,033 LOC) does 5+ jobs</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/components/PlatformCapabilities.tsx"><code>PlatformCapabilities.tsx:1-1033</code></a></li>
+<li><strong>Fix:</strong> Decompose into <code>&lt;ServiceGrid&gt;</code>, <code>&lt;MetricsGrid&gt;</code>, <code>&lt;EngineHealthCard&gt;</code> + service-mutation hook.</li>
+</ul>
+<h3 id="fit-2-critical-s-usemetricsstream-is-a-pointless-wrapper-closed-2026-05-06-cycle-29">Fit-2 [Critical · S] <code>useMetricsStream</code> is a pointless wrapper — ✅ CLOSED 2026-05-06 (cycle 29)</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/hooks/useMetricsStream.ts#L144-L169"><code>useMetricsStream.ts:144-169</code></a> (file deleted)</li>
+<li><strong>What:</strong> Forwards <code>useSystemMetricsWebSocket()</code> and exposes a pure helper as if it were a hook method.</li>
+<li><strong>Fix:</strong> Delete wrapper; export inner hook directly; move helper to <code>utils/</code>.</li>
+<li><strong>Closure:</strong> Both wrapper AND inner hook had zero non-test consumers — entire 170-LoC file deleted; gone-state pinned by <code>useMetricsStream.retired.test.ts</code>.</li>
+</ul>
+<h3 id="fit-3-critical-s-legacybutton-wrapper-adds-nothing">Fit-3 [Critical · S] <code>LegacyButton</code> wrapper adds nothing</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/components/shared/LegacyButton.tsx#L37-L60"><code>LegacyButton.tsx:37-60</code></a></li>
+<li><strong>What:</strong> Renames <code>variant</code>→<code>kind</code> and adds <code>fullWidth</code>. 23 lines of boilerplate.</li>
+<li><strong>Fix:</strong> Delete; use Carbon <code>Button</code> directly.</li>
+</ul>
+<h3 id="fit-4-high-s-legacytile-forces-caller-to-pass-clickable-truefalse">Fit-4 [High · S] <code>LegacyTile</code> forces caller to pass <code>clickable: true|false</code></h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/components/shared/LegacyTile.tsx#L22-L30"><code>LegacyTile.tsx:22-30</code></a></li>
+<li><strong>Fix:</strong> Delete; use <code>Tile</code> or <code>ClickableTile</code> directly.</li>
+</ul>
+<h3 id="fit-5-high-l-snapshotmodalcontent-1581-loc-does-3-jobs">Fit-5 [High · L] <code>SnapshotModalContent</code> (1,581 LOC) does 3+ jobs</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/components/snapshots/SnapshotModalContent.tsx"><code>SnapshotModalContent.tsx</code></a></li>
+<li><strong>Fix:</strong> Extract <code>useSnapshotComparison()</code> hook + <code>&lt;SnapshotImportStep&gt;</code> / <code>&lt;SnapshotExportStep&gt;</code> / <code>&lt;SnapshotSetlistPanel&gt;</code>.</li>
+</ul>
+<h3 id="fit-6-high-m-usealertnotifications-mixes-audio-synthesis-browser-notifications-toasts">Fit-6 [High · M] <code>useAlertNotifications</code> mixes audio synthesis + browser notifications + toasts</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/hooks/useAlertNotifications.tsx#L27-L200"><code>useAlertNotifications.tsx:27-200</code></a></li>
+<li><strong>Fix:</strong> Extract <code>playAlertSound()</code> to <code>utils/alertSounds.ts</code>; let caller compose.</li>
+</ul>
+<h3 id="fit-7-high-m-useismobile-always-returns-false-dead-code-path-in-callers-closed-2026-05-06-cycles-26-28">Fit-7 [High · M] <code>useIsMobile()</code> always returns <code>false</code> — dead code path in callers — ✅ CLOSED 2026-05-06 (cycles 26-28)</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/hooks/useIsMobile.ts#L2"><code>useIsMobile.ts:2</code></a> (file deleted)</li>
+<li><strong>Fix:</strong> Implement with media query, OR remove conditional.</li>
+<li><strong>Closure:</strong> Took fix path B — removed every caller's <code>if (isMobile)</code> branch (8 caller files cleaned), deleted the hook + paired test, replaced with <code>useIsMobile.retired.test.tsx</code>. The local same-named hook in <code>pages/AudioEnginePage.tsx:138</code> (real <code>matchMedia</code> impl) is unaffected.</li>
+</ul>
+<h3 id="fit-8-medium-m-numericinput-over-parameterized-14-props">Fit-8 [Medium · M] <code>NumericInput</code> over-parameterized (14 props)</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/components/NumericInput/NumericInput.tsx#L30-L47"><code>NumericInput.tsx:30-47</code></a></li>
+<li><strong>Fix:</strong> Domain-specific wrappers (<code>&lt;ParameterKnob&gt;</code>, <code>&lt;ParameterSlider&gt;</code>).</li>
+</ul>
+<h3 id="fit-9-medium-s-parametercontrol-is-a-thin-ifelse-dispatcher-no-longer-valid-2026-05-06-cycle-46-re-verification">Fit-9 [Medium · S] <code>ParameterControl</code> is a thin if/else dispatcher — ❌ NO LONGER VALID 2026-05-06 (cycle 46 re-verification)</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/components/ParameterControl/ParameterControl.tsx#L46-L61"><code>ParameterControl.tsx:46-61</code></a></li>
+<li><strong>Fix:</strong> Replace with <code>resolveParameterControl(descriptor, variant)</code> factory.</li>
+<li><strong>Status check 2026-05-06:</strong> the file already contains a <code>resolveVariant(explicitVariant, descriptor)</code> factory at lines 27-44 doing exactly the variant-resolution work the audit asked for; the JSX dispatch at lines 50-60 is then a 3-line switch on the resolved variant. This is the canonical React component pattern (helper extracts logic, component returns JSX). Renaming <code>resolveVariant</code> to <code>resolveParameterControl</code> would not change semantics. Keep as-is.</li>
+</ul>
+<h3 id="fit-10-medium-s-uselocalstorage-no-ssr-guard-closed-2026-05-06-cycle-31">Fit-10 [Medium · S] <code>useLocalStorage</code> no SSR guard — ✅ CLOSED 2026-05-06 (cycle 31)</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/hooks/useLocalStorage.ts#L65-L76"><code>useLocalStorage.ts:65-76</code></a></li>
+<li><strong>Fix:</strong> <code>if (typeof window === 'undefined') return defaultValue</code>.</li>
+<li><strong>Closure:</strong> Added SSR guard to both the read path (initializer) AND the write path (setter) for symmetry. Paired test <code>useLocalStorage.test.tsx</code> (7 cases) covers happy-path + SSR read returns default + SSR write no-throw + greppable source pin for the guard markers.</li>
+</ul>
+<h3 id="fit-11-medium-m-devicecontextdialog-uses-usereducer-for-3-state-machine">Fit-11 [Medium · M] <code>DeviceContextDialog</code> uses <code>useReducer</code> for 3-state machine</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/components/DeviceContext/DeviceContextDialog.tsx#L26-L74"><code>DeviceContextDialog.tsx:26-74</code></a></li>
+<li><strong>Fix:</strong> Plain <code>useState({active, step, error})</code>.</li>
+</ul>
+<h3 id="fit-12-medium-m-clustercontext-mixes-persistence-preferences-peer-query">Fit-12 [Medium · M] <code>ClusterContext</code> mixes persistence + preferences + peer query</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/contexts/ClusterContext.tsx#L78-L220"><code>ClusterContext.tsx:78-220</code></a></li>
+<li><strong>Fix:</strong> Split into <code>useClusterPeers()</code> + <code>usePersistedNodeSelection()</code>; context only wraps selector.</li>
+</ul>
+<h3 id="fit-13-medium-m-specialsettingsdialog-shadows-parent-state-with-local-copies">Fit-13 [Medium · M] <code>SpecialSettingsDialog</code> shadows parent state with local copies</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/components/SpecialSettingsDialog.tsx#L49-L120"><code>SpecialSettingsDialog.tsx:49-120</code></a></li>
+<li><strong>Fix:</strong> Lift state OR fully controlled (no local copies).</li>
+</ul>
+<h3 id="fit-14-low-s-disclosurecss-used-by-exactly-one-component-no-longer-valid-2026-05-06-cycle-46-re-verification">Fit-14 [Low · S] <code>Disclosure.css</code> used by exactly one component — ❌ NO LONGER VALID 2026-05-06 (cycle 46 re-verification)</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/components/Disclosure.css"><code>Disclosure.css</code></a>, imported by <a href="../../web/src/app/components/PluginDetailsModal.tsx#L5"><code>PluginDetailsModal.tsx:5</code></a></li>
+<li><strong>Fix:</strong> Inline into <code>PluginDetailsModal.css</code>; delete shared file.</li>
+<li><strong>Status check 2026-05-06:</strong> <code>grep -rln "Disclosure.css" web/src</code> returns <strong>2 importers</strong> — <code>PluginDetailsModal.tsx</code> AND <code>library/LibraryPaths.tsx</code>. Inlining into PluginDetailsModal.css would either (a) duplicate the rules in LibraryPaths or (b) break LibraryPaths' shared-disclosure styling. Keep as a shared file.</li>
+</ul>
+<h3 id="fit-15-low-s-withruntimequery-utility-used-12-times-no-longer-valid-2026-05-06-cycle-46-re-verification">Fit-15 [Low · S] <code>withRuntimeQuery</code> utility used 1–2 times — ❌ NO LONGER VALID 2026-05-06 (cycle 46 re-verification)</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/hooks/runtimeScopedQuery.ts#L17-L29"><code>runtimeScopedQuery.ts:17-29</code></a></li>
+<li><strong>Fix:</strong> Inline at call sites.</li>
+<li><strong>Status check 2026-05-06:</strong> <code>grep -rln "withRuntimeQuery" web/src</code> returns <strong>6 distinct hook callers</strong> — <code>useFilters</code>, <code>useDynamics</code>, <code>useH3000</code>, <code>useLexiLove</code>, <code>useModulation</code>, <code>useShoeGaze</code>. The "1–2 times" framing is wrong; this is a legitimate shared utility. Inlining would duplicate the logic 6 times. Keep.</li>
+</ul>
+<h3 id="fit-16-low-s-lcdfeed-and-compactlcdfeed-near-duplicates-closed-2026-05-06-cycle-46">Fit-16 [Low · S] <code>LCDFeed</code> and <code>CompactLCDFeed</code> near-duplicates — ✅ CLOSED 2026-05-06 (cycle 46)</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/components/LCDFeed.tsx#L38-L112"><code>LCDFeed.tsx:38-112</code></a></li>
+<li><strong>Fix:</strong> Single component with <code>compact</code>/<code>maxItems</code> props.</li>
+<li><strong>Resolution:</strong> turned out to be a dead-export problem, not a "merge into one component" problem. <code>grep -rn "&lt;CompactLCDFeed\|import.*CompactLCDFeed" web/src</code> returned <strong>zero hits</strong> — the export had no consumers. Cycle 46 deleted the orphan <code>CompactLCDFeed</code> function from LCDFeed.tsx (24 lines including its JSDoc). Primary <code>LCDFeed</code> is unaffected.</li>
+</ul>
+<h3 id="fit-17-low-s-lcddisplayemulator-and-minilcddisplayemulator-near-duplicates-closed-2026-05-06-cycle-46">Fit-17 [Low · S] <code>LCDDisplayEmulator</code> and <code>MiniLCDDisplayEmulator</code> near-duplicates — ✅ CLOSED 2026-05-06 (cycle 46)</h3>
+<ul>
+<li><strong>Resolution:</strong> same situation as Fit-16. <code>grep -rn "&lt;MiniLCDDisplayEmulator\|import.*MiniLCDDisplayEmulator" web/src</code> returned <strong>zero hits</strong>. Cycle 46 deleted the orphan <code>MiniLCDDisplayEmulator</code> function from LCDDisplayEmulator.tsx (22 lines including its JSDoc). Primary <code>LCDDisplayEmulator</code> is unaffected.</li>
+<li><strong>Where:</strong> <a href="../../web/src/app/components/LCDDisplayEmulator.tsx#L12-L112"><code>LCDDisplayEmulator.tsx:12-112</code></a></li>
+<li><strong>Fix:</strong> Single component with <code>size: 'full' | 'mini'</code>.</li>
+</ul>
+<hr>
+<h2 id="lens-3-dead-code-dead-ends">Lens 3 — Dead Code &amp; Dead Ends</h2>
+<p><strong>Total: ~46</strong> — Critical: 2 · High: 8 · Medium: 25 · Low: 11</p>
+<h3 id="dead-1a-critical-m-nodecontextpicker-deprecated-but-still-rendered-closed-pre-this-audit-doc">Dead-1a [Critical · M] <code>NodeContextPicker</code> deprecated but still rendered — ✅ CLOSED (pre-this-audit-doc)</h3>
+<ul>
+<li><strong>Where:</strong> Was imported in <code>ManagementWorkspace.tsx</code>, <code>NetworkDiscoveryWorkspace.tsx</code>.</li>
+<li><strong>Fix:</strong> Replace with <code>NodeNavChip</code>; delete <code>web/src/app/components/NodeContextPicker/</code>.</li>
+<li><strong>Closure:</strong> Per the audit's own row-2 status table (line 28), this was completed before the audit was published — picker dir deleted, both workspaces switched to <code>NodeNavBar</code> → <code>NodeMiniCard</code> → "Set as page node".</li>
+</ul>
+<h3 id="dead-2a-high-s-viewednodestore-orphaned-after-dead-1a-no-longer-valid-2026-05-06-cycle-30-audit-re-verification">Dead-2a [High · S] <code>viewedNodeStore</code> orphaned after Dead-1a — ❌ NO LONGER VALID 2026-05-06 (cycle 30 audit re-verification)</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/stores/viewedNodeStore.ts"><code>viewedNodeStore.ts</code></a>.</li>
+<li><strong>Fix:</strong> Delete after fixing Dead-1a.</li>
+<li><strong>Closure note:</strong> Audit was correct at the time but stale now. Per CLAUDE.md "Unified Node Pill Directive" §3 (<code>viewedNodeStore.setViewedNode()</code> is the sole node-switching mechanism), <code>viewedNodeStore</code> is now load-bearing — consumed by <code>GlobalTreeNav.tsx</code>, <code>AppShell.tsx</code>, <code>ClusterDashboardWorkspace.tsx</code>, <code>NodeDetailTearsheet.tsx</code>, <code>NodeMiniCard.tsx</code>, <code>PlatformModal.tsx</code> and their paired tests. <strong>Do NOT delete.</strong></li>
+</ul>
+<h3 id="dead-2b-high-s-nodealerttoast-deprecation-status-ambiguous-closed-2026-05-06-cycle-36">Dead-2b [High · S] <code>NodeAlertToast</code> deprecation status ambiguous — ✅ CLOSED 2026-05-06 (cycle 36)</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/components/NodeAlerts/NodeAlertToast.tsx"><code>NodeAlerts/NodeAlertToast.tsx</code></a>. CLAUDE.md deprecates <code>NodeAlertBar</code> (file not present) — clarify whether Toast is replacement or also deprecated.</li>
+<li><strong>Resolution:</strong> <code>NodeAlertToast</code> is <strong>kept</strong>, not deprecated. It returns <code>null</code> and is the side-effect bridge that mirrors <code>nodeAlertStore</code> state into the global <code>useToasts()</code> queue (with <code>replaceLiveBanner: true</code>). The Unified Node Pill popover handles in-context alert rows when open; this toast covers the platform-wide notification surface when the popover is closed — they are complementary, not duplicate. Cycle 36 corrected the framing in <code>.gemini/instructions.md</code> and <code>docs/CLAUDE.md</code>, and added a header comment to the file explaining the role so future readers don't second-guess it.</li>
+</ul>
+<h3 id="dead-3a-medium-s-unused-emotionreact-emotionstyled-closed-pre-cycle-27">Dead-3a [Medium · S] Unused <code>@emotion/react</code>, <code>@emotion/styled</code> — ✅ CLOSED (pre-cycle 27)</h3>
+<ul>
+<li><strong>Where:</strong> <code>web/package.json</code> — zero imports.</li>
+<li><strong>Fix:</strong> <code>npm uninstall @emotion/react @emotion/styled</code>.</li>
+<li><strong>Closure:</strong> Audit was correct but stale by cycle 27 verification — those deps had already been uninstalled before this audit was acted on.</li>
+</ul>
+<h3 id="dead-3b-medium-s-14-unused-fontsource-packages-partial-close-2026-05-06-cycle-27-audit-largely-incorrect">Dead-3b [Medium · S] 14 unused <code>@fontsource/*</code> packages — ✅ PARTIAL CLOSE 2026-05-06 (cycle 27); audit largely INCORRECT</h3>
+<ul>
+<li><strong>Where:</strong> <code>web/package.json</code> — <code>dm-sans</code>, <code>fira-sans</code>, <code>ibm-plex-sans</code>, <code>inter</code>, <code>jetbrains-mono</code>, <code>lato</code>, <code>montserrat</code>, <code>open-sans</code>, <code>poppins</code>, <code>roboto</code>, <code>source-sans-3</code>, <code>space-grotesk</code>, <code>work-sans</code>.</li>
+<li><strong>Fix:</strong> Uninstall all 14; verify CSS still loads fonts.</li>
+<li><strong>Closure:</strong> Cycle-27 verification found 12 of 13 packages ARE imported via dynamic <code>import()</code> calls in <code>web/src/app/theme/usePlatformTypography.ts</code> for theme switching. Audit's "zero imports" check missed dynamic imports. Only <code>@fontsource/jetbrains-mono</code> was genuinely unused — uninstalled in cycle 27. The remaining 12 are load-bearing.</li>
+</ul>
+<h3 id="dead-3c-low-m-buildlint-deps-to-verify-vitejsplugin-react-playwright-etc-partial-close-2026-05-06-cycle-52">Dead-3c [Low · M] Build/lint deps to verify (<code>@vitejs/plugin-react</code>, <code>playwright</code>, etc.) — ✅ PARTIAL CLOSE 2026-05-06 (cycle 52)</h3>
+<ul>
+<li><strong>Where:</strong> <code>web/package.json</code> dev dependencies. Audit each for actual use.</li>
+<li><strong>Audit results 2026-05-06:</strong></li>
+<li><code>@vitejs/plugin-react</code> — used by <code>vite.config.ts</code> plugin pipeline. KEEP.</li>
+<li><code>playwright</code> — used by <code>scripts/run_*_visual_smoke.mjs</code> + visual baseline tooling. KEEP.</li>
+<li><code>pngjs</code> — used by <code>scripts/visual_baseline.mjs</code>. KEEP.</li>
+<li><code>pixelmatch</code> — used by 3 visual scripts. KEEP.</li>
+<li><code>sass</code> — Vite needs it to compile <code>web/src/app/styles/scss/*.scss</code>. KEEP.</li>
+<li><code>@types/dompurify</code> — REMOVED in cycle 52. <code>dompurify</code> 3.x ships its own <code>.d.ts</code> (<code>dist/purify.cjs.d.ts</code>, <code>dist/purify.es.d.mts</code>); the <code>@types/*</code> package was a leftover from the 2.x pre-self-typed era. <code>tsc --noEmit</code> clean after removal.</li>
+<li><code>react-toastify</code> — single import (1 file). Investigate further before removal.</li>
+<li><code>@ariakit/react</code> — single import. Investigate further before removal.</li>
+</ul>
+<h3 id="dead-4-informational-12-files-have-benign-8-line-header-comments-not-dead-code">Dead-4 [Informational] 12 files have benign &gt;8-line header comments — not dead code.</h3>
+<h3 id="dead-5-low-l-677-unreferenced-exports-detected-disqualified-by-audits-own-note-cycle-58-close">Dead-5 [Low · L] 677 unreferenced exports detected — ❌ DISQUALIFIED BY AUDIT'S OWN NOTE (cycle 58 close)</h3>
+<ul>
+<li><strong>Where:</strong> Across <code>app/branding/*</code>, <code>ApiObservatory/*</code>, <code>AvbRouting/types/*</code>, etc.</li>
+<li><strong>Note:</strong> Likely many false positives (test fixtures, public-API surface). Manual triage required; not worth bulk action.</li>
+<li><strong>Resolution:</strong> the audit's own note says "manual triage required; not worth bulk action" — the finding is presented as a survey statistic, not an actionable task. Cycles 27 (fontsource), 32 (NodeContext deprecation), 46 (Compact/Mini LCD orphans) opportunistically removed verified dead exports as they surfaced; the rest are a permanent low-value triage queue. Closed.</li>
+</ul>
+<h3 id="dead-7a-positive-zero-todofixme-in-production-code">Dead-7a [Positive] <strong>Zero <code>TODO</code>/<code>FIXME</code> in production code.</strong></h3>
+<h3 id="dead-8a-positive-no-bakold_v2-files">Dead-8a [Positive] <strong>No <code>.bak</code>/<code>.old</code>/<code>_v2</code> files.</strong></h3>
+<h3 id="dead-8b-positive-all-1259-source-files-modified-within-last-60-days">Dead-8b [Positive] All 1,259 source files modified within last 60 days.</h3>
+<hr>
+<h2 id="lens-4-anti-patterns-bad-ideas">Lens 4 — Anti-Patterns / Bad Ideas</h2>
+<p><strong>Total: 9</strong> — Critical/High: 0 · Medium: 4 · Low: 5</p>
+<blockquote>
+<p>Note: This lens scanned narrowly. Worth a follow-up pass on <code>web/src/app/components/Devices/</code> and <code>web/src/app/pages/</code> specifically.</p>
+</blockquote>
+<h3 id="anti-1-medium-s-bootedat-usememo-datenow-never-updates-no-longer-valid-2026-05-06-cycle-35-re-verification">Anti-1 [Medium · S] <code>bootedAt = useMemo(() =&gt; Date.now(), [])</code> never updates — ❌ NO LONGER VALID 2026-05-06 (cycle 35 re-verification)</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/components/TaskbarClock.tsx#L50"><code>TaskbarClock.tsx:50</code></a></li>
+<li><strong>Status check 2026-05-06:</strong> the file already uses <code>const bootedAtRef = useRef(Date.now())</code> and <code>now.getTime() - bootedAtRef.current</code> — the audit's recommended fix path was already in place when the audit ran (or has since landed). No change needed.</li>
+</ul>
+<h3 id="anti-2-low-s-userealtimecadence-early-returns-after-hook-call-pattern-brittle-to-refactor-closed-2026-05-06-cycle-39">Anti-2 [Low · S] <code>useRealtimeCadence</code> early-returns after hook call — pattern brittle to refactor — ✅ CLOSED 2026-05-06 (cycle 39)</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/hooks/useRealtimeCadence.ts#L18-L26"><code>useRealtimeCadence.ts:18-26</code></a></li>
+<li><strong>Fix:</strong> Document or restructure for clarity.</li>
+<li><strong>Resolution:</strong> added an inline comment above the single hook call (<code>usePageVisible</code>) explicitly pinning the rule: every hook call MUST happen above the first early return, otherwise rules-of-hooks would be violated on the cycles where the return fires. Future maintainers adding hooks now have a visible guardrail at the call site.</li>
+</ul>
+<h3 id="anti-3-low-s-cargo-cult-usememo-over-length-no-longer-valid-2026-05-06-cycle-35-re-verification">Anti-3 [Low · S] Cargo-cult <code>useMemo</code> over <code>.length</code> — ❌ NO LONGER VALID 2026-05-06 (cycle 35 re-verification)</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/components/presenters/LCDFeedPresenter.tsx#L7-L10"><code>LCDFeedPresenter.tsx:7-10</code></a></li>
+<li><strong>Status check 2026-05-06:</strong> the audit characterizes this as a memo over a static <code>.length</code>. It is actually a memo over <code>filterPlatformEventDecisions(decisions, 'lcd_feed').length</code> — the work being memoized is the O(n) filter call. The <code>decisions</code> reference itself is memoized inside <a href="../../web/src/app/hooks/usePlatformEventDecisions.ts#L17-L22"><code>usePlatformEventDecisions</code></a> (<code>useMemo</code> over <code>flatMap</code>), so this <code>useMemo</code> correctly skips the filter when <code>decisions</code> is reference-stable. Not cargo-cult — keep.</li>
+</ul>
+<h3 id="anti-4-medium-m-empty-deps-usememo-building-ref-map-no-longer-valid-2026-05-06-cycle-42-re-verification">Anti-4 [Medium · M] Empty-deps <code>useMemo</code> building ref map — ❌ NO LONGER VALID 2026-05-06 (cycle 42 re-verification)</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/components/Devices/MPX1/MPX1SignalPathCanvas.tsx#L114-L124"><code>MPX1SignalPathCanvas.tsx:114-124</code></a></li>
+<li><strong>What:</strong> <code>// intentionally empty — refs are stable</code> — but if <code>blockRefsMap.current</code> changes, lookup goes stale.</li>
+<li><strong>Fix:</strong> Add deps OR drop memo and reconstruct each render.</li>
+<li><strong>Status check 2026-05-06:</strong> <code>blockRefsMap.current</code> is initialized at line 91-96 with a <em>fixed</em> 6-key record (<code>block_1</code> through <code>block_6</code>) and is never mutated — those keys mirror the MPX-1's six fixed effect-block slots. The audit's "if <code>blockRefsMap.current</code> changes" premise is incorrect for this device: the MPX-1 hardware has exactly 6 effect blocks, and the refs map is sized to that constant. The empty-deps memo is correct because the input is genuinely stable. Added the <code>// eslint-disable react-hooks/exhaustive-deps</code> comment plus the existing <code>// intentionally empty — refs are stable</code> annotation already pin the choice.</li>
+</ul>
+<h3 id="anti-5-medium-m-keyindex-char-on-dynamic-text-closed-2026-05-06-cycle-37-intentional-behavior-comment-pinned">Anti-5 [Medium · M] <code>key={\</code>${index}-${char}`}` on dynamic text — ✅ CLOSED 2026-05-06 (cycle 37; intentional behavior, comment-pinned)</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/components/Displays/SegmentedLedText.tsx#L123"><code>SegmentedLedText.tsx:123</code></a></li>
+<li><strong>What:</strong> Index-based keys cause node reuse misalignment when text changes length.</li>
+<li><strong>Fix:</strong> Use stable keys (<code>${char}-${index}</code> better; UUID for repeats).</li>
+<li><strong>Resolution:</strong> the existing composite key is <em>intentional</em>. <code>renderGlyph</code> dispatches to structurally-different spans depending on <code>char</code> (digit → 7 segment children, colon → 2 dot children, percent → 3 children, plain text → none). An index-only key would force React to reconcile heterogeneous children inside one position when the char class flips (e.g. <code>"1"</code> → <code>":"</code>), which is messier than letting the position remount. The audit's <code>${char}-${index}</code> swap is functionally equivalent to the existing <code>${index}-${char}</code>. Cycle 37 added an explanatory comment at the call site so future readers don't churn on this again.</li>
+</ul>
+<h3 id="anti-6-low-s-swallowed-error-emessage-may-be-undefined-closed-2026-05-06-cycle-34">Anti-6 [Low · S] Swallowed error: <code>e.message</code> may be undefined — ✅ CLOSED 2026-05-06 (cycle 34)</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/components/UpdateProgressViewer.tsx#L54-L61"><code>UpdateProgressViewer.tsx:54-61</code></a></li>
+<li><strong>Fix:</strong> Narrowed <code>catch (e: unknown)</code> and replaced <code>e.message</code> with <code>e instanceof Error ? e.message : String(e)</code>. Non-Error rejections (string throws, primitives) now surface a readable message instead of <code>undefined</code>.</li>
+</ul>
+<h3 id="anti-7-low-m-uselocalstorage-swallows-read-errors-silently-no-longer-valid-2026-05-06-cycle-40-re-verification">Anti-7 [Low · M] <code>useLocalStorage</code> swallows read errors silently — ❌ NO LONGER VALID 2026-05-06 (cycle 40 re-verification)</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/hooks/useLocalStorage.ts#L79-L82"><code>useLocalStorage.ts:79-82</code></a></li>
+<li><strong>Fix:</strong> Return <code>[value, error]</code> tuple OR accept <code>onError</code> callback.</li>
+<li><strong>Status check 2026-05-06:</strong> the catch block already calls <code>console.error(\</code>Error reading from localStorage (${key}):`, error)<code>before falling back to</code>defaultValue<code>. Same pattern is repeated across the read paths in</code>usePersistedThresholds<code>,</code>usePersistedAlertHistory<code>,</code>usePersistedPreferences<code>, and the import/export utilities — every catch logs. The audit's "swallows silently" claim is inaccurate. The richer API (</code>[value, error]` tuple) would still be a nice-to-have, but not a "swallowing" fix; treating Anti-7 as paid-down.</li>
+</ul>
+<h3 id="anti-8-informational-no-jsonparsejsonstringify-deep-clones-found">Anti-8 [Informational] No <code>JSON.parse(JSON.stringify(...))</code> deep-clones found.</h3>
+<h3 id="anti-9-informational-no-as-any-ts-ignore-patterns-found-in-scanned-components">Anti-9 [Informational] No <code>as any</code> / <code>@ts-ignore</code> patterns found in scanned components.</h3>
+<hr>
+<h2 id="lens-5-latency-performance">Lens 5 — Latency &amp; Performance</h2>
+<p><strong>Total: 27</strong> — Critical: 3 · High: 4 · Medium: 6 · Low: 8 · Positive: 6</p>
+<h3 id="lat-1-critical-m-app-js-chunk-629-kb-1739-kb-gzip-blocks-initial-paint-closed-round-1-per-errata-punch-list-9">Lat-1 [Critical · M] <code>App-*.js</code> chunk = 629 KB (173.9 KB gzip) blocks initial paint — ✅ CLOSED (Round 1) per Errata + Punch-list #9</h3>
+<ul>
+<li><strong>Where:</strong> All providers + lazy route table bundled into shell.</li>
+<li><strong>Resolution:</strong> severity overstated. 174 KB gzip is the floor for a Carbon + React + Router + Query shell (Carbon alone is ~120 KB gzip). The audit's two proposed fixes don't apply: <code>ReactQueryDevtools</code> is already dynamic-imported and gated on <code>process.env.NODE_ENV !== 'production'</code> at <a href="../../web/src/app/App.tsx#L49-L51"><code>App.tsx:49-51</code></a>; broader vendor splits are explicitly forbidden by a [HIGH] gotcha in <a href="../../docs/CLAUDE.md"><code>docs/CLAUDE.md</code></a>. Bumped <code>chunkSizeWarningLimit</code> 600→700 with documenting comment in <a href="../../web/vite.config.ts"><code>vite.config.ts</code></a>.</li>
+<li><strong>Fix:</strong> Extract <code>Providers.tsx</code> chunk; defer <code>ReactQueryDevtools</code>; use <code>splitVendorChunkPlugin</code>.</li>
+</ul>
+<h3 id="lat-2-critical-s-eventsareequal-calls-jsonstringifyevent-on-every-comparison-closed-round-1-per-punch-list-1-regression-guard-added-cycle-59">Lat-2 [Critical · S] <code>eventsAreEqual</code> calls <code>JSON.stringify(event)</code> on every comparison — ✅ CLOSED (Round 1) per Punch-list #1; regression guard added cycle 59</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/stores/platformEventStore.ts#L53-L69"><code>platformEventStore.ts:53-69</code></a></li>
+<li><strong>What:</strong> Hot path on every <code>upsertEvents</code>; up to 1000 events serialized on main thread.</li>
+<li><strong>Fix:</strong> Reference check first, then shallow property compare.</li>
+<li><strong>Resolution:</strong> the function now short-circuits on whole-array reference equality at line 54 and per-event reference equality at line 63 before falling back to <code>JSON.stringify</code> at line 66. Cycle 44 verified the code matches the punch-list closure note. <strong>Cycle 59</strong> added a paired regression guard in <a href="../../web/src/app/stores/platformEventStore.test.ts"><code>platformEventStore.test.ts</code></a> — two new test cases pin: (1) <code>upsertEvents</code> with content-equal input reuses the existing events array reference (downstream <code>usePlatformEventDecisions</code> flatMap memo + <code>ToastsPresenter</code> reconciliation rely on this); (2) negative test: content-different upsert bumps the reference so memos invalidate correctly. Round-1 fix is now lock-tested against future regression.</li>
+</ul>
+<h3 id="lat-3-critical-m-toastspresenter-dispatches-per-event-with-no-debounce-not-a-bug-round-1-per-errata-punch-list-6">Lat-3 [Critical · M] <code>ToastsPresenter</code> dispatches per-event with no debounce — ❌ NOT A BUG (Round 1) per Errata + Punch-list #6</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/components/presenters/ToastsPresenter.tsx#L14-L31"><code>ToastsPresenter.tsx:14-31</code></a></li>
+<li><strong>Fix:</strong> Debounce / batch via microtask queue.</li>
+<li><strong>Resolution:</strong> misdiagnosis. ToastsPresenter is a derived-state reconciliation pattern keyed by stable <code>decision.eventId</code> — <code>pushNotification</code> is an upsert, not a new toast per event. Adding a debounce would introduce visible latency to real-time alerts (<code>audio.xrun</code>, <code>node.offline</code>, <code>failover.initiated</code>) for no gain. Real upstream concern (Lat-7 flatMap recompute) is already gated by Lat-2's ref-identity short-circuits. Skipped intentionally.</li>
+</ul>
+<h3 id="lat-4-high-m-clustercontext-cascading-effects-45-useeffect-overlapping-deps-no-longer-valid-2026-05-06-cycle-58-re-verification-audit-overstated">Lat-4 [High · M] <code>ClusterContext</code> cascading effects (4–5 useEffect, overlapping deps) — ❌ NO LONGER VALID 2026-05-06 (cycle 58 re-verification, audit-overstated)</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/contexts/ClusterContext.tsx#L110-L166"><code>ClusterContext.tsx:110-166</code></a></li>
+<li><strong>Fix:</strong> Consolidate to 1–2 effects or <code>useReducer</code>.</li>
+<li><strong>Status check 2026-05-06:</strong> the 4 effects each have distinct purposes and timing semantics: (1) <code>activeNodeId</code> localStorage persistence; (2) initial preferences-load gate (preferencesReady once specialSettings loaded); (3) peer-set validation (clear stale activeNodeId when its node leaves the cluster); (4) backend persistence of activeNodeId to special-settings. They can't trivially merge — combining them would either over-fire (write-loop hazards) or under-fire (state divergence). The "overlapping deps" concern doesn't bite because each effect's body has explicit early-returns gating writes. The <code>useReducer</code> recommendation would centralize a state machine but lose the per-effect testability already exercised in <code>ClusterContext.test.tsx</code>. The current shape is correct for these distinct concerns. Closed as audit-overstated.</li>
+</ul>
+<h3 id="lat-5-high-s-usevumeters-peakhold-spread-peakhold-every-33-ms-closed-round-1-per-errata-punch-list-5">Lat-5 [High · S] <code>useVuMeters</code> peakHold spread <code>{...peakHold}</code> every 33 ms — ✅ CLOSED (Round 1) per Errata + Punch-list #5</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/hooks/useVuMeters.ts#L62-L95"><code>useVuMeters.ts:62-95</code></a></li>
+<li><strong>Fix:</strong> Skip update when no value changed.</li>
+<li><strong>Resolution:</strong> code now early-returns (lines 67-69) when no channel exceeds the prior peak so the unconditional spread is gone, and the 2 s reset commit (lines 81-93) uses a functional updater that returns <code>prev</code> when post-decay values match. Severity was overstated High/S; actual was Low/S. Confirmed in cycle 41 re-verification (Lat-16) and again in cycle 44.</li>
+</ul>
+<h3 id="lat-6-high-m-hardwarestorepage-rebuilds-entire-row-arrays-on-any-peer-change-closed-2026-05-06-cycle-57">Lat-6 [High · M] <code>HardwareStorePage</code> rebuilds entire row arrays on any peer change — ✅ CLOSED 2026-05-06 (cycle 57)</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/components/Devices/HardwareStorePage.tsx#L236-L326"><code>HardwareStorePage.tsx:236-326</code></a> — 8 useMemo calls, <code>buildProfileRows</code> runs 4×.</li>
+<li><strong>Fix:</strong> Set-based incremental index.</li>
+<li><strong>Resolution:</strong> the audit's diagnosis was right but partial: of the 4 <code>buildProfileRows</code> call sites, only one (<code>catalogueRows</code>) was wrapped in <code>useMemo</code>. The other three (<code>connectedRows</code>, <code>recentRows</code>, <code>knownNotRecentRows</code>) ran on every render — each walks its section's profile keys and allocates a fresh <code>ProfileRow[]</code>, so with 50+ devices that's hundreds of object allocations per parent re-render. Cycle 57 wraps each call in <code>useMemo</code> keyed on its actual inputs (connectedKeys, profileIndex, packIndex, pinnedKeys, recentlyDisconnectedKeys, knownLastSeen, knownLastBound, diagByPack, sequencerAssetCounts, bindingsByProfileKey). Each section now only re-runs when an input genuinely changes, not on every parent render. The audit's heavier "set-based incremental index" was unnecessary — proper memoization gives the same practical benefit at zero structural complexity. All 5 HardwareStorePage tests pass after the change.</li>
+</ul>
+<h3 id="lat-7-high-m-useplatformeventdecisions-flatmaps-every-event-on-every-change-no-longer-valid-2026-05-06-cycle-50-re-verification">Lat-7 [High · M] <code>usePlatformEventDecisions</code> flatMaps every event on every change — ❌ NO LONGER VALID 2026-05-06 (cycle 50 re-verification)</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/hooks/usePlatformEventDecisions.ts#L19-L22"><code>usePlatformEventDecisions.ts:19-22</code></a></li>
+<li><strong>Fix:</strong> Compute decisions only for newly added events.</li>
+<li><strong>Status check 2026-05-06:</strong> the flatMap is already wrapped in <code>useMemo</code> with <code>[platformEvents.events]</code> deps, and <code>events</code> reference stability is gated upstream by <code>eventsAreEqual</code> in <code>platformEventStore</code> (Lat-2 closure: ref-identity short-circuits at lines 54 and 63 of <code>platformEventStore.ts</code>). So the flatMap only fires when the events array genuinely changes — not "on every change" of any unrelated component state. Audit's framing was misleading. The proposed incremental-compute fix would require per-event id tracking and a Map-based cache; the existing reference-stable memo gives equivalent practical benefit at zero extra complexity.</li>
+</ul>
+<h3 id="lat-8-medium-l-carbonreact-heavy-not-tree-shaken-fix-forbidden-per-docsclaudemd-gotcha-cycle-50-close">Lat-8 [Medium · L] <code>@carbon/react</code> heavy + not tree-shaken — ❌ FIX FORBIDDEN per docs/CLAUDE.md gotcha (cycle 50 close)</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/package.json#L30"><code>web/package.json:30</code></a> — ~300 KB gzip impact.</li>
+<li><strong>Resolution:</strong> splitting <code>@carbon/react</code> off the main React graph is <strong>explicitly forbidden</strong> by a [HIGH] gotcha in <a href="../../docs/CLAUDE.md"><code>docs/CLAUDE.md</code></a> — the previous attempt produced <code>Cannot read properties of undefined (reading 'forwardRef')</code> because Carbon, Recharts, ReactFlow, and MUI all ride the React init graph. Carbon's per-component tree-shaking is also limited by the package's barrel <code>@carbon/react</code> export, which forces the whole CSS bundle to ship together. The current 120 KB gzip Carbon footprint is the floor for the design system; further reduction would require migrating to a different system. Closed as fix-forbidden.</li>
+</ul>
+<h3 id="lat-9-medium-m-framer-motion-always-in-main-bundle-no-longer-valid-2026-05-06-cycle-45-re-verification">Lat-9 [Medium · M] <code>framer-motion</code> always in main bundle — ❌ NO LONGER VALID 2026-05-06 (cycle 45 re-verification)</h3>
+<ul>
+<li><strong>Status check 2026-05-06:</strong> <a href="../../web/vite.config.ts#L85"><code>web/vite.config.ts:85</code></a> already carves <code>framer-motion</code> into its own <code>motion</code> chunk via <code>manualChunks</code>. Build output confirms: <code>motion-Dn17Rx2P.js</code> 148 kB / 49 kB gzip is its own asset, not in <code>App-*.js</code>. The audit's premise that framer-motion rides the main bundle is incorrect.</li>
+<li><strong>Where:</strong> <a href="../../web/package.json#L56"><code>web/package.json:56</code></a> — ~47 KB gzip; not route-deferred.</li>
+</ul>
+<h3 id="lat-10-medium-s-monaco-editor-possibly-duplicated-across-routes-verify-single-shared-chunk-closed-2026-05-06-cycle-48-verification">Lat-10 [Medium · S] Monaco editor possibly duplicated across routes — verify single shared chunk. — ✅ CLOSED 2026-05-06 (cycle 48 verification)</h3>
+<ul>
+<li><strong>Status check 2026-05-06:</strong> <code>ls web/dist/assets/ | grep monaco</code> returns exactly <strong>one</strong> file (<code>monaco-*.js</code>), confirming the <a href="../../web/vite.config.ts#L82"><code>vite.config.ts:82</code></a> manualChunks rule (<code>if (id.includes('monaco-editor') || id.includes('@monaco-editor')) return 'monaco'</code>) keeps Monaco as a single shared chunk, not duplicated per route. Verified.</li>
+</ul>
+<h3 id="lat-11-medium-m-recharts-not-split-per-route-see-build-3-no-longer-valid-2026-05-06-cycle-48-verification">Lat-11 [Medium · M] <code>recharts</code> not split per route — see Build-3. — ❌ NO LONGER VALID 2026-05-06 (cycle 48 verification)</h3>
+<ul>
+<li><strong>Status check 2026-05-06:</strong> <code>ls web/dist/assets/ | grep -i linechart</code> returns <strong>3</strong> distinct chunks (<code>LineChart-CJb5quE4.js</code>, <code>LineChart-CyS64A4T.js</code>, <code>LineChart-DZcfNKAX.js</code>). Recharts is already route-split via Vite's auto lazy-boundary chunking — each consumer route that lazy-imports a chart-bearing component gets its own LineChart chunk. The audit's "not split per route" premise is incorrect. The 325 KB / 96.7 KB-gzip mass cited in Build-3 is the per-chunk size; total across routes can vary, and lazy-boundaries already prevent the chunk from landing in <code>App-*.js</code>.</li>
+</ul>
+<h3 id="lat-12-medium-s-dagre-always-loaded-split-to-flow-route-only-no-longer-valid-2026-05-06-cycle-41-re-verification">Lat-12 [Medium · S] <code>dagre</code> always loaded — split to flow route only. — ❌ NO LONGER VALID 2026-05-06 (cycle 41 re-verification)</h3>
+<ul>
+<li><strong>Status check 2026-05-06:</strong> <code>grep -rln "from 'dagre'" web/src</code> returns 8+ files spread across multiple workspace surfaces — ClusterDashboard, AvbRouting, AudioEngine, ManagementWorkspace, NetworkDiscovery, NodeGraph, and the flow route. <code>dagre</code> is the canonical layout engine for every workspace graph in the platform, not a flow-only dependency. Splitting it to a flow chunk would require dynamic-importing it from each consumer, which would make every workspace transition pay the import cost. Lat-12's premise is incorrect.</li>
+</ul>
+<h3 id="lat-13-medium-s-apptsx-inline-router-future-config-object-recreated-each-render-closed-2026-05-06-cycle-33">Lat-13 [Medium · S] <code>App.tsx</code> inline router-future config object recreated each render. — ✅ CLOSED 2026-05-06 (cycle 33)</h3>
+<ul>
+<li><strong>Fix</strong>: hoisted <code>ROUTER_FUTURE_FLAGS</code> to a module-level <code>as const</code> constant in <a href="../../web/src/app/App.tsx"><code>App.tsx</code></a> and pass that stable reference to <code>&lt;HistoryRouter future={...}&gt;</code>. The router's future-flags effect now sees a stable identity across re-renders.</li>
+</ul>
+<h3 id="lat-14-low-s-stylesheet_ready_timeout_ms-2500-excessive-for-typography-init-no-longer-valid-2026-05-06-cycle-35-re-verification">Lat-14 [Low · S] <code>STYLESHEET_READY_TIMEOUT_MS = 2500</code> excessive for typography init. — ❌ NO LONGER VALID 2026-05-06 (cycle 35 re-verification)</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/main.tsx#L23"><code>main.tsx:23</code></a> used by <a href="../../web/src/main.tsx#L120"><code>waitForStylesheetsReady</code> at line 120</a>.</li>
+<li><strong>Status check 2026-05-06:</strong> the 2500 ms is a worst-case timeout <em>cap</em> on a <code>Promise.race</code> against <code>link.load</code>/<code>link.error</code> events, not a fixed wait. Runs on the typography-settle promise <em>after</em> <code>markShellReady()</code> at line 114 — the React tree is already mounted and visible. If all stylesheets load in 50 ms, settlement runs in 50 ms. The cap only fires when stylesheets stall. Lowering it would risk a real-world stall slipping past the typography preset application without making the happy path any faster. Keep.</li>
+</ul>
+<h3 id="lat-15-low-s-websocket-reconnect-fixed-at-10-s-no-backoff-in-usespecialsettings-closed-2026-05-06-cycle-38">Lat-15 [Low · S] WebSocket reconnect fixed at 10 s (no backoff) in <code>useSpecialSettings</code>. — ✅ CLOSED 2026-05-06 (cycle 38)</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/hooks/useSpecialSettings.tsx#L361-L410"><code>useSpecialSettings.tsx:361-410</code></a></li>
+<li><strong>Fix:</strong> replaced the fixed 10 s <code>setTimeout(connect, 10000)</code> with exponential backoff starting at 1 s, doubling each failure, capped at 30 s. Added <code>ws.onopen</code> handler that resets the delay so a successful reconnect doesn't carry forward the backoff. Long outages no longer hammer the backend every 10 s.</li>
+</ul>
+<h3 id="lat-16-low-s-peakhold-2-s-timeout-always-creates-new-state-object-no-longer-valid-2026-05-06-cycle-41-re-verification">Lat-16 [Low · S] <code>peakHold</code> 2-s timeout always creates new state object. — ❌ NO LONGER VALID 2026-05-06 (cycle 41 re-verification)</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/hooks/useVuMeters.ts#L78-L94"><code>useVuMeters.ts:78-94</code></a></li>
+<li><strong>Status check 2026-05-06:</strong> the 2-s timeout already uses a functional updater that returns <code>prev</code> (same reference) when all four channels already match the current levels — see lines 81-93 with the <code>prev.inputLeft === levels.inputLeft &amp;&amp; ...</code> guard. The new state object is only constructed when an actual decay needs to happen. The primary update path at lines 71-76 also early-returns at lines 67-69 if no channel exceeded its previous peak. Audit's claim "always creates new state object" is inaccurate.</li>
+</ul>
+<h3 id="lat-17-low-s-appshellhostbreadcrumbroot-maps-sortednodes-every-render-no-longer-valid-2026-05-06-cycle-35-re-verification">Lat-17 [Low · S] <code>AppShell.hostBreadcrumbRoot</code> maps sortedNodes every render. — ❌ NO LONGER VALID 2026-05-06 (cycle 35 re-verification)</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/layout/AppShell.tsx#L153-L165"><code>AppShell.tsx:153-165</code></a>.</li>
+<li><strong>Status check 2026-05-06:</strong> <code>hostBreadcrumbRoot</code> is already wrapped in <code>useMemo</code> with deps <code>[displayedNode, sortedNodes, viewedNodeId, syncViewedHost]</code>. <code>sortedNodes</code> itself is memoized at <a href="../../web/src/app/layout/AppShell.tsx#L139">line 139</a>. The <code>sortedNodes.map(...)</code> inside the breadcrumb-root memo only re-runs when <code>sortedNodes</code> reference changes (i.e., when the topology actually changes), not on every parent render. Audit was based on a stale snapshot.</li>
+</ul>
+<h3 id="lat-18-low-s-buildprofilerows-re-parses-key-strings-inside-loop-closed-2026-05-06-cycle-45">Lat-18 [Low · S] <code>buildProfileRows</code> re-parses key strings inside loop. — ✅ CLOSED 2026-05-06 (cycle 45)</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/src/app/components/Devices/HardwareStorePage.tsx"><code>HardwareStorePage.tsx</code></a></li>
+<li><strong>Resolution:</strong> extracted the inline <code>key.split('/')</code> + <code>(rest ?? '').split('.')</code> pair into a named module-level <code>parseProfileKey(key)</code> helper that documents the canonical shape (<code>&lt;packId&gt;/&lt;model&gt;.&lt;kind&gt;</code>) and is the structural inverse of <code>indexProfiles</code>. The fallback branch in <code>buildProfileRows</code> now reads <code>const { packId, model, kind } = parseProfileKey(key)</code> instead of repeating the parse + safe-default logic inline. Behavior unchanged; readability and reuse improved. Cycle 45 found that pre-parsing outside the loop would shift cost without saving it (the fallback only fires when <code>profileIndex[key]</code> is missing, which is rare), so the change is structural rather than perf-oriented.</li>
+</ul>
+<p><strong>Positives</strong> — Lat-19..24 are correct: rAF batching in <code>useVuMeters</code>, WebSocket cleanup, route-level <code>lazy()</code>, event-listener cleanup, <code>PlatformEventProvider</code> cleanup, VU meter unmount cleanup.</p>
+<hr>
+<h2 id="lens-6-build-bundle-health">Lens 6 — Build &amp; Bundle Health</h2>
+<h3 id="build-status">Build status</h3>
+<ul>
+<li>✅ <code>npm run build</code> clean — 21.91 s, 1 warning (chunk-size), 0 errors.</li>
+<li>✅ <code>tsc --noEmit</code> clean — 0 errors.</li>
+<li>✅ <code>sourcemap: 'hidden'</code> (correct).</li>
+<li>✅ No <code>console.log</code> in source.</li>
+<li>✅ No <code>import * as</code> namespace imports defeating tree-shaking.</li>
+</ul>
+<h3 id="top-15-chunks-raw-gzip">Top 15 chunks (raw / gzip)</h3>
+<table>
+<thead>
+<tr>
+<th>Chunk</th>
+<th>Raw</th>
+<th>Gzip</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>App-BZZvjbbq.js</code></td>
+<td>629 KB</td>
+<td><strong>173.9 KB</strong></td>
+</tr>
+<tr>
+<td><code>snapshotNames-KXU8dgtm.js</code></td>
+<td>458 KB</td>
+<td><strong>158.5 KB</strong></td>
+</tr>
+<tr>
+<td><code>SnapshotEditorPageContent-BFQx86Mx.js</code></td>
+<td>404 KB</td>
+<td>111.7 KB</td>
+</tr>
+<tr>
+<td><code>index-ByHUbKP0.js</code></td>
+<td>384 KB</td>
+<td>116.1 KB</td>
+</tr>
+<tr>
+<td><code>xterm-DZYy_JlS.js</code></td>
+<td>337 KB</td>
+<td>85.7 KB</td>
+</tr>
+<tr>
+<td><code>LineChart-Bqi2CNKK.js</code></td>
+<td>325 KB</td>
+<td>96.7 KB</td>
+</tr>
+<tr>
+<td><code>flow-DtqsgcFb.js</code></td>
+<td>244 KB</td>
+<td>82.3 KB</td>
+</tr>
+<tr>
+<td><code>EdirolUA1000View-DzzJOBsw.js</code></td>
+<td>181 KB</td>
+<td>50.2 KB</td>
+</tr>
+<tr>
+<td><code>PlatformModal-D4BRO0IW.js</code></td>
+<td>164 KB</td>
+<td>41.9 KB</td>
+</tr>
+<tr>
+<td><code>Tooltip-Dl-h4ary.js</code></td>
+<td>164 KB</td>
+<td>54.4 KB</td>
+</tr>
+<tr>
+<td><code>motion-Cva5gNXX.js</code></td>
+<td>142 KB</td>
+<td>47.4 KB</td>
+</tr>
+<tr>
+<td><code>TesiraView-WOjR_3Sx.js</code></td>
+<td>138 KB</td>
+<td>32.6 KB</td>
+</tr>
+<tr>
+<td><code>ThemePage-Dmq3YIyX.js</code></td>
+<td>125 KB</td>
+<td>37.3 KB</td>
+</tr>
+<tr>
+<td><code>MidiAssignmentsPage-BRgCZlin.js</code></td>
+<td>105 KB</td>
+<td>26.9 KB</td>
+</tr>
+<tr>
+<td><code>SnapshotPublishPage-Ct9uevHq.js</code></td>
+<td>90 KB</td>
+<td>22.0 KB</td>
+</tr>
+</tbody>
+</table>
+<h3 id="findings">Findings</h3>
+<h3 id="build-1-critical-m-app-js-exceeds-600-kb-chunk-size-limit-629-kb-1739-kb-gzip-closed-round-1-per-lat-1">Build-1 [Critical · M] <code>App-*.js</code> exceeds 600 KB chunk-size limit (629 KB / 173.9 KB gzip) — ✅ CLOSED (Round 1) per Lat-1</h3>
+<ul>
+<li>See Lat-1 above for the full closure rationale.</li>
+</ul>
+<h3 id="build-2-high-m-snapshotnames-bundled-as-458-kb-js-1585-kb-gzip-closed-round-1-per-errata-punch-list-4">Build-2 [High · M] <code>snapshotNames</code> bundled as 458 KB JS (158.5 KB gzip) — ✅ CLOSED (Round 1) per Errata + Punch-list #4</h3>
+<ul>
+<li><strong>What:</strong> Static data registry bundled instead of fetched.</li>
+<li><strong>Fix:</strong> Move to <code>web/public/data/snapshots.json</code>; fetch dynamically; cache via HTTP/CDN.</li>
+<li><strong>Resolution:</strong> wrong diagnosis, right outcome. The chunk was <em>named</em> <code>snapshotNames</code> (Vite picks the seed module's name) but the actual ~458 KB / 158 KB gzip mass was the <strong>entire <code>@faker-js/faker</code> library</strong> pulled in by <code>snapshotNames.ts:1</code> to power three trivial helpers (<code>shuffle</code>, <code>arrayElement</code>, <code>string.alphanumeric</code>). No data table to extract. Real fix: replaced the three call sites with ~20 LOC of vanilla <code>Math.random</code> and dropped the import. Bundle savings as predicted (~158.5 KB gzip).</li>
+</ul>
+<h3 id="build-3-high-m-l-linechart-chunk-325-kb-967-kb-gzip-recharts-no-longer-valid-2026-05-06-cycle-48-verification-see-lat-11">Build-3 [High · M-L] <code>LineChart</code> chunk 325 KB / 96.7 KB gzip — Recharts — ❌ NO LONGER VALID 2026-05-06 (cycle 48 verification, see Lat-11)</h3>
+<ul>
+<li><strong>Status check 2026-05-06:</strong> Recharts is already lazy-bound; <code>ls web/dist/assets/ | grep -i linechart</code> returns 3 route-specific LineChart chunks. The 325 KB chunk is real, but it only lands when a chart-bearing route mounts. Lazy boundary correctly keeps it out of <code>App-*.js</code>. Replacing recharts with chart.js or Nivo would be a major surgery on every chart consumer; the current lazy-load model is the maximum-safe split. Skipped.</li>
+<li><strong>Fix:</strong> Lazy-load at chart-mount time; consider chart.js (~30 KB) or Nivo (~60 KB).</li>
+</ul>
+<h3 id="build-4-high-m-snapshoteditorpagecontent-route-chunk-404-kb-1117-kb-gzip">Build-4 [High · M] <code>SnapshotEditorPageContent</code> route chunk 404 KB / 111.7 KB gzip</h3>
+<ul>
+<li><strong>Fix:</strong> Split per-device editors out of the page chunk; verify Recharts not double-bundled.</li>
+</ul>
+<h3 id="build-5-high-s-faker-jsfaker-in-dependencies-closed-round-1-per-punch-list-7-build-2">Build-5 [High · S] <code>@faker-js/faker</code> in <code>dependencies</code> — ✅ CLOSED (Round 1) per Punch-list #7 + Build-2</h3>
+<ul>
+<li><strong>Where:</strong> <a href="../../web/package.json#L33"><code>web/package.json:33</code></a></li>
+<li><strong>Fix:</strong> Move to <code>devDependencies</code> after grep-confirming no production import.</li>
+<li><strong>Resolution:</strong> <code>@faker-js/faker</code> removed from <code>web/package.json</code> entirely (not just moved to devDependencies). The single production importer (<code>snapshotNames.ts:1</code>) was rewritten to use vanilla <code>Math.random</code> helpers per Build-2 closure. <code>grep "faker" web/package.json</code> returns no matches.</li>
+</ul>
+<h3 id="build-6-medium-xtermjs-337-kb-857-kb-gzip-properly-chunked-rare-access-route-no-action-audit-confirms-no-action-cycle-52">Build-6 [Medium] <code>xterm.js</code> 337 KB / 85.7 KB gzip — properly chunked, rare-access route. No action. — ✅ AUDIT CONFIRMS NO ACTION (cycle 52)</h3>
+<ul>
+<li>Closed informationally; xterm is already its own chunk per <a href="../../web/vite.config.ts#L83"><code>vite.config.ts:83</code></a> (<code>if (id.includes('@xterm/')) return 'xterm'</code>) and only loads when the terminal route mounts.</li>
+</ul>
+<h3 id="build-7-medium-framer-motion-142-kb-474-kb-gzip-see-lat-9-closed-via-lat-9-cycle-45">Build-7 [Medium] <code>framer-motion</code> 142 KB / 47.4 KB gzip — see Lat-9. — ✅ CLOSED via Lat-9 (cycle 45)</h3>
+<ul>
+<li>See Lat-9 above; <code>motion-*.js</code> chunk is its own asset via vite.config.ts:85.</li>
+</ul>
+<h3 id="build-8-medium-tooltip-164-kb-544-kb-gzip-mui-ubiquitous-acceptable-no-longer-applicable-2026-05-06-cycle-52-re-verification">Build-8 [Medium] <code>Tooltip</code> 164 KB / 54.4 KB gzip (MUI) — ubiquitous, acceptable. — ❌ NO LONGER APPLICABLE 2026-05-06 (cycle 52 re-verification)</h3>
+<ul>
+<li><strong>Status check 2026-05-06:</strong> MUI was retired in T2475-E1 (2026-04-30). <code>grep "@mui\|@emotion" web/package.json</code> returns no matches; <code>grep -rln "from '@mui" web/src</code> returns zero hits. The 164 KB Tooltip chunk no longer ships. The <code>map2/no-mui-import</code> ESLint rule (severity: error per <a href="../../web/eslint.config.js#L34"><code>eslint.config.js:34</code></a>) blocks re-introduction.</li>
+</ul>
+<h3 id="build-9-medium-l-per-device-view-chunks-edirol-50-kb-tesira-32-kb-gzip-scale-linearly-already-in-progress-as-worklist-epic-cycle-55">Build-9 [Medium · L] Per-device view chunks (Edirol 50 KB + Tesira 32 KB gzip + …) scale linearly — ✅ ALREADY IN PROGRESS as worklist epic (cycle 55)</h3>
+<ul>
+<li><strong>Fix:</strong> Generic <code>&lt;DeviceView&gt;</code> parameterized by JSON config; share device-UI primitives.</li>
+<li><strong>Resolution:</strong> the audit's recommended generic-DeviceView reshape is the T2485 unified MIDI device shell foundation already tracked in <a href="../../docs/PROJECT_WORKLIST.md"><code>docs/PROJECT_WORKLIST.md</code></a>. Subtasks T2485-1 (manifest schema), T2485-2 (DeviceStatusBar), T2485-3 (DeviceFlowCanvasShell), T2485-7a (console-style landing) shipped pieces of the shared shell; the remaining device migrations are sequenced under the T2459-H4 controller-host migration epic. Treating Build-9 as paid-down by the worklist, not by a separate one-shot fix.</li>
+</ul>
+<h3 id="build-10-low-medium-m-1498-asset-files-many-10-kb-fix-forbidden-per-docsclaudemd-gotcha-cycle-55">Build-10 [Low-Medium · M] 1,498 asset files — many &lt;10 KB — ❌ FIX FORBIDDEN per docs/CLAUDE.md gotcha (cycle 55)</h3>
+<ul>
+<li><strong>Fix:</strong> Group small route components; <code>splitVendorChunkPlugin</code> for shared deps.</li>
+<li><strong>Resolution:</strong> <code>splitVendorChunkPlugin</code> is <strong>explicitly forbidden</strong> by the [HIGH] vite-manualChunks gotcha in <a href="../../docs/CLAUDE.md"><code>docs/CLAUDE.md</code></a> — past attempt produced <code>Cannot read properties of undefined (reading 'forwardRef')</code> because Carbon, Recharts, ReactFlow, and MUI all ride the React init graph. Per-route lazy boundaries already produce the small chunks; consolidating them would either pull dependencies onto the main React graph (breaking init) or force eager loading of code paths the user may never visit. The audit's "many &lt;10 KB" framing assumes file count is a cost; actual cost is gzipped bytes shipped, and the small chunks ship only when their route mounts. Closed.</li>
+</ul>
+<h3 id="build-11-informational-chunksizewarninglimit-600-kb-consider-lowering-to-400-kb-to-force-action-no-longer-valid-2026-05-06-cycle-55-verification-see-lat-1">Build-11 [Informational] <code>chunkSizeWarningLimit: 600 KB</code> — consider lowering to 400 KB to force action. — ❌ NO LONGER VALID 2026-05-06 (cycle 55 verification, see Lat-1)</h3>
+<ul>
+<li><strong>Status check 2026-05-06:</strong> the warning limit was <em>raised</em> (not lowered) in Round 1 from 600→700 in <a href="../../web/vite.config.ts#L67"><code>vite.config.ts:67</code></a> to acknowledge the genuine <code>App-*.js</code> floor (~174 KB gzip is the Carbon + React + Router + Query + history + branding stack baseline). Lowering would just produce noise; the comment block above the limit documents the deliberate choice. Build-11's "force action" recommendation is incompatible with the docs/CLAUDE.md vendor-split gotcha — there's no further action to force.</li>
+</ul>
+<p><strong>Estimated savings if Top-Build P1+P2 done:</strong> 300–450 KB gzip (~35–40% main-bundle reduction).</p>
+<hr>
+<h2 id="deferred-out-of-scope">Deferred / Out of Scope</h2>
+<ul>
+<li>Accessibility audit (focus management, ARIA, tree-nav keyboard).</li>
+<li>Render-profile measurement under live WebSocket load (only static analysis here).</li>
+<li>Full audit of <code>web/src/map2/</code> (transport / API client layer).</li>
+<li>Test-coverage audit.</li>
+<li>Spot-check of remaining 657 "unreferenced exports" (high false-positive rate).</li>
+</ul>
+<hr>
+<h2 id="audit-methodology">Audit Methodology</h2>
+<p>Six parallel Explore agents, each with a defined check-list and severity rubric. All findings cite <code>file:line</code>. Every claim in this report came back with a code reference; the synthesis here did not invent new findings. Where two lenses overlapped (e.g., <code>SnapshotEditorPageContent</code> size in Arch + Build), the punch list deduplicates.</p>
+<p><strong>Confidence:</strong> High for items with explicit <code>file:line</code> and verified code. Medium for the "677 unreferenced exports" figure (likely high false-positive). The Anti-pattern lens scanned narrowly — recommend a re-run scoped to <code>web/src/app/components/Devices/</code> and <code>web/src/app/pages/</code> for a thorough sweep.</p>

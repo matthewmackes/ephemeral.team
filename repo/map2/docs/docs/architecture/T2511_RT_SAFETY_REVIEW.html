@@ -1,0 +1,591 @@
+<h1 id="t2511-punch-in-playback-rt-safety-review">T2511 — Punch-In Playback RT-Safety Review</h1>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Task ID</strong></td>
+<td>T2511 (parent epic T2504 — Multi-Track Recorder + Playback)</td>
+</tr>
+<tr>
+<td><strong>Status</strong></td>
+<td><strong>Design review APPROVED 2026-06-02 by the operator.</strong> Graph-wiring code still gated on the post-implementation §7 walk + §8 soak (see Approval note).</td>
+</tr>
+<tr>
+<td><strong>Date</strong></td>
+<td>2026-06-02</td>
+</tr>
+<tr>
+<td><strong>Author</strong></td>
+<td>Claude (analysis artifact, zero code)</td>
+</tr>
+<tr>
+<td><strong>Depends on</strong></td>
+<td>T2507 (recording taps + io_uring writer — <em>shipped</em>), T2508 (routes + dispatcher), T2509 (UI transport surface)</td>
+</tr>
+<tr>
+<td><strong>Reviewer</strong></td>
+<td><em>(bench RT reviewer — sign §7 + §8 below against the implemented code)</em></td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p><strong>APPROVAL NOTE (2026-06-02).</strong> The operator approved this document. That approval clears the<br>
+<strong>design contract</strong>: the audio-thread invariants (§2), the <code>ChainInputSwitch</code> atomic-swap +<br>
+deferred-free reclamation discipline (§3), the off-thread playback-refill guarantee (§4), the<br>
+separate-io_uring-instance recommendation (§5), and the sample-accurate-trigger discipline (§6)<br>
+are accepted as the design T2511 must implement. <strong>Approval of the design is necessary but NOT<br>
+sufficient to merge</strong> — per the gate statement below, T2511 graph-wiring code may only ship after<br>
+the §7 per-line audit and §8 verification gates are walked and green <strong>against the real<br>
+implementation</strong> (30-min punch-in soak: 0 xruns / &lt;0.35 ms peak jitter, TSan-clean, perf shows no<br>
+blocking syscalls in the callback, heap-snapshot start==end). Those gates require the bench.</p>
+<p>Open follow-ups flagged during review (to resolve when the code lands, do not block the design):<br>
+1. <strong>§4.3 cushion units</strong> — restate the playback ring cushion in <em>milliseconds at the actual<br>
+   playback frame size</em>, not by borrowing the record-side 16×1024 frame count. At a 64-sample<br>
+   playback frame, 16 frames is ~21 ms, not the ~340 ms the 1024-sample record frames give; the<br>
+   real-ms cushion is the number that determines reader-thread hiccup tolerance.<br>
+2. <strong>Historical re-amp (R2.A1 option c) graph rebuild</strong> — rebuilding the chain's plugin nodes from<br>
+   a fetched State-Authority revision is a larger RT hazard than the atomic switch (live<br>
+<code>AudioProcessorGraph</code> mutation: allocation + node/connection changes). It needs its own analysis<br>
+   deciding stop-audio-before-reconfig vs. atomic-switch-only; the single §7 row understates it.<br>
+3. <strong>§6 <code>apply_at_sample</code> clamp policy</strong> — clamping a late trigger to sample 0 of the current<br>
+   buffer means punch-in can fire up to one buffer (~1.33 ms) early under clock skew. Accepted as a<br>
+   tradeoff; noted so it is a conscious one.</p>
+<p><strong>GATE STATEMENT — read first.</strong><br>
+<strong>No T2511 graph-wiring code ships until this document is signed.</strong> That means: no<br>
+<code>ChainInputSwitch.{h,cpp}</code>, no salvaged <code>FileInputProcessor</code>, and no<br>
+<code>JuceAudioGraph</code> rebuild that swaps a chain's input source may be committed to<br>
+<code>master</code> until the bench reviewer has signed both the per-line audit checklist (§7)<br>
+and the verification gates (§8). This is a pure-analysis artifact: it touches no<br>
+code and no file under <code>juce-engine/Source/</code>. It exists so the operator's bench<br>
+review has a concrete contract to sign <em>against</em> before the RT-critical phase of<br>
+the epic begins.</p>
+</blockquote>
+<hr>
+<h2 id="1-executive-summary-scope-and-what-the-reviewer-signs">1. Executive summary, scope, and what the reviewer signs</h2>
+<p>T2511 is the most RT-critical phase of the recorder epic. Where T2507 only <strong>read</strong> the<br>
+engine buffers into a write-only ring (a one-directional tap), T2511 introduces <strong>playback</strong> —<br>
+a WAV file becomes the <em>input source</em> for a chain — and <strong>punch-in</strong>, where playback and<br>
+recording run <strong>simultaneously on the same chain</strong>. Punch-in is the worst case: it drives the<br>
+io_uring path in <em>both</em> directions (read for playback, write for the child take) on the same<br>
+storage device at the same instant.</p>
+<p>The worklist (T2511-1 .. T2511-9) commits the platform to three new audio-graph constructs:</p>
+<ul>
+<li><strong><code>FileInputProcessor</code></strong> — a <code>juce::AudioProcessor</code> playback source that reads a take's WAV<br>
+  through a <code>juce::BufferingAudioSource</code> over a <code>juce::AudioFormatReader</code> (T2511-1).</li>
+<li><strong><code>ChainInputSwitch</code></strong> — a <code>juce::AudioProcessor</code> holding <code>std::atomic&lt;AudioSource*&gt; currentSource</code>,<br>
+  read once per <code>processBlock</code> via <code>load(memory_order_acquire)</code>, swapped via compare-exchange<br>
+  from the controller-host thread (T2511-2).</li>
+<li>A <strong>graph rebuild</strong> that swaps a chain's input from <code>LiveInputSource</code> to <code>ChainInputSwitch</code><br>
+  while the existing T2507 tap nodes stay in place (T2511-3).</li>
+</ul>
+<p>Plus sample-accurate triggers (<code>apply_at_sample</code>, T2511-4) and the punch-in workflow itself<br>
+(T2511-5).</p>
+<p><strong>State-of-tree note (verified 2026-06-02):</strong> none of <code>FileInputProcessor</code>,<br>
+<code>ChainInputSwitch</code>, or <code>LiveInputSource</code> exists in <code>juce-engine/Source/</code> yet. The worklist<br>
+calls T2511-1 a "salvage" from <code>juce-engine/Source/_archive/Daw_2026-05-11/Deck/</code>, but that<br>
+directory contains only <code>BeatGrid</code>, <code>ClipLauncher</code>, <code>CueModel</code>, <code>SlipMode</code>, and <code>SyncEngine</code> —<br>
+<strong>there is no <code>FileInputProcessor.{h,cpp}</code> to salvage</strong>. T2511-1 is therefore a <em>new build</em><br>
+modelled on JUCE's <code>BufferingAudioSource</code>/<code>AudioFormatReader</code>, not a verbatim revive. The<br>
+reviewer should treat every row in §7 as covering code that does not yet exist; the audit is<br>
+the design contract the implementation must satisfy.</p>
+<h3 id="what-the-bench-reviewer-signs-off">What the bench reviewer signs off</h3>
+<ol>
+<li>The audio-thread invariants in §2 are correctly restated and still hold for T2511's new nodes.</li>
+<li><code>ChainInputSwitch</code>'s atomic-swap discipline (§3) is RT-correct — load-once-per-buffer +<br>
+   CAS-from-control-thread, modelled on the proven <code>armed_</code> pattern shipped in T2507.</li>
+<li>The <strong>off-thread refill guarantee</strong> (§4) is mandatory and the design honours it: the audio<br>
+   thread never blocks on a disk read.</li>
+<li>The io_uring bidirectional-contention analysis (§5) is sound and the chosen mitigation<br>
+   (separate instances vs. shared-with-throttling) is acceptable.</li>
+<li>The per-line alloc/lock/syscall audit (§7) has been walked and every row is signed.</li>
+<li>The verification gates (§8) are all green with the reviewer's signature + date.</li>
+</ol>
+<hr>
+<h2 id="2-audio-thread-invariants-restated">2. Audio-thread invariants (restated)</h2>
+<p>These are not new for T2511; they are the platform's standing RT contract, restated so the<br>
+reviewer signs against an explicit baseline.</p>
+<h3 id="21-the-period-budget">2.1 The period budget</h3>
+<ul>
+<li><strong>Buffer:</strong> <code>DEFAULT_BUFFER_SIZE = 64</code> samples — <code>juce-engine/Source/Common.h:29</code>.</li>
+<li><strong>Sample rate:</strong> <code>DEFAULT_SAMPLE_RATE = 48000.0</code> — <code>juce-engine/Source/Common.h:28</code>.</li>
+<li><strong>Period:</strong> 64 / 48000 = <strong>1.333 ms per audio callback</strong>. Every per-buffer operation<br>
+  the new nodes add (the <code>ChainInputSwitch</code> pointer load, the <code>FileInputProcessor</code> FIFO read,<br>
+  each tap memcpy) must complete well inside this window with margin for the rest of the chain<br>
+  (plugin graph → NAM → modulation → cabinet IR → EQ → dynamics → reverb IR → output → metering).</li>
+<li><strong>Isolation:</strong> the JUCE callback thread runs on <strong>CPUs 4,5</strong>, isolated via GRUB<br>
+<code>isolcpus</code>/<code>nohz_full</code>/<code>rcu_nocbs</code> and pinned via <code>CPUAffinity=4 5</code>. (Reboot caveat: tree is<br>
+  still <code>isolcpus=2,3</code> until the next reboot — that does not relax the design contract.)</li>
+</ul>
+<h3 id="22-the-three-hard-rules-on-the-audio-thread">2.2 The three hard rules on the audio thread</h3>
+<p>Inside any <code>processBlock</code> / <code>audioCallback</code>:</p>
+<ol>
+<li><strong>NO heap allocation</strong> — no <code>new</code>/<code>delete</code>, no <code>malloc</code>, no container growth, no<br>
+<code>std::string</code>, no <code>std::vector::resize</code>, no implicit JUCE allocations.</li>
+<li><strong>NO locks</strong> — no <code>std::mutex</code>, no <code>std::condition_variable</code>, no <code>futex</code>, no spinlock that<br>
+   can be held by a non-RT thread.</li>
+<li><strong>NO syscalls</strong> — no <code>open</code>/<code>read</code>/<code>write</code>/<code>close</code>, no <code>io_uring_submit</code>/<code>io_uring_wait_cqe</code>,<br>
+   no logging, no file I/O of any kind.</li>
+</ol>
+<h3 id="23-the-proven-spsc-ring-precedent-t2507-shipped">2.3 The proven SPSC-ring precedent (T2507 — shipped)</h3>
+<p>T2511 must reuse the exact pattern T2507 already shipped and that this review treats as the<br>
+gold reference. The audio thread is the single producer; a dedicated non-RT thread is the<br>
+single consumer; the handoff is a lock-free <code>juce::AbstractFifo</code> over a pre-allocated<br>
+<code>std::array</code>, with channel data moved by <code>std::memcpy</code>.</p>
+<p>Real references in the shipped recorder code:</p>
+<ul>
+<li><strong>Ring storage is pre-allocated, never reallocated</strong> —<br>
+<code>juce-engine/Source/Recorder/RecordingTap.h:191-192</code>:<br>
+<code>std::array&lt;RecordingTapFrame, kTapRingStorageSlots&gt; ring_{};</code> +<br>
+<code>juce::AbstractFifo fifo_{kTapRingStorageSlots};</code>.</li>
+<li><strong>RT-safe producer write is allocation-free</strong> — <code>RecordingTap::pushAudioFrame</code>,<br>
+<code>RecordingTap.h:105-137</code>: <code>prepareToWrite(1, …)</code> → drop-newest on <code>size1 &lt;= 0</code> (bump<br>
+<code>overflowCount_</code>) → <code>std::memcpy</code> per channel into the pre-allocated frame → <code>finishedWrite(1)</code>.</li>
+<li><strong>The disarmed hot path is a single acquire-load + branch</strong> — <code>TapNode::processBlock</code>,<br>
+<code>juce-engine/Source/Recorder/TapNode.h:132-138</code>: <code>if (!armed_.load(std::memory_order_acquire)) return;</code>.</li>
+<li><strong>Channel pointers are stack arrays, no allocation</strong> —<br>
+<code>TapNode.h:169-174</code> (<code>const float* channelPointers[kTapMaxChannels];</code>) and the identical<br>
+  construction in <code>EngineRecorder::captureToTap</code>,<br>
+<code>juce-engine/Source/Recorder/EngineRecorder.h:272-281</code>.</li>
+<li><strong>All file/io_uring/open/close work is off the audio thread</strong> — <code>IoUringWriter</code> runs a<br>
+  dedicated <code>std::thread</code> (<code>IoUringWriter.cpp:122</code>, <code>writerThread_ = std::thread(...)</code>) draining<br>
+  the ring on a 2 ms poll (<code>IoUringWriter.cpp:165</code>, <code>kPollInterval = 2ms</code>). The header states the<br>
+  contract explicitly: "This module runs on a dedicated <code>std::thread</code>; NEVER inside the JUCE<br>
+  audioCallback" (<code>IoUringWriter.h:16-19</code>).</li>
+<li><strong>Allocations are permitted on the writer thread only</strong> — the interleave buffer is a<br>
+<code>thread_local std::vector</code> resized per frame on the <em>writer</em> thread, with the comment<br>
+  "Allocations on the writer thread are fine — the RT-safe contract is for the audio thread only"<br>
+  (<code>IoUringWriter.cpp:289</code>, <code>drainTapOnce</code>).</li>
+<li><strong>Buffer/rate reconfig stops audio before reallocating</strong> — standing platform fact (CLAUDE.md<br>
+  RT Safety Status): <code>setBufferSize()</code> / <code>setSampleRate()</code> stop the stream before any<br>
+  reallocation, so the callback never races a resize.</li>
+</ul>
+<p>T2511 inherits this pattern wholesale: the playback path is the <em>mirror image</em> of the tap —<br>
+the audio thread becomes the lock-free <em>consumer</em> of a ring that an off-thread reader fills.</p>
+<hr>
+<h2 id="3-chaininputswitch-atomic-swap-correctness">3. <code>ChainInputSwitch</code> atomic-swap correctness</h2>
+<h3 id="31-the-design-t2511-2">3.1 The design (T2511-2)</h3>
+<p><code>ChainInputSwitch</code> is a <code>juce::AudioProcessor</code> holding <code>std::atomic&lt;AudioSource*&gt; currentSource</code>.<br>
+Candidate sources: a <code>LiveInputSource*</code> (the chain's normal device input), a<br>
+<code>FileInputProcessor*</code> configured for post-FX-wet playback, or a <code>FileInputProcessor*</code> configured<br>
+for pre-FX (through current or original-revision plugins). Per the worklist:</p>
+<ul>
+<li><strong>Audio thread:</strong> each <code>processBlock</code> reads <code>currentSource.load(std::memory_order_acquire)</code><br>
+<strong>exactly once at buffer start</strong>, then pulls the whole buffer from that one source.</li>
+<li><strong>Control thread:</strong> the controller-host event-handler swaps the pointer via<br>
+<strong>compare-exchange</strong> (e.g. <code>compare_exchange_strong(expected, desired, acq_rel, acquire)</code>).</li>
+</ul>
+<h3 id="32-why-this-is-rt-safe">3.2 Why this is RT-safe</h3>
+<ol>
+<li><strong>An atomic pointer load is wait-free and allocation-free.</strong> On x86-64 a naturally aligned<br>
+   pointer load is a single <code>mov</code>; <code>memory_order_acquire</code> adds no fence instruction on x86 (it is<br>
+   compiler-ordering only). Cost is a handful of cycles — negligible against the 1.333 ms budget.</li>
+<li><strong>Read the pointer ONCE per buffer — never re-load mid-block.</strong> This is the load-bearing<br>
+   discipline. If <code>processBlock</code> re-read <code>currentSource</code> between sample 0 and sample 63, a<br>
+   concurrent control-thread swap could tear the buffer across two sources, producing a glitch<br>
+<em>and</em> — worse — leaving half the buffer sourced from an object the controller is about to free.<br>
+   The mandated pattern is: snapshot the pointer into a local at the top of <code>processBlock</code>, then<br>
+   use only the local for the rest of the block. Sample-accurate switching within a buffer (§6)<br>
+   is achieved by <em>queued sample-offset triggers</em>, <strong>not</strong> by re-loading the atomic.</li>
+<li><strong>CAS from the control thread never blocks the audio thread.</strong> <code>compare_exchange_strong</code> on a<br>
+   pointer is lock-free on this platform; the control thread spins at most over its own retry, and<br>
+   the audio thread is never made to wait. The audio thread observes either the old pointer or the<br>
+   new one — never an intermediate — exactly the single-flag-flip semantics T2507 relies on.</li>
+<li><strong><code>acquire</code>/<code>release</code> (or <code>acq_rel</code> on the CAS) gives the needed happens-before.</strong> The control<br>
+   thread fully constructs and <em>prepares</em> the new <code>FileInputProcessor</code> (its ring pre-filled, see<br>
+   §4) <strong>before</strong> the release-store/CAS publishes the pointer. The audio thread's acquire-load then<br>
+   sees a fully initialized source. There is no window where the audio thread can dereference a<br>
+   half-constructed object.</li>
+</ol>
+<h3 id="33-the-proven-precedent-armed_-in-tapnode">3.3 The proven precedent: <code>armed_</code> in <code>TapNode</code></h3>
+<p><code>ChainInputSwitch</code> is the <em>same shape</em> as the already-shipped, already-soaked T2507 arm flag —<br>
+only the payload differs (a pointer instead of a bool). The reference:</p>
+<ul>
+<li><strong>Audio-thread acquire-load once per buffer</strong> —<br>
+<code>juce-engine/Source/Recorder/TapNode.h:136</code>:<br>
+<code>if (!armed_.load(std::memory_order_acquire)) { return; }</code>.</li>
+<li><strong>Control-thread release-store</strong> — <code>TapNode::setArmed</code>, <code>TapNode.h:80-86</code>:<br>
+  resets the sample counter + warn flag with <code>memory_order_release</code>, then<br>
+<code>armed_.store(shouldArm, std::memory_order_release);</code> — the flag is published <em>after</em> the<br>
+  associated state is set, so the audio thread observes a consistent snapshot.</li>
+<li><strong>The member declaration</strong> — <code>TapNode.h:216</code>:<br>
+<code>std::atomic&lt;bool&gt; armed_ {false};</code>.</li>
+<li><strong>The same idiom in <code>EngineRecorder</code></strong> — the disarmed early-out is<br>
+<code>EngineRecorder.h:157</code> / <code>:171</code> / <code>:191</code> (<code>armed_.load(std::memory_order_acquire)</code>), and arming<br>
+  publishes via release-store at <code>EngineRecorder.h:117</code> (<code>armed_.store(true, std::memory_order_release);</code>).</li>
+<li>The header comment already names the pattern's pedigree: it "Matches the industry-standard<br>
+  pattern (JUCE AudioProcessor::isSuspended, Mixxx ControlValueAtomic, JACK transport state)"<br>
+  (<code>TapNode.h:14-16</code>).</li>
+</ul>
+<p><strong>Reviewer note.</strong> The one delta versus <code>armed_</code> is <em>lifetime</em>: <code>armed_</code> flips a <code>bool</code>, so the<br>
+object behind it never goes away. <code>ChainInputSwitch</code> swaps a <em>pointer to a heap object</em>. The<br>
+reviewer must confirm the <strong>reclamation discipline</strong>: after a CAS away from a <code>FileInputProcessor*</code>,<br>
+the old source must not be freed until it is provably no longer referenced by the audio thread.<br>
+The safe rule (and the one this review requires) is: the control thread defers destruction by at<br>
+least one full audio period after the swap is observed (e.g. retire the old source to a deferred-<br>
+free queue drained on the message thread, never <code>delete</code> it inline in the CAS handler). This is<br>
+the audio-graph analogue of RCU grace-period reclamation.</p>
+<hr>
+<h2 id="4-the-key-risk-playback-refill-must-be-fully-off-thread">4. THE KEY RISK — playback refill MUST be fully off-thread</h2>
+<p>This is the single highest-risk item in T2511 and the primary thing the bench reviewer is being<br>
+asked to protect.</p>
+<h3 id="41-the-failure-mode">4.1 The failure mode</h3>
+<p><code>FileInputProcessor</code> plays a WAV. The naive implementation reads the file <em>in</em> <code>getNextAudioBlock</code>/<br>
+<code>processBlock</code>. That is a <strong>syscall (and possibly a blocking disk read) on the audio thread</strong> —<br>
+an instant violation of §2.2 rule 3. Two concrete ways it bites:</p>
+<ol>
+<li><strong><code>BufferingAudioSource</code> underrun.</strong> <code>juce::BufferingAudioSource</code> runs a background reader<br>
+   thread that pre-fills a buffer ahead of playback. If that thread is starved (CPU contention,<br>
+   a slow disk, a too-small look-ahead), the audio thread calls <code>getNextAudioBlock</code> and finds the<br>
+   buffer <strong>empty</strong>. JUCE's documented behaviour is to return silence (an audible dropout) — but<br>
+   if the look-ahead is configured to block-until-ready, the audio thread <em>stalls on a<br>
+   condition variable</em>, blowing the 1.333 ms budget and producing an xrun.</li>
+<li><strong>io_uring read-completion blocking the callback.</strong> If playback reads are issued via io_uring<br>
+   and the audio thread ever calls <code>io_uring_submit</code> or <code>io_uring_wait_cqe</code> to fetch the next<br>
+   block, the callback is now performing syscalls and potentially <em>waiting on disk</em>. On the 64-<br>
+   sample period this is catastrophic — a single uncached read latency (even sub-millisecond NVMe)<br>
+   can exceed the remaining budget after the plugin chain has run.</li>
+</ol>
+<h3 id="42-the-concrete-guarantee-mirror-of-the-t2507-tap">4.2 The concrete guarantee (mirror of the T2507 tap)</h3>
+<p>Playback is the tap pattern run in reverse. The contract:</p>
+<ul>
+<li>A <strong>separate reader thread</strong> (the playback analogue of <code>IoUringWriter</code>'s <code>writerThread_</code>,<br>
+<code>IoUringWriter.cpp:122</code>) does <em>all</em> file work: it issues the io_uring <strong>read</strong> submissions,<br>
+  waits on the completions, decodes WAV frames, and pushes them into an SPSC ring.</li>
+<li>The <strong>audio thread only does a lock-free FIFO read + memcpy</strong> out of that ring — the exact<br>
+  inverse of <code>RecordingTap::pushAudioFrame</code> (<code>RecordingTap.h:105-137</code>). It calls the consumer<br>
+  side (<code>prepareToRead</code>/<code>finishedRead</code> on a <code>juce::AbstractFifo</code>), memcpys the frame into the<br>
+  output buffer, and returns. No <code>prepareToReadFrame</code> style call ever touches a file descriptor.</li>
+<li><strong>io_uring read submission and completion NEVER happen on the audio thread.</strong> Submission lives<br>
+  entirely on the reader thread, identically to how <code>io_uring_submit</code> /<br>
+<code>io_uring_wait_cqe</code> only ever run inside <code>IoUringWriter::drainTapOnce</code> /<br>
+<code>drainAutomationOnce</code> on the writer thread (<code>IoUringWriter.cpp:242,248,355,367</code>).</li>
+<li><strong>Underrun policy is drop-to-silence + a counter, never a stall.</strong> When the playback ring is<br>
+  empty (reader fell behind), the audio thread outputs silence for that buffer and bumps an<br>
+<code>underrunCount_</code> atomic — the exact mirror of the recorder's drop-newest-and-count policy<br>
+  (<code>RecordingTap.h:113-119</code>). It must <strong>never</strong> block waiting for the reader.</li>
+</ul>
+<h3 id="43-ring-sizing">4.3 Ring sizing</h3>
+<p>Reuse T2507's proven cushion. The recording tap is <strong>16 frames × 1024 samples × ≤8 channels</strong>:</p>
+<ul>
+<li><code>kTapRingFrameCount = 16</code> — <code>juce-engine/Source/Recorder/RecordingTap.h:47</code>.</li>
+<li><code>kTapMaxSamplesPerFrame = 1024</code> — <code>RecordingTap.h:48</code>.</li>
+<li><code>kTapMaxChannels = 8</code> — <code>RecordingTap.h:49</code>.</li>
+<li>Storage is <code>kTapRingFrameCount + 1</code> to absorb the <code>AbstractFifo</code> sentinel slot —<br>
+<code>kTapRingStorageSlots</code>, <code>RecordingTap.h:55</code>.</li>
+<li>The header documents the cushion: "16 frames per ring (~340 ms cushion at 48 kHz when each<br>
+  frame is one audio-callback buffer)" (<code>RecordingTap.h:24-27</code>), at a footprint of 128 KB/tap<br>
+  (<code>RecordingTap.h:31-33</code>).</li>
+</ul>
+<p>For playback, <strong>at minimum match the 16×1024 cushion</strong>; because the consumer (audio thread) is<br>
+hard-real-time while the producer (reader thread) is best-effort, the playback ring should if<br>
+anything be sized <em>deeper</em> than the record ring — the reader can burst-fill ahead, and a deeper<br>
+ring tolerates a longer scheduler hiccup on the non-isolated reader thread. The reviewer should<br>
+confirm the chosen depth gives ≥ the look-ahead that <code>BufferingAudioSource</code> would need at<br>
+64-sample blocks, and that the sentinel <code>+1</code> slot convention is preserved (mismatching it silently<br>
+steals one usable frame).</p>
+<hr>
+<h2 id="5-io_uring-bidirectional-contention-under-punch-in">5. io_uring bidirectional contention under punch-in</h2>
+<h3 id="51-the-scenario-t2511-5">5.1 The scenario (T2511-5)</h3>
+<p>A take is playing back on a chain (io_uring <strong>reads</strong> feeding the playback ring). The operator<br>
+triggers punch-in: at sample S the <code>ChainInputSwitch</code> flips from playback to live, the T2507 taps<br>
+for that chain arm, and a <strong>child WAV opens</strong> for the overdub (io_uring <strong>writes</strong>). For the<br>
+punch-in window, the <em>same chain</em> drives io_uring <strong>reads (playback) + writes (record) on the same<br>
+storage device simultaneously</strong>. Per the worklist this is "the most RT-critical piece of the<br>
+epic … Locks here would forfeit the platform's &lt;5 ms latency budget."</p>
+<h3 id="52-sq-depth-analysis">5.2 SQ-depth analysis</h3>
+<p>The shipped writer uses <strong>SQ depth 32 for 2 taps</strong>:</p>
+<ul>
+<li><code>kIoUringSqDepth = 32</code> — <code>juce-engine/Source/Recorder/IoUringWriter.h:39</code>,<br>
+  used at <code>io_uring_queue_init(kIoUringSqDepth, &amp;uring_, 0)</code> — <code>IoUringWriter.cpp:106</code>.</li>
+<li>The rationale in-code: "2× the worklist minimum of 16 for v1's pre+post pair"<br>
+  (<code>IoUringWriter.h:11</code>), i.e. ~16 SQEs of headroom per tap.</li>
+</ul>
+<p>The writer already self-throttles: <code>drainTapOnce</code> submits one write per frame and<br>
+<strong>reaps each completion before recycling the interleave buffer</strong> (<code>IoUringWriter.cpp:355-376</code>),<br>
+and on a full SQ it harvests completions before retrying (<code>IoUringWriter.cpp:308-340</code>). So today's<br>
+write side cannot overrun depth 32. The question T2511 must answer is whether <strong>adding playback<br>
+reads to the same io_uring</strong> changes that.</p>
+<ul>
+<li>If playback shares the <strong>same <code>io_uring</code> instance</strong> as the writer, the read SQEs compete with<br>
+  write SQEs for the same 32 slots. Under continuous punch-in the writer is submitting pre/post<br>
+  child-take writes <em>and</em> the reader is submitting playback reads against one queue. Depth 32<br>
+  becomes "16 reads + 16 writes" at best, and the per-frame submit-then-wait discipline means a<br>
+  read completion can sit behind a write completion (head-of-line blocking on the CQ). This raises<br>
+  worst-case completion latency on the reader thread — tolerable <em>only because</em> the audio thread<br>
+  reads from the ring, not the queue (§4), but it eats the ring's look-ahead cushion faster.</li>
+<li>The writer's drain loop also assumes it owns the queue — it calls <code>io_uring_wait_cqe</code><br>
+  (<code>IoUringWriter.cpp:367</code>) and reaps <strong>whatever</strong> completes. If reads and writes share the queue,<br>
+  that wait could reap a <em>read</em> completion in the <em>write</em> drain path, corrupting the write<br>
+  thread's <code>inFlight</code> accounting. Sharing one queue across two threads is <strong>not</strong> safe with the<br>
+  current code as written.</li>
+</ul>
+<h3 id="53-recommendation">5.3 Recommendation</h3>
+<p><strong>Use a separate <code>io_uring</code> instance for playback reads</strong>, owned exclusively by the playback<br>
+reader thread, distinct from the writer's instance. Rationale:</p>
+<ol>
+<li>It preserves the writer's invariant that it owns its queue and reaps only its own completions —<br>
+   the existing T2507 code does not have to change.</li>
+<li>Reads and writes no longer contend for the same 32 SQ slots; each path sizes its own depth.</li>
+<li>The kernel still schedules both against the same block device, but contention is now resolved<br>
+   at the I/O scheduler, not inside a shared userspace ring — which is the correct layer for it.</li>
+</ol>
+<p>If a single shared instance is chosen instead for resource reasons, it <strong>must</strong> be guarded by:<br>
+(a) a deeper SQ (≥ 64 to keep ~32 per direction), (b) a single owning thread that services both<br>
+read and write submissions/completions (never two threads on one ring), and (c) <code>user_data</code><br>
+tagging so completions are demultiplexed back to read vs. write paths — the writer already sets<br>
+<code>sqe-&gt;user_data</code> (<code>IoUringWriter.cpp:350</code>), so the convention exists but would need a discriminator<br>
+bit. The separate-instance path is strongly preferred; shared-with-throttling is the fallback.</p>
+<h3 id="54-overflow-failure-counter-monitoring">5.4 Overflow / failure-counter monitoring</h3>
+<p>The platform already surfaces I/O health through counters the soak harness can assert on:</p>
+<ul>
+<li><strong>Write-side ring overflow (drop-newest):</strong> <code>RecordingTap::overflowCount()</code><br>
+  (<code>RecordingTap.h:169-172</code>), aggregated as <code>preRingOverflowCount</code> / <code>postRingOverflowCount</code> in<br>
+<code>RecorderServiceStatus</code> (<code>RecorderService.h:68-69</code>, populated at <code>RecorderService.cpp:107-112</code>).</li>
+<li><strong>io_uring submit/failure tallies:</strong> <code>WavWriterStats::ioUringSubmits</code> / <code>ioUringFailures</code><br>
+  (<code>IoUringWriter.h:46-48</code>), incremented across <code>drainTapOnce</code> (<code>IoUringWriter.cpp:319,336,357,368</code>).</li>
+</ul>
+<p>T2511 must add the <strong>symmetric playback-read counters</strong>: a playback-ring <strong>underrun</strong> count<br>
+(reader fell behind → audio thread output silence) and a playback io_uring <strong>read-failure</strong> count.<br>
+The acceptance gate (§8) requires <strong>SQ overflow = 0</strong> and underruns = 0 over the soak; without the<br>
+new counters the gate cannot be measured.</p>
+<hr>
+<h2 id="6-sample-accurate-trigger-safety-apply_at_sample">6. Sample-accurate trigger safety (<code>apply_at_sample</code>)</h2>
+<p>T2511-4 extends <code>engine_command</code> with an optional <code>apply_at_sample</code> field. The controller-host<br>
+timestamps a punch trigger against the current audio sample clock (read from a shared-memory<br>
+atomic the JUCE callback updates each buffer), and the trigger is applied at the exact sample<br>
+offset within the current/next buffer.</p>
+<p>RT-safety requirements the reviewer signs against:</p>
+<ol>
+<li><strong>The switch happens inside <code>processBlock</code> only.</strong> The sample-accurate flip of<br>
+<code>ChainInputSwitch.currentSource</code> (or the equivalent intra-buffer source selection) is performed<br>
+   by the audio thread <em>as it walks the buffer</em>, by comparing the per-sample index against a queued<br>
+   trigger offset. It is <strong>not</strong> performed by the control thread reaching into the audio thread's<br>
+   buffer.</li>
+<li><strong>Triggers arrive via a lock-free queue, pre-allocated.</strong> The controller-host pushes<br>
+<code>{apply_at_sample, desired_source}</code> entries through an SPSC ring (the same <code>AbstractFifo</code><br>
+   pattern as §2.3). The audio thread <em>drains</em> pending triggers at buffer start into stack locals;<br>
+   it never allocates to receive a trigger. This mirrors the automation-capture ring already<br>
+   shipped — <code>EngineRecorder::capturePluginParameter</code> pushes parameter events into a pre-allocated<br>
+<code>kAutomationRingCapacity = 2048</code> ring (<code>EngineRecorder.h:54</code>, <code>:188-206</code>) with drop-newest on<br>
+   full (<code>EngineRecorder.h:196-199</code>). The trigger queue uses the identical discipline.</li>
+<li><strong>Out-of-window triggers are clamped, not dropped silently.</strong> A trigger whose<br>
+<code>apply_at_sample</code> falls before the current buffer's start (clock skew / late delivery) applies<br>
+   at sample 0 of the current buffer; one that falls after the current buffer is held for a later<br>
+   buffer. The audio thread must not spin or wait for "the right buffer."</li>
+<li><strong>The shared sample-clock atomic is published with <code>release</code>, read with <code>acquire</code></strong> — the same<br>
+   discipline the recorder uses for <code>sampleCounter_</code> (<code>EngineRecorder.h:180-181</code> stores with<br>
+<code>memory_order_release</code>; readers load with <code>memory_order_acquire</code>,<br>
+<code>EngineRecorder.h:135</code>). The controller-host reads it <code>acquire</code>.</li>
+</ol>
+<hr>
+<h2 id="7-per-line-alloc-lock-syscall-audit-checklist">7. Per-line alloc / lock / syscall AUDIT CHECKLIST</h2>
+<p>The reviewer walks each row against the implementation <strong>as it lands</strong> and signs the row. ✅ =<br>
+asserted RT-safe; ❌ = must be fixed before merge. All rows currently describe code that does not<br>
+yet exist (see §1 state-of-tree note); the verdict column is the <strong>target</strong> the implementation<br>
+must meet.</p>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>Function</th>
+<th>Operation</th>
+<th style="text-align: center;">RT-Safe?</th>
+<th>Reviewer sign-off</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>ChainInputSwitch.cpp</code></td>
+<td><code>processBlock</code></td>
+<td><code>currentSource.load(acquire)</code> <strong>once</strong> at buffer start into a local</td>
+<td style="text-align: center;">✅ (target)</td>
+<td>☐</td>
+<td>Single acquire-load; never re-load mid-block. Mirror of <code>TapNode.h:136</code>.</td>
+</tr>
+<tr>
+<td><code>ChainInputSwitch.cpp</code></td>
+<td><code>processBlock</code></td>
+<td>pull buffer from the <em>local</em> source pointer only</td>
+<td style="text-align: center;">✅ (target)</td>
+<td>☐</td>
+<td>Tearing-free: §3.2 rule 2. Confirm no second <code>.load()</code> exists in the function.</td>
+</tr>
+<tr>
+<td><code>ChainInputSwitch.cpp</code></td>
+<td><code>setSource</code> (control thread)</td>
+<td><code>compare_exchange_strong(acq_rel, acquire)</code></td>
+<td style="text-align: center;">✅ (target)</td>
+<td>☐</td>
+<td>Lock-free pointer CAS; runs on controller-host thread, not audio. §3.2 rule 3.</td>
+</tr>
+<tr>
+<td><code>ChainInputSwitch.cpp</code></td>
+<td><code>setSource</code> (control thread)</td>
+<td>reclamation of the <strong>old</strong> source</td>
+<td style="text-align: center;">⚠️ → ✅ (target)</td>
+<td>☐</td>
+<td>Must defer free ≥ 1 audio period (deferred-free queue / message thread). No inline <code>delete</code>. §3.3 reviewer note.</td>
+</tr>
+<tr>
+<td><code>ChainInputSwitch.cpp</code></td>
+<td><code>prepareToPlay</code> / ctor</td>
+<td>any allocation</td>
+<td style="text-align: center;">✅ (target)</td>
+<td>☐</td>
+<td>Allocation allowed here (non-RT), forbidden in <code>processBlock</code>. Confirm none leak into the hot path.</td>
+</tr>
+<tr>
+<td><code>FileInputProcessor.cpp</code></td>
+<td><code>processBlock</code></td>
+<td>lock-free ring read + <code>memcpy</code> to output</td>
+<td style="text-align: center;">✅ (target)</td>
+<td>☐</td>
+<td>Mirror of <code>RecordingTap::pushAudioFrame</code> (<code>RecordingTap.h:105-137</code>) run as consumer.</td>
+</tr>
+<tr>
+<td><code>FileInputProcessor.cpp</code></td>
+<td><code>processBlock</code></td>
+<td><strong>file read / <code>io_uring_submit</code> / <code>wait_cqe</code></strong></td>
+<td style="text-align: center;">❌ MUST NOT APPEAR</td>
+<td>☐</td>
+<td>Any FD/io_uring op in this function fails the review. §4.1.</td>
+</tr>
+<tr>
+<td><code>FileInputProcessor.cpp</code></td>
+<td><code>processBlock</code></td>
+<td>underrun handling</td>
+<td style="text-align: center;">✅ (target)</td>
+<td>☐</td>
+<td>Output silence + bump <code>underrunCount_</code> atomic; never block. Mirror <code>RecordingTap.h:113-119</code>.</td>
+</tr>
+<tr>
+<td><code>FileInputProcessor</code> reader thread</td>
+<td><code>readLoop</code> (off-thread)</td>
+<td><code>open</code>/<code>io_uring</code> read submit + <code>wait_cqe</code> + WAV decode</td>
+<td style="text-align: center;">✅ (target)</td>
+<td>☐</td>
+<td>All file work here, off the audio thread. Mirror <code>IoUringWriter::writerThreadFunc</code> (<code>IoUringWriter.cpp:162-180</code>). Allocations OK off-thread.</td>
+</tr>
+<tr>
+<td><code>BufferingAudioSource</code> read path</td>
+<td>background reader → ring</td>
+<td>look-ahead depth ≥ playback ring cushion</td>
+<td style="text-align: center;">✅ (target)</td>
+<td>☐</td>
+<td>Confirm look-ahead ≥ §4.3 sizing; confirm audio thread never calls a blocking <code>waitForNextAudioBlockReady</code>.</td>
+</tr>
+<tr>
+<td><code>JuceAudioGraph</code> (rebuild)</td>
+<td>input-source swap (control thread)</td>
+<td>graph mutation while audio runs</td>
+<td style="text-align: center;">⚠️ → ✅ (target)</td>
+<td>☐</td>
+<td>Graph rebuild must follow the existing "stop-audio-before-reconfig" discipline OR mutate only via the atomic switch; confirm taps (T2507) stay mounted. T2511-3.</td>
+</tr>
+<tr>
+<td><code>IoUringWriter</code> (playback-read addition)</td>
+<td>new read path</td>
+<td>separate io_uring instance vs. shared queue</td>
+<td style="text-align: center;">⚠️ → ✅ (target)</td>
+<td>☐</td>
+<td>§5.3: separate instance preferred. If shared, single owning thread + deeper SQ + <code>user_data</code> discriminator.</td>
+</tr>
+<tr>
+<td>Trigger queue</td>
+<td><code>processBlock</code> drain</td>
+<td>SPSC <code>AbstractFifo</code> read of <code>apply_at_sample</code> triggers</td>
+<td style="text-align: center;">✅ (target)</td>
+<td>☐</td>
+<td>Pre-allocated; drop-newest. Mirror automation ring (<code>EngineRecorder.h:188-206</code>). §6 rule 2.</td>
+</tr>
+<tr>
+<td>Sample-clock shm</td>
+<td>callback publish</td>
+<td><code>store(release)</code> / control-thread <code>load(acquire)</code></td>
+<td style="text-align: center;">✅ (target)</td>
+<td>☐</td>
+<td>Mirror <code>sampleCounter_</code> (<code>EngineRecorder.h:180-181</code> / <code>:135</code>). §6 rule 4.</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="8-bench-reviewer-verification-gates">8. Bench-reviewer verification gates</h2>
+<p>All gates must be green and the review signed before any T2511 graph-wiring code merges to<br>
+<code>master</code>. These are the measurable, falsifiable conditions behind the §1 sign-off.</p>
+<ul>
+<li>☐ <strong>Clean optimized build.</strong> <code>cmake -B juce-engine/build &amp;&amp; cmake --build juce-engine/build</code><br>
+  exits clean with the forced Release flags (<code>-O3 -march=native</code>, <code>-ffast-math</code> OFF). No warnings<br>
+  introduced in the new Playback/ sources.</li>
+<li>☐ <strong>ThreadSanitizer clean under load.</strong> A TSan build (e.g. <code>build-asan</code>/dedicated tsan build)<br>
+  runs continuous punch-in/punch-out for ≥ 5 min with <strong>zero</strong> data-race reports — specifically on<br>
+<code>ChainInputSwitch::currentSource</code>, the playback ring, and the trigger queue.</li>
+<li>☐ <strong>Heap snapshot start == end.</strong> Capture heap allocation totals at session arm and again after<br>
+  a full play → punch-in → punch-out → stop cycle; the steady-state delta across the audio thread<br>
+  is <strong>zero</strong> (all audio-thread structures pre-allocated). Use the same allocator-hook / massif-style<br>
+  snapshot the recorder soak uses.</li>
+<li>☐ <strong><code>perf</code> shows zero blocking syscalls in the callback.</strong> <code>perf record</code>/<code>perf report</code> over the<br>
+  JUCE callback symbol shows <strong>no</strong> <code>futex_wait</code>, <strong>no</strong> <code>openat</code>, <strong>no</strong> <code>read</code>, <strong>no</strong> <code>write</code>,<br>
+  and <strong>no</strong> <code>io_uring_enter</code> attributed to the audio-callback call stack. Any such symbol in the<br>
+  callback fails the gate.</li>
+<li>☐ <strong>io_uring SQ overflow count = 0.</strong> Across the soak, the playback read-failure counter and the<br>
+  write-side <code>ioUringFailures</code> (<code>IoUringWriter.h:48</code>) both read <strong>0</strong>; no SQE-acquisition failure<br>
+  (<code>io_uring_get_sqe</code> returning null) is recorded on either path.</li>
+<li>☐ <strong>Playback underrun count = 0.</strong> The new <code>FileInputProcessor</code> underrun counter reads <strong>0</strong> over<br>
+  the soak — the reader thread never starved the audio thread.</li>
+<li>☐ <strong>30-min punch-in soak: 0 xruns / &lt; 0.35 ms peak jitter.</strong> Per T2511-8: simultaneous playback</li>
+<li>record on the same chain, continuous punch-in/punch-out every 5 s for 30 min. Acceptance<br>
+  thresholds: <strong>0 xruns</strong> and <strong>&lt; 0.35 ms peak jitter</strong>. Evidence archived under<br>
+<code>docs/fit-for-purpose-evidence/&lt;YYYYMMDD&gt;/t2511-punch-in-rt/</code>. (Note the standing requirement to<br>
+  run the engine with <code>MAP2_AUDIO_PREFER_JACK=1</code> so JUCE takes the JACK-direct path; ALSA-via-<br>
+  PipeWire adds ~5 ms scheduling jitter and would invalidate the jitter gate.)</li>
+<li>☐ <strong>Ring-overflow counters clean.</strong> <code>preRingOverflowCount</code> / <code>postRingOverflowCount</code><br>
+  (<code>RecorderService.h:68-69</code>) and the new playback underrun counter all read 0 in the final<br>
+<code>RecorderServiceStatus</code> snapshot.</li>
+</ul>
+<hr>
+<h3 id="reviewer-sign-off">Reviewer sign-off</h3>
+<blockquote>
+<p>By signing below, the bench reviewer attests that §2 invariants hold for T2511's new nodes, the<br>
+§3 atomic-swap discipline is RT-correct, the §4 off-thread-refill guarantee is honoured, the §5<br>
+io_uring contention mitigation is acceptable, every §7 row is walked and signed, and every §8<br>
+gate is green. Only then may T2511 graph-wiring code ship.</p>
+</blockquote>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Reviewer name</strong></td>
+<td><strong><em>_</em></strong><strong><em>_</em></strong><strong><em>_</em></strong><strong><em>_</em></strong>__</td>
+</tr>
+<tr>
+<td><strong>Signature</strong></td>
+<td><strong><em>_</em></strong><strong><em>_</em></strong><strong><em>_</em></strong><strong><em>_</em></strong>__</td>
+</tr>
+<tr>
+<td><strong>Date</strong></td>
+<td><strong><em>_</em></strong><strong><em>_</em></strong><strong><em>_</em></strong><strong><em>_</em></strong>__</td>
+</tr>
+<tr>
+<td><strong>Build hash reviewed</strong></td>
+<td><strong><em>_</em></strong><strong><em>_</em></strong><strong><em>_</em></strong><strong><em>_</em></strong>__</td>
+</tr>
+<tr>
+<td><strong>Soak evidence path</strong></td>
+<td><code>docs/fit-for-purpose-evidence/__________/t2511-punch-in-rt/</code></td>
+</tr>
+</tbody>
+</table>
+<hr>
+<p><em>This is a pure-analysis artifact. It modifies no code and no file under <code>juce-engine/Source/</code>.<br>
+It is the contract the T2511 implementation must satisfy before merge.</em></p>

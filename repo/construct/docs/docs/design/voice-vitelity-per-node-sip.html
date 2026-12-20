@@ -1,0 +1,214 @@
+<h1 id="voice-per-node-vitelity-sip-addresses-voip-gw-27">Voice — per-node Vitelity SIP addresses (VOIP-GW-2..7)</h1>
+<blockquote>
+<p><strong>Status: LOCKED 2026-07-02</strong> — 20-question operator survey (this session, per<br>
+<code>/plan</code>). Every Dialer (node) gets its <strong>own callable inbound SIP address</strong> via a<br>
+per-node Vitelity <strong>sub-account</strong>; <strong>outbound continues on the ONE shared account</strong>;<br>
+<strong>all client config for the whole fleet is surfaced in the Workbench Voice panel</strong>.<br>
+Continues the VOIP-GW / OW-11 Voice lineage (VOIP-GW-1 = the shared-account<br>
+softphone that exists today).</p>
+</blockquote>
+<h2 id="the-locks">The locks</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Fork</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Inbound identity</td>
+<td><strong>Per-node Vitelity sub-account.</strong> Each node registers its own sub-account (distinct SIP creds) as its inbound identity — directly callable, ringing that node.</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Provisioning</td>
+<td><strong>Vitelity-API auto-provision, node-sealed.</strong> A mackesd worker calls Vitelity's sub-account API to create/fetch a sub-account per node and seals its creds to that node; the operator supplies the master API key once.</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Address scheme</td>
+<td><strong>Hostname-derived SIP URI</strong> — the sub-account username derives from the node's hostname, so its callable address is a stable <code>&lt;hostname&gt;@&lt;realm&gt;</code> (matches hostname=identity).</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Outbound</td>
+<td><strong>Shared trunk, shared caller-ID.</strong> All outbound PSTN routes through the ONE shared Vitelity account and presents the shared number as caller-ID; the sub-account is receive-only.</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Panel scope</td>
+<td><strong>Fleet config board + local dialer.</strong> The Voice panel gains a fleet section: every node with its SIP address, provisioning state, live registration status, DID routing, failover — plus the existing local dialer/HUD.</td>
+</tr>
+<tr>
+<td>6</td>
+<td>Registration</td>
+<td><strong>Single registration.</strong> Each node registers only its sub-account (for inbound); <strong>Vitelity is configured to bridge that sub-account's outbound onto the shared trunk</strong> — so "outbound = shared account" holds Vitelity-side with a simple one-registration client.</td>
+</tr>
+<tr>
+<td>7</td>
+<td>Secrets</td>
+<td><strong>Mesh secret store.</strong> Each sub-account's SIP password is age-sealed to its node (only it decrypts); the <strong>Vitelity master API key is held by the leader/provisioner only</strong> (never distributed). Reuses the DS-8/media-spaces pattern; no creds in <code>account.toml</code> or the UI.</td>
+</tr>
+<tr>
+<td>8</td>
+<td>Provision trigger</td>
+<td><strong>Auto at enrollment + a panel "Provision/Re-provision" button</strong> (zero-touch for new nodes; operator control for retries/re-key/legacy nodes).</td>
+</tr>
+<tr>
+<td>9</td>
+<td>Status</td>
+<td><strong>Live per-node REGISTER state + presence.</strong> Each node publishes <code>Registered/Unregistered/Provisioning/Error+reason</code> to a Bus topic; the board shows it live; the roster contact gets a "reachable via Vitelity" pip. Honest — a failing node shows the real error.</td>
+</tr>
+<tr>
+<td>10</td>
+<td>Offline inbound</td>
+<td><strong>Vitelity failover: voicemail / forward, per-node policy</strong> (set in the panel). No lost calls; policy is per-Dialer.</td>
+</tr>
+<tr>
+<td>11</td>
+<td>DIDs</td>
+<td><strong>Route existing master-account DIDs only</strong> — the panel lists the master account's already-assigned DIDs and routes one to a node's sub-account; <strong>no new DID provisioning</strong> via API.</td>
+</tr>
+<tr>
+<td>12</td>
+<td>Intra-mesh</td>
+<td><strong>Stays P2P over Nebula.</strong> Node-to-node calls resolve directly peer-to-peer as today; a node's Vitelity sub-account is purely its EXTERNAL inbound identity — the mesh never hairpins internal calls through Vitelity.</td>
+</tr>
+<tr>
+<td>13</td>
+<td>Shared account</td>
+<td><strong>Fleet-level, leader-held.</strong> The shared account (trunk creds, caller-ID, dial rules) is one fleet config set once in the panel, sealed to the leader/provisioner.</td>
+</tr>
+<tr>
+<td>14</td>
+<td>Vitelity API</td>
+<td><strong>Typed client behind an injectable seam</strong> (sub-account create/list, DID list/route, failover/voicemail config); headless-tested with fakes; the live impl is integration-gated with typed errors, never faked (the mde-kvm/mde-seat pattern).</td>
+</tr>
+<tr>
+<td>15</td>
+<td>Architecture</td>
+<td><strong>mackesd <code>voice_provision</code> worker</strong> (leader-gated: Vitelity client + provisioning + reconcile + secret sealing + <code>state/voice/&lt;node&gt;</code> publish) + <strong><code>mde-voice-hud</code> split</strong> (inbound-sub config vs shared-outbound config) + <strong><code>mde-voice-egui</code> panel</strong> (fleet board + local dialer). §6-clean tiers.</td>
+</tr>
+<tr>
+<td>16</td>
+<td>Panel form</td>
+<td><strong>Extend the Voice dock surface with a "Fleet" tab</strong> beside the local dialer (not a new Workbench plane) — matches the Music/Files/Voice embed pattern.</td>
+</tr>
+<tr>
+<td>17</td>
+<td>SIP security</td>
+<td><strong>SIP/TLS (5061) + SRTP where Vitelity supports it, honest UDP (5060) fallback</strong> with the downgrade surfaced in the panel. Max available confidentiality to the provider within PSTN interop.</td>
+</tr>
+<tr>
+<td>18</td>
+<td>Migration</td>
+<td><strong>Hard cutover</strong> — every node re-provisioned onto the split model before voice resumes (clean end state, accepted flag day).</td>
+</tr>
+<tr>
+<td>19</td>
+<td>Self-healing</td>
+<td><strong>Leader reconciles Vitelity ⇄ roster</strong> (desired = every enrolled node has a sealed sub-account + DID routing + failover, fixed idempotently + rate-limited) + <strong>nodes auto-re-REGISTER on drop</strong> with backoff. Panel shows unreconciled drift.</td>
+</tr>
+<tr>
+<td>20</td>
+<td>Epic</td>
+<td><strong>VOIP-GW lineage</strong> (VOIP-GW-2..7).</td>
+</tr>
+</tbody>
+</table>
+<h2 id="architecture">Architecture</h2>
+<pre><code>mde-voice-egui (Voice dock surface)         mackesd (leader-gated)
+┌──────────────────────────────┐            ┌──────────────────────────────────┐
+│ [Dialer]  [Fleet ▾]          │  action/   │ voice_provision worker           │
+│ Fleet board:                 │  voice/*   │  · vitelity client (typed seam): │
+│  node · SIP URI · reg-state  │───────────▶│    sub-account create/list,      │
+│  · DID routing · failover    │◀───────────│    DID list/route, failover/vm   │
+│ shared-account fleet config  │  state/    │  · reconcile Vitelity ⇄ roster   │
+└──────────────┬───────────────┘  voice/*   │  · seal sub-creds (node) +       │
+               │                             │    hold master key (leader)      │
+   mde-voice-hud (per node)                  │  · publish state/voice/&lt;node&gt;    │
+   · SipAccount → { inbound_sub,             └──────────────────────────────────┘
+│    shared_outbound }  (single REGISTER      secret store (age-into-etcd):
+│    of the sub; Vitelity bridges outbound)    sub-creds node-sealed · master key leader
+│  · SIP/TLS+SRTP, UDP fallback, auto-re-REG
+│  · intra-mesh stays P2P (resolve.rs)
+</code></pre>
+<ul>
+<li><strong><code>mackesd::workers::voice_provision</code></strong> (leader-gated): the typed <code>vitelity</code> client<br>
+  (injectable seam, live impl integration-gated), the provision-on-enrollment + the<br>
+  reconcile loop, secret sealing (sub → node, master → leader), and the<br>
+<code>state/voice/&lt;node&gt;</code> reg-state + fleet-board mirror.</li>
+<li><strong><code>mde-voice-hud</code></strong>: <code>SipAccount</code> splits into <code>InboundSub</code> (the registered<br>
+  sub-account) + <code>SharedOutbound</code> (fleet config, outbound bridged Vitelity-side);<br>
+  single REGISTER of the sub; SIP/TLS+SRTP with honest UDP fallback; auto-re-REGISTER<br>
+  on drop; <strong>intra-mesh calls keep resolving P2P</strong> (<code>resolve.rs</code> unchanged for the<br>
+  mesh path — Vitelity only for external).</li>
+<li><strong><code>mde-voice-egui</code></strong>: the Voice surface grows a <strong>Fleet tab</strong> — the config board<br>
+  (per-node SIP URI, provisioning/reg state, DID routing, failover policy) + the<br>
+  shared-account fleet config; the local dialer stays.</li>
+<li><strong>Reuse (§6 glue)</strong>: the mesh secret store (DS-8), the roster (<code>mde-voice-hud::roster</code>),<br>
+  the presence snapshot, the onboard enrollment hook (auto-provision), the existing<br>
+  SIP REGISTER/digest core (<code>sip.rs</code>).</li>
+</ul>
+<h2 id="the-units-voip-gw-27">The units (VOIP-GW-2..7)</h2>
+<ul>
+<li><strong>VOIP-GW-2 — the typed Vitelity API client.</strong> A <code>vitelity</code> module (mackesd or a<br>
+  small shared crate): sub-account create/list, DID list/route, failover/voicemail<br>
+  config, over Vitelity's HTTP API behind an injectable trait; pure request/response<br>
+  folds unit-tested; the live impl integration-gated (needs the master key + net),<br>
+  typed errors never faked.</li>
+<li><strong>VOIP-GW-3 — the mackesd <code>voice_provision</code> worker.</strong> Leader-gated: auto-provision<br>
+  a sub-account at enrollment + on the panel button; seal sub-creds to the node +<br>
+  hold the master key at the leader; reconcile Vitelity ⇄ roster idempotently +<br>
+  rate-limited; publish <code>state/voice/&lt;node&gt;</code> (reg state) + the fleet-board data.</li>
+<li><strong>VOIP-GW-4 — the <code>mde-voice-hud</code> split + secure register.</strong> <code>SipAccount</code> →<br>
+  inbound-sub + shared-outbound; single REGISTER of the sub-account; SIP/TLS+SRTP<br>
+  with honest UDP fallback; auto-re-REGISTER on drop with backoff; intra-mesh P2P<br>
+  preserved; the reg state published for VOIP-GW-3's mirror.</li>
+<li><strong>VOIP-GW-5 — the Voice panel Fleet tab.</strong> <code>mde-voice-egui</code> grows a Fleet tab: the<br>
+  per-node config board (SIP URI, sub-account/reg state via <code>state/voice/*</code>, live<br>
+  presence pip) + the shared-account fleet config, editable where sensible<br>
+  (nickname, provision/re-provision, enable/disable inbound); the local dialer stays.</li>
+<li><strong>VOIP-GW-6 — DID routing + per-node failover.</strong> List the master account's existing<br>
+  DIDs + route one to a node's sub-account; set each node's voicemail/forward failover<br>
+  — both via the VOIP-GW-2 client, surfaced in the Fleet tab.</li>
+<li><strong>VOIP-GW-7 — hard-cutover migration.</strong> Lift the existing <code>account.toml</code> account to<br>
+  the fleet-level shared-outbound config (leader-held); require every node<br>
+  re-provisioned onto the split model; the flag-day cutover + a clear panel prompt.</li>
+</ul>
+<p><strong>Serialization</strong>: VOIP-GW-2 first (the client everything drives); VOIP-GW-3 + VOIP-GW-4<br>
+parallelize on it (worker vs hud, disjoint crates); VOIP-GW-5 (panel) on 3's state<br>
+contract; VOIP-GW-6 on 2+3; VOIP-GW-7 last (touches the account model + is the cutover).</p>
+<h2 id="acceptance-epic-level-runtime-observable">Acceptance (epic-level, runtime-observable)</h2>
+<ol>
+<li>A node auto-provisions a Vitelity sub-account at enrollment; its <code>&lt;hostname&gt;@&lt;realm&gt;</code><br>
+   SIP address is listed in the Fleet tab and an external SIP call to it rings that node.</li>
+<li>Outbound PSTN from any node routes through the shared trunk and shows the shared<br>
+   caller-ID (verified on the callee).</li>
+<li>The Fleet tab shows every node's live reg-state + presence; a node that can't<br>
+   register shows the real error, not a fake online.</li>
+<li>An existing master-account DID routed to a node's sub-account in the panel makes a<br>
+   PSTN call to that number ring that node; an offline node hits its configured<br>
+   voicemail/forward failover.</li>
+<li>Node-to-node calls still connect P2P over Nebula (no Vitelity hairpin).</li>
+<li>Sub-account SIP creds are node-sealed in the secret store; the master API key is<br>
+   leader-only; the leader reconcile heals a re-imaged node's sub-account without manual<br>
+   steps.</li>
+<li>SIP registers over TLS+SRTP where Vitelity supports it; a UDP downgrade is shown<br>
+   honestly in the panel.</li>
+</ol>
+<h2 id="risks-out-of-scope">Risks / out of scope</h2>
+<ul>
+<li><strong>Risks</strong>: Vitelity API shape/rate-limits (mitigate: injectable client + idempotent<br>
+  rate-limited reconcile); the hard-cutover flag day (mitigate: clear panel prompt +<br>
+  the shared-outbound lift keeps outbound alive through cutover); SIP/TLS support<br>
+  varying by Vitelity endpoint (honest UDP fallback); the master API key blast radius<br>
+  (leader-only, never distributed).</li>
+<li><strong>Out of scope</strong>: provisioning NEW DIDs (route existing only, lock 11); a non-Vitelity<br>
+  provider abstraction (Vitelity-specific for v1); PBX/IVR features; call recording;<br>
+  per-node outbound trunks/caller-ID (outbound stays shared, lock 4); routing intra-mesh<br>
+  calls through Vitelity (lock 12).</li>
+</ul>

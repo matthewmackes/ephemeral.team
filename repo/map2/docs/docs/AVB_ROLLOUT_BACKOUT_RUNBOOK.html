@@ -1,0 +1,116 @@
+<h1 id="avb-rollout-and-backout-runbook">AVB Rollout and Backout Runbook</h1>
+<p>Last updated: 2026-02-21 22:07 - Codex<br>
+Scope: Controlled AVB rollout and reversible backout with explicit no-orphan checks.</p>
+<h2 id="preconditions">Preconditions</h2>
+<ul>
+<li>MAP2 backend reachable at <code>http://localhost:8080</code> (or set <code>BASE_URL</code>).</li>
+<li>AVB installer/setup scripts available:</li>
+<li><code>install_on_new_host.sh</code></li>
+<li><code>scripts/setup_avb.sh</code></li>
+<li><code>scripts/uninstall_avb.sh</code></li>
+<li><code>jq</code> available for JSON checks (recommended).</li>
+</ul>
+<h2 id="profile-rollout-sequence">Profile Rollout Sequence</h2>
+<p>Use these profile checkpoints in order:</p>
+<ol>
+<li><code>default</code> profile:<br>
+   - <code>avb.enabled=true</code><br>
+   - <code>avb.srp.required=false</code><br>
+   - <code>avb.avdecc_enabled=false</code></li>
+<li><code>strict_srp</code> profile:<br>
+   - <code>avb.srp.enabled=true</code><br>
+   - <code>avb.srp.required=true</code></li>
+<li><code>strict_srp_avdecc</code> profile (if required):<br>
+   - strict SRP plus <code>avb.avdecc_enabled=true</code></li>
+</ol>
+<p>Check active profile at every step:</p>
+<pre><code class="language-bash">BASE_URL=&quot;${BASE_URL:-http://localhost:8080}&quot;
+curl -s &quot;$BASE_URL/api/avb/config/compatibility&quot; | jq '.active_profile'
+</code></pre>
+<h2 id="rollout-procedure">Rollout Procedure</h2>
+<h3 id="1-baseline-capture">1. Baseline Capture</h3>
+<pre><code class="language-bash">BASE_URL=&quot;${BASE_URL:-http://localhost:8080}&quot;
+SINCE=&quot;$(date -u +%Y-%m-%dT%H:%M:%S)&quot;
+
+curl -s &quot;$BASE_URL/api/avb/status&quot; | jq
+curl -s &quot;$BASE_URL/api/avb/srp/status&quot; | jq
+curl -s &quot;$BASE_URL/api/avb/router/connections&quot; | jq '.count'
+curl -s &quot;$BASE_URL/api/avb/streams&quot; | jq '.streams | length'
+</code></pre>
+<h3 id="2-enable-avb-and-restart-backend">2. Enable AVB and Restart Backend</h3>
+<p>Use installer default (fresh host) or direct setup:</p>
+<pre><code class="language-bash">sudo bash install_on_new_host.sh
+# or:
+sudo bash scripts/setup_avb.sh --yes
+sudo systemctl restart map2-backend
+</code></pre>
+<h3 id="3-promote-to-strict-srp-if-not-already">3. Promote to Strict SRP (if not already)</h3>
+<p>Set:<br>
+- <code>avb.srp.enabled=true</code><br>
+- <code>avb.srp.required=true</code></p>
+<p>Then verify:</p>
+<pre><code class="language-bash">curl -s &quot;$BASE_URL/api/avb/config/compatibility&quot; | jq '.active_profile'
+curl -s &quot;$BASE_URL/api/avb/srp/status&quot; | jq
+</code></pre>
+<h3 id="4-optional-avdecc-enablement">4. Optional AVDECC Enablement</h3>
+<p>Set <code>avb.avdecc_enabled=true</code> only when mixed-vendor interop is required.</p>
+<pre><code class="language-bash">curl -s &quot;$BASE_URL/api/avb/config/compatibility&quot; | jq '.active_profile'
+curl -s &quot;$BASE_URL/api/avb/avdecc/entities&quot; | jq '.count'
+</code></pre>
+<h2 id="backout-procedure">Backout Procedure</h2>
+<p>Choose one backout depth based on incident severity.</p>
+<h3 id="a-soft-backout-runtime-flag-disable">A. Soft Backout (Runtime Flag Disable)</h3>
+<ol>
+<li>Disable AVB runtime config:<br>
+   - Set <code>avb.enabled=false</code></li>
+<li>Restart backend:</li>
+</ol>
+<pre><code class="language-bash">sudo systemctl restart map2-backend
+</code></pre>
+<ol start="3">
+<li>Validate AVB disabled:</li>
+</ol>
+<pre><code class="language-bash">curl -s &quot;$BASE_URL/api/avb/status&quot; | jq '{enabled, available, reason}'
+</code></pre>
+<h3 id="b-full-service-backout-uninstall-avb-services">B. Full Service Backout (Uninstall AVB Services)</h3>
+<pre><code class="language-bash">sudo bash install_on_new_host.sh --uninstall-avb
+# or:
+sudo bash scripts/uninstall_avb.sh --yes
+sudo systemctl restart map2-backend
+</code></pre>
+<h3 id="c-build-time-backout-no-avb-in-binary">C. Build-Time Backout (No AVB in Binary)</h3>
+<pre><code class="language-bash">cd juce-engine
+cmake -B build -DUSE_AVB=OFF
+cmake --build build --config Release -j&quot;$(nproc)&quot;
+cd ..
+sudo systemctl restart map2-backend
+</code></pre>
+<h2 id="no-orphan-validation-checklist">No-Orphan Validation Checklist</h2>
+<p>Run after any backout action:</p>
+<pre><code class="language-bash">BASE_URL=&quot;${BASE_URL:-http://localhost:8080}&quot;
+# If not already set from rollout step:
+SINCE=&quot;${SINCE:-$(date -u +%Y-%m-%dT%H:%M:%S)}&quot;
+
+# 1) No active router connections
+curl -s &quot;$BASE_URL/api/avb/router/connections&quot; | jq '.count'
+
+# 2) No active AVB streams
+curl -s &quot;$BASE_URL/api/avb/streams&quot; | jq '.streams | length'
+
+# 3) No unreleased allowed SRP admissions since rollout/backout start
+curl -s &quot;$BASE_URL/api/avb/srp/admissions?decision=allowed&amp;since=$SINCE&amp;limit=200&quot; \
+  | jq '[.admissions[] | select((.reservation_id // &quot;&quot;) != &quot;&quot; and (.released | not))] | length'
+</code></pre>
+<p>Pass criteria:</p>
+<ul>
+<li>Router connections count = <code>0</code></li>
+<li>Stream count = <code>0</code></li>
+<li>Unreleased allowed SRP admissions count = <code>0</code></li>
+</ul>
+<h2 id="software-validation-evidence">Software Validation Evidence</h2>
+<p>Rollback safeguards currently validated in automated tests:</p>
+<pre><code class="language-bash">pytest tests/test_avb_routes_srp.py -k &quot;rollback or release_warning or exception_releases&quot; -q
+</code></pre>
+<p>Installer AVB branch behavior validated in dry-run:</p>
+<pre><code class="language-bash">pytest tests/test_avb_ops_scripts.py -q
+</code></pre>

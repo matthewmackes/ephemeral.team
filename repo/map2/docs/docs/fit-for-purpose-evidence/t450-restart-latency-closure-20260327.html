@@ -1,0 +1,42 @@
+<h1 id="t450-restart-and-tesira-retry-closure-2026-03-27">T450 Restart And Tesira Retry Closure - 2026-03-27</h1>
+<h2 id="root-cause-summary">Root Cause Summary</h2>
+<ul>
+<li>The slow restart path was a shutdown-path bug, not a steady-state service-stop timeout. <code>journalctl</code> for the <code>2026-03-27 07:47:54 EDT</code> restart showed <code>map2-backend.service: State 'stop-sigterm' timed out. Aborting.</code> followed by <code>SIGABRT</code>, even though <code>app/main.py</code> had a <code>5.0s</code> forced-exit watchdog. The runtime signal handler was still doing lock-based/logging work in the <code>SIGTERM</code> path, so the watchdog never became the reliable backstop it was supposed to be.</li>
+<li>The recurring Tesira-linked latency bursts were being amplified by the offline-device retry strategy. During the earlier T209 qualification window the backend repeatedly walked five unreachable Tesira hosts in a serialized loop every ~43 seconds and logged both telnet failures and useless SSH fallback failures even though <code>asyncssh</code> was not installed.</li>
+</ul>
+<h2 id="remediation">Remediation</h2>
+<ul>
+<li><code>app/main.py</code></li>
+<li>Replaced signal-path logging with <code>_emit_shutdown_notice()</code> backed by <code>os.write(2, ...)</code>.</li>
+<li>Removed lock usage from the runtime shutdown handler.</li>
+<li>Kept the watchdog fallback minimal: sleep, emit one stderr notice, then <code>os._exit(0)</code>.</li>
+<li><code>app/services/tesira/tesira_device.py</code></li>
+<li><code>transport="auto"</code> now skips SSH fallback entirely when <code>asyncssh</code> is unavailable, so unreachable devices no longer emit immediate <code>asyncssh is not installed</code> noise on every retry.</li>
+<li><code>app/services/tesira/tesira_fleet.py</code></li>
+<li>Added per-device offline retry backoff.</li>
+<li>Retry intervals now expand <code>30s -&gt; 60s -&gt; 120s -&gt; 300s</code>.</li>
+<li>Due devices are retried concurrently instead of serially walking the whole offline fleet each cycle.</li>
+</ul>
+<h2 id="validation">Validation</h2>
+<ul>
+<li>Focused regression coverage:</li>
+<li><code>pytest -q tests/test_main_shutdown.py tests/test_tesira_fleet_stop.py tests/tesira/test_tesira_device_transport.py tests/tesira/test_tesira_fleet.py</code> -&gt; <code>16 passed, 1 warning</code></li>
+<li><code>PYTHONPYCACHEPREFIX=/tmp/map2-pycache python3 -m py_compile app/main.py app/services/tesira/tesira_device.py app/services/tesira/tesira_fleet.py tests/test_main_shutdown.py tests/tesira/test_tesira_device_transport.py tests/tesira/test_tesira_fleet.py tests/test_tesira_fleet_stop.py</code> -&gt; pass</li>
+<li>Live restart before the soak:</li>
+<li><code>2026-03-27 08:11 EDT</code></li>
+<li><code>sudo systemctl restart map2-backend.service</code> -&gt; <code>elapsed=29s</code></li>
+<li>Journal showed <code>SIGTERM received</code>, <code>Shutting down</code>, and <code>Application shutdown complete</code> with no <code>stop-sigterm timed out</code> or abort.</li>
+<li>Updated load evidence:</li>
+<li>Passing soak artifact: <code>docs/fit-for-purpose-evidence/t450-load-20260327T121404Z</code></li>
+<li>Load runner reported zero websocket drops, zero HTTP failures, and server-side steady-state <code>p95=26.75ms</code>.</li>
+<li>The previous passing T209 full artifact had server-side <code>p95=50.17ms</code>, so the steady-state backend latency gate improved materially after the retry storm fix.</li>
+<li>Tesira retry cadence after the fix:</li>
+<li>Startup failures only logged telnet errors, not SSH fallback errors.</li>
+<li>Journal timestamps during the patched run were <code>08:11:31</code>, <code>08:12:04</code>, <code>08:13:08</code>, and <code>08:15:11</code>, which matches the intended backoff progression instead of the earlier near-constant serialized churn.</li>
+<li>Immediate post-soak restart:</li>
+<li><code>2026-03-27 08:16 EDT</code></li>
+<li><code>sudo systemctl restart map2-backend.service</code> -&gt; <code>elapsed=29s</code></li>
+<li><code>/api/health</code> returned <code>healthy</code></li>
+<li><code>/api/ready</code> returned <code>accepting_traffic=true</code></li>
+<li>Journal again showed clean <code>SIGTERM</code> handling with no systemd timeout or abort.</li>
+</ul>

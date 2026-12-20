@@ -1,0 +1,246 @@
+<h1 id="devmgr-a-device-manager-hardware-inspector-in-the-about-surface">DEVMGR — a Device-Manager hardware inspector in the About surface</h1>
+<p>Operator-locked 2026-07-04 (25-Q survey). Turn the <strong>About surface</strong><br>
+(<code>mde-shell-egui</code>, <code>Surface::About</code>, QBRAND-6) into a <strong>Windows-Device-Manager-style<br>
+hardware inspector</strong> — a faithful categorized device tree, rendered in Construct dark,<br>
+with the ability to <strong>switch which host you're inspecting</strong> across the whole mesh<br>
+(nodes, cloud instances, paired phones, LAN devices, VyOS/routers). Each node<br>
+self-enumerates its hardware and publishes it to the substrate; the panel reads any<br>
+host's tree, shows rich per-device properties, and (in Phase 2) drives real<br>
+device actions over the overlay. Platform faults and remediation are presented<br>
+only by the centered System and Mesh Health modal.</p>
+<h2 id="locked-decisions-25">Locked decisions (25)</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Area</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Fidelity</td>
+<td><strong>Faithful MDM layout, Construct-skinned</strong> — the exact Device-Manager tree/columns/toolbar/interaction, rendered in <code>mde_egui::Style</code> dark tokens (not literal Win chrome, not a loose homage).</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Placement</td>
+<td><strong>Device Manager fills the About body</strong> — the brand/version shrinks to a compact title strip; the device tree is the surface body.</td>
+</tr>
+<tr>
+<td>3</td>
+<td>View modes</td>
+<td><strong>By type + By connection + By node</strong> — the two classic MDM modes plus a mesh-native "By node" mode that flattens every host's devices into one cross-fleet tree.</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Categories</td>
+<td><strong>Full Linux taxonomy</strong> — CPU, Memory, Disk drives + storage controllers, Network adapters, Display/GPU, USB controllers, PCI/system devices, Audio, Input, Sensors/thermal, Bluetooth, Battery/power.</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Host picker</td>
+<td><strong>Left host rail + tree on the right</strong> — a persistent left column lists all hosts (freshness dots); selecting one shows its device tree. Layout = rail │ tree │ (bottom drawer).</td>
+</tr>
+<tr>
+<td>6</td>
+<td>Host types</td>
+<td><strong>Mesh peer nodes + Workloads VM instances + paired phones + LAN-discovered hosts + VyOS/router devices</strong> (local always included).</td>
+</tr>
+<tr>
+<td>7</td>
+<td>Data path</td>
+<td><strong>Hybrid: published snapshot + live refresh</strong> — instant load from each node's published inventory, plus an on-demand "refresh live" per host.</td>
+</tr>
+<tr>
+<td>8</td>
+<td>Freshness</td>
+<td><strong>Snapshot + Scan action + ~30s auto-refresh</strong> — a "Scan for hardware changes" button (MDM's scan) + periodic republish; not a live stream.</td>
+</tr>
+<tr>
+<td>9</td>
+<td>Properties</td>
+<td><strong>Bottom detail drawer</strong> — selecting a device slides a detail drawer up from the bottom; the tree stays full-width above it.</td>
+</tr>
+<tr>
+<td>10</td>
+<td>Property tabs</td>
+<td><strong>General + Driver + Details(sysfs/IDs) + Events + Resources</strong> — the full MDM tab set, mapped to Linux.</td>
+</tr>
+<tr>
+<td>11</td>
+<td>Status</td>
+<td><strong>Neutral inventory</strong> — identity, driver, resources, events, and freshness only. No problem counters, ordering, badges, codes, or health verdicts. Corroborated device faults are centralized health conditions with an inventory deep link.</td>
+</tr>
+<tr>
+<td>12</td>
+<td>Actions</td>
+<td><strong>Rescan bus + Enable/Disable + Reload kernel module + Properties/Copy-info</strong> — the Linux-real equivalents of MDM's Scan/Disable/Update/Properties.</td>
+</tr>
+<tr>
+<td>13</td>
+<td>Remote actions</td>
+<td><strong>Any host, destructive armed</strong> — actions fire on whichever host is selected (local or remote over the overlay); destructive ones sit behind typed-arming.</td>
+</tr>
+<tr>
+<td>14</td>
+<td>Arming</td>
+<td><strong>Typed-arming</strong> — reuse the platform's typed-arming confirm (type the device/host name) for disable/unbind/reload, matching EXPLORER-5 / Console power ops.</td>
+</tr>
+<tr>
+<td>15</td>
+<td>Backend</td>
+<td><strong>Hybrid sysfs/udev + lshw</strong> — /sys + libudev for the fast live tree (+ pci.ids/usb.ids names); lshw/dmidecode shelled out for deep DMI/firmware details on demand.</td>
+</tr>
+<tr>
+<td>16</td>
+<td>Worker</td>
+<td><strong>Extend an existing inventory worker</strong> — fold device enumeration + publish into <code>legacy_inventory</code>/<code>compute_registry</code> (not a brand-new worker), reusing what fits.</td>
+</tr>
+<tr>
+<td>17</td>
+<td>Search</td>
+<td><strong>No search box</strong> — browse via the category grouping + expand/collapse.</td>
+</tr>
+<tr>
+<td>18</td>
+<td>Expand default</td>
+<td><strong>All collapsed</strong> on open (most MDM-faithful).</td>
+</tr>
+<tr>
+<td>19</td>
+<td>Chrome</td>
+<td><strong>Full menu bar (Action / View / Help) + toolbar</strong> — the faithful MDM chrome.</td>
+</tr>
+<tr>
+<td>20</td>
+<td>Summary</td>
+<td><strong>Rich per-host header card</strong> — hostname, OS/kernel, uptime, CPU/RAM/disk totals, device count, and inventory freshness above the tree.</td>
+</tr>
+<tr>
+<td>21</td>
+<td>Notify</td>
+<td><strong>Central authority only</strong> — the device provider supplies evidence to System and Mesh Health; it does not emit a parallel device-fault notification stream. Critical health continues through signed mesh chat.</td>
+</tr>
+<tr>
+<td>22</td>
+<td>Non-PC hosts</td>
+<td><strong>Same tree, applicable categories only</strong> — a VyOS router shows Network/System/Firmware; a phone shows Power/Sensors/Radios; a Workloads VM shows virtio devices; a LAN host shows what's remotely detectable. No empty categories.</td>
+</tr>
+<tr>
+<td>23</td>
+<td>Export</td>
+<td><strong>JSON + Markdown report + clipboard</strong> — export the current host's inventory as machine JSON and a human-readable report.</td>
+</tr>
+<tr>
+<td>24</td>
+<td>About info</td>
+<td><strong>Title strip + ⓘ button</strong> — a compact <code>◈ Magic-Mesh Construct v&lt;ver&gt;</code> strip always visible; an ⓘ button opens license/credits/mesh-identity in a dialog. The tree fills the body.</td>
+</tr>
+<tr>
+<td>25</td>
+<td>Phasing</td>
+<td><strong>Inspector first, actions + reach next</strong> — P1 = a complete READ-ONLY inspector across local + mesh nodes; P2 = actions (armed, any-host), fleet notify, By-node view, non-PC host types, cross-fleet reach.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="architecture">Architecture</h2>
+<h3 id="producer-the-device-inventory-in-an-existing-mackesd-worker-devmgr-1-devmgr-9">Producer — the device-inventory in an existing mackesd worker (DEVMGR-1, DEVMGR-9)</h3>
+<p>Extend an existing inventory worker (<code>legacy_inventory</code> / <code>compute_registry</code>) — do NOT<br>
+mint a new worker (#16):<br>
+- <strong>Enumerate</strong> the local host's hardware: sysfs/udev for the device graph<br>
+  (<code>/sys/bus/{pci,usb,…}/devices</code>, libudev props), the <code>pci.ids</code>/<code>usb.ids</code> databases<br>
+  for human names, and <code>lshw -json</code> / <code>dmidecode</code> shelled out for deep DMI/firmware<br>
+  details on demand (#15). Build the <strong>full Linux taxonomy</strong> (#4), each device carrying<br>
+<code>{name, vendor, model, ids(vendor:product), sysfs_path, driver/module + version,
+  neutral status + evidence, resources(irq/io/mem), recent events(dmesg/udev)}</code>.<br>
+- <strong>Publish</strong> the tree to the substrate at <code>&lt;workgroup_root&gt;/device-inventory/&lt;hostname&gt;.json</code><br>
+  (the same own-row replication pattern used by System and Mesh Health — every peer<br>
+  reads every host's inventory). A <strong>smoothed/periodic republish</strong> + an on-demand live<br>
+  re-query seam (#7/#8).<br>
+- <strong>Health evidence</strong> (#21): corroborated driver faults and kernel errors are<br>
+  consumed by the health authority. <code>/sys/.../enable == 0</code> alone is never an<br>
+  administrative-disable verdict. The inventory producer owns no alert ledger.<br>
+- Runs on <strong>every node</strong> (rank-0 — each node enumerates its own hardware best).</p>
+<h3 id="the-shared-inventory-schema-6-boundary">The shared inventory schema (§6 boundary)</h3>
+<p>The <code>device-inventory/&lt;host&gt;.json</code> <strong>JSON is the contract</strong>. mackesd is mesh-side and<br>
+<code>mde-shell-egui</code> is desktop-side — neither may depend on the other (§6). Put the serde<br>
+schema in a <strong>mesh-neutral shared crate</strong> both can depend on (a <code>crates/shared/*</code> types<br>
+crate — e.g. alongside the existing status/telemetry schema the dock's status inputs<br>
+already carry), or duplicate a small serde struct on each side <strong>with a round-trip test</strong>.<br>
+Reuse the substrate-read path the shell already uses for node-grade / status inputs.</p>
+<h3 id="consumer-the-about-device-manager-shell-devmgr-26-10-11">Consumer — the About → Device Manager shell (DEVMGR-2..6, 10, 11)</h3>
+<p>In <code>mde-shell-egui</code>, a new <code>device_manager.rs</code> module rendered as the body of<br>
+<code>Surface::About</code> (the brand → a title strip, #2/#24):<br>
+- <strong>Chrome</strong> (#19): a full menu bar (Action / View / Help) + a toolbar (Scan, the<br>
+  View-mode toggle Type/Connection/Node, Expand/Collapse-all).<br>
+- <strong>Left host rail</strong> (#5): lists every selectable host (#6) with a status dot + the<br>
+  "you are here" local marker; selecting one loads its inventory (hybrid snapshot + a<br>
+  live-refresh button, #7; Scan + ~30s auto-refresh, #8; honest dim/stale/offline states).<br>
+- <strong>The tree</strong> (#1/#3/#4/#18): the faithful MDM device tree in Construct-dark tokens, three<br>
+  view modes (By type default, By connection = the PCI/USB topology, By node = cross-fleet),<br>
+  all-collapsed default, and neutral category grouping (#11).<br>
+- <strong>Rich header card</strong> (#20): host · OS/kernel · uptime · CPU/RAM/disk totals · device<br>
+  count · snapshot freshness.<br>
+- <strong>Bottom detail drawer</strong> (#9/#10): selecting a device slides up a drawer with the<br>
+  General / Driver / Details / Events / Resources tabs.<br>
+- <strong>Export</strong> (#23): the current host's inventory → JSON + a Markdown report + clipboard.<br>
+- <strong>Non-PC hosts</strong> (#22): one tree, only the categories that apply per host type.<br>
+- All colours/metrics/motion via <code>mde_egui::{Style,Motion,fonts}</code> (§4 — no raw hex /<br>
+  literal durations); glue over the existing About/status machinery (§6).</p>
+<h3 id="actions-reach-devmgr-7-8-p2">Actions + reach (DEVMGR-7, 8) — P2</h3>
+<ul>
+<li><strong>Local actions</strong> (#12): Rescan bus (<code>echo 1 &gt; /sys/.../rescan</code>), Enable/Disable<br>
+  (driver bind/unbind, <code>ip link up/down</code>, USB <code>authorized</code>), Reload module (rmmod +<br>
+  modprobe), Properties/Copy-info. Destructive ones behind <strong>typed-arming</strong> (#14).</li>
+<li><strong>Remote actions</strong> (#13): the same actions on a selected remote host, dispatched over<br>
+  the Nebula overlay — reuse the existing remote-exec seam (the mackesd run-command / QC<br>
+  verb / TERM remote path), typed-armed, appended to the audit log.</li>
+</ul>
+<h2 id="acceptance-runtime-observable-per-task-no-stubs-7">Acceptance (runtime-observable; per task, no stubs — §7)</h2>
+<ul>
+<li>Opening <strong>About</strong> shows the device tree filling the body, brand as a title strip + an<br>
+  ⓘ dialog; the tree is the faithful MDM layout in Construct-dark, all-collapsed, with the<br>
+  menu bar + toolbar + rich header card.</li>
+<li>A <strong>device-inventory worker</strong> on each node publishes the full-taxonomy device tree to<br>
+<code>&lt;root&gt;/device-inventory/&lt;host&gt;.json</code>; the panel reads the local + any mesh node's tree<br>
+  (hybrid snapshot + live refresh; Scan + auto-refresh; honest stale/offline).</li>
+<li>The <strong>host rail</strong> switches hosts; <strong>By type / By connection / By node</strong> all render;<br>
+  selecting a device opens the <strong>bottom drawer</strong> with all five tabs; no problem<br>
+  counters, problem-first ranking, problem badges, or synthetic problem codes remain.</li>
+<li><strong>Export</strong> produces JSON + a Markdown report. (P2) <strong>Actions</strong> fire on local + remote<br>
+  hosts, destructive ones typed-armed; corroborated device faults become centralized<br>
+  health conditions; <strong>non-PC hosts</strong> (Workloads VM/phone/LAN/VyOS) render with only applicable categories.</li>
+<li>Everything through <code>mde_egui</code> <code>Style</code>/<code>Motion</code> tokens (§4); the worker is rank-0; the<br>
+  shell↔worker contract is the published JSON (§6, no cross-boundary crate dep).</li>
+</ul>
+<h2 id="risks">Risks</h2>
+<ul>
+<li><strong>§6 boundary for the schema</strong> — the producer (mackesd) and consumer (shell) can't share<br>
+  a desktop/mesh crate; keep the contract in a neutral shared crate or duplicate-with-a-test.</li>
+<li><strong>Remote actions are live-destructive</strong> — disabling a NIC / unbinding a driver on a<br>
+<em>remote</em> node over the overlay can strand it. Typed-arming + read-only-by-default posture</li>
+<li>an audit-log append are the guardrails; consider a "you may lose reach to this host"<br>
+  warning for network devices.</li>
+<li><strong>Fault classification belongs to health</strong> — retain raw driver/events evidence in<br>
+  inventory, but never infer an incident from a missing optional driver or a PCI<br>
+  enable bit. The health authority applies role and corroboration policy.</li>
+<li><strong>lshw/dmidecode dependency + latency</strong> — deep details shell out; the RPM should<br>
+<code>Requires: lshw</code> (+ pci/usb ids) and the tree must stay responsive (sysfs-first, lshw<br>
+  lazy). Cf. the browser's excluded-heavy-engine packaging discipline.</li>
+<li><strong>Non-PC inventory is shallow</strong> — a VyOS router / LAN host exposes little; render the<br>
+  honest partial tree, never fabricate categories (§7).</li>
+<li><strong>Serialize the shell units</strong> — DEVMGR-2..6/10/11 all touch the new <code>device_manager.rs</code></li>
+<li>the About mount; land them in sequence on the settled base (like the VDOCK churn),<br>
+  not in parallel.</li>
+</ul>
+<h2 id="out-of-scope-v1">Out of scope (v1)</h2>
+<ul>
+<li>Driver <em>installation</em> / firmware <em>flashing</em> (MDM's "Update driver") — inspect + bind/<br>
+  unbind/reload only; no package/firmware mutation.</li>
+<li>A live hotplug stream (snapshot + Scan + auto-refresh instead, #8).</li>
+<li>Historical inventory diffing / a hardware-change timeline (export is the only record).</li>
+<li>Configurable categories/thresholds (ship the locked taxonomy).</li>
+</ul>
+<h2 id="tasks-docsworklistmd-devmgr-112-p1-16-p2-712">Tasks → <code>docs/WORKLIST.md</code> DEVMGR-1..12 (P1: 1–6, P2: 7–12).</h2>

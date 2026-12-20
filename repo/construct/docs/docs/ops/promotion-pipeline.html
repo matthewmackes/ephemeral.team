@@ -1,0 +1,224 @@
+<h1 id="mcnf-promotion-pipeline">MCNF Promotion Pipeline</h1>
+<p>Order: Build RPM on the farm → L1 clean install → L2 mini-mesh feature test →<br>
+L3 stability → L4 staged lighthouse replacement → Eagle → live DO lighthouses →<br>
+live audit → fd/EMFILE soak. Media/file-sharing lighthouse promotion is retired.<br>
+The loop repeats until the worklist is clear, all gates are green, and the<br>
+operator declares the release complete.</p>
+<p>Rollback (the inverse: re-point the channel to the previous NEVRA and downgrade<br>
+the fleet) is a separate, typed-confirm path documented in<br>
+<a href="../RELEASE-ROLLBACK.md"><code>docs/RELEASE-ROLLBACK.md</code></a><br>
+(<code>automation/promotion/mcnf-channel-rollback.sh</code>).</p>
+<p>Entrypoint:</p>
+<pre><code class="language-bash">automation/promotion/mcnf-promotion-cycle.sh cycle
+</code></pre>
+<p>Safety:</p>
+<ul>
+<li>Every run starts with DO account-limit inventory.</li>
+<li>Defaults cap active DO droplets at <code>MCNF_DO_MAX_ACTIVE=8</code> and require<br>
+<code>MCNF_DO_MIN_FREE=2</code> free droplet slots.</li>
+<li>Live DO promotion requires <code>MCNF_ARM_LIVE=1</code>.</li>
+<li>A red tier stops the cycle; do not run Eagle or DO promotion until L1-L4 are<br>
+  green for the candidate RPM.</li>
+<li>Verified promotion stages publish <code>event/dc/promote/{build,eagle,do}</code> so the<br>
+  Workbench Datacenter strip has the same evidence as the CLI. When the<br>
+  orchestration host lacks <code>mde-bus</code>, the script publishes to Eagle's Bus over<br>
+  SSH.</li>
+<li><code>live-audit</code> is the post-promotion substrate guard: it verifies the promoted<br>
+  DO lighthouses and Eagle are on the candidate package, core services are<br>
+  active, <code>qnm-shared</code>/LizardFS are not enabled, and no FUSE/LizardFS mounts are<br>
+  present. It also proves the effective <code>mackesd</code> stop policy resolved by<br>
+  systemd is <code>TimeoutStopUSec=1min 30s</code> and<br>
+<code>TimeoutStopFailureMode=terminate</code>, with the packaged<br>
+<code>mackesd.service.d/90-stop-policy.conf</code> present and no stale local<br>
+<code>20s</code>/<code>abort</code> watchdog override. It publishes actual installed versions for<br>
+  Eagle and each live lighthouse to <code>event/dc/promote/*</code>, so the version matrix<br>
+  shows host-level drift instead of only the target DO version.</li>
+<li>The retired <code>media-verify</code> stage is not a lighthouse gate. Media/file-sharing<br>
+  workloads belong on non-lighthouse hosts and are outside this promotion path.</li>
+<li>Artifacts are taken from <code>MCNF_BUILD_ARTIFACTS</code> or built with<br>
+<code>install-helpers/xcp-build.sh rpm</code>.</li>
+</ul>
+<p>Useful stages:</p>
+<pre><code class="language-bash">automation/promotion/mcnf-promotion-cycle.sh status
+automation/promotion/mcnf-promotion-cycle.sh statrep
+automation/promotion/mcnf-promotion-cycle.sh inventory
+automation/promotion/mcnf-promotion-cycle.sh build
+automation/promotion/mcnf-promotion-cycle.sh l1
+automation/promotion/mcnf-promotion-cycle.sh l2
+automation/promotion/mcnf-promotion-cycle.sh l3
+automation/promotion/mcnf-promotion-cycle.sh l4
+automation/promotion/mcnf-promotion-cycle.sh eagle
+MCNF_ARM_LIVE=1 automation/promotion/mcnf-promotion-cycle.sh do
+automation/promotion/mcnf-promotion-cycle.sh live-smoke
+automation/promotion/mcnf-promotion-cycle.sh live-audit
+automation/promotion/mcnf-promotion-cycle.sh fd-soak
+</code></pre>
+<p><code>status</code>/<code>statrep</code> is read-only and is the first command to run before deciding<br>
+whether another promotion cycle is needed. It reports the latest candidate RPM<br>
+and sha256, current worklist open/in-progress count, DO account headroom, live<br>
+lighthouse/Eagle installed versions, farm utilization, and the release<br>
+declaration marker. Completion is deliberately strict: the status report must<br>
+show zero open worklist items, current gates green on the final candidate, live<br>
+audit/soak green after that candidate, and an operator-authored<br>
+<code>docs/ops/production-release-declaration.md</code>.</p>
+<p><code>cycle</code> runs the fd soak after <code>live-audit</code>; the soak defaults to one hour<br>
+through <code>automation/promotion/live-fd-soak.sh</code>. The former media-lighthouse<br>
+verification and playlist mutation stages are retired.</p>
+<p>2026-07-30 Dell GUI Alpha proof evidence: BigBoy slot<br>
+<code>alpha-dell-12-1-6</code> built Fedora 44 packages from release commit<br>
+<code>5ee166c3</code> with base <code>magic-mesh-12.1.6-1.x86_64.rpm</code> (82.3 MiB,<br>
+sha256 <code>c2af231716d3973dcd5dfb81eadd8647b10c431d0f046cdc0f0742a27b646ba4</code>),<br>
+browser <code>magic-mesh-browser-12.1.6-1.x86_64.rpm</code> (39.0 MiB, sha256<br>
+<code>a29f21ef77e9ec222dd727a98e8677560f8a2206d9e1ae40007b0950ecc20475</code>), and<br>
+lighthouse <code>magic-mesh-lighthouse-12.1.6-1.x86_64.rpm</code> (11.3 MiB, sha256<br>
+<code>4e1e3b6be87768f409df0b69088b8d3b8005985e90e484f584dfbc1811cc8124</code>).<br>
+All three passed the Fedora 44 payload-size guard. On Dell-LAPTOP<br>
+(<code>172.20.146.225</code>), the base/browser pair passed <code>rpm -Uvh --test</code>, installed<br>
+over 12.1.5, passed <code>rpm -V</code>, reported 12.1.6 through <code>mackesd</code>,<br>
+<code>mde-shell-egui</code>, and <code>mesh-help</code>, and left <code>mde-shell-egui.service</code> active<br>
+after restart. This is a Dell proofing Alpha, not a production promotion:<br>
+the candidate was unsigned and no live fleet promotion was attempted.</p>
+<p>2026-07-29 Dell GUI Alpha proof evidence: source tip <code>247db21d</code> (wallpaper<br>
+enable/selection, animated responsive tray, native DRM clipboard clear,<br>
+route-readiness gating, and This Node narrow/large-text wrapping) was cut in<br>
+BigBoy slot <code>alpha-dell-gui-wave-f44-20260730</code> using the Fedora 44 container<br>
+lane. Base <code>magic-mesh-12.1.6-1.x86_64.rpm</code> (82.3 MiB, sha256<br>
+<code>5492561ab3fcaa97a1f72922141f4b9e38842b156bb43168ad711c3863d6dbe6</code>), browser<br>
+<code>magic-mesh-browser-12.1.6-1.x86_64.rpm</code> (39.1 MiB, sha256<br>
+<code>7819c9423907ea2b08f0a85671c397720c5336f1188bdb18824465e939d29c56</code>), and<br>
+lighthouse <code>magic-mesh-lighthouse-12.1.6-1.x86_64.rpm</code> (11.3 MiB, sha256<br>
+<code>b336256288536ac99aa87d450f872a3262e135c03b60881392b7f47afa8254dc</code>) all<br>
+passed the 90 MiB payload guard. On Fedora 44 Dell-LAPTOP<br>
+(<code>172.20.146.225</code>), the base/browser transaction test passed, installation<br>
+with <code>--replacepkgs</code> completed, <code>rpm -V</code> was clean, <code>mackesd --help</code> and<br>
+<code>mesh-help --help</code> passed, and <code>mde-shell-egui.service</code> was active with<br>
+<code>NRestarts=0</code> and a live <code>mde-shell-egui</code> process. The first restart was<br>
+canceled by the known tty/getty handoff; a separate <code>systemctl start</code> restored<br>
+the service. The GUI binary's headless <code>--help</code> probe is not counted because<br>
+Winit requires a display. This remains a Dell proofing Alpha, not a production<br>
+promotion; artifacts are unsigned and no fleet promotion was attempted.</p>
+<p>2026-07-30 integrated engineering Alpha cut for Dell proofing: source tip<br>
+<code>49839583</code> (live Communications projections, native DRM/VNC text clipboard,<br>
+MG90 health rail, provider-aware This Node, overlay-safe Home gestures, and<br>
+bounded animated taskbar/tray geometry) was built on BigBoy through<br>
+<code>install-helpers/xcp-build.sh rpm</code>. Base<br>
+<code>magic-mesh-12.1.6-1.x86_64.rpm</code> (82.2 MiB, sha256<br>
+<code>d87c787cb4e97bcb5987996f03a7e03207c4d08a5c61a5b1f4028740ae979537</code>), browser<br>
+<code>magic-mesh-browser-12.1.6-1.x86_64.rpm</code> (38.9 MiB, sha256<br>
+<code>65e5b6dd9d48820d0f67f60db4a1fb8ddae5f26491062987e07cbee05fbfff6e</code>), and<br>
+lighthouse <code>magic-mesh-lighthouse-12.1.6-1.x86_64.rpm</code> (11.2 MiB, sha256<br>
+<code>c2f616fc31b3b323bb2f47a558c85412908bb990206c2b1144ea298375ebd5bb</code>) all<br>
+passed the 90 MiB payload guard. The cut is staged in<br>
+<code>/root/mcnf-release-artifacts</code> for Dell proofing. It is unsigned and has not<br>
+been promoted to the fleet; live Dell installation and GUI visual signoff<br>
+ remain the next proofing action.</p>
+<p>2026-07-30 final integrated engineering Alpha cut for Dell proofing: source tip<br>
+<code>5c894463</code> (retired Home App Grid, Front Door accessibility hint, honest<br>
+RDP/SPICE clipboard capability seams, and deterministic all-source MG90<br>
+selection) was built on BigBoy through <code>install-helpers/xcp-build.sh rpm</code>.<br>
+Base <code>magic-mesh-12.1.6-1.x86_64.rpm</code> (82.2 MiB, sha256<br>
+<code>429e374acf048ee65f328f835788deb54072629ddd7481c5380e49eba8f2b9db</code>), browser<br>
+<code>magic-mesh-browser-12.1.6-1.x86_64.rpm</code> (38.9 MiB, sha256<br>
+<code>67cd2493c8461238eb3498f93e80537154a308c93919943b3f2ff45942199b16</code>), and<br>
+lighthouse <code>magic-mesh-lighthouse-12.1.6-1.x86_64.rpm</code> (11.2 MiB, sha256<br>
+<code>940b03bf0f1eb20f61feaf6e70708c3b085b3268932c25612801962262bd1d6a</code>) all<br>
+passed the 90 MiB payload guard. Artifacts are staged in<br>
+<code>/root/mcnf-release-artifacts</code> for Dell proofing. This Alpha is unsigned and<br>
+not fleet-promoted; live Dell installation and GUI visual signoff remain.</p>
+<p>2026-07-30 refreshed integrated engineering Alpha cut for Dell proofing: source<br>
+tip <code>5086861f</code> (searchable taskbar catalog without retired launcher groups,<br>
+DRM clipboard no-op rejection, and This Node disabled-action accessibility<br>
+reasons) was rebuilt on BigBoy through <code>install-helpers/xcp-build.sh rpm</code>.<br>
+Base <code>magic-mesh-12.1.6-1.x86_64.rpm</code> (82.2 MiB, sha256<br>
+<code>2b083cd680990eddafe75d9313901338e1f674cf4061aaef7b3759d354c1a95d</code>), browser<br>
+<code>magic-mesh-browser-12.1.6-1.x86_64.rpm</code> (38.9 MiB, sha256<br>
+<code>f5f2444a962da692aaf508933e6cc8732e310d682d5a4cc7d66ef58d2fa54c00</code>), and<br>
+lighthouse <code>magic-mesh-lighthouse-12.1.6-1.x86_64.rpm</code> (11.2 MiB, sha256<br>
+<code>1c8afe79ab12a766b36db8ef16b3330e9ee27cc6b87b6204c1718d154ac339a5</code>) all<br>
+passed the 90 MiB payload guard. Artifacts are staged in<br>
+<code>/root/mcnf-release-artifacts</code> for Dell proofing. This Alpha is unsigned and<br>
+not fleet-promoted; live Dell installation and GUI visual signoff remain.</p>
+<p>2026-07-30 refreshed integrated engineering Alpha cut for Dell proofing: source<br>
+tip <code>af8c17b2</code> (truthful Maps Airspace stale-health presentation and Quazar<br>
+per-theme disabled-state contrast) was rebuilt on BigBoy through<br>
+<code>install-helpers/xcp-build.sh rpm</code>. Base<br>
+<code>magic-mesh-12.1.6-1.x86_64.rpm</code> (82.2 MiB, sha256<br>
+<code>03e02dceb97b908bd96e85d0ab367eb63c74d70886bff76fbb07a561ff6122d5</code>), browser<br>
+<code>magic-mesh-browser-12.1.6-1.x86_64.rpm</code> (38.9 MiB, sha256<br>
+<code>7a5263c4c5b697cb36efe95a25b98939bd666386052aec496d4ad718fcc4aca1</code>), and<br>
+lighthouse <code>magic-mesh-lighthouse-12.1.6-1.x86_64.rpm</code> (11.2 MiB, sha256<br>
+<code>e221fefe728c4444d4cf6d95e543f43ab4d5c76b48b4bcb5a67a7f14ae2e30e6</code>) all<br>
+passed the 90 MiB payload guard. Artifacts are staged in<br>
+<code>/root/mcnf-release-artifacts</code> for Dell proofing. This Alpha is unsigned and<br>
+not fleet-promoted; live Dell installation and GUI visual signoff remain.</p>
+<p>2026-07-30 latest integrated engineering Alpha cut for Dell proofing: source tip<br>
+<code>03d5084d</code> (truthful Browser VM AccessKit connection states, compact Car status<br>
+tones/reasons, and Mesh Teams clipboard provenance) was rebuilt on BigBoy through<br>
+<code>install-helpers/xcp-build.sh rpm</code>. Base<br>
+<code>magic-mesh-12.1.6-1.x86_64.rpm</code> (82.2 MiB, sha256<br>
+<code>9c778a36059cd88440ff6ca3262b9c9dcad2ef055a9b72d2010643b6dad7ef3e</code>), browser<br>
+<code>magic-mesh-browser-12.1.6-1.x86_64.rpm</code> (38.9 MiB, sha256<br>
+<code>08c25ecf6c2978607a80e10dba7acc59e9cfc92b0e86f01bc83583b56e5cc14b</code>), and<br>
+lighthouse <code>magic-mesh-lighthouse-12.1.6-1.x86_64.rpm</code> (11.2 MiB, sha256<br>
+<code>194d97a49e49e8eb2a1acb3f39fa59f8bde73c6b466ff12f44c73e60d32912b9</code>) all passed<br>
+the 90 MiB payload guard. Artifacts are staged in <code>/root/mcnf-release-artifacts</code><br>
+for Dell proofing. This Alpha is unsigned and not fleet-promoted; live Dell<br>
+installation and GUI visual signoff remain.</p>
+<p>2026-07-30 latest integrated engineering Alpha cut for Dell proofing: source tip<br>
+<code>b77a82de</code> (Whimsy taskbar motion wired through reduced-motion-safe shared<br>
+semantics and truthful This Node mesh AccessKit summary) was rebuilt on BigBoy<br>
+through <code>install-helpers/xcp-build.sh rpm</code>. Base<br>
+<code>magic-mesh-12.1.6-1.x86_64.rpm</code> (82.2 MiB, sha256<br>
+<code>2b9db68266c34fb57d7829368d88507006a9520068ad786cf3f97acc9cb6f0d8</code>), browser<br>
+<code>magic-mesh-browser-12.1.6-1.x86_64.rpm</code> (38.9 MiB, sha256<br>
+<code>a4ae1aa5bc1b1a11cd034cfc9af6e3b26eeeb61ec5ec8e794ef2d8904a693a9e</code>), and<br>
+lighthouse <code>magic-mesh-lighthouse-12.1.6-1.x86_64.rpm</code> (11.2 MiB, sha256<br>
+<code>4600c720467041dbbd004abddc80d370a75200acfeb9c71e07257368765492ce</code>) all<br>
+ passed the 90 MiB payload guard. Artifacts are staged in<br>
+<code>/root/mcnf-release-artifacts</code> for Dell proofing. This Alpha is unsigned and<br>
+ not fleet-promoted; live Dell installation and GUI visual signoff remain.</p>
+<p>2026-07-30 refreshed integrated engineering Alpha cut for Dell proofing: source<br>
+tip <code>cffd7266</code> (truthful Maps route-preview blockers, Mesh Teams Calls provider<br>
+labels, and VDI protocol-specific clipboard capability presentation) was built<br>
+on BigBoy through <code>install-helpers/xcp-build.sh rpm</code>. Base<br>
+<code>magic-mesh-12.1.6-1.x86_64.rpm</code> (82.2 MiB, sha256<br>
+<code>a862081bbdef0539929146f8c06fd1b4ccee34d38770fdbe4ee718374a3c2005</code>), browser<br>
+<code>magic-mesh-browser-12.1.6-1.x86_64.rpm</code> (38.9 MiB, sha256<br>
+<code>31f43862ff9ae0757e95d1973d6b419b9e80002de6a611e3ee728d92fb4963ea</code>), and<br>
+lighthouse <code>magic-mesh-lighthouse-12.1.6-1.x86_64.rpm</code> (11.2 MiB, sha256<br>
+<code>3696dd01c0e4a000ecd99067d410bf2485ef8851e824708320e39a3d76ee9f29</code>) all<br>
+passed the 90 MiB payload guard. Artifacts are staged in<br>
+<code>/root/mcnf-release-artifacts</code> for Dell proofing. This Alpha is unsigned and<br>
+not fleet-promoted; live Dell installation and GUI visual signoff remain.</p>
+<p>2026-07-07 production-candidate evidence: latest rebuilt<br>
+<code>magic-mesh-12.0.0-1.x86_64</code> (<code>/root/mcnf-release-artifacts</code>, 112291230<br>
+bytes, built 13:19 EDT, sha256<br>
+<code>7e780ab7aee218116865a08b667cf04e7042a6b34d68759f80c3a3439489e251</code>)<br>
+carries the historical Inter platform font, the bottom Windows-style notification rail, the<br>
+session rail, the bounded Caddy/SELinux install behavior, the fd-budget guards,<br>
+the packaged <code>mackesd</code> stop-policy drop-in, and the <code>%post</code> cleanup for stale<br>
+local <code>mde-shell.service</code> Construct units. It passed L1 clean install (6 passed),<br>
+L2 mini-mesh (15 passed), L3 stability/fd budget (14 passed), and L4 staged<br>
+lighthouse replacement (33 passed). It promoted to Eagle and both DO lighthouses<br>
+by force-replacing the same NEVRA package, then passed post-roll <code>live-smoke</code>,<br>
+<code>live-audit</code>, and the one-hour fd/EMFILE soak. Eagle needed the expected<br>
+seat-owner correction after the RPM<br>
+replacement stopped Construct: Cosmic was terminated, <code>mde-shell-egui.service</code> was<br>
+started, <code>/dev/dri/card1</code> and <code>/dev/tty1</code> were owned by <code>/usr/bin/mde-shell-egui</code>,<br>
+and the stale local <code>/etc/systemd/system/mde-shell.service</code> stayed absent. The<br>
+soak (<code>automation/promotion/live-fd-soak.sh</code>, start<br>
+<code>2026-07-07 17:56:29 UTC</code>, duration <code>3600s</code>) finished at elapsed <code>3603s</code> with<br>
+all promoted services active, <code>LimitNOFILE=65536</code>, EMFILE <code>0</code>, and final fd<br>
+counts <code>142</code> (<code>104.131.64.207</code>), <code>140</code> (<code>165.227.188.238</code>), and <code>171</code> (Eagle).<br>
+(<code>music.mesh=2</code>, <code>music-writer.mesh=1</code>, Subsonic ping ok, temporary playlist<br>
+create/read/delete ok). The production release still requires operator bug<br>
+hunting and an explicit release declaration.</p>
+<p>2026-07-07 browser stop/compact-chrome bench evidence: a later<br>
+<code>magic-mesh-12.0.0-1.x86_64</code> candidate was rebuilt on BigBoy for the Browser<br>
+Stop control and compact Chromium-style chrome (<code>/root/mcnf-release-artifacts</code>,<br>
+112643918 bytes, built 21:41:57 EDT, sha256<br>
+<code>defb01d677ac56af2fff312e43d17984a2fb19cd9d13e3b66cd3a46ca641a734</code>). It passed<br>
+L1 clean install (6 passed), L2 mini-mesh (15 passed), L3 stability/fd budget<br>
+(14 passed), and L4 staged lighthouse replacement (33 passed) on the farm<br>
+testbed. Eagle was excluded from this bench pass by the operator's 2026-07-07<br>
+directive, and the encrypted bench seats were not rebooted.</p>

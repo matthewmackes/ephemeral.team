@@ -1,0 +1,42 @@
+<h1 id="wl-func-021-bounded-gui-authority-audit-2026-08-06">WL-FUNC-021 — bounded GUI authority audit (2026-08-06)</h1>
+<h2 id="scope">Scope</h2>
+<p>This slice audits <code>mde-music-egui</code> S3 only. The active worklist was not edited;<br>
+the change is intentionally limited to the Music UI authority boundary and this<br>
+evidence record.</p>
+<h2 id="implemented-invariant">Implemented invariant</h2>
+<p><code>MusicApp::daemon_authority_active</code> treats embedded mode, an accepted retained<br>
+daemon snapshot, or a shell-owned action/browse writer as daemon authority. In<br>
+that mode:</p>
+<ul>
+<li>Home, Library, Album, and Search wait honestly for daemon state instead of<br>
+  rendering legacy Airsonic worker state while the snapshot is absent.</li>
+<li>A transport action with no authenticated daemon writer reports unavailable and<br>
+  does not queue the same intent to the local worker.</li>
+<li>Embedded <code>music_pump</code> drains stale compatibility updates without applying them<br>
+  to playback or store state; the embedded surface also does not schedule the<br>
+  standalone credential retry loop.</li>
+</ul>
+<p>The hostile regression<br>
+<code>app::tests::embedded_surface_waits_for_daemon_instead_of_revealing_legacy_state</code><br>
+covers legacy catalog leakage and a stale worker <code>Started</code> update. The regression<br>
+<code>app::tests::daemon_transport_without_writer_does_not_queue_a_local_worker_command</code><br>
+covers the transport fallback boundary.</p>
+<h2 id="explicit-fallback-that-remains">Explicit fallback that remains</h2>
+<p>The standalone <code>MusicApp::new_with_ctx</code> compatibility client still enables the<br>
+Airsonic worker. When it has no daemon snapshot or shell-owned writer,<br>
+<code>try_publish_transport_action</code> returns <code>false</code> so the existing local worker<br>
+transport remains usable; standalone library, album, search, and playback<br>
+commands likewise remain for compatibility. Removing that fallback requires a<br>
+separate standalone migration and is outside this bounded S3 audit. Embedded<br>
+shell Music does not start that worker.</p>
+<h2 id="farm-verification">Farm verification</h2>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.50 MCNF_BUILD_SLOT=ui-authority-r1 \
+  ./install-helpers/xcp-build.sh cargo test -p mde-music-egui --lib -- --nocapture
+result: 52 passed, 0 failed
+
+MCNF_BUILD_HOST=172.20.0.90 MCNF_BUILD_SLOT=ui-authority-fmt-r1 \
+  ./install-helpers/xcp-build.sh cargo fmt -p mde-music-egui -- --check
+result: pass
+</code></pre>
+<p>No <code>mde-shell-egui</code>, daemon, media-core, Jellyfin, or active-worklist files were<br>
+changed by this slice.</p>

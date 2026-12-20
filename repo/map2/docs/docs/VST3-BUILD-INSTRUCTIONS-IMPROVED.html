@@ -1,0 +1,1159 @@
+<h1 id="vst3-build-instructions-for-map2-native-processors">VST3 Build Instructions for MAP2 Native Processors</h1>
+<h2 id="continuable-ai-workflow-for-multi-session-handoff">Continuable AI Workflow for Multi-Session Handoff</h2>
+<hr>
+<h2 id="mission-statement">Mission Statement</h2>
+<p>Create VST3 plugin artifacts for each MAP2 native audio processor, placing them in:</p>
+<pre><code>/home/mm/map2-audio/VSTs-MAP2/
+</code></pre>
+<p>This guide is designed for <strong>multi-AI continuance</strong>: each stage produces concrete artifacts and checkpoints that any AI can pick up and continue.</p>
+<hr>
+<h2 id="ground-rules-critical-for-handoff">Ground Rules (Critical for Handoff)</h2>
+<ol>
+<li>
+<p><strong>One Step at a Time</strong>: Never batch multiple big changes. Do one thing → verify → checkpoint → proceed.</p>
+</li>
+<li>
+<p><strong>After Every Step</strong>: Update <code>build-notes/STATE.md</code> with:<br>
+   - What changed (files/commands/output)<br>
+   - What was verified (commands + results)<br>
+   - Current blockers (if any)<br>
+   - Next single step</p>
+</li>
+<li>
+<p><strong>All Data is Explicit</strong>: Never assume. Discover and record:<br>
+   - OS, compiler, CMake version, JUCE version<br>
+   - Plugin list with exact paths<br>
+   - Build failures with full error messages</p>
+</li>
+<li>
+<p><strong>Deterministic Builds</strong>:<br>
+   - Clean build directory per plugin<br>
+   - Explicit config (Release)<br>
+   - Record exact commands used</p>
+</li>
+</ol>
+<hr>
+<h2 id="architecture-context-read-first">Architecture Context (READ FIRST)</h2>
+<h3 id="current-state-as-of-2026-02-17">Current State (as of 2026-02-17)</h3>
+<p><strong>Repo</strong>: <code>/home/mm/map2-audio/</code></p>
+<p><strong>JUCE Engine</strong>: <code>juce-engine/</code><br>
+- JUCE 8.0.0 via FetchContent<br>
+- Python-bound module <code>map2_audio_engine</code> (not a plugin)<br>
+- ~19 native processors in <code>juce-engine/Source/*Processor.{h,cpp}</code><br>
+- Processors are C++ DSP classes, <strong>NOT</strong> <code>juce::AudioProcessor</code> plugins</p>
+<p><strong>Existing Plugin</strong>: <code>juce-engine/WDFAmpPlugin/</code><br>
+- CMakeLists.txt with <code>juce_add_plugin()</code><br>
+- <strong>Current FORMATS</strong>: <code>Standalone LV2</code> (NO VST3 yet)<br>
+- This is the <strong>template</strong> for other plugins</p>
+<p><strong>Native Processors</strong> (incomplete list from CMakeLists.txt):<br>
+1. Peavey5150Processor - Tube amp simulator<br>
+2. TweedBassmanProcessor - Bassman amp<br>
+3. PassionFXProcessor - Multi-effect (Steve Vai)<br>
+4. EventideH9Processor - Multi-effect (10 algorithms)<br>
+5. H3000Processor - Harmonizer<br>
+6. BossXS1PolyShifterProcessor - Poly pitch shifter<br>
+7. IntelliFX8VoiceChorusProcessor - 8-voice chorus<br>
+8. CircularDelayProcessor - Circular delay<br>
+9. DelayProcessor - Standard delay<br>
+10. ChorusProcessor - Chorus<br>
+11. PhaserProcessor - Phaser<br>
+12. PitchShifterProcessor - Pitch shifter<br>
+13. ShoeGazeProcessor - Shoegaze effect<br>
+14. LexiLoveProcessor - Reverb effect<br>
+15. NAMProcessor - Neural amp modeler<br>
+16. ConvolutionProcessor - Cabinet IR/Reverb<br>
+17. DynamicsProcessor - Compressor/Gate/Limiter<br>
+18. FilterProcessor - EQ<br>
+19. ParallelMixerProcessor - Parallel routing</p>
+<p><strong>Build System</strong>: CMake (no Projucer)</p>
+<p><strong>OS</strong>: Linux (Fedora 43, kernel 6.18.5-200.fc43.x86_64)</p>
+<p><strong>Toolchain</strong>: gcc + clang available, cmake 3.x, ninja available</p>
+<hr>
+<h2 id="stage-0-preflight-no-builds">Stage 0 — Preflight (No Builds)</h2>
+<h3 id="objective">Objective</h3>
+<p>Capture environment, enumerate processors, understand current build.</p>
+<h3 id="step-01-environment-capture">Step 0.1 — Environment Capture</h3>
+<p><strong>Action</strong>:</p>
+<pre><code class="language-bash">mkdir -p build-notes
+cat &gt; build-notes/00-environment.md &lt;&lt; 'EOF'
+# Build Environment
+
+**Date**: $(date -I)
+**User**: $(whoami)
+**Hostname**: $(hostname)
+
+## OS
+$(uname -a)
+
+## Toolchain
+- gcc: $(gcc --version | head -1)
+- clang: $(clang --version | head -1)
+- cmake: $(cmake --version | head -1)
+- ninja: $(ninja --version 2&gt;/dev/null || echo &quot;not installed&quot;)
+- pkg-config: $(pkg-config --version)
+
+## JUCE
+- Version: 8.0.0 (FetchContent from juce-engine/CMakeLists.txt)
+- Location: build/_deps/juce-src/
+- Method: CMake FetchContent
+
+## Build System
+- CMake (no Projucer)
+- FetchContent for JUCE
+- pybind11 for Python bindings
+
+## Current Plugin Projects
+- WDFAmpPlugin: juce-engine/WDFAmpPlugin/ (Standalone + LV2, NO VST3)
+
+## Current Processor Classes (in juce-engine/Source/)
+- 19 native processors (not plugins yet)
+- Used in map2_audio_engine Python module
+- Need plugin wrappers to create VST3s
+EOF
+</code></pre>
+<p><strong>Verify</strong>:</p>
+<pre><code class="language-bash">cat build-notes/00-environment.md
+test -f build-notes/00-environment.md &amp;&amp; echo &quot;✓ Environment captured&quot;
+</code></pre>
+<p><strong>Checkpoint</strong>: Commit or snapshot <code>build-notes/00-environment.md</code></p>
+<p><strong>Update STATE.md</strong>:</p>
+<pre><code class="language-markdown">## Current State
+- Captured environment
+- Verified toolchain (gcc, clang, cmake, ninja)
+- Documented JUCE version (8.0.0)
+
+## Next Step
+- Create processor inventory with exact class names and file paths
+</code></pre>
+<hr>
+<h3 id="step-02-processor-inventory">Step 0.2 — Processor Inventory</h3>
+<p><strong>Action</strong>:</p>
+<pre><code class="language-bash">cat &gt; build-notes/01-processor-inventory.md &lt;&lt; 'EOF'
+# MAP2 Native Processor Inventory
+
+## Source Location
+All processors: `juce-engine/Source/*Processor.{h,cpp}`
+
+## Processor List
+
+| # | Processor Class | Header | Impl | Type | Plugin Ready? | Notes |
+|---|----------------|--------|------|------|---------------|-------|
+| 1 | Peavey5150Processor | Peavey5150Processor.h | Peavey5150Processor.cpp | Amp | No | 6-stage preamp, tube sim |
+| 2 | TweedBassmanProcessor | TweedBassmanProcessor.h | TweedBassmanProcessor.cpp | Amp | No | Bassman 5F6-A |
+| 3 | EventideH9Processor | EventideH9Processor.h | EventideH9Processor.cpp | Multi-FX | No | 10 algorithms |
+| 4 | H3000Processor | H3000Processor.h | H3000Processor.cpp | Harmonizer | No | |
+| 5 | PassionFXProcessor | PassionFXProcessor.h | PassionFXProcessor.cpp | Multi-FX | No | Vai P&amp;W |
+| 6 | BossXS1PolyShifterProcessor | BossXS1PolyShifterProcessor.h | BossXS1PolyShifterProcessor.cpp | Pitch | No | |
+| 7 | IntelliFX8VoiceChorusProcessor | IntelliFX8VoiceChorusProcessor.h | IntelliFX8VoiceChorusProcessor.cpp | Chorus | No | 8-voice |
+| 8 | CircularDelayProcessor | CircularDelayProcessor.h | CircularDelayProcessor.cpp | Delay | No | |
+| 9 | DelayProcessor | DelayProcessor.h | DelayProcessor.cpp | Delay | No | |
+| 10 | ChorusProcessor | ChorusProcessor.h | ChorusProcessor.cpp | Modulation | No | |
+| 11 | PhaserProcessor | PhaserProcessor.h | PhaserProcessor.cpp | Modulation | No | |
+| 12 | PitchShifterProcessor | PitchShifterProcessor.h | PitchShifterProcessor.cpp | Pitch | No | |
+| 13 | ShoeGazeProcessor | ShoeGazeProcessor.h | ShoeGazeProcessor.cpp | Multi-FX | No | |
+| 14 | LexiLoveProcessor | LexiLoveProcessor.h | LexiLoveProcessor.cpp | Reverb | No | |
+| 15 | NAMProcessor | NAMProcessor.h | NAMProcessor.cpp | Amp | No | Neural amp modeler |
+| 16 | ConvolutionProcessor | ConvolutionProcessor.h | ConvolutionProcessor.cpp | IR | No | Cabinet/Reverb IR |
+| 17 | DynamicsProcessor | DynamicsProcessor.h | DynamicsProcessor.cpp | Dynamics | No | Comp/Gate/Limiter |
+| 18 | FilterProcessor | FilterProcessor.h | FilterProcessor.cpp | EQ | No | |
+| 19 | ParallelMixerProcessor | ParallelMixerProcessor.h | ParallelMixerProcessor.cpp | Routing | No | |
+
+## Existing Plugin Wrapper
+
+| Plugin | Path | Formats | Has VST3? | Status |
+|--------|------|---------|-----------|--------|
+| WDFAmpPlugin | juce-engine/WDFAmpPlugin/ | Standalone, LV2 | ❌ | Template for others |
+
+## Architecture Notes
+
+1. **Processors are NOT JUCE plugins**: They're DSP classes used in the main engine
+2. **To create VST3s**: Need to create plugin wrapper projects (like WDFAmpPlugin) for each processor
+3. **WDFAmpPlugin is the template**: Copy and adapt for each processor
+4. **Each wrapper needs**:
+   - CMakeLists.txt with `juce_add_plugin(...FORMATS VST3...)`
+   - PluginProcessor.h/cpp that uses the processor class
+   - PluginEditor.h/cpp for UI
+
+## Decision: Initial Subset
+
+**For pilot build**: Start with 3-5 processors to prove the workflow before scaling to all 19.
+
+**Recommended pilot set**:
+1. Peavey5150Processor (amp, well-documented)
+2. EventideH9Processor (multi-FX, complex)
+3. DelayProcessor (simple, good test case)
+
+**Scale later**: Automate the remaining 16 after pilot succeeds.
+EOF
+</code></pre>
+<p><strong>Verify</strong>:</p>
+<pre><code class="language-bash"># Cross-check inventory against actual files
+echo &quot;Verifying processor files exist...&quot;
+cd /home/mm/map2-audio/juce-engine/Source
+for proc in Peavey5150 TweedBassman EventideH9 DelayProcessor; do
+  test -f &quot;${proc}Processor.h&quot; &amp;&amp; test -f &quot;${proc}Processor.cpp&quot; &amp;&amp; echo &quot;✓ ${proc}Processor&quot; || echo &quot;✗ ${proc}Processor MISSING&quot;
+done
+</code></pre>
+<p><strong>Checkpoint</strong>: Commit <code>build-notes/01-processor-inventory.md</code></p>
+<p><strong>Update STATE.md</strong>:</p>
+<pre><code class="language-markdown">## Current State
+- Enumerated 19 native processors
+- Verified processors are DSP classes, not plugins
+- Identified WDFAmpPlugin as template
+- Selected 3 pilot processors (Peavey5150, EventideH9, Delay)
+
+## Blockers
+- None
+
+## Next Step
+- Analyze WDFAmpPlugin structure to understand wrapper pattern
+</code></pre>
+<hr>
+<h2 id="stage-1-understand-the-template">Stage 1 — Understand the Template</h2>
+<h3 id="objective_1">Objective</h3>
+<p>Study WDFAmpPlugin to understand the plugin wrapper pattern.</p>
+<h3 id="step-11-analyze-wdfampplugin">Step 1.1 — Analyze WDFAmpPlugin</h3>
+<p><strong>Action</strong>:</p>
+<pre><code class="language-bash">cat &gt; build-notes/02-wdfamp-analysis.md &lt;&lt; 'EOF'
+# WDFAmpPlugin Structure Analysis
+
+## Location
+`juce-engine/WDFAmpPlugin/`
+
+## Directory Structure
+</code></pre>
+<p>WDFAmpPlugin/<br>
+├── CMakeLists.txt          ← juce_add_plugin() definition<br>
+├── Source/<br>
+│   ├── PluginProcessor.h   ← juce::AudioProcessor subclass<br>
+│   ├── PluginProcessor.cpp ← Audio callback, parameter handling<br>
+│   ├── PluginEditor.h      ← juce::AudioProcessorEditor subclass<br>
+│   ├── PluginEditor.cpp    ← UI implementation<br>
+│   ├── WDF/                ← Processor-specific DSP classes<br>
+│   ├── Amps/               ← Amp model classes<br>
+│   ├── DSP/                ← Oversampling, etc.<br>
+│   └── UI/                 ← Custom UI components</p>
+<pre><code>
+## CMakeLists.txt Key Points
+```cmake
+juce_add_plugin(WDFAmpPlugin
+    COMPANY_NAME &quot;MAP2Audio&quot;
+    IS_SYNTH FALSE
+    NEEDS_MIDI_INPUT FALSE
+    NEEDS_MIDI_OUTPUT FALSE
+    IS_MIDI_EFFECT FALSE
+    EDITOR_WANTS_KEYBOARD_FOCUS FALSE
+    COPY_PLUGIN_AFTER_BUILD TRUE
+    PLUGIN_MANUFACTURER_CODE Map2
+    PLUGIN_CODE Wdfa
+    FORMATS Standalone LV2        ← ADD VST3 HERE
+    PRODUCT_NAME &quot;WDFAmpSimulator&quot;
+    LV2URI &quot;https://map2audio.com/wdf-amp&quot;
+)
+</code></pre>
+<p><strong>To add VST3</strong>: Change <code>FORMATS Standalone LV2</code> to <code>FORMATS Standalone LV2 VST3</code></p>
+<h2 id="pattern-for-new-plugins">Pattern for New Plugins</h2>
+<ol>
+<li><strong>Create directory</strong>: <code>juce-engine/&lt;PluginName&gt;/</code></li>
+<li><strong>Copy template</strong>: Use WDFAmpPlugin as base</li>
+<li><strong>Update CMakeLists.txt</strong>:<br>
+   - Change plugin name<br>
+   - Change PLUGIN_CODE (4-char unique)<br>
+   - Add VST3 to FORMATS<br>
+   - Update source files list</li>
+<li><strong>Update PluginProcessor</strong>:<br>
+   - Include the processor class header<br>
+   - Instantiate processor in constructor<br>
+   - Call processor methods in processBlock()</li>
+<li><strong>Update PluginEditor</strong>: Create UI for processor parameters</li>
+<li><strong>Add to parent CMake</strong>: Add <code>add_subdirectory(&lt;PluginName&gt;)</code> to <code>juce-engine/CMakeLists.txt</code></li>
+</ol>
+<h2 id="build-output-location-typical">Build Output Location (typical)</h2>
+<pre><code>juce-engine/build/&lt;PluginName&gt;_artefacts/Release/VST3/&lt;PluginName&gt;.vst3/
+</code></pre>
+<p>EOF</p>
+<pre><code>
+**Verify**:
+```bash
+cat build-notes/02-wdfamp-analysis.md
+test -f juce-engine/WDFAmpPlugin/CMakeLists.txt &amp;&amp; echo &quot;✓ WDFAmpPlugin CMakeLists.txt exists&quot;
+</code></pre>
+<p><strong>Checkpoint</strong>: Commit <code>build-notes/02-wdfamp-analysis.md</code></p>
+<p><strong>Update STATE.md</strong>:</p>
+<pre><code class="language-markdown">## Current State
+- Analyzed WDFAmpPlugin structure
+- Identified plugin wrapper pattern
+- Documented required changes for new plugins
+- **KEY FINDING**: WDFAmpPlugin needs VST3 added to FORMATS
+
+## Next Step
+- Define build strategy (pilot-first approach)
+</code></pre>
+<hr>
+<h2 id="stage-2-build-strategy">Stage 2 — Build Strategy</h2>
+<h3 id="step-21-define-strategy">Step 2.1 — Define Strategy</h3>
+<p><strong>Action</strong>:</p>
+<pre><code class="language-bash">cat &gt; build-notes/03-build-strategy.md &lt;&lt; 'EOF'
+# Build Strategy
+
+## Approach: Pilot-First, Then Automate
+
+### Phase 1: Pilot Plugin (WDFAmpPlugin + VST3)
+**Goal**: Prove VST3 build works end-to-end with existing plugin
+
+**Steps**:
+1. Add VST3 to WDFAmpPlugin's FORMATS
+2. Build WDFAmpPlugin with VST3
+3. Locate .vst3 output
+4. Copy to VSTs-MAP2/
+5. Validate (pluginval if available, or manual load test)
+
+**Success criteria**:
+- WDFAmpPlugin.vst3 exists in VSTs-MAP2/
+- .vst3 contains .so library
+- No build errors
+
+### Phase 2: Create One New Plugin Wrapper
+**Goal**: Prove wrapper creation pattern
+
+**Target**: Peavey5150Processor → Peavey5150Plugin
+
+**Steps**:
+1. Copy WDFAmpPlugin/ to Peavey5150Plugin/
+2. Update CMakeLists.txt (name, code, sources)
+3. Update PluginProcessor to use Peavey5150Processor class
+4. Update PluginEditor for Peavey5150 parameters
+5. Add to parent juce-engine/CMakeLists.txt
+6. Build Peavey5150Plugin VST3
+7. Copy to VSTs-MAP2/
+
+**Success criteria**:
+- Peavey5150Plugin.vst3 exists in VSTs-MAP2/
+- Loads without errors
+- Parameters work
+
+### Phase 3: Automate for Remaining Processors
+**Goal**: Script the wrapper creation and build process
+
+**Steps**:
+1. Create template generator script
+2. Create plugins.json inventory
+3. Create build_vst3_all.sh automation script
+4. Process remaining ~17 processors
+
+### Phase 4: Validation &amp; Documentation
+**Goal**: Ensure all VST3s work
+
+**Steps**:
+1. Run pluginval on all VST3s (if available)
+2. Document each plugin's parameters and presets
+3. Create summary report
+
+## Build System Details
+
+**CMake-based** (no Projucer)
+
+**Parent CMake**: `juce-engine/CMakeLists.txt`
+- Add `add_subdirectory(&lt;PluginName&gt;)` for each plugin
+
+**Plugin CMake**: `juce-engine/&lt;PluginName&gt;/CMakeLists.txt`
+- `juce_add_plugin(...)` with VST3 in FORMATS
+- Link against juce::juce_audio_utils, juce::juce_dsp
+
+**Build commands**:
+```bash
+cd /home/mm/map2-audio/juce-engine
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++
+cmake --build build --target &lt;PluginName&gt; -j
+</code></pre>
+<p><strong>Output locations</strong> (typical):</p>
+<pre><code>build/&lt;PluginName&gt;_artefacts/Release/VST3/&lt;PluginName&gt;.vst3/
+</code></pre>
+<h2 id="output-folder">Output Folder</h2>
+<p><strong>Location</strong>: <code>/home/mm/map2-audio/VSTs-MAP2/</code></p>
+<p><strong>Naming</strong>: <code>&lt;PluginName&gt;.vst3</code> (directory on Linux)</p>
+<p><strong>Script responsibility</strong>: Copy from build output to VSTs-MAP2/<br>
+EOF</p>
+<pre><code>
+**Verify**:
+```bash
+cat build-notes/03-build-strategy.md
+</code></pre>
+<p><strong>Checkpoint</strong>: Commit <code>build-notes/03-build-strategy.md</code></p>
+<p><strong>Update STATE.md</strong>:</p>
+<pre><code class="language-markdown">## Current State
+- Defined 4-phase build strategy
+- Phase 1: Pilot (WDFAmpPlugin + VST3)
+- Phase 2: One new wrapper (Peavey5150)
+- Phase 3: Automate remaining 17
+- Phase 4: Validate &amp; document
+
+## Next Step
+- Create VSTs-MAP2/ output folder
+</code></pre>
+<hr>
+<h2 id="stage-3-setup-output-folder">Stage 3 — Setup Output Folder</h2>
+<h3 id="step-31-create-output-folder">Step 3.1 — Create Output Folder</h3>
+<p><strong>Action</strong>:</p>
+<pre><code class="language-bash">mkdir -p /home/mm/map2-audio/VSTs-MAP2
+cat &gt; build-notes/04-output-layout.md &lt;&lt; 'EOF'
+# Output Layout
+
+## Location
+`/home/mm/map2-audio/VSTs-MAP2/`
+
+## Naming Convention
+Each plugin VST3: `&lt;PluginName&gt;.vst3/` (directory)
+
+## Contents (typical)
+</code></pre>
+<p>VSTs-MAP2/<br>
+├── WDFAmpPlugin.vst3/<br>
+│   └── Contents/<br>
+│       └── x86_64-linux/<br>
+│           └── WDFAmpPlugin.so<br>
+├── Peavey5150Plugin.vst3/<br>
+│   └── Contents/<br>
+│       └── x86_64-linux/<br>
+│           └── Peavey5150Plugin.so<br>
+└── ...</p>
+<pre><code>
+## .gitignore Recommendation
+Add to `.gitignore`:
+</code></pre>
+<p>VSTs-MAP2/</p>
+<pre><code>
+(Unless you want to commit binaries - not typical)
+EOF
+
+echo &quot;/VSTs-MAP2/&quot; &gt;&gt; /home/mm/map2-audio/.gitignore
+</code></pre>
+<p><strong>Verify</strong>:</p>
+<pre><code class="language-bash">test -d /home/mm/map2-audio/VSTs-MAP2 &amp;&amp; echo &quot;✓ Output folder exists&quot;
+test -w /home/mm/map2-audio/VSTs-MAP2 &amp;&amp; echo &quot;✓ Output folder writable&quot;
+</code></pre>
+<p><strong>Checkpoint</strong>: Commit <code>build-notes/04-output-layout.md</code> and <code>.gitignore</code></p>
+<p><strong>Update STATE.md</strong>:</p>
+<pre><code class="language-markdown">## Current State
+- Created /home/mm/map2-audio/VSTs-MAP2/
+- Added to .gitignore
+- Documented output structure
+
+## Next Step
+- Begin Phase 1: Add VST3 to WDFAmpPlugin
+</code></pre>
+<hr>
+<h2 id="stage-4-phase-1-pilot-wdfampplugin-vst3">Stage 4 — Phase 1 Pilot (WDFAmpPlugin + VST3)</h2>
+<h3 id="step-41-add-vst3-to-wdfampplugin">Step 4.1 — Add VST3 to WDFAmpPlugin</h3>
+<p><strong>Action</strong>:</p>
+<pre><code class="language-bash">cd /home/mm/map2-audio/juce-engine/WDFAmpPlugin
+cp CMakeLists.txt CMakeLists.txt.backup
+
+# Edit CMakeLists.txt: change line 53
+# FROM: FORMATS Standalone LV2
+# TO:   FORMATS Standalone LV2 VST3
+</code></pre>
+<p><strong>Edit with</strong>:</p>
+<pre><code class="language-bash"># Use sed or manual edit
+sed -i 's/FORMATS Standalone LV2/FORMATS Standalone LV2 VST3/' CMakeLists.txt
+
+# Verify change
+grep &quot;FORMATS&quot; CMakeLists.txt
+</code></pre>
+<p><strong>Expected output</strong>:</p>
+<pre><code>    FORMATS Standalone LV2 VST3
+</code></pre>
+<p><strong>Verify</strong>:</p>
+<pre><code class="language-bash">diff CMakeLists.txt.backup CMakeLists.txt
+# Should show VST3 added
+</code></pre>
+<p><strong>Checkpoint</strong>: Commit change</p>
+<p><strong>Update STATE.md</strong>:</p>
+<pre><code class="language-markdown">## Current State
+- Modified WDFAmpPlugin/CMakeLists.txt to include VST3
+
+## Next Step
+- Build WDFAmpPlugin with VST3 target
+</code></pre>
+<hr>
+<h3 id="step-42-build-wdfampplugin-vst3">Step 4.2 — Build WDFAmpPlugin VST3</h3>
+<p><strong>Action</strong>:</p>
+<pre><code class="language-bash">cd /home/mm/map2-audio/juce-engine
+
+# Clean build (optional but recommended for pilot)
+rm -rf build
+
+# Configure
+cmake -B build -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_COMPILER=clang \
+  -DCMAKE_CXX_COMPILER=clang++
+
+# Build WDFAmpPlugin
+cmake --build build --target WDFAmpPlugin -j
+
+# Capture output
+cmake --build build --target WDFAmpPlugin -j 2&gt;&amp;1 | tee ../build-notes/05-pilot-build-log.txt
+</code></pre>
+<p><strong>Verify</strong>:</p>
+<pre><code class="language-bash"># Check build succeeded
+echo $?  # Should be 0
+
+# Find VST3 output
+find build -type d -name &quot;WDFAmpPlugin.vst3&quot; -print
+
+# Should find something like:
+# build/WDFAmpPlugin_artefacts/Release/VST3/WDFAmpPlugin.vst3
+</code></pre>
+<p><strong>If build fails</strong>:<br>
+1. Capture full error<br>
+2. Analyze root cause (missing SDK, dependency, etc.)<br>
+3. Apply minimal fix<br>
+4. Document in STATE.md<br>
+5. Retry</p>
+<p><strong>Update STATE.md</strong> (if success):</p>
+<pre><code class="language-markdown">## Current State
+- Built WDFAmpPlugin with VST3 target
+- VST3 output: build/WDFAmpPlugin_artefacts/Release/VST3/WDFAmpPlugin.vst3
+
+## Next Step
+- Copy VST3 to output folder
+</code></pre>
+<hr>
+<h3 id="step-43-copy-to-output-folder">Step 4.3 — Copy to Output Folder</h3>
+<p><strong>Action</strong>:</p>
+<pre><code class="language-bash">cd /home/mm/map2-audio/juce-engine
+
+# Find VST3
+VST3_PATH=$(find build -type d -name &quot;WDFAmpPlugin.vst3&quot; -print -quit)
+echo &quot;Found VST3: $VST3_PATH&quot;
+
+# Copy to output
+cp -a &quot;$VST3_PATH&quot; /home/mm/map2-audio/VSTs-MAP2/
+
+# Verify copy
+ls -lah /home/mm/map2-audio/VSTs-MAP2/WDFAmpPlugin.vst3
+</code></pre>
+<p><strong>Verify</strong>:</p>
+<pre><code class="language-bash"># Check .so library exists
+find /home/mm/map2-audio/VSTs-MAP2/WDFAmpPlugin.vst3 -name &quot;*.so&quot; -exec file {} \;
+
+# Should show ELF shared object
+</code></pre>
+<p><strong>Update STATE.md</strong>:</p>
+<pre><code class="language-markdown">## Current State
+- Copied WDFAmpPlugin.vst3 to VSTs-MAP2/
+- Verified .so library exists (ELF 64-bit shared object)
+
+## Phase 1 Status
+✅ COMPLETE - VST3 build proven
+
+## Next Step
+- Begin Phase 2: Create Peavey5150Plugin wrapper
+</code></pre>
+<p><strong>Checkpoint</strong>: Document in <code>build-notes/06-phase1-complete.md</code></p>
+<hr>
+<h2 id="stage-5-phase-2-create-new-plugin-wrapper">Stage 5 — Phase 2 Create New Plugin Wrapper</h2>
+<p><strong>NOTE</strong>: This stage is detailed but mechanical. If another AI picks up here, they should have all context needed.</p>
+<h3 id="step-51-create-peavey5150plugin-directory">Step 5.1 — Create Peavey5150Plugin Directory</h3>
+<p><strong>Action</strong>:</p>
+<pre><code class="language-bash">cd /home/mm/map2-audio/juce-engine
+
+# Copy WDFAmpPlugin as template
+cp -r WDFAmpPlugin Peavey5150Plugin
+
+# Remove WDF-specific files
+cd Peavey5150Plugin
+rm -rf Source/WDF Source/Amps Source/DSP Source/UI
+
+# Keep only plugin wrapper files
+# Should have: PluginProcessor.{h,cpp}, PluginEditor.{h,cpp}
+</code></pre>
+<p><strong>Verify</strong>:</p>
+<pre><code class="language-bash">ls -la Source/
+# Should show:
+# PluginProcessor.h
+# PluginProcessor.cpp
+# PluginEditor.h
+# PluginEditor.cpp
+</code></pre>
+<p><strong>Update STATE.md</strong>:</p>
+<pre><code class="language-markdown">## Current State
+- Created Peavey5150Plugin/ from WDFAmpPlugin template
+- Removed WDF-specific sources
+
+## Next Step
+- Update CMakeLists.txt for Peavey5150Plugin
+</code></pre>
+<hr>
+<h3 id="step-52-update-cmakeliststxt">Step 5.2 — Update CMakeLists.txt</h3>
+<p><strong>Action</strong>: Edit <code>juce-engine/Peavey5150Plugin/CMakeLists.txt</code></p>
+<p><strong>Changes</strong>:</p>
+<pre><code class="language-cmake"># Line 2: project name
+project(Peavey5150Plugin VERSION 1.0.0)
+
+# Line 43-56: juce_add_plugin()
+juce_add_plugin(Peavey5150Plugin
+    COMPANY_NAME &quot;MAP2Audio&quot;
+    IS_SYNTH FALSE
+    NEEDS_MIDI_INPUT FALSE
+    NEEDS_MIDI_OUTPUT FALSE
+    IS_MIDI_EFFECT FALSE
+    EDITOR_WANTS_KEYBOARD_FOCUS FALSE
+    COPY_PLUGIN_AFTER_BUILD TRUE
+    PLUGIN_MANUFACTURER_CODE Map2
+    PLUGIN_CODE P515         # ← Change: unique 4-char code
+    FORMATS VST3 Standalone LV2  # ← VST3 first
+    PRODUCT_NAME &quot;Peavey 5150 Block Letter&quot;
+    # LV2URI omitted (not critical for VST3)
+)
+
+# Line 59-84: target_sources()
+target_sources(Peavey5150Plugin
+    PRIVATE
+        Source/PluginProcessor.cpp
+        Source/PluginProcessor.h
+        Source/PluginEditor.cpp
+        Source/PluginEditor.h
+        # Add path to processor class
+        ../Source/Peavey5150Processor.cpp
+        ../Source/Peavey5150Processor.h
+)
+
+# Line 86-91: compile definitions (keep as-is)
+
+# Line 94-95: disable LTO (keep)
+
+# Line 97-104: link libraries
+target_link_libraries(Peavey5150Plugin
+    PRIVATE
+        juce::juce_audio_utils
+        juce::juce_dsp
+    PUBLIC
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_warning_flags
+)
+</code></pre>
+<p><strong>Verify</strong>:</p>
+<pre><code class="language-bash">grep &quot;project(Peavey5150Plugin&quot; CMakeLists.txt
+grep &quot;juce_add_plugin(Peavey5150Plugin&quot; CMakeLists.txt
+grep &quot;Peavey5150Processor&quot; CMakeLists.txt
+</code></pre>
+<p><strong>Update STATE.md</strong>:</p>
+<pre><code class="language-markdown">## Current State
+- Updated Peavey5150Plugin/CMakeLists.txt
+- Set PLUGIN_CODE to P515
+- Added Peavey5150Processor sources
+
+## Next Step
+- Update PluginProcessor to use Peavey5150Processor class
+</code></pre>
+<hr>
+<h3 id="step-53-update-pluginprocessor">Step 5.3 — Update PluginProcessor</h3>
+<p><strong>Action</strong>: Edit <code>juce-engine/Peavey5150Plugin/Source/PluginProcessor.h</code></p>
+<p><strong>Key changes</strong>:</p>
+<pre><code class="language-cpp">// Add include for processor class
+#include &quot;../../Source/Peavey5150Processor.h&quot;
+
+class Peavey5150PluginProcessor : public juce::AudioProcessor
+{
+public:
+    Peavey5150PluginProcessor();
+    ~Peavey5150PluginProcessor() override;
+
+    // ... standard AudioProcessor methods ...
+
+private:
+    map2::Peavey5150Processor peavey5150_;  // ← Add processor instance
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(Peavey5150PluginProcessor)
+};
+</code></pre>
+<p><strong>In PluginProcessor.cpp</strong>:</p>
+<pre><code class="language-cpp">Peavey5150PluginProcessor::Peavey5150PluginProcessor()
+     : AudioProcessor (BusesProperties()
+                     .withInput  (&quot;Input&quot;,  juce::AudioChannelSet::stereo(), true)
+                     .withOutput (&quot;Output&quot;, juce::AudioChannelSet::stereo(), true))
+{
+    // Initialize Peavey5150Processor
+    peavey5150_.prepare(44100.0, 512);  // Default, will update in prepareToPlay
+}
+
+void Peavey5150PluginProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
+{
+    peavey5150_.prepare(sampleRate, samplesPerBlock);
+}
+
+void Peavey5150PluginProcessor::processBlock (juce::AudioBuffer&lt;float&gt;&amp; buffer,
+                                               juce::MidiBuffer&amp; midiMessages)
+{
+    juce::ScopedNoDenormals noDenormals;
+
+    // Call Peavey5150Processor's process method
+    peavey5150_.processBlock(buffer, midiMessages);
+}
+</code></pre>
+<p><strong>NOTE</strong>: You'll need to check Peavey5150Processor's actual API (prepare(), processBlock() method signatures) and adapt accordingly.</p>
+<p><strong>Update STATE.md</strong>:</p>
+<pre><code class="language-markdown">## Current State
+- Updated PluginProcessor to use Peavey5150Processor
+
+## Blocker (potential)
+- Need to verify Peavey5150Processor API matches assumptions
+- May need to adapt processBlock() call
+
+## Next Step
+- Read Peavey5150Processor.h to confirm API
+- Update PluginEditor for parameters
+</code></pre>
+<hr>
+<h3 id="step-54-verify-processor-api-adapt">Step 5.4 — Verify Processor API &amp; Adapt</h3>
+<p><strong>Action</strong>:</p>
+<pre><code class="language-bash">cd /home/mm/map2-audio/juce-engine
+grep -A 20 &quot;class Peavey5150Processor&quot; Source/Peavey5150Processor.h
+</code></pre>
+<p><strong>Check for</strong>:<br>
+- prepare() method signature<br>
+- processBlock() method signature<br>
+- Parameter getters/setters</p>
+<p><strong>Adapt PluginProcessor.cpp</strong> based on actual API.</p>
+<p><strong>Update STATE.md</strong> with findings.</p>
+<hr>
+<h3 id="step-55-add-to-parent-cmakeliststxt">Step 5.5 — Add to Parent CMakeLists.txt</h3>
+<p><strong>Action</strong>: Edit <code>/home/mm/map2-audio/juce-engine/CMakeLists.txt</code></p>
+<p><strong>Add near end</strong> (after map2_audio_engine definition, before install section):</p>
+<pre><code class="language-cmake"># ========================================
+# VST3 Plugins (Native Processors)
+# ========================================
+add_subdirectory(Peavey5150Plugin)
+</code></pre>
+<p><strong>Verify</strong>:</p>
+<pre><code class="language-bash">grep &quot;add_subdirectory(Peavey5150Plugin)&quot; CMakeLists.txt
+</code></pre>
+<p><strong>Update STATE.md</strong>:</p>
+<pre><code class="language-markdown">## Current State
+- Added Peavey5150Plugin to parent CMakeLists.txt
+
+## Next Step
+- Build Peavey5150Plugin
+</code></pre>
+<hr>
+<h3 id="step-56-build-peavey5150plugin">Step 5.6 — Build Peavey5150Plugin</h3>
+<p><strong>Action</strong>:</p>
+<pre><code class="language-bash">cd /home/mm/map2-audio/juce-engine
+
+# Reconfigure (picks up new subdirectory)
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++
+
+# Build
+cmake --build build --target Peavey5150Plugin -j 2&gt;&amp;1 | tee ../build-notes/07-peavey5150-build-log.txt
+</code></pre>
+<p><strong>Verify</strong>:</p>
+<pre><code class="language-bash">echo $?  # Check exit code
+
+# Find VST3
+find build -type d -name &quot;Peavey5150Plugin.vst3&quot; -print
+</code></pre>
+<p><strong>If build fails</strong>: See Failure Handling section below.</p>
+<p><strong>Update STATE.md</strong>:</p>
+<pre><code class="language-markdown">## Current State
+- Built Peavey5150Plugin successfully (or document failure)
+
+## Next Step
+- Copy to VSTs-MAP2/
+</code></pre>
+<hr>
+<h3 id="step-57-copy-to-output">Step 5.7 — Copy to Output</h3>
+<p><strong>Action</strong>:</p>
+<pre><code class="language-bash">VST3_PATH=$(find build -type d -name &quot;Peavey5150Plugin.vst3&quot; -print -quit)
+cp -a &quot;$VST3_PATH&quot; /home/mm/map2-audio/VSTs-MAP2/
+
+ls -lah /home/mm/map2-audio/VSTs-MAP2/Peavey5150Plugin.vst3
+</code></pre>
+<p><strong>Update STATE.md</strong>:</p>
+<pre><code class="language-markdown">## Current State
+- Copied Peavey5150Plugin.vst3 to VSTs-MAP2/
+
+## Phase 2 Status
+✅ COMPLETE - New plugin wrapper pattern proven
+
+## Next Step
+- Begin Phase 3: Automate remaining processors
+</code></pre>
+<p><strong>Checkpoint</strong>: Commit all changes, tag as <code>phase2-complete</code></p>
+<hr>
+<h2 id="stage-6-phase-3-automation">Stage 6 — Phase 3 Automation</h2>
+<h3 id="step-61-create-pluginsjson">Step 6.1 — Create plugins.json</h3>
+<p><strong>Action</strong>:</p>
+<pre><code class="language-bash">cat &gt; /home/mm/map2-audio/build-notes/plugins.json &lt;&lt; 'EOF'
+[
+  {
+    &quot;name&quot;: &quot;WDFAmpPlugin&quot;,
+    &quot;processorClass&quot;: &quot;N/A&quot;,
+    &quot;pluginCode&quot;: &quot;Wdfa&quot;,
+    &quot;productName&quot;: &quot;WDF Amp Simulator&quot;,
+    &quot;status&quot;: &quot;existing&quot;,
+    &quot;cmakeTarget&quot;: &quot;WDFAmpPlugin&quot;,
+    &quot;expectedVst3Name&quot;: &quot;WDFAmpPlugin.vst3&quot;
+  },
+  {
+    &quot;name&quot;: &quot;Peavey5150Plugin&quot;,
+    &quot;processorClass&quot;: &quot;Peavey5150Processor&quot;,
+    &quot;pluginCode&quot;: &quot;P515&quot;,
+    &quot;productName&quot;: &quot;Peavey 5150 Block Letter&quot;,
+    &quot;status&quot;: &quot;done&quot;,
+    &quot;cmakeTarget&quot;: &quot;Peavey5150Plugin&quot;,
+    &quot;expectedVst3Name&quot;: &quot;Peavey5150Plugin.vst3&quot;
+  },
+  {
+    &quot;name&quot;: &quot;EventideH9Plugin&quot;,
+    &quot;processorClass&quot;: &quot;EventideH9Processor&quot;,
+    &quot;pluginCode&quot;: &quot;Eh9p&quot;,
+    &quot;productName&quot;: &quot;Eventide H9&quot;,
+    &quot;status&quot;: &quot;todo&quot;,
+    &quot;cmakeTarget&quot;: &quot;EventideH9Plugin&quot;,
+    &quot;expectedVst3Name&quot;: &quot;EventideH9Plugin.vst3&quot;
+  },
+  {
+    &quot;name&quot;: &quot;DelayPlugin&quot;,
+    &quot;processorClass&quot;: &quot;DelayProcessor&quot;,
+    &quot;pluginCode&quot;: &quot;Mdly&quot;,
+    &quot;productName&quot;: &quot;MAP2 Delay&quot;,
+    &quot;status&quot;: &quot;todo&quot;,
+    &quot;cmakeTarget&quot;: &quot;DelayPlugin&quot;,
+    &quot;expectedVst3Name&quot;: &quot;DelayPlugin.vst3&quot;
+  }
+]
+EOF
+</code></pre>
+<p><strong>NOTE</strong>: Add remaining 15 processors to this JSON with unique pluginCode values.</p>
+<p><strong>Verify</strong>:</p>
+<pre><code class="language-bash">jq . build-notes/plugins.json  # Check valid JSON
+</code></pre>
+<p><strong>Update STATE.md</strong>:</p>
+<pre><code class="language-markdown">## Current State
+- Created plugins.json with 4 initial entries
+- TODO: Add remaining 15 processors
+
+## Next Step
+- Create automation script build_vst3_all.sh
+</code></pre>
+<hr>
+<h3 id="step-62-create-build-automation-script">Step 6.2 — Create Build Automation Script</h3>
+<p><strong>Action</strong>: Create <code>/home/mm/map2-audio/scripts/build_vst3_all.sh</code></p>
+<pre><code class="language-bash">#!/usr/bin/env bash
+set -euo pipefail
+
+###############################################################################
+# MAP2 VST3 Build Automation Script
+# Purpose: Build all MAP2 native processor VST3 plugins
+# Usage: ./scripts/build_vst3_all.sh [clang|gcc]
+###############################################################################
+
+TOOLCHAIN=&quot;${1:-clang}&quot;
+REPO_ROOT=&quot;/home/mm/map2-audio&quot;
+JUCE_ENGINE=&quot;$REPO_ROOT/juce-engine&quot;
+BUILD_DIR=&quot;$JUCE_ENGINE/build&quot;
+OUT_DIR=&quot;$REPO_ROOT/VSTs-MAP2&quot;
+INV=&quot;$REPO_ROOT/build-notes/plugins.json&quot;
+LOG_DIR=&quot;$REPO_ROOT/build-logs&quot;
+SUMMARY=&quot;$REPO_ROOT/build-notes/08-build-summary.md&quot;
+
+mkdir -p &quot;$OUT_DIR&quot; &quot;$LOG_DIR&quot; &quot;$REPO_ROOT/build-notes&quot;
+
+# Check jq
+if ! command -v jq &gt;/dev/null 2&gt;&amp;1; then
+  echo &quot;ERROR: jq not found. Install with: sudo dnf install jq&quot; &gt;&amp;2
+  exit 1
+fi
+
+# Set compiler
+if [[ &quot;$TOOLCHAIN&quot; == &quot;clang&quot; ]]; then
+  CC=clang
+  CXX=clang++
+elif [[ &quot;$TOOLCHAIN&quot; == &quot;gcc&quot; ]]; then
+  CC=gcc
+  CXX=g++
+else
+  echo &quot;ERROR: toolchain must be clang or gcc&quot; &gt;&amp;2
+  exit 1
+fi
+
+# Generator
+GEN=&quot;Ninja&quot;
+if ! command -v ninja &gt;/dev/null 2&gt;&amp;1; then
+  GEN=&quot;Unix Makefiles&quot;
+fi
+
+echo &quot;=========================================&quot;
+echo &quot;MAP2 VST3 Build - $(date)&quot;
+echo &quot;Toolchain: $CC/$CXX&quot;
+echo &quot;Generator: $GEN&quot;
+echo &quot;=========================================&quot;
+
+# Configure CMake (once)
+cd &quot;$JUCE_ENGINE&quot;
+echo &quot;Configuring CMake...&quot;
+cmake -B &quot;$BUILD_DIR&quot; -G &quot;$GEN&quot; \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_COMPILER=&quot;$CC&quot; \
+  -DCMAKE_CXX_COMPILER=&quot;$CXX&quot; \
+  || { echo &quot;ERROR: CMake configure failed&quot;; exit 1; }
+
+# Initialize summary
+echo &quot;# VST3 Build Summary&quot; &gt; &quot;$SUMMARY&quot;
+echo &quot;&quot; &gt;&gt; &quot;$SUMMARY&quot;
+echo &quot;**Date**: $(date -I)&quot; &gt;&gt; &quot;$SUMMARY&quot;
+echo &quot;**Toolchain**: $CC/$CXX&quot; &gt;&gt; &quot;$SUMMARY&quot;
+echo &quot;&quot; &gt;&gt; &quot;$SUMMARY&quot;
+echo &quot;| Plugin | Target | Status | Artifact | Notes |&quot; &gt;&gt; &quot;$SUMMARY&quot;
+echo &quot;|--------|--------|--------|----------|-------|&quot; &gt;&gt; &quot;$SUMMARY&quot;
+
+# Helper: find VST3 output
+find_vst3() {
+  local vst3name=&quot;$1&quot;
+  local hit
+  hit=&quot;$(find &quot;$BUILD_DIR&quot; -type d -name &quot;$vst3name&quot; -print -quit 2&gt;/dev/null || true)&quot;
+  if [[ -n &quot;$hit&quot; ]]; then
+    echo &quot;$hit&quot;
+    return 0
+  fi
+  return 1
+}
+
+# Process each plugin
+jq -c '.[] | select(.status != &quot;skip&quot;)' &quot;$INV&quot; | while read -r item; do
+  name=&quot;$(jq -r '.name' &lt;&lt;&lt;&quot;$item&quot;)&quot;
+  target=&quot;$(jq -r '.cmakeTarget' &lt;&lt;&lt;&quot;$item&quot;)&quot;
+  vst3name=&quot;$(jq -r '.expectedVst3Name' &lt;&lt;&lt;&quot;$item&quot;)&quot;
+  status=&quot;$(jq -r '.status' &lt;&lt;&lt;&quot;$item&quot;)&quot;
+
+  log=&quot;$LOG_DIR/${name}.log&quot;
+  echo &quot;&quot; | tee -a &quot;$log&quot;
+  echo &quot;=========================================&quot; | tee -a &quot;$log&quot;
+  echo &quot;Building: $name ($target)&quot; | tee -a &quot;$log&quot;
+  echo &quot;Status: $status&quot; | tee -a &quot;$log&quot;
+  echo &quot;=========================================&quot; | tee -a &quot;$log&quot;
+
+  # Build
+  set +e
+  cmake --build &quot;$BUILD_DIR&quot; --target &quot;$target&quot; -j &gt;&gt;&quot;$log&quot; 2&gt;&amp;1
+  rc=$?
+  set -e
+
+  if [[ $rc -ne 0 ]]; then
+    echo &quot;| $name | $target | ❌ FAIL |  | See $log |&quot; &gt;&gt; &quot;$SUMMARY&quot;
+    echo &quot;ERROR: Build failed for $name&quot; | tee -a &quot;$log&quot;
+    continue
+  fi
+
+  # Find VST3
+  if ! artifact_path=&quot;$(find_vst3 &quot;$vst3name&quot;)&quot;; then
+    echo &quot;| $name | $target | ⚠️  BUILT |  | VST3 not found under $BUILD_DIR |&quot; &gt;&gt; &quot;$SUMMARY&quot;
+    echo &quot;WARNING: VST3 not found for $name&quot; | tee -a &quot;$log&quot;
+    continue
+  fi
+
+  # Copy to output
+  dest=&quot;$OUT_DIR/$vst3name&quot;
+  rm -rf &quot;$dest&quot;
+  cp -a &quot;$artifact_path&quot; &quot;$dest&quot;
+
+  echo &quot;| $name | $target | ✅ OK | $dest |  |&quot; &gt;&gt; &quot;$SUMMARY&quot;
+  echo &quot;SUCCESS: $name → $dest&quot; | tee -a &quot;$log&quot;
+done
+
+echo &quot;&quot;
+echo &quot;=========================================&quot;
+echo &quot;Build complete!&quot;
+echo &quot;Summary: $SUMMARY&quot;
+echo &quot;Logs: $LOG_DIR/&quot;
+echo &quot;Output: $OUT_DIR/&quot;
+echo &quot;=========================================&quot;
+</code></pre>
+<p><strong>Make executable</strong>:</p>
+<pre><code class="language-bash">chmod +x /home/mm/map2-audio/scripts/build_vst3_all.sh
+</code></pre>
+<p><strong>Verify</strong>:</p>
+<pre><code class="language-bash">bash -n /home/mm/map2-audio/scripts/build_vst3_all.sh  # Syntax check
+</code></pre>
+<p><strong>Update STATE.md</strong>:</p>
+<pre><code class="language-markdown">## Current State
+- Created build_vst3_all.sh automation script
+- Script builds all plugins in plugins.json
+- Writes summary to build-notes/08-build-summary.md
+
+## Next Step
+- Test script on existing plugins (WDFAmpPlugin, Peavey5150Plugin)
+</code></pre>
+<hr>
+<h3 id="step-63-test-automation-script">Step 6.3 — Test Automation Script</h3>
+<p><strong>Action</strong>:</p>
+<pre><code class="language-bash">cd /home/mm/map2-audio
+./scripts/build_vst3_all.sh clang
+</code></pre>
+<p><strong>Verify</strong>:</p>
+<pre><code class="language-bash">cat build-notes/08-build-summary.md
+ls -lah VSTs-MAP2/
+</code></pre>
+<p><strong>Expected</strong>:<br>
+- Summary shows ✅ for WDFAmpPlugin and Peavey5150Plugin<br>
+- VSTs-MAP2/ contains both .vst3 directories</p>
+<p><strong>Update STATE.md</strong>:</p>
+<pre><code class="language-markdown">## Current State
+- Tested build automation script
+- Successfully built existing plugins via automation
+
+## Phase 3 Status
+🔄 IN PROGRESS - Automation proven, need to add remaining processors
+
+## Next Step
+- Complete plugins.json with all 19 processors
+- Create plugin wrappers for remaining processors (can be scripted)
+</code></pre>
+<hr>
+<h2 id="stage-7-scale-to-all-processors">Stage 7 — Scale to All Processors</h2>
+<p><strong>NOTE</strong>: This stage would involve:<br>
+1. Adding all 19 processors to <code>plugins.json</code> with unique plugin codes<br>
+2. Creating a script to generate plugin wrapper directories<br>
+3. Running <code>build_vst3_all.sh</code> for all</p>
+<p><strong>This is mechanical work</strong>. The pattern is established. An AI can:<br>
+- Loop through processors<br>
+- Copy Peavey5150Plugin template<br>
+- Update names/codes<br>
+- Build each</p>
+<hr>
+<h2 id="failure-handling-rules">Failure Handling Rules</h2>
+<h3 id="when-a-build-fails">When a Build Fails</h3>
+<ol>
+<li>
+<p><strong>Capture error</strong>:<br>
+<code>bash
+   tail -50 build-logs/&lt;Plugin&gt;.log</code></p>
+</li>
+<li>
+<p><strong>Identify root cause</strong>:<br>
+   - Missing include: Check processor class location<br>
+   - Link error: Missing JUCE module<br>
+   - API mismatch: Processor class API doesn't match wrapper expectations</p>
+</li>
+<li>
+<p><strong>Apply minimal fix</strong>:<br>
+   - Don't refactor unrelated code<br>
+   - Fix only the blocker</p>
+</li>
+<li>
+<p><strong>Document</strong>:<br>
+<code>markdown
+   ## Failure: &lt;PluginName&gt;
+   **Error**: &lt;brief description&gt;
+   **Root cause**: &lt;analysis&gt;
+   **Fix applied**: &lt;what you changed&gt;
+   **Result**: &lt;success or next blocker&gt;</code></p>
+</li>
+<li>
+<p><strong>Retry</strong>:<br>
+<code>bash
+   cmake --build build --target &lt;Plugin&gt; -j</code></p>
+</li>
+<li>
+<p><strong>Update plugins.json</strong>:<br>
+<code>json
+   {
+     "name": "FailedPlugin",
+     "status": "blocked",
+     "notes": "Missing dependency XYZ"
+   }</code></p>
+</li>
+</ol>
+<hr>
+<h2 id="validation-optional-stage-8">Validation (Optional - Stage 8)</h2>
+<h3 id="if-pluginval-is-available">If pluginval is Available</h3>
+<pre><code class="language-bash"># Download pluginval (Linux)
+wget https://github.com/Tracktion/pluginval/releases/download/latest_release/pluginval_Linux.zip
+unzip pluginval_Linux.zip
+chmod +x pluginval
+
+# Validate all VST3s
+for vst3 in VSTs-MAP2/*.vst3; do
+  echo &quot;Validating $vst3...&quot;
+  ./pluginval --validate-in-process --verbose --vst3 &quot;$vst3&quot; \
+    2&gt;&amp;1 | tee &quot;build-logs/$(basename &quot;$vst3&quot; .vst3)-validation.log&quot;
+done
+</code></pre>
+<h3 id="manual-load-test">Manual Load Test</h3>
+<ol>
+<li>Install a VST3 host (e.g., Reaper, Ardour, Carla)</li>
+<li>Point host to <code>VSTs-MAP2/</code></li>
+<li>Load each plugin</li>
+<li>Test basic parameter changes</li>
+<li>Verify no crashes</li>
+</ol>
+<hr>
+<h2 id="deliverables-checklist">Deliverables Checklist</h2>
+<p>When complete, you should have:</p>
+<ul>
+<li>[ ] <code>VSTs-MAP2/</code> folder with 19+ .vst3 plugins</li>
+<li>[ ] <code>build-notes/00-environment.md</code></li>
+<li>[ ] <code>build-notes/01-processor-inventory.md</code></li>
+<li>[ ] <code>build-notes/02-wdfamp-analysis.md</code></li>
+<li>[ ] <code>build-notes/03-build-strategy.md</code></li>
+<li>[ ] <code>build-notes/04-output-layout.md</code></li>
+<li>[ ] <code>build-notes/05-pilot-build-log.txt</code></li>
+<li>[ ] <code>build-notes/07-peavey5150-build-log.txt</code></li>
+<li>[ ] <code>build-notes/08-build-summary.md</code></li>
+<li>[ ] <code>build-notes/plugins.json</code></li>
+<li>[ ] <code>build-notes/STATE.md</code> (always current)</li>
+<li>[ ] <code>scripts/build_vst3_all.sh</code></li>
+<li>[ ] <code>build-logs/</code> with per-plugin logs</li>
+<li>[ ] (Optional) Validation logs</li>
+</ul>
+<hr>
+<h2 id="continuance-notes-for-future-ais">Continuance Notes for Future AIs</h2>
+<h3 id="if-picking-up-mid-stream">If Picking Up Mid-Stream</h3>
+<ol>
+<li>
+<p><strong>Read <code>build-notes/STATE.md</code> first</strong> - it tells you exactly where we are</p>
+</li>
+<li>
+<p><strong>Check plugins.json</strong> - see which plugins are done/todo/blocked</p>
+</li>
+<li>
+<p><strong>Review build-notes/</strong> - understand decisions made</p>
+</li>
+<li>
+<p><strong>Run status check</strong>:<br>
+<code>bash
+   ls -lah VSTs-MAP2/
+   jq '.[] | select(.status == "todo")' build-notes/plugins.json</code></p>
+</li>
+<li>
+<p><strong>Resume next step</strong> from STATE.md</p>
+</li>
+</ol>
+<h3 id="common-recovery-scenarios">Common Recovery Scenarios</h3>
+<p><strong>Scenario</strong>: Build directory corrupted</p>
+<pre><code class="language-bash">cd /home/mm/map2-audio/juce-engine
+rm -rf build
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++
+</code></pre>
+<p><strong>Scenario</strong>: Lost which plugins are built</p>
+<pre><code class="language-bash">ls VSTs-MAP2/*.vst3 | sed 's|VSTs-MAP2/||; s|\.vst3||'
+# Update plugins.json status to match
+</code></pre>
+<p><strong>Scenario</strong>: CMake cache issues</p>
+<pre><code class="language-bash">rm -rf juce-engine/build/CMakeCache.txt
+cmake -B juce-engine/build ...
+</code></pre>
+<hr>
+<h2 id="references">References</h2>
+<ul>
+<li>JUCE CMake API: https://github.com/juce-framework/JUCE/blob/master/docs/CMake%20API.md</li>
+<li>VST3 SDK: https://github.com/steinbergmedia/vst3sdk</li>
+<li>pluginval: https://github.com/Tracktion/pluginval</li>
+<li>MAP2 Audio Engine: <code>juce-engine/Source/</code></li>
+</ul>
+<hr>
+<p><strong>Document Version</strong>: 1.0<br>
+<strong>Last Updated</strong>: 2026-02-17<br>
+<strong>Compatible with</strong>: MAP2 Audio Platform (JUCE 8.0.0, CMake 3.22+, Linux)</p>

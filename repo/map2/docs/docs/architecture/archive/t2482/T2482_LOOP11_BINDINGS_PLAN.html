@@ -1,0 +1,190 @@
+<h1 id="t2482-ship-loop-11-phase-3-p34-bindings-region-plan-iter-101-audit">T2482 SHIP loop 11 — Phase 3 P3.4 Bindings region plan (iter 101 audit)</h1>
+<p><strong>Date:</strong> 2026-05-01 (iter 101, SHIP loop 11 start).<br>
+<strong>Goal:</strong> Land the foundational pieces of P3.4 — the <strong>Bindings region</strong> of MIDI Services. Like loop 10, 10 iters can't deliver every sub-feature; loop 11 ships the <strong>filter-first list + read detail + minimal create + enable/disable toggle</strong>. Full mutation authoring (replace source/target descriptors, batch ops, version history) queues for loop 12+.<br>
+<strong>Selected over:</strong> P3.5 Routing region (per the iter-100 closing log recommendation).</p>
+<hr>
+<h2 id="1-backend-contract-no-changes-in-loop-11">1. Backend contract (no changes in loop 11)</h2>
+<p>The canonical authority is already complete. The backend ships every endpoint loop 11 needs:</p>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Route</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET</code></td>
+<td><code>/api/midi/bindings/count</code></td>
+<td>Global total (already used by Overview)</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/api/midi/bindings</code></td>
+<td>List, filter-required (consumer / device / scope)</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/api/midi/bindings/{id}</code></td>
+<td>Read one</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/midi/bindings</code></td>
+<td>Create (Pydantic <code>MidiBindingCreate</code>)</td>
+</tr>
+<tr>
+<td><code>PATCH</code></td>
+<td><code>/api/midi/bindings/{id}</code></td>
+<td>Partial update (Pydantic <code>MidiBindingUpdate</code>)</td>
+</tr>
+<tr>
+<td><code>DELETE</code></td>
+<td><code>/api/midi/bindings/{id}</code></td>
+<td>Hard delete</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/midi/bindings/{id}/enable</code></td>
+<td>Enable convenience</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/midi/bindings/{id}/disable</code></td>
+<td>Disable convenience</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Critical filter constraint</strong> (per <code>app/services/midi/routes.py:108</code>): <code>GET /bindings</code> returns 400 if the request carries no filter. The frontend MUST commit to a filter before fetching. This shapes the iter-103 list page architecture.</p>
+<p><strong>Vocabularies</strong> (from <code>app/services/midi/schemas.py</code>):<br>
+- <code>BindingConsumerType</code>: snapshot, brain_slot, plugin_param, global_param, performance_preset, device_pack, transport, tesira_ttp, gpio, macro<br>
+- <code>BindingSourceType</code>: midi_cc, midi_note, midi_pc, midi_nrpn, midi_sysex, midi_clock, midi_aftertouch, midi_pitchbend, midi_channel_pressure, ttp_subscription, gpio_input, string_command<br>
+- <code>BindingTargetType</code>: engine_param, engine_command, snapshot_action, brain_slot, device_command, macro, gpio_output<br>
+- <code>BindingScope</code>: global, snapshot, node, cluster</p>
+<hr>
+<h2 id="2-loop-11-scope-iters-101-110">2. Loop 11 scope (iters 101-110)</h2>
+<table>
+<thead>
+<tr>
+<th>Iter</th>
+<th>Sub-phase</th>
+<th>Goal</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>101</td>
+<td>(this doc)</td>
+<td>Audit + plan</td>
+</tr>
+<tr>
+<td>102</td>
+<td>API client</td>
+<td>New <code>web/src/map2/clients/midiBindings.ts</code> — TanStack-Query-friendly fetch wrappers around all 8 endpoints. Typed against the existing schema vocabularies.</td>
+</tr>
+<tr>
+<td>103</td>
+<td>Filter-first list page</td>
+<td>New <code>MidiServicesBindingsPage.tsx</code> at <code>/midi/bindings</code> — Carbon <code>Form</code> with consumer-type / device / scope dropdown filter, <code>Search</code> for free-text consumer_id, then a Carbon <code>DataTable</code> of matching binding rows. Empty state guides the operator to pick a filter.</td>
+</tr>
+<tr>
+<td>104</td>
+<td>DataTable polish</td>
+<td>Inline enable/disable toggle (<code>Toggle</code>) per row; edit + delete <code>OverflowMenu</code> per row. Edit + delete are wired to a confirm modal; toggle posts to /enable or /disable directly.</td>
+</tr>
+<tr>
+<td>105</td>
+<td>Detail/edit modal</td>
+<td><code>BindingEditDrawer.tsx</code> — Carbon <code>Modal</code> shell with read-only fields (binding_id, timestamps, author) + editable fields (consumer_label, source_descriptor JSON, target_descriptor JSON, scope, scope_id, device_id, enabled). Form validation against the Pydantic vocabularies.</td>
+</tr>
+<tr>
+<td>106</td>
+<td>Create flow</td>
+<td>"Add binding" button on the list page opens <code>BindingCreateDrawer.tsx</code> — same Modal shell, all fields editable, consumer-type-aware default descriptors.</td>
+</tr>
+<tr>
+<td>107</td>
+<td>Routing region scaffold</td>
+<td>NEW <code>/midi/routing</code> page — placeholder for P3.5 (deferred to loop 12+). This iter just lands the route mount + Carbon shell so the nav has a placeholder.</td>
+</tr>
+<tr>
+<td>108</td>
+<td>Tests</td>
+<td>Vitest test suites for the new pages: BindingsPage filter validation, DataTable rendering, Edit modal field validation.</td>
+</tr>
+<tr>
+<td>109</td>
+<td>Overview integration</td>
+<td>Wire the Overview page Tile cards as deep-links: clicking Bindings card navigates to <code>/midi/bindings</code>. Clicking Routing navigates to <code>/midi/routing</code>. Devices already cross-links.</td>
+</tr>
+<tr>
+<td>110</td>
+<td>Roll-up</td>
+<td>SHIP loop 11 closing log + Phase 3 readiness gate v8.</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="3-key-design-decisions-locked-for-loop-11">3. Key design decisions (locked for loop 11)</h2>
+<h3 id="d1-filter-is-a-hard-requirement-not-a-show-all-by-default">D1: Filter is a hard requirement, not a "show all by default"</h3>
+<p>The backend explicitly rejects unfiltered queries (see §1). The list page's empty state actively guides the operator to pick a filter — no hidden default that would silently return only one slice.</p>
+<h3 id="d2-sourcetarget-descriptors-edited-as-json-in-loop-11">D2: Source/target descriptors edited as JSON in loop 11</h3>
+<p>The <code>source_descriptor</code> and <code>target_descriptor</code> are <code>dict[str, Any]</code> — the schema doesn't constrain them. Per-source-type structured editors (e.g., a CC-number picker for <code>midi_cc</code>) are out of scope for loop 11 and queue for loop 12+. Iter 105 ships a JSON textarea with on-blur validation.</p>
+<h3 id="d3-per-row-enabledisable-uses-the-dedicated-enable-disable-routes">D3: Per-row enable/disable uses the dedicated /enable + /disable routes</h3>
+<p>These exist for a reason — they bypass the full PATCH validation and just flip the boolean. Iter 104 uses them directly so a quick toggle doesn't risk a schema-validation error from elsewhere in the row.</p>
+<h3 id="d4-edit-create-live-in-a-carbon-modal-not-a-dedicated-route">D4: Edit + create live in a Carbon Modal, not a dedicated route</h3>
+<p>Per the iter-50 reality audit pattern — a modal keeps the operator in the list context. The existing per-device editor pattern (e.g., <code>MaschineMidiMapPage</code>) uses inline panels because it owns its own state authority; the canonical bindings authority is global, so a modal is the right scope.</p>
+<h3 id="d5-routing-region-scaffold-lands-in-loop-11-iter-107-but-deferred-to-loop-12">D5: Routing region scaffold lands in loop 11 (iter 107) but deferred to loop 12+</h3>
+<p>Iter 107 is a 30-line placeholder so the nav has a <code>/midi/routing</code> route mount and the Overview deep-link works. The actual matrix UI (cluster peers, source→consumer routing) is loop 12+ work.</p>
+<h3 id="d6-carbon-only-continued-from-loop-10-d5">D6: Carbon-only (continued from loop 10 D5)</h3>
+<p>Every new component uses <code>@carbon/react</code>. No MUI, no Phosphor, no inline color styles.</p>
+<hr>
+<h2 id="4-risks-mitigations">4. Risks + mitigations</h2>
+<table>
+<thead>
+<tr>
+<th>Risk</th>
+<th>Likelihood</th>
+<th>Mitigation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>JSON descriptor textarea is unfriendly for non-engineers</td>
+<td>high</td>
+<td>Acknowledged limitation. Loop 12+ ships per-source-type structured editors. Iter 105 surfaces JSON-parse errors clearly.</td>
+</tr>
+<tr>
+<td>The list page becomes slow with 1000+ bindings</td>
+<td>low</td>
+<td>All filters narrow server-side; no scope returns ALL rows. <code>enabled_only</code> further narrows. Carbon DataTable handles ~10k rows comfortably.</td>
+</tr>
+<tr>
+<td>Filter UX confusion ("which filter should I use?")</td>
+<td>medium</td>
+<td>Iter 103 ships an empty-state explainer + the Overview deep-link from the Bindings Tile pre-selects a sensible default (consumer_type=plugin_param).</td>
+</tr>
+<tr>
+<td>New mutation surfaces conflict with Snapshot Editor inline editors</td>
+<td>low</td>
+<td>Snapshot Editor inline editors already write through the canonical authority — they share the same backend. The list page just exposes a different view of the same data.</td>
+</tr>
+<tr>
+<td>Carbon Modal portal interferes with React Router lazy-load boundary</td>
+<td>low</td>
+<td>The existing per-device pages (e.g., MidiHubPage) use Carbon Modals inside lazy routes without issue.</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="5-cross-references">5. Cross-references</h2>
+<ul>
+<li>T2482 epic Phase 3 design: <code>docs/architecture/MIDI_SERVICES.md</code> §4 (P3.4 sub-phase)</li>
+<li>iter-100 SHIP loop 10 closing log: where P3.4 was queued as the next loop's recommendation</li>
+<li>backend authority: <code>app/services/midi/routes.py</code> (8 endpoints) + <code>app/services/midi/schemas.py</code> (vocabularies) + <code>app/services/midi/authority.py</code></li>
+<li>iter-91 Phase 3 plan (precedent): <code>docs/architecture/T2482_LOOP10_PHASE3_PLAN.md</code></li>
+<li>iter-97 Devices region audit (precedent): <code>docs/architecture/T2482_LOOP10_ITER97_DEVICES_AUDIT.md</code></li>
+<li>existing iter-98 <code>useDevicePackBindings.ts</code> pattern: queryKey scheme + 5s refetchInterval baseline</li>
+<li>standing UI standard: <code>docs/design/CARBON_CONFORMANCE_STANDARD.md</code></li>
+</ul>

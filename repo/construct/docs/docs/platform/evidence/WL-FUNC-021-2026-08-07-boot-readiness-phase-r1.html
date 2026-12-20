@@ -1,0 +1,50 @@
+<h1 id="wl-func-021-boot-readiness-startup-phase-audit-2026-08-07">WL-FUNC-021 — boot-readiness startup phase audit (2026-08-07)</h1>
+<h2 id="audit">Audit</h2>
+<p><code>boot_readiness</code> runs on every role-0 node. Its source probe batch can invoke<br>
+<code>systemctl</code>, read the Nebula overlay address, inspect the shared substrate and<br>
+directory store, and perform an etcd TCP check. Its supplementary batch can<br>
+open the directory, fork up to 24 bounded <code>ping</code> processes, and probe local<br>
+services. These are synchronous operations and are therefore dispatched on a<br>
+blocking task.</p>
+<p>The existing implementation already contains the appropriate steady-state<br>
+containment: fabric, ping, and service groups retain their last observation;<br>
+failed groups retry at bounded 4/8/16/32/60-second intervals; healthy groups<br>
+recheck after 10 seconds; and the two-second publication heartbeat is retained<br>
+for readiness consumers. That heartbeat was intentionally not coalesced in<br>
+this audit because its timestamp/freshness behavior is part of the boot-status<br>
+contract.</p>
+<p>The remaining common-mode risk was startup: every seat entered the first full<br>
+blocking batch immediately after the worker started, then anchored its recurring<br>
+two-second loop to that same startup boundary. A fleet restart could therefore<br>
+fork the same helper processes and issue the same filesystem/network probes in<br>
+lockstep.</p>
+<h2 id="change">Change</h2>
+<p><code>crates/mesh/mackesd/src/workers/boot_readiness.rs</code> now derives a stable FNV-1a<br>
+phase from the node identity. The first batch waits for the existing interval<br>
+minus that phase, with a maximum phase window of 1.5 seconds. Consequently,<br>
+the first probe remains due within the original two-second freshness deadline,<br>
+while identified seats normally start at different deterministic offsets.<br>
+The delay is shutdown-aware; an empty identity retains a zero hash phase and<br>
+does not introduce identity-dependent behavior. Subsequent ticks retain their<br>
+existing cadence and all prior retry/cache semantics.</p>
+<h2 id="verification">Verification</h2>
+<p>The first focused lane was attempted on <code>.90</code>:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.90 MCNF_BUILD_SLOT=boot-readiness-phase-r1 \
+install-helpers/xcp-build.sh cargo test -p mackesd --lib \
+workers::boot_readiness::tests:: --features async-services --locked -- --nocapture
+</code></pre>
+<p>It stopped during the cold dependency build with <code>No space left on device</code><br>
+before compiling the worker. The same disposable source snapshot was routed to<br>
+BigBoy with incremental artifacts disabled:</p>
+<pre><code class="language-text">CARGO_INCREMENTAL=0 MCNF_BUILD_HOST=172.20.0.130 \
+MCNF_BUILD_SLOT=boot-readiness-phase-r2 \
+install-helpers/xcp-build.sh cargo test -p mackesd --lib \
+workers::boot_readiness::tests:: --features async-services --locked -- --nocapture
+</code></pre>
+<p>Result: <strong>11 passed, 0 failed; 4,396 filtered out</strong>. This includes the new<br>
+<code>initial_phase_is_stable_bounded_and_preserves_probe_deadline</code> regression and<br>
+the existing backoff/cache classification tests. The farm build emitted<br>
+pre-existing warnings in unrelated modules; no error was reported for the<br>
+changed worker.</p>
+<p>No live seat was restarted or installed in this scoped audit, so post-install<br>
+CPU reduction remains a separate runtime acceptance gate.</p>

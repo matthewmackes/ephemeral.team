@@ -1,0 +1,139 @@
+<h1 id="contributing-to-mcnf">Contributing to MCNF</h1>
+<p>The operational rulebook is <a href="AI_GOVERNANCE.md"><code>AI_GOVERNANCE.md</code></a> — read its<br>
+locks (§1–§8) before changing anything load-bearing. The short version: the<br>
+substrate (Nebula / etcd / Syncthing / Bus / max-crypto) is <strong>locked</strong>, and the UI<br>
+is <strong>egui-native</strong> — one shell that owns the DRM/KMS seat directly (no Wayland<br>
+compositor); the single source of look is the shared <code>Style</code> in <code>mde-egui</code>, with<br>
+<code>mde-theme::brand</code> limited to licensed brand assets. Strict IBM Carbon as a<br>
+token/lint gate is retired<br>
+(§4). New code is glue over the existing crates, and a feature isn't done until<br>
+it's runtime-reachable with no stubs (§7).</p>
+<h2 id="build-prerequisites">Build prerequisites</h2>
+<blockquote>
+<p><strong>Canonical, full build environment + the build farm + every gotcha:</strong><br>
+<a href="docs/BUILD-ENVIRONMENT.md"><code>docs/BUILD-ENVIRONMENT.md</code></a>. This is the short version.</p>
+</blockquote>
+<p>Fedora (the target platform + the build-farm VMs):</p>
+<pre><code class="language-bash">sudo dnf install -y gcc gcc-c++ cmake mold pkg-config \
+  gtk3-devel alsa-lib-devel libxkbcommon-devel opus-devel protobuf-compiler
+</code></pre>
+<p><strong>EL9 / Rocky 9 (the actual dev host <code>172.20.145.192</code>) — two things bite:</strong><br>
+1. <code>opus-devel</code> is in <strong>CRB</strong>, not the default repos:<br>
+<code>sudo dnf --enablerepo=crb install -y opus-devel</code>.<br>
+2. Heavy local <code>cargo</code> (<code>build</code>/<code>test</code>/<code>clippy</code>) is <strong>guard-disabled</strong> on this<br>
+   dev host (<code>cargo-farm-guard.sh</code>) — build on the farm:<br>
+<code>install-helpers/xcp-build.sh cargo build --workspace</code>. (A fresh, unguarded<br>
+   EL9 box does build locally, but its gcc 11.5 rejects <code>mold</code> — <code>.cargo/config.toml</code><br>
+   selects it — so it needs <code>RUSTFLAGS="-C link-arg=-fuse-ld=gold"</code>. The farm VMs<br>
+   run gcc 15, so mold works there with no override.)</p>
+<ul>
+<li>Rust: MSRV <strong>1.85</strong> (the floor, CI-enforced); <code>rust-toolchain.toml</code> pins<br>
+<strong>1.94</strong> as the dev ceiling (softbuffer 0.4.8 breaks on 1.95 — see the<br>
+  file header).</li>
+<li>The vendored Opus tree needs <code>CMAKE_POLICY_VERSION_MINIMUM=3.5</code>;<br>
+<code>.cargo/config.toml</code> sets it, CI sets it explicitly.</li>
+<li>The workspace has ~40 crates (see <code>Cargo.toml</code> <code>members</code>). The former host<br>
+  Browser engine/helper workspaces are preserved in the standalone<br>
+<code>matthewmackes/magic-mesh-browser-stack</code> repository; this repository builds<br>
+  the typed <code>browser-vm</code> route and guest-image contract.</li>
+<li><strong>Offload heavy/parallel builds to the farm:</strong> <code>install-helpers/xcp-build.sh
+  cargo …</code> (routes to the farm); status via <code>install-helpers/farm.sh status</code>.</li>
+</ul>
+<h2 id="test-rules">Test rules</h2>
+<p>Run these on the farm (<code>install-helpers/xcp-build.sh cargo test …</code>, or<br>
+<code>xcp-build.sh gates</code> for the full pyramid) — local <code>cargo test</code> is guard-disabled.<br>
+The parallelism rules the farm applies:</p>
+<pre><code class="language-bash">cargo test --workspace --exclude mackesd          # parallel — everything else
+cargo test -p mackesd --features async-services -- --test-threads=1
+</code></pre>
+<p><strong>mackesd MUST run serially.</strong> Several of its tests mutate process-global env<br>
+(<code>std::env::set_var</code>) while siblings read it; in parallel the suite corrupts<br>
+<code>environ</code> and hangs (tracked: EFF-18). <code>--features async-services</code> is the<br>
+superset (compiles + runs the daemon-worker suites).</p>
+<p>Shared visual-token changes additionally require the relevant <code>mde-egui</code> tests;<br>
+brand-asset changes may run <code>cargo test -p mde-theme</code>. A token value changes<br>
+only with a matching test assertion (§4).</p>
+<h2 id="gates-all-must-pass-before-a-commit-lands">Gates (all must pass before a commit lands)</h2>
+<p>The cargo gates run on the <strong>farm</strong> — <code>install-helpers/xcp-build.sh gates</code> bundles<br>
+build + clippy + test (local <code>cargo</code> is guard-disabled by <code>cargo-farm-guard.sh</code>);<br>
+the <code>lint-*.sh</code> / <code>cargo deny</code> steps run locally. The always-on<br>
+<code>install-helpers/ci-gate.sh</code> runs the whole set on every <code>origin/master</code> advance.</p>
+<pre><code class="language-bash">cargo build --workspace --locked
+cargo clippy --workspace --all-targets     # crypto/unwrap lints are deny-level
+cargo fmt --all -- --check
+./install-helpers/ci-gate.sh policy        # maintained repository policy suite
+./install-helpers/lint-doc-supersession.sh # current-vs-historical guidance
+./install-helpers/lint-worklist.sh         # canonical WL-* worklist shape
+</code></pre>
+<p>CI (<code>.github/workflows/ci.yml</code>) remains the hosted required-check surface for<br>
+static repository gates. AI-run heavy builds, tests, and release evidence must<br>
+run through the farm with explicit host/slot provenance; the farm-to-GitHub<br>
+traceability work is tracked by <code>WL-CRIT-006</code>.</p>
+<h2 id="conventions-that-will-bite-you-if-skipped">Conventions that will bite you if skipped</h2>
+<ul>
+<li><strong>No raw hex / scattered metric literals</strong> outside the shared <code>mde-egui::Style</code><br>
+  path (§4). Use tokens; the maintained policy gate catches colours,<br>
+  review catches metrics.</li>
+<li><strong>No new MDE-private D-Bus names</strong> (§2). MDE-internal IPC rides <code>mde-bus</code><br>
+  (<code>action/&lt;prefix&gt;/&lt;verb&gt;</code> → <code>reply/&lt;ulid&gt;</code>); only FDO <code>org.freedesktop.*</code><br>
+  interop touches D-Bus.</li>
+<li><strong>Bus responders cap bodies</strong> at <code>ipc::MAX_RPC_BODY_BYTES</code> before parsing —<br>
+  follow the existing <code>poll_once</code> patterns when adding a surface.</li>
+<li><strong>Worker shell-outs go through <code>workers::proc</code></strong> (kill-on-timeout); a bare<br>
+<code>Command::output()</code> on a tick path pins a runtime thread when the child<br>
+  hangs (EFF-20).</li>
+<li><strong>UI is egui-native</strong> — surfaces render through <code>mde-egui</code> (eframe/wgpu; the<br>
+  shell owns the DRM/KMS seat directly, no Wayland compositor) using the shared<br>
+<code>Style</code>; use <code>mde-theme::brand</code> only for licensed brand assets. Browser page<br>
+  execution and chrome are guest-owned by the <code>browser-vm</code> workload and reach<br>
+  the shell only through VDI.</li>
+<li><strong>Crypto floor</strong> (§3): Ed25519 / AES-256-GCM / ChaCha20-Poly1305 / RSA-4096<br>
+  own keys / rustls. <code>cargo deny</code> bans openssl outright.</li>
+</ul>
+<h2 id="commits">Commits</h2>
+<p>Small, scoped, individually runtime-reachable + stub-free (§7). Why-not-what<br>
+messages. Pushing and releasing are operator-gated — don't push from<br>
+automation; RPM cuts stay operator-gated.</p>
+<h2 id="where-things-live">Where things live</h2>
+<table>
+<thead>
+<tr>
+<th>Area</th>
+<th>Path</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Build &amp; dev environment</strong> (canonical)</td>
+<td><a href="docs/BUILD-ENVIRONMENT.md"><code>docs/BUILD-ENVIRONMENT.md</code></a></td>
+</tr>
+<tr>
+<td>Build farm + IaC</td>
+<td><a href="docs/farm.md"><code>docs/farm.md</code></a> · <a href="infra/"><code>infra/</code></a></td>
+</tr>
+<tr>
+<td>Architecture map</td>
+<td><a href="docs/architecture.md"><code>docs/architecture.md</code></a></td>
+</tr>
+<tr>
+<td>Operator day-2 guide</td>
+<td><a href="ADMIN.md"><code>ADMIN.md</code></a></td>
+</tr>
+<tr>
+<td>Operator runbooks</td>
+<td><a href="docs/help/"><code>docs/help/</code></a></td>
+</tr>
+<tr>
+<td>Worklist (single tracker)</td>
+<td><a href="docs/platform/WORKLIST.md"><code>docs/platform/WORKLIST.md</code></a></td>
+</tr>
+<tr>
+<td>Audit reports</td>
+<td><a href="docs/COMPLIANCE.md"><code>docs/COMPLIANCE.md</code></a></td>
+</tr>
+<tr>
+<td>Design archive (historical)</td>
+<td><a href="docs/design/"><code>docs/design/</code></a></td>
+</tr>
+</tbody>
+</table>

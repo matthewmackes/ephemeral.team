@@ -1,0 +1,39 @@
+<h1 id="wl-func-021-mde-musicd-reconnect-loop-audit-2026-08-06">WL-FUNC-021 — mde-musicd reconnect-loop audit (2026-08-06)</h1>
+<h2 id="scope">Scope</h2>
+<p>This audit covers <code>crates/services/mde-musicd/src/reconnect.rs</code> and the<br>
+read-only engine call sites that consume its schedule and timeout constants.<br>
+No engine or worklist files were edited. The existing dirty changes in<br>
+<code>reconnect.rs</code> were preserved.</p>
+<h2 id="findings">Findings</h2>
+<ul>
+<li><code>reconnect_after_loss</code> in <code>engine.rs</code> caps mid-track recovery at<br>
+<code>MAX_MIDTRACK_RECONNECTS = 3</code>.</li>
+<li>Each reconnect attempt waits on the bounded <code>1s, 2s, 4s</code> schedule from<br>
+<code>backoff_delay_secs</code>, with an interruptible 100 ms sleep slice that checks<br>
+  the stop flag. There is no zero-delay retry path for the production<br>
+  constants (<code>DEFAULT_BASE_SECS = 1</code>, <code>DEFAULT_CAP_SECS = 60</code>).</li>
+<li>Resumed stream requests use the existing finite budgets from <code>reconnect.rs</code>:<br>
+  a 3-second connect timeout and a 30-second total request timeout. The<br>
+  engine regression fixture verifies that a provider which stalls after<br>
+  headers is rejected rather than pinning the decode thread.</li>
+<li>The initial live/radio stream intentionally has no body deadline because<br>
+  its body is expected to remain open. It is not a reconnect retry loop and<br>
+  is outside this scoped audit; changing it would require an engine change<br>
+  and would break live-stream playback semantics.</li>
+<li>The bounded decoder back-pressure wait is an 8 ms sleep while the ring is<br>
+  above its target, and it exits when stop is signalled. No unbounded busy<br>
+  polling or retry-driven CPU spike was found in the reconnect path.</li>
+</ul>
+<h2 id="verification">Verification</h2>
+<p>Farm lane <code>.50</code>, slot <code>music-reconnect-audit-r1</code>:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.50 MCNF_BUILD_SLOT=music-reconnect-audit-r1 \
+  install-helpers/xcp-build.sh cargo test -p mde-musicd reconnect --locked -- --nocapture
+</code></pre>
+<p>Result: <strong>8 passed, 0 failed</strong> (including the reconnect schedule, bounded<br>
+interruptible retry, stalled-after-headers timeout, and midstream resume<br>
+fixtures).</p>
+<h2 id="disposition">Disposition</h2>
+<p>No additional source patch was warranted in the authorized write scope. The<br>
+existing reconnect implementation is bounded and covered by executable tests;<br>
+the remaining live-stream body lifetime is intentional rather than an<br>
+unbounded retry or busy-poll loop.</p>

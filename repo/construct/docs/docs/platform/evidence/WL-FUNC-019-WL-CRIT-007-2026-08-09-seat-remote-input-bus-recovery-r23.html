@@ -1,0 +1,36 @@
+<h1 id="wl-func-019-wl-crit-007-seat-remote-input-bus-recovery-r23">WL-FUNC-019 / WL-CRIT-007 — seat remote-input Bus recovery (r23)</h1>
+<p>Date: 2026-08-09</p>
+<p>Production source: <code>crates/mesh/mackesd/src/workers/seat_remote_input.rs</code></p>
+<p>Source SHA-256:<br>
+<code>2a96d81a10a6426533b810b4eb5f437ae8ccf29e3bcb73381cf69e59cdb80ebf</code></p>
+<h2 id="correction">Correction</h2>
+<p><code>SeatRemoteInputWorker</code> no longer terminates successfully when its shared Bus<br>
+is absent or unopenable during daemon startup. Explicit roots remain exact;<br>
+otherwise normal mde-bus resolution is used with the documented<br>
+<code>mde_bus::SYSTEM_BUS_ROOT</code> service fallback. Startup retries at the configured<br>
+tick clamped to 10 ms–2 s, and shutdown interrupts every retry wait.</p>
+<p>Bus open and successful tail reads for both the input and arm-control topics<br>
+now form one fail-closed activation boundary. The worker starts explicitly<br>
+disarmed at those tails. Retained arm grants and retained input commands can<br>
+therefore neither re-arm a seat nor inject input after daemon restart. Once the<br>
+same worker activates, a fresh signed arm followed by one fresh signed input is<br>
+consumed and injected exactly once.</p>
+<h2 id="focused-farm-proof">Focused farm proof</h2>
+<p>Host: machine 196 (<code>172.20.0.196</code>)</p>
+<p>Slot: <code>seat-remote-input-bus-r23</code></p>
+<pre><code class="language-text">cargo test -p mackesd --features async-services --lib \
+  workers::seat_remote_input::tests::remote_input_bus_root_preserves_override_and_has_system_fallback \
+  -- --exact --nocapture
+</code></pre>
+<p>Result: <code>1 passed; 0 failed; 4,431 filtered out</code>.</p>
+<pre><code class="language-text">cargo test -p mackesd --features async-services --lib \
+  workers::seat_remote_input::tests::late_bus_recovery_skips_retained_controls_and_applies_forward_input_once \
+  -- --exact --nocapture
+</code></pre>
+<p>Result: <code>1 passed; 0 failed; 4,431 filtered out</code>. The same worker remained<br>
+alive behind an unopenable root, activated when the retained Bus returned,<br>
+gave retained signed arm/input controls zero injection effects, and injected<br>
+one forward signed input exactly once after fresh consent.</p>
+<p>The exact source passed remote <code>rustfmt --edition 2021 --check</code> and local scoped<br>
+<code>git diff --check</code>. No broad suite, package build, live-seat injection, or<br>
+unrelated test was run.</p>

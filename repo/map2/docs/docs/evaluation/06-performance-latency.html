@@ -1,0 +1,293 @@
+<h1 id="map2-performance-and-latency-analysis">MAP2 Performance and Latency Analysis</h1>
+<p>Date: 2026-03-10<br>
+Worklist task: <code>T081-subF</code></p>
+<h2 id="executive-assessment">Executive assessment</h2>
+<p>MAP2's performance story is mixed:</p>
+<ul>
+<li>the real-time engine is capable enough to run meaningful audio workloads</li>
+<li>the host still misses strict timing gates under sustained stress</li>
+<li>the platform now has better measurement tooling than it has disciplined measurement practice</li>
+</ul>
+<p>The biggest performance conclusion is this:</p>
+<p><strong>MAP2's main current limiter is scheduling/jitter discipline and measurement closure, not obvious DSP CPU exhaustion.</strong></p>
+<p>That matters because it changes the next engineering move. The platform does not mainly need more raw optimization. It needs:</p>
+<ul>
+<li>better latency truth</li>
+<li>cleaner real-time boundaries</li>
+<li>clearer distinction between functional pass and qualified pass</li>
+</ul>
+<h2 id="evidence-used-in-this-pass">Evidence used in this pass</h2>
+<ul>
+<li><code>docs/fit-for-purpose-evidence/20260224/SYNTHFORGE_T008_VALIDATION.md</code></li>
+<li><code>docs/fit-for-purpose-evidence/20260224/synthforge-tier-a-soak-30m.md</code></li>
+<li><code>docs/fit-for-purpose-evidence/20260308/t063/T064_XRUN_JITTER_GAP_ANALYSIS.md</code></li>
+<li><code>docs/RUNTIME_PROFILE_RELEASE_CONTROLS.md</code></li>
+<li><code>scripts/measure_latency.sh</code></li>
+<li><code>app/services/request_latency_metrics.py</code></li>
+<li><code>app/routes/latency.py</code></li>
+</ul>
+<h2 id="end-to-end-latency-budget">End-to-end latency budget</h2>
+<p>Some values below are measured from existing evidence. Others are explicit estimates inferred from configured sample rate/buffer size and current implementation. Those estimates are marked as such.</p>
+<table>
+<thead>
+<tr>
+<th>Stage</th>
+<th>Current value</th>
+<th>Type</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Input period @ <code>48kHz/64</code></td>
+<td><code>1.33 ms</code></td>
+<td>Inferred</td>
+<td><code>64 / 48000 * 1000</code></td>
+</tr>
+<tr>
+<td>Output period @ <code>48kHz/64</code></td>
+<td><code>1.33 ms</code></td>
+<td>Inferred</td>
+<td>Same as input period</td>
+</tr>
+<tr>
+<td>Minimum pure buffer round-trip</td>
+<td><code>2.67 ms</code></td>
+<td>Inferred</td>
+<td>This is the best-case transport floor before converter, USB, scheduler, and DSP overhead</td>
+</tr>
+<tr>
+<td>DSP callback work</td>
+<td><code>33.63%</code> to <code>63.42%</code> of budget in 30-minute soak</td>
+<td>Measured</td>
+<td>CPU budget stayed within threshold even during 64-voice stress</td>
+</tr>
+<tr>
+<td>Short-run callback jitter</td>
+<td><code>0.713 ms</code> min / <code>1.452 ms</code> sampled max / <code>0.827 ms</code> mean</td>
+<td>Measured</td>
+<td>From 30-minute SynthForge soak</td>
+</tr>
+<tr>
+<td>Lifetime peak callback jitter</td>
+<td><code>38.401 ms</code></td>
+<td>Measured</td>
+<td>Dominated by transient spikes; still unacceptable for strict qualification</td>
+</tr>
+<tr>
+<td>Xrun rate</td>
+<td><code>2579</code> xruns in 30-minute soak</td>
+<td>Measured</td>
+<td>Functional stability intact, timing stability not acceptable</td>
+</tr>
+<tr>
+<td>Operational waiver gate</td>
+<td><code>&lt;= 1.35 xruns/s</code>, <code>&lt;= 2.0 ms</code> sampled max jitter, <code>&lt;= 0.30 ms</code> jitter p95</td>
+<td>Documented policy</td>
+<td>Release-default waiver exists, but strict hard-RT certification remains red</td>
+</tr>
+<tr>
+<td>WebSocket meter cadence</td>
+<td><code>33 ms</code>, <code>100 ms</code>, <code>500 ms</code>, <code>1 s</code> loops depending on topic</td>
+<td>Configured</td>
+<td>Good enough for observability, not for hard-real-time control</td>
+</tr>
+<tr>
+<td>API request latency snapshots</td>
+<td>Collector exists (<code>p50/p95/p99</code>)</td>
+<td>Instrumented but not evidenced</td>
+<td>There is no current archived baseline in this pass</td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-the-numbers-really-say">What the numbers really say</h2>
+<h3 id="1-raw-dsp-headroom-is-not-the-main-bottleneck-right-now">1. Raw DSP headroom is not the main bottleneck right now</h3>
+<p>The 30-minute SynthForge soak showed:</p>
+<ul>
+<li>CPU headroom stayed above threshold</li>
+<li>budget utilization stayed within limits</li>
+<li>voice tracking remained correct</li>
+</ul>
+<p>The host still failed, but not because the DSP graph obviously ran out of compute. It failed because timing discipline broke first:</p>
+<ul>
+<li>xruns accumulated</li>
+<li>peak jitter spiked badly</li>
+</ul>
+<p>That is a very different engineering problem from "the audio engine is too slow."</p>
+<h3 id="2-startuprewire-transients-are-distorting-strict-passfail-status">2. Startup/rewire transients are distorting strict pass/fail status</h3>
+<p>The waiver analysis documents that strict jitter failure is dominated by startup/rewire spikes in the <code>15-38 ms</code> range, while sampled callback jitter across steady operation stays much lower.</p>
+<p>That means MAP2 has two latency stories:</p>
+<ul>
+<li>steady-state behavior: imperfect but much closer to acceptable</li>
+<li>transition behavior: still too disruptive</li>
+</ul>
+<p>The platform therefore needs to treat transition latency as a first-class problem, not just a noisy outlier.</p>
+<h3 id="3-loopback-measurement-capability-exists-but-measurement-discipline-is-still-incomplete">3. Loopback measurement capability exists, but measurement discipline is still incomplete</h3>
+<p><code>scripts/measure_latency.sh</code> is a real tool with:</p>
+<ul>
+<li>JACK <code>jack_iodelay</code> path</li>
+<li>ALSA fallback</li>
+<li>internal/software path</li>
+<li>JSON output support</li>
+</ul>
+<p>That is good.</p>
+<p>The missing piece is not tooling. It is product practice. MAP2 still does not carry a stable, canonical set of regularly refreshed round-trip loopback results that anchor latency claims across host profiles and modes.</p>
+<h3 id="4-apicontrol-plane-latency-is-instrumented-but-not-yet-closed-as-an-operator-contract">4. API/control-plane latency is instrumented, but not yet closed as an operator contract</h3>
+<p><code>app/services/request_latency_metrics.py</code> is lightweight and sensible:</p>
+<ul>
+<li>fixed-size deques</li>
+<li>grouped snapshots</li>
+<li>p50/p95/p99/mean/max</li>
+</ul>
+<p>The problem is that this instrumentation does not yet appear to drive a published performance contract. So the control plane has observability without a clear performance promise.</p>
+<h3 id="5-plugin-latency-measurement-is-architecturally-present-but-not-fully-closed">5. Plugin-latency measurement is architecturally present but not fully closed</h3>
+<p><code>app/routes/latency.py</code> exposes plugin latency and compensation endpoints, but the route itself admits an important gap:</p>
+<ul>
+<li>impulse measurement wants a plugin process function from the engine</li>
+<li>the current JUCE engine path does not expose direct plugin instances there</li>
+<li>fallback behavior depends on reported values or manual chain inputs</li>
+</ul>
+<p>That means the latency subsystem is only partly end-to-end. The API is present, but the strongest measurement path is not fully wired through the actual runtime model.</p>
+<h2 id="avoidable-latency-and-overhead-sources">Avoidable latency and overhead sources</h2>
+<h3 id="1-transition-spikes-during-rewires-and-mode-changes">1. Transition spikes during rewires and mode changes</h3>
+<p>This is currently the most visible avoidable performance problem. Strict peak jitter numbers are being driven by transition behavior that is larger than steady-state behavior.</p>
+<h3 id="2-control-plane-fanout-and-polling-cadence">2. Control-plane fanout and polling cadence</h3>
+<p>Metering and monitoring are correctly off the audio thread, but they still create background traffic and periodic work:</p>
+<ul>
+<li>30 fps spectrum/meters/dynamics</li>
+<li>10 fps phase/LUFS</li>
+<li>2 fps CPU</li>
+<li>1 fps latency</li>
+</ul>
+<p>None of that is catastrophic, but it does mean performance tuning cannot look only at DSP.</p>
+<h3 id="3-mixed-truth-between-measured-and-reported-latency">3. Mixed truth between measured and reported latency</h3>
+<p>The presence of measurement routes, compensation routes, and a loopback tool is good, but the system still mixes:</p>
+<ul>
+<li>inferred transport latency</li>
+<li>measured callback timing</li>
+<li>reported plugin latency</li>
+<li>manual chain compensation inputs</li>
+</ul>
+<p>That increases operator ambiguity.</p>
+<h2 id="per-subsystem-performance-judgment">Per-subsystem performance judgment</h2>
+<table>
+<thead>
+<tr>
+<th>Subsystem</th>
+<th>Judgment</th>
+<th>Why</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>JUCE audio core</td>
+<td><code>Capable but not fully qualified</code></td>
+<td>Good callback functionality and budget headroom; long-run timing still fails strict gates</td>
+</tr>
+<tr>
+<td>PipeWire / JACK transport</td>
+<td><code>Usable, timing-sensitive</code></td>
+<td>Transport works, but transition spikes and xrun behavior still dominate qualification failures</td>
+</tr>
+<tr>
+<td>DSP graph</td>
+<td><code>Not obviously compute-bound</code></td>
+<td>Budget utilization remains below critical threshold even under voice stress</td>
+</tr>
+<tr>
+<td>Runtime profile / RT hardening</td>
+<td><code>Operationally useful, not certification-grade</code></td>
+<td>Waiver path exists, but strict hard-RT status stays red</td>
+</tr>
+<tr>
+<td>API latency instrumentation</td>
+<td><code>Present but underused</code></td>
+<td>Collector exists, but there is no strong published baseline or SLO-like contract</td>
+</tr>
+<tr>
+<td>Latency compensation</td>
+<td><code>Partially wired</code></td>
+<td>API surface exists, but direct impulse-measurement path is not fully integrated with engine instances</td>
+</tr>
+<tr>
+<td>UI observability</td>
+<td><code>Adequate for ops, not neutral for overhead</code></td>
+<td>Polling/broadcast loops are reasonable but not free</td>
+</tr>
+</tbody>
+</table>
+<h2 id="top-three-bottlenecks">Top three bottlenecks</h2>
+<ol>
+<li>Transition and rewire jitter spikes<br>
+   - These are the clearest reason strict hard-RT gates still fail.</li>
+<li>Incomplete latency truth model<br>
+   - MAP2 has measurement tools, inferred budgets, and route-level latency APIs, but not one canonical measured truth across the platform.</li>
+<li>Recovery/monitoring/control-plane overhead competing with timing discipline<br>
+   - The platform carries real background work outside the audio callback; that is fine, but it must be managed deliberately when chasing xrun/jitter goals.</li>
+</ol>
+<h2 id="recommended-reductions">Recommended reductions</h2>
+<h3 id="immediate">Immediate</h3>
+<ol>
+<li>Make loopback latency measurement part of recurring qualification, not an optional script.</li>
+<li>Separate steady-state and transition-performance gates explicitly in qualification reports.</li>
+<li>Publish current API latency snapshots from <code>request_latency_metrics.py</code> so the control plane has a visible baseline.</li>
+</ol>
+<h3 id="medium-term">Medium-term</h3>
+<ol>
+<li>Finish the direct plugin-latency measurement path so the latency API is not partly theoretical.</li>
+<li>Reduce transition-time graph churn and identify the exact operations that create the worst jitter spikes.</li>
+<li>Tie websocket/polling rates to explicit operator needs rather than historical defaults.</li>
+</ol>
+<h3 id="strategic">Strategic</h3>
+<ol>
+<li>Define one canonical latency/trust model for MAP2:<br>
+   - physical round-trip latency<br>
+   - callback timing/jitter<br>
+   - plugin latency/compensation<br>
+   - control-plane response latency</li>
+<li>Stop mixing waiver-based release readiness with certification-like language unless the distinction is visible everywhere operators look.</li>
+</ol>
+<h2 id="final-verdict">Final verdict</h2>
+<p>MAP2's performance is good enough to be promising and bad enough to be honest about.</p>
+<p>The platform can run real audio loads and keep CPU budget under control. That is important. But the system still lacks the measurement closure and timing discipline required for strong professional latency claims.</p>
+<p>So the correct performance verdict is:</p>
+<p><strong>MAP2 is functionally performant, but still only partially measured and partially qualified. The main next step is not more DSP heroics; it is tighter timing truth and lower transition-time disruption.</strong></p>
+<h2 id="latency-evidence-schema">Latency evidence schema</h2>
+<p>T096-sub03 establishes a canonical JSON schema for latency evidence artifacts:</p>
+<ul>
+<li>Schema: <code>docs/evaluation/latency-evidence-schema.json</code></li>
+<li>Validator: <code>scripts/validate_latency_evidence.py</code></li>
+<li>Example artifact: <code>docs/fit-for-purpose-evidence/20260310/t096/latency_baseline.sample.json</code></li>
+</ul>
+<p>Validation command:</p>
+<pre><code class="language-bash">python3 scripts/validate_latency_evidence.py \
+  --evidence docs/fit-for-purpose-evidence/20260310/t096/latency_baseline.sample.json
+</code></pre>
+<h2 id="t096-baseline-snapshot-2026-03-10">T096 baseline snapshot (2026-03-10)</h2>
+<p>Latest archived artifact:</p>
+<ul>
+<li><code>docs/fit-for-purpose-evidence/20260310/t096/latency_baseline.json</code></li>
+<li>Validation: <code>python3 scripts/validate_latency_evidence.py --evidence docs/fit-for-purpose-evidence/20260310/t096/latency_baseline.json</code></li>
+</ul>
+<p>Measured values in this pass:</p>
+<ul>
+<li>Hardware: <code>Hotone JoGG</code>, <code>48kHz</code>, <code>64</code> samples, isolated cores reported as <code>[4, 5]</code></li>
+<li>RTL: <code>p95=2.9667ms</code>, <code>p99=2.9667ms</code>, <code>max=2.9667ms</code></li>
+<li>Jitter: <code>p95=0.0000ms</code>, <code>max=0.0000ms</code></li>
+<li>XRUNs during measurement window: <code>0</code></li>
+<li>Gate result: <code>PASS</code></li>
+</ul>
+<p>Notes:</p>
+<ul>
+<li>Measurement method in this artifact is <code>internal</code> (no physical loopback cable attached in this run), so this is a provisional baseline and not the final loopback-qualified publication target.</li>
+<li>The host still carries unsettled CPU-isolation state from earlier operational notes (cores <code>2/3</code> active in some boots while <code>4/5</code> remain the intended isolated pair pending reboot/profile convergence).</li>
+</ul>
+<h2 id="runtime-jitter-monitor-integration">Runtime jitter monitor integration</h2>
+<p>T096 runtime plumbing now exposes:</p>
+<ul>
+<li>WebSocket topic <code>timing_jitter</code> at 10Hz (<code>/ws</code>)</li>
+<li>API route <code>GET /api/v2/latency/jitter-stats</code></li>
+<li>API route <code>POST /api/v2/latency/xruns/reset</code></li>
+<li>Retime check script: <code>scripts/retime_test.sh</code></li>
+<li>Evidence generator with hard/warn gates: <code>scripts/measure_latency.sh</code></li>
+</ul>

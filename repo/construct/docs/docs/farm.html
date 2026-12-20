@@ -1,0 +1,281 @@
+<h1 id="mcnf-build-farm-architecture-automation-and-recovery">MCNF Build Farm — architecture, automation, and recovery</h1>
+<p>The build farm gives MCNF parallel Rust/GUI build capacity + a real multi-node<br>
+mesh test bed, off the orchestration loop. This is the single reference for what<br>
+it is, how it's automated, and how to recover it.</p>
+<blockquote>
+<p><strong>Parent doc:</strong> the canonical build environment (local dev host + this farm +<br>
+the toolchain + reproduce-from-scratch) is<br>
+<a href="BUILD-ENVIRONMENT.md"><code>docs/BUILD-ENVIRONMENT.md</code></a>. This file is the farm<br>
+deep-dive it points to.</p>
+<p><strong>Looking for how to RUN work on the farm?</strong> That is<br>
+<a href="BUILD-ENVIRONMENT.md#4a-using-the-farm--the-operating-guide"><code>docs/BUILD-ENVIRONMENT.md</code> §4A — "Using the farm — the operating guide"</a>:<br>
+lane selection, <code>@farm</code> markers, the slot/admission model, the command<br>
+reference, and the "farm is not filling" triage playbook. <strong>This</strong> file is<br>
+architecture, provisioning, and host recovery — the layer underneath.</p>
+<p><strong>TL;DR direction (DEVOPS-SUBSTRATE):</strong> the durable Farm Automation Manager is<br>
+<strong>Xen Orchestra + OpenTofu + Ansible + Packer + a CI runner</strong>, <em>not</em> hand-rolled<br>
+bash. The <code>install-helpers/*xcp*</code>/<code>farm.sh</code> scripts are a working <strong>stopgap</strong>;<br>
+the IaC under <code>infra/</code> is the target. See "Automation stack" below.</p>
+</blockquote>
+<h2 id="fleet">Fleet</h2>
+<table>
+<thead>
+<tr>
+<th>Host</th>
+<th>IP</th>
+<th>Role</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>rocky9-kvm2</code> (dev)</td>
+<td><code>172.20.145.192</code></td>
+<td>Orchestration only</td>
+<td>Rocky 9.8; repo checkout and farm dispatch; builds and Podman workloads run on farm VMs</td>
+</tr>
+<tr>
+<td><code>XEN-HOME-SERVICES</code></td>
+<td><code>172.20.0.9</code></td>
+<td>XCP-ng 8.3 dom0 — build host (4c/24G)</td>
+<td>local SR is <strong><code>ext</code></strong> (not "Local storage"); build VM <code>mcnf-build-home-services</code> → <code>172.20.0.50</code> (4 vCPU/12 GiB, cap 2)</td>
+</tr>
+<tr>
+<td><code>KVM-XCP1</code></td>
+<td><code>172.20.145.193</code></td>
+<td>XCP-ng 8.3 dom0 — test bed (4c/23G)</td>
+<td>build VM <code>mcnf-build-kvm-xcp1</code> → <code>172.20.0.90</code> (4 vCPU/12 GiB, cap 2); spin throwaway test nodes here</td>
+</tr>
+<tr>
+<td><code>XEN-BIGBOY</code></td>
+<td><code>172.20.145.165</code></td>
+<td>XCP-ng 8.3 dom0 — high-capacity (<strong>12c/32G</strong>, 398G SR)</td>
+<td>build VM <code>mcnf-build-52</code> → <code>172.20.0.130</code> (<strong>12 vCPU</strong>/20 GiB, cap 3 — the long-pole node); room for several more build VMs</td>
+</tr>
+<tr>
+<td><code>XEN-194</code></td>
+<td><code>172.20.145.194</code></td>
+<td>XCP-ng 8.3 dom0 — <strong>the 4th dom0</strong></td>
+<td>build VM <code>mcnf-build-xen-194</code> → <code>172.20.0.170</code> (4 vCPU/11 GiB, cap 2)</td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p><strong>Canonical roster:</strong> <code>install-helpers/farm-topology.sh</code> is the single source of<br>
+truth — <strong>4 dom0s / 4 build VMs / 9 heavy slots</strong> (2+2+3+2). Build-VM IPs use<br>
+per-dom0 lanes (<code>.50</code>, <code>.90</code>, <code>.130</code>, <code>.170</code>); hostnames are descriptive except<br>
+BigBoy, which intentionally keeps <code>mcnf-build-52</code>.<br>
+<code>./install-helpers/farm-topology.sh table</code> prints a <strong>verified</strong> utilization<br>
+table each run (probes all 4, fails if one is missing). Do not hardcode the list.</p>
+</blockquote>
+<p><strong>Access:</strong> management is SSH-key (<code>~/.ssh/mackes_mesh_ed25519</code>, authorized on both<br>
+dom0s + the build VMs' <code>mm</code> user). First-time dom0 provisioning needs the XCP root<br>
+password in <code>$XCP_PASS</code>. Full operator authorization for both dom0s + all VMs.</p>
+<h2 id="dev-host-build-toolchain-the-build-environment-online-baseline">Dev-host build toolchain (the "build environment online" baseline)</h2>
+<p>The dev host carries the <strong>full workspace toolchain</strong> — so <code>fmt</code>, metadata, and a<br>
+from-scratch reproduction all work locally. Required packages (installed):<br>
+<code>gcc-c++</code>, <code>cmake</code>, <code>mold</code>, system <code>libopus</code> (<code>dnf --enablerepo=crb install
+opus-devel</code> on EL9), <code>alsa-lib-devel</code>, <code>libxkbcommon-devel</code>, <code>gtk3-devel</code>.<br>
+<strong>But heavy local <code>cargo</code> (<code>build</code>/<code>test</code>/<code>check</code>/<code>clippy</code>) is guard-disabled<br>
+here</strong> (<code>cargo-farm-guard.sh</code>, see the CI-gate section below) — those route to<br>
+the farm via <code>install-helpers/xcp-build.sh</code>. On a <strong>fresh, unguarded</strong> box the<br>
+workspace does build locally; this host's gcc 11.5 rejects <code>-fuse-ld=mold</code> (the<br>
+committed <code>.cargo/config.toml</code>), so use <code>RUSTFLAGS="-C link-arg=-fuse-ld=gold"</code><br>
+(<code>mde-shell-egui</code> links in ~30 s that way).</p>
+<h2 id="automation-stack-target-the-farm-automation-manager">Automation stack (target — the Farm Automation Manager)</h2>
+<table>
+<thead>
+<tr>
+<th>Concern</th>
+<th>OSS tool</th>
+<th>Replaces (stopgap)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Hypervisor mgmt + <strong>console</strong> + REST API</td>
+<td><strong>Xen Orchestra</strong> (<code>http://172.20.145.192:8080</code>, in podman)</td>
+<td>raw <code>xe</code> over ssh</td>
+</tr>
+<tr>
+<td>Declarative VM lifecycle (create/recover/destroy)</td>
+<td><strong>OpenTofu</strong> + <code>vatesfr/xenorchestra</code> provider (<code>infra/tofu/</code>)</td>
+<td><code>setup-xcp-build-vm.sh</code></td>
+</tr>
+<tr>
+<td>Toolchain / config (idempotent)</td>
+<td><strong>Ansible</strong> (<code>infra/ansible/</code>)</td>
+<td><code>setup-build-vm-toolchain.sh</code>, <code>xcp-authorize-farm-key.sh</code></td>
+</tr>
+<tr>
+<td>Golden image build</td>
+<td><strong>Packer</strong></td>
+<td><code>setup-xcp-golden-template.sh</code> + farm template bake helpers</td>
+</tr>
+<tr>
+<td>Parallel build CI</td>
+<td><strong>Forgejo Actions</strong> / Woodpecker (planned)</td>
+<td><code>xcp-build.sh</code> + ad-hoc parallelism</td>
+</tr>
+<tr>
+<td>Local parallel slots</td>
+<td><strong>farm VM slots via <code>xcp-build.sh</code></strong></td>
+<td>—</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Why IaC over bash:</strong> the bash path hit (and this doc records) a string of XCP<br>
+foot-guns — <code>xe</code>-over-ssh re-splitting spaced values, SR/template name divergence<br>
+between hosts, <code>cloud-localds</code> absent on EL9, flow-style cloud-init keys, blind<br>
+consoles. OpenTofu drives those through XO's API (no ssh-quoting), declares the<br>
+SR/template by UUID, and XO gives a real console — so the IaC path sidesteps the<br>
+whole class of bugs.</p>
+<h2 id="stopgap-scripts-work-today-being-superseded-by-infra">Stopgap scripts (work today; being superseded by <code>infra/</code>)</h2>
+<ul>
+<li><code>farm.sh</code> — the orchestrator: <code>status · up · key · provision · toolchain · doctor · build · ssh</code>.</li>
+<li><code>setup-xcp-build-vm.sh</code> — qcow2 → VDI + cloud-init NoCloud seed → boot. Hardened:<br>
+  genisoimage seed, local-SR fallback (ext/lvm), <code>printf %q</code> xe wrapper (the<br>
+  spaced-arg fix), block-style quoted SSH key, <code>auto_poweron</code>.</li>
+<li><code>setup-build-vm-toolchain.sh</code> — SSH-driven toolchain install on a build VM.</li>
+<li><code>xcp-authorize-farm-key.sh</code> — install the farm key on a dom0 (passwordless <code>xe</code>).</li>
+<li><code>xcp-build.sh</code> — rsync the tree to a build VM + run cargo there, pull artifacts.</li>
+<li><code>ci-gate.sh</code> / <code>enable-ci-gate.sh</code> — the always-on farm CI gate (see below).</li>
+</ul>
+<h2 id="continuous-integration-github-authority-farm-execution">Continuous integration — GitHub authority, farm execution</h2>
+<p>The fit-for-purpose audit selected GitHub required checks as the authoritative<br>
+release status and the farm as the heavy self-hosted execution backend. Local<br>
+heavy Cargo remains disabled; <code>xcp-build.sh</code> continues to route builds, tests,<br>
+packaging, and live fixtures to the farm. The historical GitHub-hosted workflow<br>
+could not build this workspace reliably without the farm, so the required-check<br>
+integration is a work item, not an assumption. Until GitHub receives traceable<br>
+farm results and a signed release-evidence bundle, production promotion is<br>
+blocked; <code>install-helpers/ci-gate.sh</code> is the current farm-side backend/reporting<br>
+path.</p>
+<p>This arrangement prevents the recurring "green-tests-but-shipped-broken"<br>
+pattern (<code>test-obs-1</code>) without creating two competing release authorities.</p>
+<h2 id="six-node-topology-evidence-gate">Six-node topology evidence gate</h2>
+<p>The production topology is a separate six-node claim: three lighthouses and<br>
+three workstations. Build-farm capacity or a four-VM farm roster is not that<br>
+claim. <code>install-helpers/verify-six-node-topology.py</code> is the fail-closed<br>
+evidence boundary. It validates one schema-versioned bundle containing all six<br>
+node identities, each role, and per-node <code>join</code>, <code>steady_state</code>, <code>loss</code>,<br>
+<code>failover</code>, <code>re_enrollment</code>, and <code>corrected_forward_recovery</code> observations.<br>
+Every observation must carry a bounded timestamp, the command that produced it,<br>
+a relative artifact path, and its SHA-256 digest. The verifier resolves each<br>
+path beneath the bundle directory, rejects traversal and symlink escapes, and<br>
+recomputes the digest from the regular file; a declared hash alone is not<br>
+evidence.</p>
+<p>Use the farm for deterministic schema/negative checks while preparing a bundle:</p>
+<pre><code class="language-sh">MCNF_BUILD_HOST=172.20.0.90 MCNF_BUILD_SLOT=&lt;free-slot&gt; \
+  install-helpers/xcp-build.sh sync
+ssh mm@172.20.0.90 \
+  'cd ~/magic-mesh-farm-&lt;free-slot&gt; &amp;&amp; \
+   python3 install-helpers/verify-six-node-topology.py --self-test'
+</code></pre>
+<p>The verifier accepts <code>source: "farm"</code> for pre-live evidence, but production<br>
+promotion must invoke it with <code>--require-live</code>; that rejects farm-only records.<br>
+Schema-5 <code>release-evidence.sh</code> envelopes bind the topology bundle digest and<br>
+verifier summary, require its <code>revision</code> to equal <code>source_commit</code>, and rerun the<br>
+verifier during validation. They also positionally bind farm job/slot pairs and<br>
+require the authenticated CI log to bind the exact revision and final artifact<br>
+descriptors. Generate that input with <code>release-evidence.sh write-binding</code>, then<br>
+publish it with <code>ci-gate.sh bind-release</code> before writing the envelope. Preview<br>
+envelopes may carry farm-only topology evidence; production envelopes cannot.<br>
+The helper does not probe nodes, manufacture observations, or turn unavailable<br>
+hardware into a pass. No six-node or live result is valid until a real bundle is<br>
+supplied and the same helper exits zero under the promotion freshness policy.</p>
+<p><strong>What it runs</strong> (routed to BigBoy <code>172.20.0.130</code>, the long-pole node, on a<br>
+dedicated warm slot <code>magic-mesh-farm-ci</code>), fail-fast like <code>xcp-build.sh gates</code>:</p>
+<ol>
+<li><code>cargo +1.94.0 fmt --all --check</code> — the pinned-toolchain format gate.</li>
+<li><code>cargo +1.94.0 clippy --all-targets</code>.</li>
+<li>the test pyramid: <code>cargo test --workspace --exclude mackesd --exclude
+   mde-term-egui</code> at full parallelism, then <code>mackesd</code> and <code>mde-term-egui</code> one at<br>
+   a time with <code>-- --test-threads=1</code> (those two carry real-PTY suites that hang<br>
+   under cargo's default parallelism on the farm).</li>
+</ol>
+<p><strong>Where the farm result goes</strong> (best-effort Bus publish, same helper as<br>
+<code>automation/testbed/nightly.sh</code> — local <code>mde-bus</code> else sshpass to the shell node;<br>
+a publish miss never fails the gate, the result is always in<br>
+<code>automation/.state/ci-gate-status.json</code>):</p>
+<ul>
+<li>every run publishes the machine-readable result on <code>event/ci/gate</code><br>
+  (<code>{overall, fmt, clippy, test, tests_passed, tests_failed, sha, finished,
+  alert}</code>) — GREEN is a quiet healthy heartbeat with a last-run timestamp;</li>
+<li>a RED gate additionally raises a <strong>KIRON operator toast</strong> on <code>event/toast/show</code><br>
+  (<code>severity:critical</code>, <code>flag:"BUILD"</code>).</li>
+</ul>
+<p><strong>Liveness (dead-man switch).</strong> A silently-stopped gate must not look green — the<br>
+exact way the old CI failed. <code>ci-gate.sh liveness</code> (its own timer, no farm I/O)<br>
+reads the last-run marker and alerts on <code>event/ci/gate</code> + a warning toast if the<br>
+gate has produced no result within <code>MCNF_CI_MAX_STALE_DAYS</code> (default 2).</p>
+<p><strong>Master-push trigger.</strong> <code>ci-gate.sh poll</code> compares <code>origin/master</code> HEAD to the<br>
+last-gated SHA and only runs the heavy gate when master advanced (a cheap no-op<br>
+otherwise), so the 20-minute timer behaves like a push trigger without a webhook.</p>
+<p><strong>Enable (operator, one command).</strong> The AI authors but does not self-start this<br>
+self-perpetuating farm job:</p>
+<pre><code>sudo bash install-helpers/enable-ci-gate.sh
+</code></pre>
+<p>That installs the four <code>packaging/systemd/mcnf-ci-gate*.{service,timer}</code> units,<br>
+enables both timers, and fires one liveness check. Point the Bus at the operator's<br>
+live shell node if it is not Eagle: add <code>Environment=MCNF_CI_BUS_HOST=&lt;ip&gt;</code> to<br>
+<code>mcnf-ci-gate.service</code>. Reverse with <code>systemctl disable --now mcnf-ci-gate.timer
+mcnf-ci-gate-liveness.timer</code>. Force a gate now: <code>install-helpers/ci-gate.sh run</code>.</p>
+<h2 id="the-dark-vm-root-cause-proven-read-this-first">The "dark VM" root cause (PROVEN — read this first)</h2>
+<p><strong>Symptom:</strong> a freshly-provisioned build VM is <code>running</code> at the hypervisor but<br>
+<strong>never reachable on its static IP</strong> — dom0 can't ping it, its MAC is absent from<br>
+the dom0 ARP table, serial console looks empty. This dark-VMed <em>every</em> farm VM<br>
+across four provision attempts and burned a long, wrong-headed boot-debugging arc.</p>
+<p><strong>It is NOT a boot/firmware/import problem.</strong> Proven by mounting the VM's own disk<br>
+from dom0 and reading its logs:<br>
+- <code>-machine pc-0.10</code> is Xen's <em>normal</em> HVM machine string — not a legacy bug.<br>
+- The disk import is fine (raw <code>dd</code> of the VDI reads at full speed, zero I/O errors).<br>
+- The OS <strong>boots fully</strong>: <code>cloud-init … finished … Ran 10 modules with 0 failures</code>,<br>
+  growpart/resizefs ran, the <code>mm</code> user + SSH key installed, host keys generated.</p>
+<p><strong>The real cause:</strong> cloud-init <em>parses</em> the netplan-v2 <code>network-config</code> from the<br>
+NoCloud seed (the log shows <code>applying net config … 'addresses': ['172.20.0.50/16']</code>)<br>
+but <strong>renders no NetworkManager keyfile</strong> — <code>/etc/NetworkManager/system-connections/</code><br>
+stays empty. So the NIC (<code>enX0</code> on Xen, not <code>eth0</code>) falls back to DHCP, and the<br>
+static-only <code>172.20.0.0/16</code> LAN has no DHCP server → no address → unreachable.</p>
+<p><strong>The fix (now baked into <code>setup-xcp-build-vm.sh</code>):</strong> write the NM keyfile<br>
+<em>directly</em> via cloud-init <code>write_files</code> (generic <code>type=ethernet</code>, no interface-name,<br>
+so it binds whatever the NIC is called), disable cloud-init's net management<br>
+(<code>network: {config: disabled}</code>), and <code>nmcli connection up</code> it on first boot. The<br>
+keyfile is auto-loaded on every later boot.</p>
+<p><strong>To fix an already-built dark VM in place</strong> (no re-provision needed): mount its<br>
+root disk from dom0 and drop the keyfile — see the disk-surgery steps below.</p>
+<h2 id="disk-surgery-from-dom0-mount-a-vms-root-offline">Disk surgery from dom0 (mount a VM's root offline)</h2>
+<p>Used both to diagnose the dark VM and to fix it in place. <strong>The btrfs layout has a<br>
+trap:</strong> the partition's <em>default</em> mount is the btrfs <strong>top-level</strong> (subvolid 5),<br>
+which only contains the <code>root</code>/<code>home</code>/<code>var</code> subvolumes as directories — the real<br>
+OS <code>/etc</code>, <code>/usr</code> live under <strong><code>root/</code></strong>. Writing to <code>&lt;mnt&gt;/etc/...</code> silently<br>
+creates a <em>new</em> top-level dir the booted system never reads; write to<br>
+<strong><code>&lt;mnt&gt;/root/etc/...</code></strong> (or mount <code>-o subvol=root</code>).</p>
+<ol>
+<li><code>xe vm-shutdown uuid=&lt;vm&gt; force=true</code></li>
+<li>Attach <strong>RW</strong> to dom0 (RO can't replay a dirty journal → "can't read superblock"):<br>
+<code>NV=$(xe vbd-create vm-uuid=$(xe vm-list is-control-domain=true --minimal) vdi-uuid=&lt;root-vdi&gt; device=autodetect type=Disk mode=RW); xe vbd-plug uuid=$NV</code></li>
+<li><code>kpartx -av /dev/sm/backend/&lt;sr&gt;/&lt;vdi&gt;</code> → maps <code>…p1..p4</code>. F-cloud layout:<br>
+   p1 BIOS-boot · p2 EFI vfat · p3 ext4 <code>BOOT</code> · p4 btrfs <code>fedora</code> root.</li>
+<li><code>mount /dev/mapper/&lt;vdi&gt;p4 /mnt/diag</code> → the <strong>real</strong> root is <code>/mnt/diag/root/</code>.<br>
+   cloud-init logs are under <code>/mnt/diag/var/log/</code> (top-level <code>var</code> subvol).</li>
+<li>Edit, <code>sync</code>, then <strong>detach cleanly</strong> or the VM can't reclaim the disk<br>
+   (<code>SR_BACKEND_FAILURE_1200</code>, stuck tapdisk): <code>umount</code> → <code>kpartx -d</code> →<br>
+<code>xe vbd-unplug uuid=$NV</code> → <code>xe vbd-destroy uuid=$NV</code>.</li>
+</ol>
+<blockquote>
+<p>Cloud images set journald <code>Storage=volatile</code> (logs in <code>/run</code>), so the systemd<br>
+journal is <strong>not</strong> readable offline — rely on <code>/var/log/cloud-init*.log</code>.<br>
+A new VM gets a new SSH host key → clear the stale one: <code>ssh-keygen -R &lt;ip&gt;</code>.</p>
+</blockquote>
+<p><strong>XCP foot-guns (encode these in any automation):</strong><br>
+- <code>xe</code> over ssh re-splits on spaces → quote every spaced value (<code>printf %q</code>, or use<br>
+  XO's API / UUIDs).<br>
+- The local SR isn't always "Local storage" (it's <code>ext</code> on <code>.9</code>); resolve by type.<br>
+- Built-in templates ("Other install media") exist but the name has spaces — same<br>
+  ssh-splitting trap.<br>
+- <code>cloud-localds</code> isn't packaged on EL9 — build the <code>cidata</code> seed with <code>genisoimage</code>.<br>
+- Flow-style <code>ssh_authorized_keys: [ &lt;key&gt; ]</code> silently drops user-data (the key's<br>
+  spaces break the YAML list) — use block-style + quoted (XPA-13).<br>
+- New VMs don't auto-start after a host reboot unless <code>other-config:auto_poweron=true</code><br>
+  is set on the VM <strong>and</strong> the pool.</p>

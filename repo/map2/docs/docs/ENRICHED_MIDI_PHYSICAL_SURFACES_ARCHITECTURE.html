@@ -1,0 +1,248 @@
+<h1 id="enriched-midi-physical-surfaces">Enriched MIDI Physical Surfaces</h1>
+<p>This note captures the first architecture posture for the <code>Enriched_MIDI_Physical_Surfaces</code> stack and the firmware/update posture for the requested controller families.</p>
+<h2 id="local-host-findings">Local host findings</h2>
+<ul>
+<li>Date captured: 2026-04-07</li>
+<li>Native Instruments Maschine MK1 is visible on this Linux host as USB <code>17cc:0808</code>.</li>
+<li>The kernel binds the device through <code>snd-usb-caiaq</code>.</li>
+<li>ALSA exposes a MIDI endpoint for the device.</li>
+<li>The host does not expose Maschine MK1 as a normal PCM playback/capture interface here.</li>
+<li>MAP2 should therefore model Maschine MK1 as a MIDI-capable control surface with a richer vendor feedback path, not as an audio interface.</li>
+<li>USB descriptor evidence on this host shows a vendor-specific interface with:</li>
+<li>alternate setting <code>0</code>: bulk <code>0x01</code> OUT and <code>0x81</code> IN</li>
+<li>alternate setting <code>1</code>: bulk <code>0x01</code> OUT, <code>0x81</code> IN, <code>0x08</code> OUT, and <code>0x84</code> IN</li>
+<li>The Linux-facing rich path should therefore prefer the richer alternate-setting <code>1</code> pair <code>0x08</code> OUT and <code>0x84</code> IN when a userspace bulk transport is available and safe to claim.</li>
+<li>Live validation on 2026-04-07 confirmed the rich path works on this host once userspace USB access is granted:</li>
+<li>with the default usbfs permissions (<code>root:root 0664</code>), the active <code>uid=1000 (mm)</code> session could read descriptors but could not open the device read/write</li>
+<li>after installing <code>pyusb</code> and granting <code>/dev/bus/usb/002/029</code> to the <code>audio</code> group as <code>0660</code>, <code>PyUsbBulkMaschineTransport(... allow_kernel_detach=True)</code> successfully detached <code>snd-usb-caiaq</code>, claimed interface <code>0</code>, switched to alternate setting <code>1</code>, read a 64-byte report from <code>0x84</code>, and reattached the kernel driver on disconnect</li>
+<li>the repo-owned host policy for this is <code>config/udev/90-map2-maschine-mk1.rules</code>, which makes the usbfs node writable by the MAP2 service user without requiring an ad hoc <code>chmod</code></li>
+<li>Resulting posture: keep ALSA MIDI as the conservative baseline, but promote <code>pyusb-bulk</code> to the supported rich-feedback path on Linux hosts that have <code>pyusb</code> installed, the MAP2 udev rule loaded, and <code>allow_kernel_detach</code> enabled.</li>
+</ul>
+<h2 id="shared-architecture-posture">Shared architecture posture</h2>
+<p>The canonical stack should be split into five layers:</p>
+<ol>
+<li>
+<p>Discovery<br>
+- USB/sysfs probe<br>
+- sound/procfs MIDI probe<br>
+- service-health adapters for existing device families</p>
+</li>
+<li>
+<p>Transport<br>
+- Generic MIDI input/output<br>
+- Rich feedback transport for pads, LEDs, LCDs, displays, scribble strips, and motorized state<br>
+- SysEx transport for backup/restore and memory devices<br>
+- MCU protocol transport for Mackie-family surfaces<br>
+- Profile/template transport for template-oriented controllers</p>
+</li>
+<li>
+<p>Surface runtime<br>
+- Shared capability model<br>
+- Transport availability and health<br>
+- Firmware/update posture<br>
+- Per-family specialization hooks</p>
+</li>
+<li>
+<p>Rendering and feedback<br>
+- Shared LED state diffing where possible<br>
+- Shared display/scribble-strip render API where possible<br>
+- Shared scene/profile activation semantics where possible</p>
+</li>
+<li>
+<p>Operator GUI<br>
+- <code>/physical-surfaces</code> for the unified overview<br>
+- <code>/physical-surfaces/:surfaceId</code> for per-device posture<br>
+- Existing specialized routes remain attached where they already provide value</p>
+</li>
+</ol>
+<h2 id="operator-contract">Operator contract</h2>
+<p>The shared operator contract is now:</p>
+<ul>
+<li>Primary role: synth control</li>
+<li>Secondary roles: transport, diagnostics, snapshots, routing, and maintenance live in submenus or dedicated views</li>
+<li>Multi-synth control: parallel</li>
+<li>View synchronization: each connected surface keeps its own independent page/view</li>
+<li>Layout model: fixed zones and pages per device family</li>
+<li>Targeting policy: auto-follow the most recently touched or armed target</li>
+<li>Snapshot strategy: primarily pass through externally authored MIDI-program/control configurations</li>
+<li>Firmware support: official and community firmware paths are both allowed, with community flows treated as first-class</li>
+<li>Advanced tooling: every device family should expose an integrated per-device surface lab</li>
+</ul>
+<h2 id="implemented-shared-runtime-pieces">Implemented shared runtime pieces</h2>
+<p>The current implementation now includes:</p>
+<ul>
+<li>A shared runtime contract module for fixed per-family view/page definitions</li>
+<li>A shared per-surface session service for:</li>
+<li>current-view overrides</li>
+<li>follow-runtime reset</li>
+<li>recent-target tracking</li>
+<li>Unified summary integration that resolves:</li>
+<li>derived runtime view</li>
+<li>operator override view</li>
+<li>recent target</li>
+<li>per-family lab snapshot data</li>
+<li>Unified API endpoints for:</li>
+<li>summary</li>
+<li>per-unit detail</li>
+<li>per-unit current-view updates</li>
+<li>per-unit recent-target updates</li>
+<li>Maschine-specific transport policy endpoints and UI wiring for:</li>
+<li>current transport-policy snapshot</li>
+<li>runtime preference updates (<code>auto</code>, <code>hidapi</code>, <code>pyusb-bulk</code>)</li>
+<li>explicit kernel-detach posture on Linux hosts</li>
+</ul>
+<h2 id="maschine-mk1-transport-adapter-policy">Maschine MK1 transport adapter policy</h2>
+<p>Maschine MK1 no longer needs to be treated as a hardcoded <code>hidapi</code> path inside the daemon.</p>
+<p>The daemon now supports a transport-controller policy with:</p>
+<ul>
+<li><code>auto</code></li>
+<li><code>hidapi</code></li>
+<li><code>pyusb-bulk</code></li>
+</ul>
+<p>Current behavior:</p>
+<ul>
+<li><code>auto</code> prefers <code>hidapi</code> when the host exposes the device through userspace HID</li>
+<li>if <code>hidapi</code> is not viable, the daemon probes a <code>pyusb-bulk</code> candidate</li>
+<li><code>pyusb-bulk</code> is conservative by default and does not detach kernel drivers unless explicitly enabled</li>
+<li>the Linux sysfs probe now parses the raw USB descriptor blob and exposes the preferred alternate setting and bulk endpoint pair even when <code>pyusb</code> is not installed</li>
+<li>the Linux probe now also surfaces usbfs ownership/access posture so the operator can see when a rich claim path is blocked by <code>root:root</code> device-node permissions instead of endpoint discovery</li>
+<li>bulk-endpoint selection prefers the richest alternate setting and the highest-address bulk IN/OUT pair, which matches the connected MK1’s <code>0x08</code> OUT and <code>0x84</code> IN topology on this host</li>
+<li>when <code>pyusb-bulk</code> is used, the transport now records the chosen alternate setting and selected bulk endpoints in runtime status</li>
+<li>live current-host validation now proves that <code>allow_kernel_detach=true</code> plus an <code>audio</code>-group usbfs rule is sufficient for the normal <code>mm</code> session to detach <code>snd-usb-caiaq</code>, claim the rich interface, read vendor traffic, and reattach the driver cleanly</li>
+</ul>
+<p>Environment knobs:</p>
+<ul>
+<li><code>MAP2_MASCHINE_TRANSPORT</code></li>
+<li><code>MAP2_MASCHINE_ALLOW_KERNEL_DETACH</code></li>
+</ul>
+<p>Operational posture:</p>
+<ul>
+<li>Safe default on Linux is to probe and report candidate posture without forcing kernel detach</li>
+<li>The daemon now publishes selected transport and transport candidates through the Maschine status model</li>
+<li>The unified physical-surface shell and Maschine page both expose this transport posture</li>
+<li>The dedicated Maschine page now exposes transport policy controls plus endpoint-level candidate details so the operator can see the real MK1 USB posture, kernel binding, and usbfs access constraints before forcing a richer claim path</li>
+<li>Production enablement on this host is now:</li>
+<li>install <code>config/udev/90-map2-maschine-mk1.rules</code> to <code>/etc/udev/rules.d/</code></li>
+<li>reload udev and retrigger the MK1 so the usbfs node becomes <code>0660 root:audio</code></li>
+<li>install <code>pyusb</code></li>
+<li>enable <code>allow_kernel_detach=true</code> and use <code>transport_preference=pyusb-bulk</code> or <code>auto</code></li>
+</ul>
+<h2 id="device-family-posture">Device-family posture</h2>
+<h3 id="native-instruments-maschine-mk1">Native Instruments Maschine MK1</h3>
+<ul>
+<li>Treat as a hybrid surface:</li>
+<li>raw MIDI path for note/CC/transport</li>
+<li>vendor feedback path for LEDs and LCDs</li>
+<li>Do not model it as an audio interface on this host.</li>
+<li>Reuse Push-style surface lifecycle and renderer abstractions where they fit, but keep the transport adapter separate because the host path is not the same.</li>
+<li>High-value targets:</li>
+<li>pad LEDs</li>
+<li>dual LCD rendering</li>
+<li>encoder rings/state</li>
+<li>transport and group-button feedback</li>
+</ul>
+<h3 id="ableton-push">Ableton Push</h3>
+<ul>
+<li>Use Push as the baseline implementation for rich-surface runtime ownership.</li>
+<li>Shared abstractions worth reusing:</li>
+<li>runtime lifecycle</li>
+<li>frame/render scheduling</li>
+<li>light/display state reconciliation</li>
+<li>device health and discovery modeling</li>
+</ul>
+<h3 id="voodoo-lab-ground-control-pro">Voodoo Lab Ground Control Pro</h3>
+<ul>
+<li>Keep this on the SysEx-specialized branch of the shared stack.</li>
+<li>Focus on:</li>
+<li>memory backup/restore</li>
+<li>structured validation</li>
+<li>safe transmit/retry rules</li>
+<li>Do not force it into the same renderer model as Push or Maschine.</li>
+</ul>
+<h3 id="meloaudio-midi-commander">MeloAudio MIDI Commander</h3>
+<ul>
+<li>Treat as a profile-driven controller family first.</li>
+<li>Keep stock workflows straightforward.</li>
+<li>Expose advanced DFU/custom-firmware paths only as explicit expert features.</li>
+</ul>
+<h3 id="novation-launch-control">Novation Launch Control</h3>
+<ul>
+<li>Treat as a template/profile-oriented controller family with LED feedback.</li>
+<li>Priorities:</li>
+<li>template import/export</li>
+<li>custom-mode/profile awareness</li>
+<li>bidirectional LED feedback</li>
+</ul>
+<h3 id="mackie-mcu-pro">Mackie MCU Pro</h3>
+<ul>
+<li>Give it a dedicated MCU protocol branch.</li>
+<li>Priorities:</li>
+<li>motor faders</li>
+<li>VPots</li>
+<li>scribble strips</li>
+<li>transport</li>
+<li>meter bridge</li>
+<li>Do not flatten MCU Pro into a generic CC-only controller abstraction.</li>
+</ul>
+<h2 id="firmware-and-update-posture">Firmware and update posture</h2>
+<h3 id="maschine-mk1">Maschine MK1</h3>
+<ul>
+<li>Best official path: Native Instruments downloads and hardware updater resources, plus Controller Editor and MIDI templates.</li>
+<li>MAP2 should not own firmware flashing for Maschine.</li>
+<li>MAP2 should separate:</li>
+<li>official maintenance/update workflows</li>
+<li>runtime control-surface enrichment</li>
+</ul>
+<p>Sources:<br>
+- https://www.native-instruments.com/en/products/maschine/production-systems/maschine-studio/downloads-all-maschine/<br>
+- https://support.native-instruments.com/hc/en-us/articles/7083345683857-What-is-Controller-Editor<br>
+- https://support.native-instruments.com/hc/en-us/articles/210264165-My-Native-Instruments-Controller-does-not-Appear-in-Controller-Editor<br>
+- https://support.native-instruments.com/hc/en-us/articles/4410096148113-My-Native-Instruments-Hardware-Device-is-Not-Recognized</p>
+<h3 id="ableton-push_1">Ableton Push</h3>
+<ul>
+<li>Best official path: let Ableton Live manage firmware.</li>
+<li>MAP2 should target runtime integration, not a replacement updater.</li>
+</ul>
+<p>Sources:<br>
+- https://help.ableton.com/hc/en-us/articles/8483316601372-Setting-Up-Push-3</p>
+<h3 id="ground-control-pro">Ground Control Pro</h3>
+<ul>
+<li>Official firmware updates are EPROM-era maintenance, not a normal USB updater flow.</li>
+<li>MAP2 should focus on SysEx-safe backup/restore and configuration workflows.</li>
+</ul>
+<p>Sources:<br>
+- https://voodoolab.com/wp-content/uploads/2022/08/ground_control_pro_manual.pdf<br>
+- https://wp.voodoolab.com/forum/viewtopic.php?t=6327</p>
+<h3 id="meloaudio-midi-commander_1">MeloAudio MIDI Commander</h3>
+<ul>
+<li>Current official vendor update posture is weak and should be treated as legacy until directly revalidated with hardware in the loop.</li>
+<li>Community custom firmware exists and uses the DFU process.</li>
+<li>MAP2 should keep custom firmware support explicitly optional and advanced.</li>
+</ul>
+<p>Sources:<br>
+- https://github.com/harvie256/midi-commander-custom</p>
+<h3 id="novation-launch-control_1">Novation Launch Control</h3>
+<ul>
+<li>Best official path: Novation Components.</li>
+<li>This fits well with MAP2 profile/template management.</li>
+</ul>
+<p>Sources:<br>
+- https://support.novationmusic.com/hc/en-gb/articles/31181516178962-Launch-Control-XL-3-gaining-access-to-additional-USB-MIDI-ports-on-macOS-after-updating<br>
+- https://support.novationmusic.com/hc/en-gb/related/click?data=BAh7CjobZGVzdGluYXRpb25fYXJ0aWNsZV9pZGwrCBK1NDQDBDoYcmVmZXJyZXJfYXJ0aWNsZV9pZGkEF0RgDDoLbG9jYWxlSSIKZW4tZ2IGOgZFVDoIdXJsSSJJL2hjL2VuLWdiL2FydGljbGVzLzQ0MTE4MDcyODI0NTAtTGF1bmNoLUNvbnRyb2wtTUsxLUNvbXBvbmVudHMtZ3VpZGUGOwhUOglyYW5raQk%3D--ec7f2a05af1636bd41151b622f384df3d8821d3d</p>
+<h3 id="mackie-mcu-pro_1">Mackie MCU Pro</h3>
+<ul>
+<li>Best official path: the published MIDI-file firmware updater.</li>
+<li>MAP2 should expose this as an explicit maintenance operation, while day-to-day support stays protocol-first.</li>
+</ul>
+<p>Sources:<br>
+- https://mackie.com/img/file_resources/MCU%20Pro%20Firmware%20Update%20Instructions.pdf<br>
+- https://mackie.com/img/file_resources/MCU_Pro-XT_Pro_OM.pdf</p>
+<h2 id="immediate-follow-up-work">Immediate follow-up work</h2>
+<ul>
+<li>Extract a shared rich-surface runtime from the existing Push stack.</li>
+<li>Validate actual MK1 vendor-bulk payload semantics on hardware so the preferred <code>0x08</code> OUT / <code>0x84</code> IN path can be promoted from endpoint-aware candidate logic to production LCD/LED transport.</li>
+<li>Keep the repo-owned Maschine MK1 udev rule installed on target hosts and preserve <code>pyusb</code> availability so the validated detach/claim path stays usable after reprovisioning.</li>
+<li>Add a controller-profile branch for Launch Control and MIDI Commander.</li>
+<li>Add an MCU runtime branch for Mackie MCU Pro.</li>
+<li>Keep Ground Control Pro on the SysEx-specialized branch, but inside the same unified surface shell.</li>
+</ul>

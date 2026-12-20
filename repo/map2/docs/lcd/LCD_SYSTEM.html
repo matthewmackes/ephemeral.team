@@ -1,0 +1,521 @@
+<h1 id="map2-audio-lcd-interface-system">MAP2 Audio LCD Interface System</h1>
+<p>Professional multi-page LCD display system for the MAP2 Audio Platform, inspired by high-end guitar processors like Kemper Profiler, Line 6 Helix, and Fractal Axe-FX.</p>
+<h2 id="features">Features</h2>
+<h3 id="multi-page-ui-system">Multi-Page UI System</h3>
+<ul>
+<li><strong>Status Page</strong>: Sample rate, buffer size, CPU load, active chain</li>
+<li><strong>VU Meters</strong>: Stereo level meters with peak hold and color zones</li>
+<li><strong>Chain Page</strong>: Effect chain display with scrolling plugin list</li>
+<li><strong>Plugin List</strong>: Scrollable plugin browser with bypass indicators</li>
+<li><strong>MIDI Activity</strong>: MIDI device info and activity monitoring</li>
+<li><strong>Performance</strong>: CPU load, xruns, callback time, utilization</li>
+<li><strong>Menu System</strong>: Navigation menu for configuration</li>
+</ul>
+<h3 id="hardware-support">Hardware Support</h3>
+<ul>
+<li><strong>I2C LCD Displays</strong>: HD44780 character displays (20x4 recommended)</li>
+<li><strong>PCF8574 I2C Backpack</strong>: Standard I2C expander support</li>
+<li><strong>Multiple Displays</strong>: Support for dual display configurations</li>
+<li><strong>Auto-Detection</strong>: Automatic I2C scanning and device detection</li>
+<li><strong>Custom Characters</strong>: VU meter bars, icons (note, speaker, CPU, chain)</li>
+</ul>
+<h3 id="input-handling">Input Handling</h3>
+<ul>
+<li><strong>Rotary Encoder</strong>: Interrupt-based encoder reading with detent support</li>
+<li><strong>Navigation Buttons</strong>: Up, Down, Select, Menu, Back buttons</li>
+<li><strong>GPIO Support</strong>: Raspberry Pi GPIO with debouncing</li>
+<li><strong>Event System</strong>: Asynchronous event processing with callbacks</li>
+</ul>
+<h3 id="integration">Integration</h3>
+<ul>
+<li><strong>Backend Connection</strong>: Real-time data from MAP2 backend API</li>
+<li><strong>systemd Service</strong>: Auto-start with system boot</li>
+<li><strong>Simulation Mode</strong>: Development and testing without hardware</li>
+<li><strong>Graceful Fallback</strong>: Continues operation when backend unavailable</li>
+</ul>
+<h2 id="architecture">Architecture</h2>
+<pre><code>┌─────────────────────────────────────────────────────────────┐
+│                   IntegratedLCDManager                      │
+│  (Main system coordinator - connects all components)        │
+├─────────────────────────────────────────────────────────────┤
+│                                                             │
+│  ┌──────────────┐  ┌──────────────┐  ┌─────────────────┐  │
+│  │  UI Engine   │  │   Hardware   │  │  Input Handler  │  │
+│  │              │  │  Controller  │  │                 │  │
+│  │ • 8 Pages    │  │ • I2C Bus    │  │ • Rotary Enc    │  │
+│  │ • Custom     │  │ • LCD Driver │  │ • Buttons       │  │
+│  │   Chars      │  │ • Backlight  │  │ • Event Queue   │  │
+│  │ • Rendering  │  │ • Multi-LCD  │  │ • Callbacks     │  │
+│  └──────────────┘  └──────────────┘  └─────────────────┘  │
+│         │                  │                   │           │
+│         └──────────────────┴───────────────────┘           │
+│                            │                               │
+│                   ┌────────▼─────────┐                     │
+│                   │  Data Provider   │                     │
+│                   │  (MAP2 Backend)  │                     │
+│                   └──────────────────┘                     │
+└─────────────────────────────────────────────────────────────┘
+</code></pre>
+<h2 id="components">Components</h2>
+<h3 id="1-ui-engine-ui_enginepy">1. UI Engine (<code>ui_engine.py</code>)</h3>
+<p>Handles page rendering and display logic.</p>
+<pre><code class="language-python">from lcd.ui_engine import LCDUIEngine, DisplayConfig, PageType
+
+config = DisplayConfig(width=20, height=4)
+engine = LCDUIEngine(config)
+
+# Switch pages
+engine.set_page(PageType.VU_METERS)
+
+# Update with data
+data = {
+    'sample_rate': 48000,
+    'cpu_load': 45.5,
+    'input_level_l': 0.75,
+    'input_level_r': 0.80
+}
+lines = engine.update(data)
+</code></pre>
+<p><strong>Pages:</strong><br>
+- <code>STATUS</code> - System overview<br>
+- <code>VU_METERS</code> - Level meters with peak hold<br>
+- <code>CHAIN</code> - Effect chain visualization<br>
+- <code>PLUGINS</code> - Plugin list browser<br>
+- <code>MIDI</code> - MIDI device activity<br>
+- <code>PERF</code> - Performance metrics<br>
+- <code>SETTINGS</code> - Configuration options<br>
+- <code>MENU</code> - Navigation menu</p>
+<h3 id="2-hardware-controller-hardware_controllerpy">2. Hardware Controller (<code>hardware_controller.py</code>)</h3>
+<p>I2C LCD hardware interface.</p>
+<pre><code class="language-python">from lcd.hardware_controller import I2CScanner, DualLCDController
+
+# Scan for displays
+scanner = I2CScanner()
+addresses = scanner.scan(bus_num=1)
+
+# Initialize dual displays
+controller = DualLCDController(addresses=[0x27, 0x3F])
+controller.write_all([&quot;Line 1&quot;, &quot;Line 2&quot;, &quot;Line 3&quot;, &quot;Line 4&quot;])
+</code></pre>
+<p><strong>Features:</strong><br>
+- Auto I2C scanning<br>
+- Custom character loading<br>
+- Backlight control<br>
+- Multi-display coordination</p>
+<h3 id="3-input-handler-input_handlerpy">3. Input Handler (<code>input_handler.py</code>)</h3>
+<p>GPIO input device management.</p>
+<pre><code class="language-python">from lcd.input_handler import InputManager, InputConfig, InputAction
+
+config = InputConfig(
+    encoder_clk=17,
+    encoder_dt=18,
+    encoder_sw=27
+)
+
+manager = InputManager(config)
+
+# Register callbacks
+def on_rotate(action):
+    print(f&quot;Encoder: {action}&quot;)
+
+manager.register_handler(InputAction.ENCODER_CW, on_rotate)
+manager.start()
+</code></pre>
+<p><strong>Input Actions:</strong><br>
+- <code>UP</code>, <code>DOWN</code>, <code>LEFT</code>, <code>RIGHT</code> - Navigation<br>
+- <code>SELECT</code>, <code>MENU</code>, <code>BACK</code> - Control<br>
+- <code>ENCODER_CW</code>, <code>ENCODER_CCW</code>, <code>ENCODER_PRESS</code> - Rotary encoder<br>
+- <code>NEXT_PAGE</code>, <code>PREV_PAGE</code> - Page switching</p>
+<h3 id="4-integrated-manager-managerpy">4. Integrated Manager (<code>manager.py</code>)</h3>
+<p>Main system orchestrator.</p>
+<pre><code class="language-python">from lcd.manager import create_lcd_system
+
+# Simple creation
+manager = create_lcd_system(simulation=False)
+
+# With custom data provider
+def get_audio_data():
+    return {
+        'sample_rate': 48000,
+        'cpu_load': get_cpu_load(),
+        # ...
+    }
+
+manager = create_lcd_system(
+    data_provider=get_audio_data,
+    simulation=False
+)
+
+# Control
+manager.set_page(PageType.VU_METERS)
+status = manager.get_status()
+</code></pre>
+<h2 id="installation">Installation</h2>
+<h3 id="automatic-installation">Automatic Installation</h3>
+<pre><code class="language-bash"># Install LCD system
+sudo ./lcd/install_lcd.sh
+
+# Or run as part of main setup
+./setup.sh  # Includes LCD installation
+</code></pre>
+<h3 id="manual-installation">Manual Installation</h3>
+<ol>
+<li><strong>Enable I2C:</strong></li>
+</ol>
+<pre><code class="language-bash">sudo raspi-config
+# 3 Interface Options -&gt; I5 I2C -&gt; Yes
+</code></pre>
+<ol start="2">
+<li><strong>Install dependencies:</strong></li>
+</ol>
+<pre><code class="language-bash"># System packages
+sudo apt-get install i2c-tools python3-smbus python3-rpi.gpio
+
+# Python packages
+pip3 install -r requirements-lcd.txt
+</code></pre>
+<ol start="3">
+<li><strong>Add user to groups:</strong></li>
+</ol>
+<pre><code class="language-bash">sudo usermod -a -G i2c,gpio $USER
+</code></pre>
+<ol start="4">
+<li><strong>Install service:</strong></li>
+</ol>
+<pre><code class="language-bash">sudo cp systemd/map2-lcd.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable map2-lcd
+</code></pre>
+<h2 id="hardware-setup">Hardware Setup</h2>
+<h3 id="recommended-hardware">Recommended Hardware</h3>
+<ul>
+<li><strong>LCD</strong>: 20x4 character LCD with HD44780 controller</li>
+<li><strong>I2C Backpack</strong>: PCF8574 or PCF8574A I2C expander</li>
+<li><strong>Rotary Encoder</strong>: KY-040 or similar (with push button)</li>
+<li><strong>Buttons</strong>: 4-6 momentary push buttons</li>
+</ul>
+<h3 id="wiring">Wiring</h3>
+<h4 id="i2c-lcd-20x4">I2C LCD (20x4)</h4>
+<pre><code>LCD Backpack    Raspberry Pi
+────────────    ────────────
+VCC       →     5V (Pin 2)
+GND       →     GND (Pin 6)
+SDA       →     GPIO 2 (SDA, Pin 3)
+SCL       →     GPIO 3 (SCL, Pin 5)
+</code></pre>
+<h4 id="rotary-encoder">Rotary Encoder</h4>
+<pre><code>Encoder     Raspberry Pi
+────────    ────────────
+CLK   →     GPIO 17 (Pin 11)
+DT    →     GPIO 18 (Pin 12)
+SW    →     GPIO 27 (Pin 13)
++     →     3.3V (Pin 1)
+GND   →     GND (Pin 9)
+</code></pre>
+<h4 id="navigation-buttons">Navigation Buttons</h4>
+<pre><code>Button      Raspberry Pi
+────────    ────────────
+UP      →   GPIO 22 (Pin 15)
+DOWN    →   GPIO 23 (Pin 16)
+SELECT  →   GPIO 24 (Pin 18)
+BACK    →   GPIO 25 (Pin 22)
+(All with pull-up resistors and connected to GND)
+</code></pre>
+<h3 id="i2c-configuration">I2C Configuration</h3>
+<p>Check I2C devices:</p>
+<pre><code class="language-bash">i2cdetect -y 1
+</code></pre>
+<p>Common LCD addresses:<br>
+- <code>0x27</code> - Most common for PCF8574<br>
+- <code>0x3F</code> - Alternative PCF8574 address<br>
+- <code>0x20</code> - PCF8574A variant<br>
+- <code>0x38</code> - Alternative variant</p>
+<h2 id="setup-and-testing">Setup and Testing</h2>
+<h3 id="interactive-setup-wizard">Interactive Setup Wizard</h3>
+<pre><code class="language-bash"># Run comprehensive setup wizard
+sudo python3 -m lcd.setup_tool
+</code></pre>
+<p>The wizard will:<br>
+1. Scan I2C bus for displays<br>
+2. Test each display with patterns<br>
+3. Test GPIO input devices<br>
+4. Run full system integration test<br>
+5. Generate configuration file</p>
+<h3 id="test-suite">Test Suite</h3>
+<pre><code class="language-bash"># Run in simulation mode (no hardware)
+python3 -m lcd.test_suite
+
+# Run with real hardware
+python3 -m lcd.test_suite --hardware
+
+# Demo mode only
+python3 -m lcd.test_suite --hardware --demo
+</code></pre>
+<p>Tests include:<br>
+- UI engine rendering<br>
+- Hardware controller I2C<br>
+- Input handler GPIO<br>
+- Manager integration<br>
+- Page transitions<br>
+- Data updates<br>
+- Custom characters<br>
+- Performance benchmarks</p>
+<h2 id="configuration">Configuration</h2>
+<h3 id="configuration-file-lcd_configini">Configuration File (<code>lcd_config.ini</code>)</h3>
+<pre><code class="language-ini">[display]
+width = 20
+height = 4
+backlight = true
+update_interval = 0.1
+
+[hardware]
+i2c_bus = 1
+i2c_addresses = 0x27,0x3F
+
+[input]
+# Rotary encoder pins (BCM numbering)
+encoder_clk = 17
+encoder_dt = 18
+encoder_sw = 27
+
+# Navigation buttons
+button_up = 22
+button_down = 23
+button_select = 24
+button_back = 25
+
+# Timing
+debounce_ms = 50
+long_press_ms = 1000
+
+[behavior]
+auto_start = true
+screensaver_timeout = 300
+default_page = STATUS
+</code></pre>
+<h3 id="environment-variables">Environment Variables</h3>
+<ul>
+<li><code>MAP2_BACKEND_URL</code> - Backend API URL (default: http://localhost:8080)</li>
+<li><code>MAP2_LCD_SIMULATION</code> - Run in simulation mode (default: false)</li>
+</ul>
+<h2 id="service-management">Service Management</h2>
+<h3 id="systemd-service">systemd Service</h3>
+<pre><code class="language-bash"># Start service
+sudo systemctl start map2-lcd
+
+# Stop service
+sudo systemctl stop map2-lcd
+
+# Restart service
+sudo systemctl restart map2-lcd
+
+# Enable auto-start
+sudo systemctl enable map2-lcd
+
+# View status
+sudo systemctl status map2-lcd
+
+# View logs
+journalctl -u map2-lcd -f
+</code></pre>
+<h3 id="service-dependencies">Service Dependencies</h3>
+<p>The LCD service depends on:<br>
+- <code>map2-backend.service</code> - For real-time data<br>
+- <code>network.target</code> - For API access</p>
+<h2 id="usage-examples">Usage Examples</h2>
+<h3 id="basic-usage">Basic Usage</h3>
+<pre><code class="language-python">from lcd import create_lcd_system, PageType
+
+# Create and start system
+manager = create_lcd_system(simulation=False)
+
+# Switch pages
+manager.set_page(PageType.VU_METERS)
+
+# Get status
+status = manager.get_status()
+print(f&quot;Updates: {status['statistics']['updates']}&quot;)
+print(f&quot;Page: {status['current_page']}&quot;)
+</code></pre>
+<h3 id="custom-data-provider">Custom Data Provider</h3>
+<pre><code class="language-python">from lcd import create_lcd_system
+import psutil
+
+def get_system_data():
+    return {
+        'sample_rate': 48000,
+        'buffer_size': 256,
+        'cpu_load': psutil.cpu_percent(),
+        'active_chain': 'My Chain',
+        'plugins': ['EQ', 'Comp', 'Amp'],
+        'input_level_l': 0.5,
+        'input_level_r': 0.5,
+        'xruns': 0
+    }
+
+manager = create_lcd_system(
+    data_provider=get_system_data,
+    simulation=False
+)
+</code></pre>
+<h3 id="input-event-handling">Input Event Handling</h3>
+<pre><code class="language-python">from lcd import create_lcd_system, InputAction
+
+manager = create_lcd_system(simulation=False)
+
+# Simulate button press (for testing)
+manager.simulate_input(InputAction.UP)
+manager.simulate_input(InputAction.SELECT)
+</code></pre>
+<h3 id="programmatic-page-control">Programmatic Page Control</h3>
+<pre><code class="language-python">from lcd import IntegratedLCDManager, LCDSystemConfig, PageType
+
+config = LCDSystemConfig(
+    i2c_addresses=[0x27],
+    simulation_mode=False,
+    update_interval=0.1
+)
+
+manager = IntegratedLCDManager(config)
+manager.start()
+
+# Cycle through pages
+import time
+for page in PageType:
+    manager.set_page(page)
+    time.sleep(3)
+
+manager.stop()
+</code></pre>
+<h2 id="development">Development</h2>
+<h3 id="simulation-mode">Simulation Mode</h3>
+<p>Develop without hardware:</p>
+<pre><code class="language-python">from lcd import create_lcd_system
+
+# Simulation mode - no hardware required
+manager = create_lcd_system(simulation=True)
+
+# Get ASCII representation
+print(manager.get_simulation_output())
+</code></pre>
+<p>Output:</p>
+<pre><code>┌────────────────────┐
+│MAP2 Audio Platform │
+│SR: 48000 Buf: 256  │
+│CPU: 0.0%  XR: 0    │
+│Chain: None         │
+└────────────────────┘
+</code></pre>
+<h3 id="adding-custom-pages">Adding Custom Pages</h3>
+<pre><code class="language-python">from lcd.ui_engine import LCDPage, PageType
+
+class CustomPage(LCDPage):
+    def __init__(self, config):
+        super().__init__(PageType.SETTINGS, config)
+
+    def render(self, data: dict) -&gt; list:
+        return [
+            &quot;Custom Page Title&quot;,
+            f&quot;Value: {data.get('value', 0)}&quot;,
+            &quot;Line 3&quot;,
+            &quot;Line 4&quot;
+        ]
+
+    def should_update(self, data: dict) -&gt; bool:
+        return True  # Always update
+
+# Register custom page
+engine.pages[PageType.SETTINGS] = CustomPage(config)
+</code></pre>
+<h2 id="troubleshooting">Troubleshooting</h2>
+<h3 id="i2c-not-working">I2C Not Working</h3>
+<p><strong>Check I2C enabled:</strong></p>
+<pre><code class="language-bash">ls /dev/i2c-*
+# Should show: /dev/i2c-1
+</code></pre>
+<p><strong>Check permissions:</strong></p>
+<pre><code class="language-bash">groups $USER
+# Should include: i2c gpio
+</code></pre>
+<p><strong>Scan bus:</strong></p>
+<pre><code class="language-bash">i2cdetect -y 1
+</code></pre>
+<h3 id="display-not-responding">Display Not Responding</h3>
+<p><strong>Check wiring:</strong><br>
+- VCC to 5V (not 3.3V!)<br>
+- SDA/SCL correct<br>
+- GND connected</p>
+<p><strong>Test I2C address:</strong></p>
+<pre><code class="language-python">from lcd.hardware_controller import I2CScanner
+scanner = I2CScanner()
+addresses = scanner.scan(1)
+print(f&quot;Found: {[hex(a) for a in addresses]}&quot;)
+</code></pre>
+<p><strong>Try different address:</strong><br>
+Modify <code>lcd_config.ini</code> with detected address.</p>
+<h3 id="gpio-input-issues">GPIO Input Issues</h3>
+<p><strong>Check GPIO permissions:</strong></p>
+<pre><code class="language-bash">sudo usermod -a -G gpio $USER
+# Logout and login again
+</code></pre>
+<p><strong>Test GPIO:</strong></p>
+<pre><code class="language-bash"># Install GPIO test tool
+sudo apt-get install python3-gpiozero
+
+# Test encoder
+python3 -c &quot;
+from gpiozero import RotaryEncoder
+encoder = RotaryEncoder(17, 18)
+print('Rotate encoder...')
+while True:
+    print(encoder.steps)
+&quot;
+</code></pre>
+<h3 id="service-wont-start">Service Won't Start</h3>
+<p><strong>Check logs:</strong></p>
+<pre><code class="language-bash">journalctl -u map2-lcd -n 50
+</code></pre>
+<p><strong>Check dependencies:</strong></p>
+<pre><code class="language-bash">sudo systemctl status map2-backend
+pip3 list | grep -E 'smbus2|RPLCD|RPi.GPIO'
+</code></pre>
+<p><strong>Test manually:</strong></p>
+<pre><code class="language-bash">cd /home/mm/map2-audio
+python3 -m lcd.service
+</code></pre>
+<h2 id="performance">Performance</h2>
+<h3 id="benchmarks">Benchmarks</h3>
+<ul>
+<li>UI Update: ~0.3ms average</li>
+<li>Hardware Write: ~10ms (I2C)</li>
+<li>Input Processing: &lt;0.1ms</li>
+<li>Page Transition: &lt;1ms</li>
+<li>Overall Throughput: &gt;1000 updates/sec</li>
+</ul>
+<h3 id="optimization-tips">Optimization Tips</h3>
+<ul>
+<li>Use <code>update_interval</code> of 0.1s for smooth updates</li>
+<li>Enable page-specific <code>should_update()</code> to skip unnecessary renders</li>
+<li>Use I2C bus speed of 400kHz for faster communication</li>
+<li>Run service with Nice=-10 for priority</li>
+</ul>
+<h2 id="api-reference">API Reference</h2>
+<p>See individual module documentation:<br>
+- <a href="ui_engine.py">ui_engine.py</a> - Page rendering system<br>
+- <a href="hardware_controller.py">hardware_controller.py</a> - I2C hardware interface<br>
+- <a href="input_handler.py">input_handler.py</a> - GPIO input handling<br>
+- <a href="manager.py">manager.py</a> - Integrated system manager<br>
+- <a href="service.py">service.py</a> - systemd service implementation</p>
+<h2 id="contributing">Contributing</h2>
+<p>When adding new features:<br>
+1. Update relevant docstrings<br>
+2. Add tests to <code>test_suite.py</code><br>
+3. Update this documentation<br>
+4. Test in both simulation and hardware modes</p>
+<h2 id="license">License</h2>
+<p>Part of the MAP2 Audio Platform project.</p>
+<h2 id="credits">Credits</h2>
+<p>Inspired by professional guitar processor interfaces:<br>
+- Kemper Profiler - Clean multi-page design<br>
+- Line 6 Helix - Intuitive navigation<br>
+- Fractal Axe-FX - Comprehensive information display</p>

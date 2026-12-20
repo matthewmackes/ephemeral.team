@@ -1,0 +1,250 @@
+<h1 id="philosophy-how-stock-fedora-has-been-altered-by-the-map-platform">Philosophy — How Stock Fedora Has Been Altered by the MAP Platform</h1>
+<blockquote>
+<p><strong>Audience:</strong> Anyone deploying, auditing, or recovering a MAP2 host.<br>
+<strong>Scope:</strong> Every documented modification MAP2 makes to a stock Fedora installation — kernel, scheduler, memory, systemd, PipeWire, security limits, udev, network, filesystem layout — with the rationale for each.</p>
+</blockquote>
+<h2 id="1-the-thesis">1. The thesis</h2>
+<p>A stock Fedora install ships for a general-purpose desktop or server. MAP2 needs a deterministic real-time audio host. The deltas between those two postures are large but well-defined: thirteen mechanism categories, every change idempotent, every change reversible, every change visible in the repo.</p>
+<p>Two principles govern the modifications:</p>
+<ol>
+<li><strong>No silent magic.</strong> Every change is in a tracked file (systemd unit, sysctl drop-in, PipeWire fragment, RPM spec). Nothing is set "by hand at install time and forgotten".</li>
+<li><strong>Fail loud.</strong> A misapplied tweak should be obvious — e.g. RT scheduling fails noisily without <code>LimitRTPRIO</code>, rather than silently degrading to SCHED_OTHER.</li>
+</ol>
+<h2 id="2-kernel-cmdline-grub">2. Kernel cmdline (GRUB)</h2>
+<p><code>/etc/default/grub</code> adds:</p>
+<pre><code>isolcpus=4,5 nohz_full=4,5 rcu_nocbs=4,5 threadirqs
+intel_idle.max_cstate=1 processor.max_cstate=1
+preempt=full
+</code></pre>
+<table>
+<thead>
+<tr>
+<th>Flag</th>
+<th>Reason</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>isolcpus=4,5</code></td>
+<td>Remove cores 4–5 from the general scheduler. The audio thread runs there exclusively.</td>
+</tr>
+<tr>
+<td><code>nohz_full=4,5</code></td>
+<td>Disable the 1 kHz scheduler tick on those cores — eliminates a 1 ms periodic jitter source.</td>
+</tr>
+<tr>
+<td><code>rcu_nocbs=4,5</code></td>
+<td>Move RCU callbacks off audio cores.</td>
+</tr>
+<tr>
+<td><code>threadirqs</code></td>
+<td>Convert hard-IRQ handlers to kernel threads so they can be SCHED_FIFO'd and pinned.</td>
+</tr>
+<tr>
+<td><code>intel_idle.max_cstate=1</code> / <code>processor.max_cstate=1</code></td>
+<td>Cap CPU sleep states at C1 (~2 µs exit latency). C6 wake-ups cost ~133 µs and are catastrophic for a 1.33 ms audio period.</td>
+</tr>
+<tr>
+<td><code>preempt=full</code></td>
+<td>Aggressive kernel preemption (~200 µs worst case vs. ~2 ms stock). The route to even lower jitter is <code>kernel-rt</code>, recommended but optional.</td>
+</tr>
+</tbody>
+</table>
+<p>GRUB changes require a reboot to apply. The platform deliberately does not auto-reboot — the operator is told.</p>
+<h2 id="3-systemd-services-installed-by-map2">3. Systemd services installed by MAP2</h2>
+<p>The repo's <code>systemd/</code> directory and <code>packaging/rpm/map2.spec</code> lay these down under <code>/etc/systemd/system/</code> (development) or <code>/usr/lib/systemd/system/</code> (RPM):</p>
+<table>
+<thead>
+<tr>
+<th>Service</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>map2-backend.service</code></td>
+<td>FastAPI uvicorn hosting the JUCE audio engine on port 8080.</td>
+</tr>
+<tr>
+<td><code>map2-irq-affinity.service</code></td>
+<td>Pins <code>xhci_hcd</code> IRQs to cores 4–5 and gives the IRQ thread SCHED_FIFO/50.</td>
+</tr>
+<tr>
+<td><code>map2-cpu-performance.service</code></td>
+<td>Sets every CPU's scaling governor to <code>performance</code> (eliminates cpufreq ramp jitter).</td>
+</tr>
+<tr>
+<td><code>map2-ptp4l.service</code></td>
+<td><code>ptp4l</code> for IEEE 802.1AS gPTP, gated by <code>/etc/map2/avb-enabled</code>.</td>
+</tr>
+<tr>
+<td><code>map2-phc2sys.service</code></td>
+<td>Syncs <code>CLOCK_REALTIME</code> to the PTP hardware clock.</td>
+</tr>
+<tr>
+<td><code>map2-srpd.service</code></td>
+<td>SRP/MSRP admission daemon for AVB streams.</td>
+</tr>
+<tr>
+<td><code>map2-boot-manager.service</code></td>
+<td>Boot-time readiness checks.</td>
+</tr>
+<tr>
+<td><code>map2-web-prod.service</code></td>
+<td>Serves the production React bundle on port 3000.</td>
+</tr>
+<tr>
+<td><code>map2-controller-host</code> (binary, not a service)</td>
+<td>The supervised controller host process, spawned by <code>controller_host_service.py</code> rather than systemd.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="4-systemd-drop-ins-for-the-backend">4. systemd drop-ins for the backend</h2>
+<p>Under <code>/etc/systemd/system/map2-backend.service.d/</code>:</p>
+<ul>
+<li><strong><code>10-mode.conf</code></strong> — written by <code>map2-mode</code> (see §10). Sets <code>LimitRTPRIO=95</code>, <code>LimitMEMLOCK=infinity</code>, <code>Nice=-10</code>, <code>IOSchedulingPriority</code> per mode (AUDIO, ALL-IN-ONE, CONTROL-NODE).</li>
+<li><strong><code>override.conf</code></strong> — re-applies PipeWire <code>force-rate 48000</code> then <code>force-quantum 64</code> (rate first, quantum second — order matters), pins <code>CPUAffinity=4 5</code> (last-write-wins over <code>10-mode.conf</code>), and grants <code>CAP_SYS_NICE CAP_NET_RAW</code>.</li>
+</ul>
+<p>Drop-ins are sorted lexically; <code>o</code> &gt; <code>1</code>, so <code>override.conf</code> wins for last-write fields. <code>ExecStartPre</code> is additive across drop-ins, so PipeWire metadata pushes happen <em>after</em> the base unit's, not instead of them.</p>
+<h2 id="5-pipewire-fragment">5. PipeWire fragment</h2>
+<p><code>~/.config/pipewire/pipewire.conf.d/99-map2-audio-latency.conf</code> is the <strong>only</strong> MAP2 PipeWire fragment (<code>10-low-latency.conf</code> was removed 2026-02-26 to avoid conflicting blocks). It sets:</p>
+<pre><code>default.clock.rate         = 48000
+default.clock.quantum      = 64
+default.clock.min-quantum  = 32
+default.clock.max-quantum  = 256
+api.alsa.period-num        = 2
+api.alsa.headroom          = 0
+mem.mlock-all              = true
+</code></pre>
+<p>Critical rule: <code>force-quantum</code> must <strong>not</strong> appear in <code>pipewire.conf.d</code>. If set in config, it blocks runtime overrides — and the systemd <code>ExecStartPre pw-metadata</code> calls won't take effect. The pattern is "config sets the bounds, runtime metadata pushes the operating point".</p>
+<h2 id="6-security-limits">6. Security limits</h2>
+<p><code>/etc/security/limits.d/99-map2-audio.conf</code>:</p>
+<pre><code>@audio   -  rtprio     99
+@audio   -  memlock    unlimited
+@audio   -  nice       -20
+*        -  rtprio     95
+*        -  memlock    unlimited
+</code></pre>
+<p>Reads at PAM time, so a new login session is required after install. Without these, SCHED_FIFO requests silently demote to SCHED_OTHER and <code>mlockall</code> returns EPERM — both invisible failures unless you know to look.</p>
+<h2 id="7-sysctl-drop-ins">7. Sysctl drop-ins</h2>
+<p>Five files under <code>/etc/sysctl.d/</code>:</p>
+<ul>
+<li><strong><code>91-map2-audio-rt.conf</code></strong> — <code>kernel.sched_rt_runtime_us = 2950000</code> against a <code>period_us = 3000000</code>, giving the audio thread 98.3 % of RT CPU time. <code>kernel.sched_autogroup_enabled = 0</code> disables autogroup so SCHED_FIFO is honoured per-thread.</li>
+<li><strong><code>92-map2-audio-thp.conf</code></strong> — <code>vm.transparent_hugepage = never</code>. THP defragmentation can pause for tens of milliseconds. Audio cannot tolerate that. <code>vm.page-cluster = 0</code> disables read-ahead. <code>vm.max_map_count = 262144</code> accommodates large plugin graphs.</li>
+<li><strong><code>93-map2-audio-swappiness.conf</code></strong> — <code>vm.swappiness = 0</code> (never swap). <code>vm.oom_kill_allocating_task = 1</code> (kill the offender, not a random process). <code>vm.compaction_proactiveness = 0</code> (no proactive compaction stalls).</li>
+<li><strong><code>94-map2-audio-watchdog.conf</code></strong> — <code>kernel.nmi_watchdog = 0</code>, <code>softlockup_panic = 0</code>, <code>hung_task_timeout_secs = 0</code>, <code>printk_ratelimit = 0</code>. Frees ~1 % CPU and removes a class of periodic interruptions.</li>
+<li><strong><code>99-map2-audio.conf</code></strong> — legacy file, kept additive.</li>
+</ul>
+<h2 id="8-udev">8. udev</h2>
+<p><code>/etc/udev/rules.d/90-map2-maschine-mk1.rules</code> grants the <code>audio</code> group access to the Native Instruments Maschine MK1 (<code>17cc:0808</code>) with <code>MODE="0660" GROUP="audio" TAG+="uaccess"</code>. This is required so the controller-host process can detach and reattach the kernel HID driver cleanly without root.</p>
+<p>Other USB audio devices use the kernel's class-compliant drivers and need no udev customisation.</p>
+<h2 id="9-cpu-governor-and-power">9. CPU governor and power</h2>
+<p><code>map2-cpu-performance.service</code> sets every <code>/sys/devices/system/cpu/cpu*/cpufreq/scaling_governor</code> to <code>performance</code>. Reasoning: the <code>ondemand</code> and <code>schedutil</code> governors ramp the CPU clock based on load, and the ramp itself is a 50–200 µs jitter source. Locking to <code>performance</code> trades a small amount of idle power for predictable timing.</p>
+<p>The platform does <strong>not</strong> install <code>kernel-rt</code> automatically, but the install runbooks recommend it. Stock <code>preempt=full</code> plus <code>isolcpus</code> plus C-state caps achieves the documented 4–7 ms RTL targets; <code>kernel-rt</code> lowers worst-case jitter from ~200 µs to ~50 µs.</p>
+<h2 id="10-installation-single-canonical-rpm">10. Installation — single canonical RPM</h2>
+<p>The platform ships <strong>one installer</strong>: the RPM built from <code>packaging/rpm/map2.spec</code><br>
+via <code>packaging/build-rpm.sh</code>. The earlier parallel installers<br>
+(<code>install_on_new_host.sh</code>, the Textual <code>installer/</code> TUI + its <code>./install</code><br>
+launcher, <code>web/install.sh</code>, <code>lcd/install_lcd.sh</code>) and the legacy<br>
+<code>packaging/map2-audio.spec</code> were retired in favor of this single FHS-compliant,<br>
+service-user, sandboxed package.</p>
+<p>Host real-time tuning is <strong>not</strong> part of the package — it remains an operator<br>
+step via <code>scripts/setup_realtime.sh</code> (the eleven-phase real-time setup: limits,<br>
+USB autosuspend disable, swappiness, I/O scheduler, GRUB, governor, systemd,<br>
+PipeWire, IRQ affinity, rtkit-daemon, runtime quantum). AVB host prep stays in<br>
+<code>scripts/setup_avb.sh</code> / <code>scripts/uninstall_avb.sh</code>. These are tuning tools, not<br>
+installers.</p>
+<p>The mode helper at <code>/usr/local/bin/map2-mode</code> writes <code>10-mode.conf</code> based on the<br>
+chosen deployment mode. Operators do not edit drop-ins by hand.</p>
+<p>Build the RPM:</p>
+<pre><code class="language-bash">./packaging/build-rpm.sh 1.0.0 1
+sudo dnf install -y ./dist/map2-1.0.0-1.*.x86_64.rpm
+</code></pre>
+<h2 id="11-rpm-packaging">11. RPM packaging</h2>
+<p><code>packaging/rpm/map2.spec</code> builds the React frontend + native engine from source<br>
+and lays down the strict FHS layout:</p>
+<ul>
+<li><code>/opt/map2-audio/{app, web/dist, scripts, device-packs, juce-engine/build, tui, lcd, docs/install}</code> — immutable application tree.</li>
+<li><code>/etc/map2/</code> — Prometheus configs, Grafana configs, the SonoBus env example, PipeWire fragment.</li>
+<li><code>/var/lib/map2</code>, <code>/var/cache/map2</code>, <code>/var/log/map2</code>, <code>/run/map2</code> — runtime state/cache/log/runtime, provisioned by <code>systemd-tmpfiles</code> in <code>%post</code>.</li>
+<li><code>/usr/lib/systemd/system/map2-*.service</code> — services (backend, frontend, controller-host, cluster, tui, prometheus, grafana, ptp4l, phc2sys, srpd, sonobus-transport) + <code>map2-avb.target</code>.</li>
+<li><code>/usr/lib/sysusers.d/map2.conf</code> + <code>/usr/lib/tmpfiles.d/map2.conf</code> — declarative service-user + dir provisioning.</li>
+<li><code>/usr/bin/{map2-cli, map2-self-test}</code> — operator CLI symlinks into the app tree.</li>
+</ul>
+<p><code>%pre</code> creates the dedicated <code>map2</code> system user via <code>systemd-sysusers</code> (UID per<br>
+<code>/etc/login.defs</code>). <code>%post</code> provisions the FHS dirs via <code>systemd-tmpfiles</code>, adds<br>
+<code>map2</code> to audio/pipewire/pipewire-system/video/input/plugdev groups, and runs<br>
+the systemd unit refresh. <code>%preun</code> stops/disables units on uninstall. Uninstall<br>
+<strong>deliberately preserves</strong> the <code>map2</code> user and <code>/var/lib/map2/</code> per FHS §5.5 —<br>
+operator data survives upgrades.</p>
+<h2 id="12-selinux-and-other-host-services">12. SELinux and other host services</h2>
+<p><code>systemd/map2-selinux-disable.service</code> is a oneshot that runs <code>setenforce 0</code> and rewrites <code>/etc/selinux/config</code>. SELinux's audit overhead and policy mismatches against PipeWire/realtime-kit are not worth the security trade for a dedicated audio appliance. Operators who want SELinux on need to write the policy; the platform does not ship one.</p>
+<p>The platform does <strong>not</strong> mass-disable other services (Bluetooth, CUPS, etc.). Mode-specific deployments may mask them, but the default install leaves them alone — this is not a stripped-down appliance image, it is a tuned Fedora install.</p>
+<h2 id="13-network-and-firewall-avb">13. Network and firewall (AVB)</h2>
+<p>When <code>/etc/map2/avb-enabled</code> exists:</p>
+<ul>
+<li><code>map2-ptp4l.service</code> runs <code>ptp4l -f /etc/ptp4l.conf -i &lt;interface&gt;</code> (interface comes from <code>MAP2_AVB_INTERFACE</code>).</li>
+<li><code>map2-phc2sys.service</code> syncs the system clock.</li>
+<li><code>map2-srpd.service</code> runs <code>mrpd</code> for stream reservation.</li>
+</ul>
+<p>The platform does not currently install firewall rules. AVB uses the multicast MAC <code>01:80:C2:00:00:0E</code> for 802.1AS and per-stream MACs for AVTP. Operators with <code>firewalld</code> enabled need to either disable it on the AVB interface or accept that AVB will not function. This is documented in <code>docs/avb-setup.md</code>.</p>
+<h2 id="14-filesystem-layout">14. Filesystem layout</h2>
+<table>
+<thead>
+<tr>
+<th>Path</th>
+<th>What</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>/opt/map2-audio/</code></td>
+<td>RPM-installed immutable application tree (app, web/dist, engine, scripts, device-packs).</td>
+</tr>
+<tr>
+<td><code>/etc/map2/</code></td>
+<td>Configuration, including <code>avb-enabled</code> flag and node identity.</td>
+</tr>
+<tr>
+<td><code>/var/lib/map2/</code></td>
+<td>Persistent state: SQLite databases, asset caches, controller-host state, bootstrap secret.</td>
+</tr>
+<tr>
+<td><code>/var/cache/map2/</code></td>
+<td>Caches.</td>
+</tr>
+<tr>
+<td><code>/var/log/map2/</code></td>
+<td>Logs.</td>
+</tr>
+<tr>
+<td><code>/run/map2/</code></td>
+<td>Runtime sockets + PID files.</td>
+</tr>
+<tr>
+<td><code>~/.config/pipewire/pipewire.conf.d/</code></td>
+<td>Per-user PipeWire fragment (dev-host audio user); system installs use the system-wide instance.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="15-reversibility">15. Reversibility</h2>
+<p>Every modification is a file. To revert:</p>
+<ol>
+<li>Remove <code>/etc/sysctl.d/9?-map2-*.conf</code> and <code>sysctl --system</code>.</li>
+<li>Remove <code>/etc/security/limits.d/99-map2-audio.conf</code>.</li>
+<li>Remove <code>/etc/udev/rules.d/90-map2-*.rules</code> and <code>udevadm control --reload</code>.</li>
+<li>Disable and remove <code>map2-*.service</code> units.</li>
+<li>Edit <code>/etc/default/grub</code> to remove the cmdline additions; <code>grub2-mkconfig -o /boot/grub2/grub.cfg</code>; reboot.</li>
+<li>Remove the PipeWire fragment.</li>
+<li><code>dnf remove map2</code> (preserves <code>map2</code> user + <code>/var/lib/map2/</code>; to fully decommission: <code>userdel map2 &amp;&amp; groupdel map2 &amp;&amp; rm -rf /var/lib/map2</code>).</li>
+<li>Re-enable SELinux if <code>setenforce 0</code> was applied.</li>
+</ol>
+<p><code>/var/lib/map2/</code> is preserved unless explicitly removed.</p>
+<h2 id="16-where-to-read-next">16. Where to read next</h2>
+<ul>
+<li><code>packaging/rpm/map2.spec</code> — the single canonical RPM (full file list + scriptlets).</li>
+<li><code>packaging/build-rpm.sh</code> — the one build driver for the RPM.</li>
+<li><code>scripts/setup_realtime.sh</code> — the eleven-phase real-time host-tuning script.</li>
+<li><code>systemd/</code> — every service unit and drop-in.</li>
+<li><code>docs/avb-setup.md</code> — the AVB-specific host preparation.</li>
+</ul>

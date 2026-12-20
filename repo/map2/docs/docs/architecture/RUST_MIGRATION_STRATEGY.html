@@ -1,0 +1,351 @@
+<h1 id="rust-migration-strategy-staged-ffi-bounded-strangler-fig">Rust Migration Strategy — staged, FFI-bounded, strangler-fig</h1>
+<p><strong>Status:</strong> Proposal · <strong>Worklist anchor:</strong> <code>T2533</code> · <strong>First written:</strong> 2026-06-03 (Claude) · <strong>Document only — no code authorized yet.</strong><br>
+<strong>Template:</strong> Follows the house architecture-doc format (<code>docs/architecture/SONOBUS_AOO_TRANSPORT.md</code>, <code>CONTROLLER_LAYER.md</code>). The subtask grid is canonical in <code>docs/PROJECT_WORKLIST.md §T2533</code>; this doc owns the reasoning + diagrams.<br>
+<strong>Scope:</strong> "Convert the platform to a complete (within reason) Rust-based product." This doc defines what "within reason" means here, why, and the order of operations. The decisions below are <strong>recommended positions pending operator ratification</strong> — they were authored from a codebase-grounding sweep, not a 5-question operator protocol, so they are not yet locked.</p>
+<hr>
+<h2 id="0-recommended-positions-proposed-pending-operator-ratification">0. Recommended positions (proposed — pending operator ratification)</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Topic</th>
+<th>Recommended position</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>R1</strong></td>
+<td><strong>Thesis</strong></td>
+<td>Adopt Rust where it <strong>eliminates a bug class we actually hit</strong> — RT-safety, lock-free correctness, GIL/GC pauses on the shared event loop — not uniformly. The win is "make the bug unrepresentable," not raw speed (C++ is already fast).</td>
+</tr>
+<tr>
+<td><strong>R2</strong></td>
+<td><strong>Method</strong></td>
+<td><strong>Strangler-fig along existing process/IPC seams.</strong> Never a big-bang rewrite. Each component is replaced behind an unchanged contract so the product keeps shipping; every cutover is independently revertable.</td>
+</tr>
+<tr>
+<td><strong>R3</strong></td>
+<td><strong>The FFI floor</strong></td>
+<td>A "pure Rust" platform is impossible within reason. <strong>JUCE, la_avdecc, AOO, NeuralAmpModelerCore, libavtp have no production Rust equivalent</strong> and are FFI-wrapped or kept permanently. "Complete within reason" ≈ 80% Rust by <em>value</em> (RT core, all daemons, hot-path control), with a permanent C/C++ DSP/protocol floor.</td>
+</tr>
+<tr>
+<td><strong>R4</strong></td>
+<td><strong>Frontend</strong></td>
+<td><strong>Out of scope — keep React/TypeScript/Carbon.</strong> "Rust frontend" means WASM (Leptos/Dioxus), which discards the entire Carbon investment (T2481/T2475 epics) for zero RT benefit. This is the clearest line "within reason" draws.</td>
+</tr>
+<tr>
+<td><strong>R5</strong></td>
+<td><strong>Engine DSP/graph/plugin-host</strong></td>
+<td><strong>Keep JUCE; wrap, don't rewrite.</strong> JUCE's <code>AudioProcessorGraph</code> + LV2/VST3 hosting + DSP + convolution is multi-year to replace and depends on lilv/NAM/JUCE regardless. FFI is the <em>permanent</em> state, not a stepping stone. Rust enters the engine only as linked RT-primitive crates (<code>cxx</code>).</td>
+</tr>
+<tr>
+<td><strong>R6</strong></td>
+<td><strong>Migration order</strong></td>
+<td>By value/risk ratio: <strong>Tier 0</strong> toolchain bootstrap → <strong>Tier 1</strong> controller-host daemon → <strong>Tier 2</strong> RT primitives (recorder writer, rings) → <strong>Tier 3</strong> backend hot-path sidecar → <strong>Tier 4</strong> opportunistic backend. Tiers 3–4 may never fully complete, and that is an acceptable terminal state.</td>
+</tr>
+<tr>
+<td><strong>R7</strong></td>
+<td><strong>Cutover gate</strong></td>
+<td>Reuse the platform's existing gate families verbatim: <strong>golden-byte/contract parity</strong> (drift gates, IPC-schema manifest sync, spawn-replay-trace) + <strong>RT soak</strong> (<code>juce-random-effects-soak</code>, xruns=0 / jitter ≤0.35 ms, <code>MAP2_AUDIO_PREFER_JACK=1</code> mandatory). No tier cuts over until Gates 0–5 pass.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Honesty note.</strong> No Rust code is authorized by this document. It is a plan. Each tier requires its own go-ahead, and the recommended positions above should be ratified (or amended) before Tier 0 begins.</p>
+<hr>
+<h2 id="1-framing-position-why-rust-where-and-why-not-everywhere">1. Framing position — why Rust, where, and why not everywhere</h2>
+<p>The platform's recurring, documented pain is <strong>not</strong> throughput — it is <em>correctness under real-time and concurrency</em>. The worklist and memory record plugin-lifecycle segfauls, "RT allocations in the callback still need verification," lock-free metering-ring correctness, <code>setBufferSize()</code> having to stop audio before realloc, the controller-host protocol wedge (T2459-H9), and GC/GIL pauses on the event loop shared with audio. These are exactly the classes Rust's ownership model, <code>Send</code>/<code>Sync</code>, and no-GC discipline make <em>unrepresentable at compile time</em>.</p>
+<p>That observation is also the <em>limit</em>. Rust adds nothing to snapshot CRUD, cluster admin, device-pack YAML resolvers, or a Carbon operator GUI — the parts that are ~90% of the line count. A migration justified by RT-safety must concentrate where RT-safety lives, and stop where it doesn't.</p>
+<p><strong>The grounded shape of the problem</strong> (measured 2026-06-03):</p>
+<table>
+<thead>
+<tr>
+<th>Surface</th>
+<th>Size</th>
+<th>RT-adjacent?</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Python backend (<code>app/</code>)</td>
+<td>756 files, <strong>293K LOC</strong></td>
+<td>~24 modules (~12–15K LOC) touch the RT path; <strong>&gt;90% is cold CRUD</strong></td>
+</tr>
+<tr>
+<td>C++ engine (<code>juce-engine/Source/</code>)</td>
+<td>195 files</td>
+<td>the whole audio hot path, but JUCE-bound</td>
+</tr>
+<tr>
+<td>Web (<code>web/src</code>)</td>
+<td>1,152 files</td>
+<td>none — operator GUI</td>
+</tr>
+<tr>
+<td>Daemons (separate processes)</td>
+<td>controller-host 24 files, sonobus 14 files</td>
+<td>isolated, IPC-bounded — the clean seams</td>
+</tr>
+</tbody>
+</table>
+<p>The 293K-LOC Python number is decisive: a literal "complete rewrite" is <em>dominated</em> by porting the backend, which is the part Rust helps least. That asymmetry drives the entire strategy toward <strong>selective, seam-aligned migration</strong>, not breadth.</p>
+<hr>
+<h2 id="2-migration-scope">2. Migration scope</h2>
+<h3 id="21-the-ffi-floor-what-can-never-be-pure-rust-within-reason">2.1 The FFI floor — what can never be pure Rust (within reason)</h3>
+<p>Grounded against <code>juce-engine/CMakeLists.txt</code> (the single CMake root; no top-level <code>CMakeLists.txt</code> exists) and the vendored trees:</p>
+<table>
+<thead>
+<tr>
+<th>Dependency</th>
+<th>Role</th>
+<th>Version</th>
+<th>Rust equivalent</th>
+<th>Verdict</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>JUCE</strong></td>
+<td>graph, plugin host (VST3/LV2/LADSPA), DSP, device I/O, MIDI types</td>
+<td>8.0.0</td>
+<td>none (cpal/jack cover device I/O only; nih-plug <em>authors</em> plugins, doesn't host them)</td>
+<td><strong>keep-cpp</strong></td>
+</tr>
+<tr>
+<td><strong>la_avdecc</strong></td>
+<td>IEEE-1722.1 AVDECC controller (Milan)</td>
+<td>4.3.1.1</td>
+<td>none</td>
+<td><strong>ffi-wrap</strong></td>
+</tr>
+<tr>
+<td><strong>AOO</strong></td>
+<td>SonoBus audio-over-OSC transport</td>
+<td>v2.0-pre4 (vendored, full mode)</td>
+<td>none</td>
+<td><strong>ffi-wrap</strong></td>
+</tr>
+<tr>
+<td><strong>NeuralAmpModelerCore</strong></td>
+<td><code>.nam</code> WaveNet/LSTM inference (Eigen)</td>
+<td>vendored</td>
+<td>none</td>
+<td><strong>ffi-wrap</strong></td>
+</tr>
+<tr>
+<td><strong>libavtp</strong></td>
+<td>IEEE-1722 AVTP</td>
+<td>—</td>
+<td>none</td>
+<td><strong>ffi-wrap</strong></td>
+</tr>
+<tr>
+<td>LV2 (lilv/serd/sord)</td>
+<td>plugin hosting</td>
+<td>bundled <em>inside</em> JUCE <code>LV2_SDK</code></td>
+<td>partial (<code>livi</code>/<code>lv2</code>)</td>
+<td><strong>collapses into JUCE</strong></td>
+</tr>
+<tr>
+<td>QuickJS</td>
+<td>controller-host JS mapping engine</td>
+<td>vendored</td>
+<td><code>boa</code>/<code>rquickjs</code></td>
+<td>migrate-or-FFI</td>
+</tr>
+<tr>
+<td><strong>liburing</strong></td>
+<td>recorder disk writer</td>
+<td>2.9</td>
+<td><code>io-uring</code> (mature)</td>
+<td><strong>migrate</strong></td>
+</tr>
+<tr>
+<td><strong>libpcap</strong></td>
+<td>AVB packet capture</td>
+<td>1.10.6</td>
+<td><code>pcap</code> (mature)</td>
+<td><strong>migrate</strong></td>
+</tr>
+<tr>
+<td><strong>libremidi</strong></td>
+<td>controller-host MIDI I/O</td>
+<td>v5 (BSL-1.0)</td>
+<td><code>midir</code> (+<code>jack</code>) — <em>partial</em>, see §2.3</td>
+<td><strong>migrate w/ gaps</strong></td>
+</tr>
+<tr>
+<td>JACK (via PipeWire)</td>
+<td>device transport</td>
+<td>PipeWire 0.3 drop-in</td>
+<td><code>jack</code> crate</td>
+<td>abstraction only</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Conclusion:</strong> the five <code>keep-cpp</code>/<code>ffi-wrap</code> rows are the hard floor. Any honest "complete Rust" target is really <em>"Rust owns orchestration, RT primitives, networking and new code; FFI-bridges the irreplaceable C/C++ DSP/protocol libraries."</em></p>
+<h3 id="22-per-layer-verdict">2.2 Per-layer verdict</h3>
+<table>
+<thead>
+<tr>
+<th>Layer</th>
+<th>Verdict</th>
+<th>Reasoning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Standalone daemons (controller-host, sonobus)</td>
+<td><strong>Migrate first</strong></td>
+<td>Already separate processes with byte-locked IPC contracts. MIDI + networking is Rust's home turf. Low blast radius.</td>
+</tr>
+<tr>
+<td>RT primitives (recorder io_uring writer, metering/event rings, FIFO)</td>
+<td><strong>Migrate as linked crates</strong></td>
+<td><em>The</em> place Rust retires a bug class we hit. <code>rtrb</code>, <code>io-uring</code>, <code>assert_no_alloc</code>. Linked into JUCE via <code>cxx</code>.</td>
+</tr>
+<tr>
+<td>Engine DSP/graph/plugin-host (195 C++ files)</td>
+<td><strong>Keep JUCE; wrap</strong></td>
+<td>Multi-year to replace; depends on lilv/NAM/JUCE anyway. FFI is permanent.</td>
+</tr>
+<tr>
+<td>Python backend (756 files / 293K LOC)</td>
+<td><strong>Selective carve-out</strong></td>
+<td>Port only the ~24 RT-adjacent modules into a Rust sidecar; the &gt;90% cold CRUD stays Python.</td>
+</tr>
+<tr>
+<td>React/Carbon frontend (1,152 files)</td>
+<td><strong>Do not touch</strong></td>
+<td>WASM rewrite discards the Carbon investment for zero RT benefit.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="23-risk-register">2.3 Risk register</h3>
+<table>
+<thead>
+<tr>
+<th>Risk</th>
+<th>Severity</th>
+<th>Mitigation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>midir</code> does <strong>not</strong> cover the JACK-MIDI→PipeWire→ALSA-seq→ALSA-raw probe matrix or UMP</td>
+<td>High (Tier 1 core)</td>
+<td>Use <code>midir</code> + the <code>jack</code> crate for JACK MIDI; keep ALSA-raw/PipeWire paths explicit; UMP stays software-gated as today. Treat backend-probe parity as an explicit Tier-1 acceptance criterion, not an assumption.</td>
+</tr>
+<tr>
+<td>Two pre-existing shm contract quirks (PID-suffixed names; outbound <code>schema_version:1</code> while const is <code>2</code>)</td>
+<td>Med</td>
+<td>The Rust rewrite must <strong>reproduce the quirks byte-for-byte</strong> OR fix them deliberately + document — never silently. Both are pinned in the Tier-1 gate.</td>
+</tr>
+<tr>
+<td><code>os.sched_setscheduler(SCHED_FIFO, 80)</code> at <strong>module import</strong> elevates the whole interpreter to the audio band</td>
+<td>High</td>
+<td>Tier 3 relocates RT-priority/affinity ownership into a thread that is <em>actually</em> RT, inside the sidecar.</td>
+</tr>
+<tr>
+<td>Team Rust depth + autonomous-shipping culture</td>
+<td>Med</td>
+<td>Tier 1 doubles as the low-stakes learning vehicle; the compiler's strictness is a <em>feature</em> for autonomous agents.</td>
+</tr>
+<tr>
+<td>Rewriting working code for ideology</td>
+<td>Med</td>
+<td>Every tier must clear one bar: <em>does Rust eliminate a bug class we hit here?</em> CRUD routes don't pass it; the recorder writer does.</td>
+</tr>
+<tr>
+<td>Offline <code>rpmbuild</code> can't fetch crates</td>
+<td>Low</td>
+<td><code>cargo vendor</code> into the tree (mirrors the existing submodule-append in <code>build-rpm.sh</code>).</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="3-architectural-diagrams-5-required-views">3. Architectural diagrams (5 required views)</h2>
+<h3 id="31-process-topology-current-vs-target">3.1 Process topology — current vs. target</h3>
+<pre><code>CURRENT                                      TARGET (after Tiers 1–3)
+────────────────────────────                 ──────────────────────────────
+React/Carbon SPA (TS)  ── HTTP/WS ─┐         React/Carbon SPA (TS)  ── HTTP/WS ─┐   [unchanged, R4]
+                                   │                                            │
+FastAPI backend (Py, 293K) ────────┤         FastAPI backend (Py, cold CRUD) ───┤   [~90% unchanged]
+  ├─ pybind ─► JUCE engine (C++)    │           └─ warm cmds ─► Rust sidecar ────┤   [Tier 3]
+  ├─ UDS ──► controller-host (C++)  │                            ├─ ctrl chan ─► JUCE engine (C++/JUCE kept, R5)
+  └─ UDS ──► sonobus daemon (C++)   │                            │     └─ Rust RT crates (cxx): recorder
+                                    │                            │              writer, rings   [Tier 2]
+                                    ┘         controller-host (RUST: midir+jack+tokio) ── UDS/shm  [Tier 1]
+                                              sonobus daemon (C++ wrapper, FFI→AOO)               [later/optional]
+</code></pre>
+<h3 id="32-the-strangler-fig-tier-model-valuerisk-ordered">3.2 The strangler-fig tier model (value/risk ordered)</h3>
+<pre><code>Tier 0  Toolchain bootstrap   cargo workspace + corrosion-rs↔CMake + RPM vendor + CI lint   [enables all]
+Tier 1  controller-host       C++ → Rust (midir/jack/tokio), shm+UDS contract preserved     [isolated, high value]
+Tier 2  RT primitives         recorder io_uring writer + event/metering rings → Rust crates  [retires RT bug class]
+            (linked into JUCE via cxx; JUCE graph/plugin-host untouched)
+Tier 3  backend hot-path      ~24 RT-adjacent Py modules → axum/tokio sidecar                [kills GIL/GC-on-loop]
+            (timing core → param coalescer → engine actuation → metering fan-out → RT-prio ownership)
+Tier 4  opportunistic         further Py services migrate only when touched for other reasons [may never finish — OK]
+NEVER   frontend, JUCE DSP/graph/plugin-host
+</code></pre>
+<h3 id="33-the-ffi-floor-what-rust-orchestrates-vs-wraps">3.3 The FFI floor (what Rust orchestrates vs. wraps)</h3>
+<pre><code>        ┌───────────────── Rust owns ─────────────────┐   ┌──── FFI floor (C/C++, permanent) ────┐
+        │ daemons (midir/jack/tokio)                  │   │ JUCE  (graph, plugin host, DSP)      │
+        │ RT primitives (rtrb, io-uring, assert_noalloc)│ │ la_avdecc (AVDECC/Milan)             │
+        │ backend hot-path sidecar (axum/tokio)        │──┤ AOO (SonoBus transport)              │
+        │ all new code                                 │   │ NeuralAmpModelerCore (.nam)          │
+        └──────────────────────────────────────────────┘  │ libavtp ; LV2 (bundled in JUCE)      │
+   bridges: cxx (into JUCE) · bindgen (C APIs) · raw shm/UDS (process seams, no FFI)  └──────────┘
+</code></pre>
+<h3 id="34-migration-narrative-sequencing-gate-at-each-cutover">3.4 Migration narrative (sequencing + gate at each cutover)</h3>
+<pre><code>Tier 0 ─build─► Tier 1 ─[Gates 0-5]─► cut controller-host ─► Tier 2 ─[Gates 0-5]─► cut RT crates
+                                                                  └─► Tier 3 ─[Gates 0-5]─► cut sidecar
+each &quot;[Gates 0-5]&quot; = golden/contract parity + soak(xruns=0, jitter≤0.35ms) + dual-distro + revertable switch
+legacy path stays in-tree one release after each cutover (revert lever)
+</code></pre>
+<h3 id="35-framing-position-the-one-line-thesis">3.5 Framing position (the one-line thesis)</h3>
+<pre><code>Rust where it makes a bug we keep fighting impossible — daemons, RT primitives, the hot-path control loop.
+C++/JUCE where the DSP/protocol substrate has no Rust peer. TypeScript/Carbon for the operator GUI.
+&quot;Complete within reason&quot; = ~80% Rust by value, with a permanent C/C++ floor and a permanent TS frontend.
+</code></pre>
+<hr>
+<h2 id="4-tier-detail-canonical-subtask-grid-in-project_worklistmd-t2533">4. Tier detail (canonical subtask grid in <code>PROJECT_WORKLIST.md §T2533</code>)</h2>
+<p>This section summarizes; the worklist owns the per-subtask acceptance bullets.</p>
+<ul>
+<li><strong>Tier 0 — Toolchain bootstrap.</strong> Cargo workspace at <code>rust/</code>; <code>corrosion-rs</code> fetched in the <code>juce-engine/CMakeLists.txt</code> FetchContent block (next to JUCE, lines 45–54); <code>corrosion_import_crate</code> output to <code>CMAKE_BINARY_DIR</code> so binaries land beside <code>map2-controller-host</code>; RPM wiring (<code>-DBUILD_MAP2_RUST_*</code>, append target to the <code>cmake --build</code> list at <code>map2.spec:76</code>, <code>install -m 755</code>, <code>%files</code>, <code>cargo vendor</code> for offline builds, <code>BuildRequires: cargo rust</code>); CI lint parity (<code>t2529-install-matrix.yml</code>). <strong>Deliverable: a no-op Rust binary that builds, packages, installs, and lints clean on both distros.</strong></li>
+<li><strong>Tier 1 — <code>map2-controller-host</code> in Rust.</strong> <code>midir</code>+<code>jack</code>+<code>tokio</code>; preserve the 4-byte big-endian length-prefixed JSON UDS protocol (8 inbound + 6 outbound frame types), the two SPSC shm rings (64-byte header, 320-byte slot, byte-exact), the classifier routing, and the multi-client broadcast/prune loop. Resolve the two pre-existing quirks explicitly.</li>
+<li><strong>Tier 2 — RT primitives as <code>cxx</code>-linked crates.</strong> Recorder <code>io_uring</code> writer (<code>io-uring</code> crate), the event/metering rings (<code>rtrb</code>), <code>assert_no_alloc</code> in the audio path. JUCE graph/plugin-host untouched.</li>
+<li><strong>Tier 3 — backend hot-path sidecar (<code>axum</code>/<code>tokio</code>).</strong> In order: (1) deterministic MIDI timing core (<code>clock_engine</code>/<code>scheduler</code>/recorder delta-sleep → tokio timer-wheel), (2) RT param coalescer (<code>realtime_parameter_bridge._process_loop</code>), (3) engine actuation channel (replace the 449 <code>asyncio.to_thread</code> GIL crossings), (4) metering poll + fan-out (9 broadcast loops off the FastAPI loop), (5) <code>SCHED_FIFO</code>/affinity ownership relocation, (6 optional) <code>engine_command</code> warm-dispatch.</li>
+<li><strong>Tier 4 — opportunistic.</strong> Migrate further Python only when touched; terminal state "rest stays Python" is acceptable.</li>
+</ul>
+<hr>
+<h2 id="5-validation-gates-reused-verbatim-no-new-tooling">5. Validation gates (reused verbatim — no new tooling)</h2>
+<p>Every tier cuts over only when <strong>all</strong> pass (full detail + file:line in <code>§T2533</code>):</p>
+<ul>
+<li><strong>Gate 0 — Build &amp; A/B inventory.</strong> Both impls coexist behind a switch; Rust struct/field manifest added to the cross-language sync test.</li>
+<li><strong>Gate 1 — Golden/contract parity (byte-equal).</strong> Reuse: codegen <code>--check</code> drift gates; <code>test_controller_host_ipc_schema.py</code> manifest sync (add a Rust column); <code>test_midi_recorder_golden_parity_*</code> byte-equality; <code>test_controller_host_b5_golden_*</code> spawn-replay-trace against the Rust binary.</li>
+<li><strong>Gate 2 — Soak: xruns == 0.</strong> <code>juce-random-effects-soak</code> full profile, <strong><code>MAP2_AUDIO_PREFER_JACK=1</code> mandatory</strong> (without it jitter is unreachable — proven by a real 18.94 ms / 238-xrun FAIL artifact). <code>--midi-driver host</code> for IPC components.</li>
+<li><strong>Gate 3 — Soak: peak jitter ≤ 0.35 ms</strong> + budget ≤ 80% + 0 flow errors; evidence JSON+MD lands in <code>docs/fit-for-purpose-evidence/&lt;date&gt;/</code> with a <code>--soak-tag rust-&lt;component&gt;</code> stamp vs. baseline.</li>
+<li><strong>Gate 4 — Dual-distro packaging.</strong> Fedora 41 (rpmbuild+rpmlint+dnf install, verify <code>map2</code> user + FHS dirs) and Ubuntu 24.04 (alien+lintian) via <code>t2529-install-matrix.yml</code>.</li>
+<li><strong>Gate 5 — Revertability.</strong> Cutover behind one switch; legacy path stays in-tree ≥1 release; rollback recorded in the evidence dir.</li>
+</ul>
+<p><strong>Promotion rule:</strong> flip default legacy→Rust only when Gates 0–5 pass and soak <code>overall_pass==true</code>; record evidence dir + git SHA in the worklist before marking the tier Done (mirrors CLAUDE.md §0.8).</p>
+<hr>
+<h2 id="6-anti-patterns-explicitly-forbidden">6. Anti-patterns explicitly forbidden</h2>
+<ul>
+<li><strong>Big-bang rewrite.</strong> Every change ships behind an unchanged contract; the product never stops working.</li>
+<li><strong>Rewriting cold CRUD for ideology.</strong> No Rust port of a module that never touches the RT path, the pybind boundary, or sub-second timing.</li>
+<li><strong>Silent contract drift.</strong> The Tier-1 shm/UDS quirks (PID-suffixed names; <code>schema_version:1</code> outbound) are reproduced byte-for-byte or fixed <em>with a documented note</em> — never silently changed.</li>
+<li><strong>Frontend WASM rewrite.</strong> Off the table within reason (R4).</li>
+<li><strong>Reimplementing JUCE/AOO/AVDECC/NAM.</strong> FFI-wrap; do not rewrite.</li>
+<li><strong>Cutover without soak evidence.</strong> No tier flips default without Gates 2–3 green under <code>MAP2_AUDIO_PREFER_JACK=1</code>.</li>
+</ul>
+<hr>
+<h2 id="7-references">7. References</h2>
+<ul>
+<li>Worklist epic + canonical subtask grid: <code>docs/PROJECT_WORKLIST.md §T2533</code></li>
+<li>Controller-host contract: <code>juce-engine/Source/ControllerHost/{main.cpp,IpcMessages.h,EventRing/ShmEventRing.{h,cpp}}</code>, <code>app/schemas/controller_host.py</code>, <code>tests/test_controller_host_ipc_schema.py</code></li>
+<li>Build/packaging seams: <code>juce-engine/CMakeLists.txt</code>, <code>packaging/rpm/map2.spec</code>, <code>packaging/build-rpm.sh</code>, <code>packaging/systemd/map2-controller-host.service</code>, <code>.github/workflows/t2529-install-matrix.yml</code></li>
+<li>Soak harness: <code>.codex/skills/juce-random-effects-soak/</code> (runner <code>scripts/run_juce_random_fx_soak.py</code>)</li>
+<li>Sibling architecture docs: <code>docs/architecture/CONTROLLER_LAYER.md</code>, <code>SONOBUS_AOO_TRANSPORT.md</code>, <code>FIRST_CLASS_SERVICES.md</code></li>
+<li>Standing RT feedback: <code>memory/feedback_jack_direct_required.md</code> (<code>MAP2_AUDIO_PREFER_JACK=1</code>)</li>
+</ul>

@@ -1,0 +1,257 @@
+<h1 id="t2521-4-sonobusaoo-daemon-rt-safety-review">T2521-4 — SonoBus/AOO Daemon RT-Safety Review</h1>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Task</strong></td>
+<td>T2521-4 (parent T2521 — SonoBus/AOO remote-audio transport)</td>
+</tr>
+<tr>
+<td><strong>Status</strong></td>
+<td><strong>Design APPROVED 2026-06-02 by the operator.</strong> RT transport may be built to this contract; software-gated. On-hardware soak (§6 hardware / T2521-10) stays post-release debt.</td>
+</tr>
+<tr>
+<td><strong>Date</strong></td>
+<td>2026-06-02</td>
+</tr>
+<tr>
+<td><strong>Author</strong></td>
+<td>Claude (analysis artifact, zero code)</td>
+</tr>
+<tr>
+<td><strong>Process model</strong></td>
+<td>Standalone <code>map2-sonobus-transport</code> daemon — <strong>NOT in the JUCE engine process</strong>. Its RT thread is its own JACK process callback.</td>
+</tr>
+<tr>
+<td><strong>AOO version</strong></td>
+<td>vendored <code>vendor/aoo/</code> @ v2.0-pre4 (commit <code>dc2a5be</code>), BSD-3-Clause</td>
+</tr>
+<tr>
+<td><strong>Reviewer</strong></td>
+<td><em>(operator — sign §6 below)</em></td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p><strong>GATE STATEMENT.</strong> No real <code>AooTransport</code> audio code (the <code>aoo_source</code>/<code>aoo_sink</code><br>
+<code>process()</code>/<code>send()</code>/<code>receive()</code> integration in <code>AooTransport.cpp</code> + the JACK<br>
+callback in <code>JackBridge.cpp</code>) merges to <code>master</code> until this document is signed.<br>
+The daemon CMake wire-up (<code>SONOBUS_AVAILABLE</code>) and the non-RT plumbing may<br>
+proceed; the RT audio path waits for sign-off. This is a pure-analysis artifact —<br>
+zero code, zero <code>juce-engine/Source/</code> or daemon-source touch.</p>
+</blockquote>
+<hr>
+<h2 id="1-why-this-is-a-different-rt-review-than-t2511">1. Why this is a <em>different</em> RT review than T2511</h2>
+<p>T2511 put new nodes inside the <strong>JUCE engine's</strong> audio callback (cores 4,5, 1.33 ms).<br>
+The SonoBus daemon is a <strong>separate process</strong> (<code>map2-sonobus-transport</code>) with its <strong>own</strong><br>
+JACK client and its <strong>own</strong> process callback. Its RT thread is the JACK callback, not<br>
+the JUCE callback. The two never share an audio thread — they communicate over a UDS<br>
+control plane (lifecycle/metrics) and, when a snapshot binds a <code>sonobus:</code> interface,<br>
+over JACK ports the daemon creates. So the RT contract here protects the <strong>JACK<br>
+process callback of the daemon</strong>, governed by the same three rules (no alloc/lock/<br>
+syscall on that thread), but in a distinct process with a distinct RT thread.</p>
+<p>Crucially, the design does <strong>not</strong> require the JUCE engine to call AOO. The engine<br>
+binding (<code>setSonoBusInputId</code>/<code>setSonoBusOutputId</code>, T2521-4 step 5) only routes the<br>
+engine's audio to/from <strong>JACK ports</strong> — the daemon picks those up on its own callback.<br>
+That keeps AOO entirely out of the JUCE RT path.</p>
+<h2 id="2-the-upstream-aoo-contract-makes-this-clean-verified">2. The upstream AOO contract makes this clean (verified)</h2>
+<p>AOO's API is explicitly threading-annotated (verified in the vendored headers):</p>
+<ul>
+<li><strong><code>AooSource::process(...)</code> / <code>AooSink::process(...)</code></strong> — <code>aoo_source.hpp:100,113</code> /<br>
+<code>aoo_sink.hpp:100,113</code>: <em>"Threadsafe and RT-safe; call on the audio thread."</em> These<br>
+  move PCM in/out of AOO's internal buffers and are designed to run from the JACK<br>
+  process callback.</li>
+<li><strong><code>AooSource::send(...)</code> / <code>AooSink::send(...)</code></strong> — <code>:78,91,96</code>: <em>"Threadsafe; call on<br>
+  the network thread."</em> These do the actual UDP I/O (syscalls) and MUST run off the<br>
+  RT callback.</li>
+<li><strong><code>receive(...)</code></strong> — network thread, same rule.</li>
+<li><strong>AOO owns an internal audio↔network ring</strong> — <code>aoo_source.hpp:275</code>: <em>"the ring buffer<br>
+  between the audio and network thread."</em> AOO is <em>built</em> for the split we need; we do<br>
+  not have to invent the cross-thread handoff for the AOO side.</li>
+</ul>
+<p><strong>Consequence:</strong> the RT-safe design is the one AOO documents — <code>process()</code> on the JACK<br>
+callback, <code>send()</code>/<code>receive()</code> on a dedicated network thread. The daemon's <code>poll()</code><br>
+(already in the <code>AooTransport</code> stub) is the network-thread pump.</p>
+<h2 id="3-the-daemons-rt-boundary-the-jackbridge-aootransport-split">3. The daemon's RT boundary (the JackBridge ↔ AooTransport split)</h2>
+<pre><code>  ┌─ JACK process callback (RT) ────────────────────────────────┐
+  │  for each active stream:                                     │
+  │    INPUT  (engine → peer):  jack_port_get_buffer (RT-safe)   │
+  │                             → AooSource::process()  [RT-safe] │
+  │    OUTPUT (peer → engine):  AooSink::process()      [RT-safe] │
+  │                             → jack_port_get_buffer            │
+  │  NO malloc / NO lock / NO socket I/O here.                   │
+  └──────────────────────────────────────────────────────────────┘
+                         ▲ AOO internal ring (owned by AOO)
+                         ▼
+  ┌─ network thread (non-RT, AooTransport::poll loop) ───────────┐
+  │  AooSource::send(udp_send_fn)   → sendto()   [syscalls OK]    │
+  │  AooSink::receive() ← recv loop → AooSink::handleMessage()    │
+  │  AOO event pump → metrics (RTT/loss/jitter) → UDS to backend  │
+  └──────────────────────────────────────────────────────────────┘
+</code></pre>
+<p>The JACK callback only calls <code>process()</code> (RT-safe per §2) + <code>jack_port_get_buffer</code><br>
+(RT-safe by JACK contract). All UDP I/O, all <code>sendto</code>/<code>recv</code>, all event handling, all<br>
+UDS metric pushes live on the network thread. This is the daemon analogue of the<br>
+T2507 tap pattern: the RT thread is a pure producer/consumer against rings; the<br>
+syscalls are off-thread.</p>
+<h2 id="4-rt-safety-requirements-the-reviewer-signs-against">4. RT-safety requirements the reviewer signs against</h2>
+<ol>
+<li><strong>JACK process callback does ONLY <code>process()</code> + <code>jack_port_get_buffer</code> + memcpy.</strong><br>
+   No <code>aoo_source-&gt;send()</code>, no <code>recv</code>, no <code>socket</code>, no <code>malloc</code>, no <code>std::vector</code><br>
+   growth, no lock that the network thread can hold.</li>
+<li><strong>All AOO source/sink CREATION/DESTRUCTION happens off the RT thread.</strong> <code>createSource</code>/<br>
+<code>createSink</code> (allocation, port creation) run on the UDS-handler / network thread.<br>
+   The JACK callback observes the active-stream set through a published atomic snapshot<br>
+   (the same acquire/release discipline as <code>TapNode::armed_</code>), never mutates it.</li>
+<li><strong>Stream add/remove uses an atomic-swap + deferred-free</strong>, exactly like T2511's<br>
+<code>ChainInputSwitch</code>: the callback reads a <code>std::atomic&lt;StreamTable*&gt;</code> once per block;<br>
+   the control thread swaps it and retires the old table after a grace period. No<br>
+   stream object is freed while the callback might touch it.</li>
+<li><strong>The network thread is the single owner of all sockets + the AOO <code>send</code>/<code>receive</code><br>
+   path.</strong> No two threads touch one AOO source's network side.</li>
+<li><strong>Metrics (RTT/loss/jitter) are collected on the network thread</strong>, pushed to the<br>
+   backend over UDS (already <code>MetricsCollector</code> + <code>UdsProtocol</code>), never computed on the<br>
+   JACK callback.</li>
+<li><strong>JACK xrun / buffer-size-change handling</strong> stops/reconfigures off the callback (JACK<br>
+   delivers these on its own thread), mirroring the engine's stop-before-reconfig rule.</li>
+<li><strong>Degraded mode is silent + non-blocking:</strong> if the JACK server is unreachable<br>
+   (<code>JackBridge::initialize</code> returns -1) or AOO isn't initialized, the daemon keeps the<br>
+   UDS control plane alive and audio simply doesn't move — the callback is never<br>
+   installed, so there is no RT path to violate.</li>
+</ol>
+<h2 id="5-per-file-audit-checklist-reviewer-walks-each-as-the-code-lands">5. Per-file audit checklist (reviewer walks each as the code lands)</h2>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>Function</th>
+<th>Operation</th>
+<th style="text-align: center;">RT-Safe?</th>
+<th>Sign-off</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>JackBridge.cpp</code></td>
+<td>JACK process callback</td>
+<td><code>jack_port_get_buffer</code> + <code>AooSource/Sink::process()</code> + memcpy</td>
+<td style="text-align: center;">✅ (target)</td>
+<td>☐</td>
+<td>The ONLY RT thread. AOO process() is RT-safe per §2.</td>
+</tr>
+<tr>
+<td><code>JackBridge.cpp</code></td>
+<td>JACK process callback</td>
+<td><strong>any <code>send</code>/<code>recv</code>/<code>socket</code>/<code>malloc</code>/lock</strong></td>
+<td style="text-align: center;">❌ MUST NOT APPEAR</td>
+<td>☐</td>
+<td>§4 rule 1.</td>
+</tr>
+<tr>
+<td><code>JackBridge.cpp</code></td>
+<td>stream-table read</td>
+<td><code>std::atomic&lt;StreamTable*&gt;.load(acquire)</code> once/block</td>
+<td style="text-align: center;">✅ (target)</td>
+<td>☐</td>
+<td>Mirror <code>ChainInputSwitch</code>. §4 rule 3.</td>
+</tr>
+<tr>
+<td><code>AooTransport.cpp</code></td>
+<td><code>poll</code> (network thread)</td>
+<td><code>AooSource::send</code> / <code>AooSink::receive</code> / <code>sendto</code> / <code>recv</code></td>
+<td style="text-align: center;">✅ (target)</td>
+<td>☐</td>
+<td>All UDP I/O here, off the JACK callback. §2.</td>
+</tr>
+<tr>
+<td><code>AooTransport.cpp</code></td>
+<td><code>createSource</code>/<code>createSink</code></td>
+<td>AOO object alloc + port creation</td>
+<td style="text-align: center;">✅ (target)</td>
+<td>☐</td>
+<td>Control/network thread only; never the callback. §4 rule 2.</td>
+</tr>
+<tr>
+<td><code>AooTransport.cpp</code></td>
+<td>stream add/remove</td>
+<td>atomic-swap + deferred-free of the stream table</td>
+<td style="text-align: center;">✅ (target)</td>
+<td>☐</td>
+<td>§4 rule 3 (RCU-style, like T2511).</td>
+</tr>
+<tr>
+<td><code>MetricsCollector.cpp</code></td>
+<td>metric snapshot</td>
+<td>RTT/loss/jitter compute + UDS push</td>
+<td style="text-align: center;">✅ (target)</td>
+<td>☐</td>
+<td>Network thread; never the callback. §4 rule 5.</td>
+</tr>
+<tr>
+<td><code>DaemonServer.cpp</code></td>
+<td>UDS handler</td>
+<td>bind/unbind streams from backend messages</td>
+<td style="text-align: center;">✅ (target)</td>
+<td>☐</td>
+<td>Control thread; drives create/destroy off-RT.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="6-verification-gates-software-now-hardware-t2521-10-post-release">6. Verification gates (software now; hardware = T2521-10 post-release)</h2>
+<p><strong>Software (this release — what the build + Catch2/unit gate proves):</strong><br>
+- ☐ Daemon builds clean with <code>SONOBUS_AVAILABLE=TRUE</code> linking the vendored core <code>aoo/</code><br>
+  lib + <strong>system libopus</strong> (<code>AOO_LOCAL_OPUS=OFF</code> → <code>find_package(Opus REQUIRED)</code>); also<br>
+  builds clean in <code>SONOBUS_BUILD_STUB</code> mode (no AOO).<br>
+- ☐ Unit tests: UDS protocol framing round-trip; stream-table atomic-swap + deferred-free<br>
+  under a synthetic concurrent stress loop (the TSan-ready test, mirroring T2511's<br>
+  ChainInputSwitch stress test); MetricsCollector aggregation; degraded-mode (no JACK)<br>
+  keeps the UDS plane up.<br>
+- ☐ A no-tearing test on the stream table: the JACK-callback read path always sees a<br>
+  whole, consistent stream set under a concurrent control-thread swap.</p>
+<p><strong>Hardware / runtime (T2521-10, POST-RELEASE DEBT — already in § Post-Release Hardware Debt):</strong><br>
+- ☐ Daemon starts via <code>systemctl start map2-sonobus-transport.service</code>, reaches<br>
+<code>/api/sonobus/status</code> <code>daemon_running=True</code> within 5 s.<br>
+- ☐ Live metrics populate <code>/api/sonobus/diagnostics</code>; WS events reach the GUI.<br>
+- ☐ <strong>Paired ON-vs-OFF 5-min RT soak</strong> on the JACK callback: no jitter-percentile delta<br>
+  attributable to the daemon; 0 xruns. (The engine <code>setSonoBusInputId</code> binding's RT<br>
+  proof rides here too.)</p>
+<hr>
+<h3 id="reviewer-sign-off">Reviewer sign-off</h3>
+<blockquote>
+<p>By signing, the operator attests that the §1 process model, the §2 AOO contract<br>
+mapping, the §3 JackBridge↔AooTransport split, and the §4 RT requirements are the<br>
+design the implementation must follow. The §5 audit + §6 software gates are walked as<br>
+the code lands; the §6 hardware soak is T2521-10 post-release debt.</p>
+</blockquote>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Reviewer</strong></td>
+<td><strong><em>_</em></strong><strong><em>_</em></strong><strong><em>_</em></strong>_</td>
+</tr>
+<tr>
+<td><strong>Signature</strong></td>
+<td><strong><em>_</em></strong><strong><em>_</em></strong><strong><em>_</em></strong>_</td>
+</tr>
+<tr>
+<td><strong>Date</strong></td>
+<td><strong><em>_</em></strong><strong><em>_</em></strong><strong><em>_</em></strong>_</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<p><em>Pure-analysis artifact. Modifies no code. It is the RT contract the T2521-4 transport<br>
+implementation must satisfy before merge. AOO's own RT/threading annotations (§2) are<br>
+the upstream guarantee this design leans on.</em></p>

@@ -1,0 +1,291 @@
+<h1 id="substrate-v2-replace-lizardfs-with-etcd-coordination-syncthing-files">SUBSTRATE-V2 — replace LizardFS with etcd (coordination) + Syncthing (files)</h1>
+<blockquote>
+<p><strong>DONE — LizardFS is REMOVED (SUBSTRATE-6, the LizardFS rip-out).</strong> This was the<br>
+migration design; it has now fully landed. The live substrate is <strong>etcd</strong><br>
+(coordination) + <strong>Syncthing</strong> (files, on a plain <code>/mnt/mesh-storage</code> dir, no<br>
+FUSE). LizardFS/MooseFS/Gluster/Ceph are retired and forbidden. The fs-path<br>
+fallbacks and the "held until after cutover" rollback notes below describe the<br>
+transition that is now complete — they are historical, not a live plane.</p>
+</blockquote>
+<p><strong>Status:</strong> locked via a 12-Q operator survey, 2026-06-19.<br>
+<strong>Trigger:</strong> Operator — "Remove the current filesystem-sync technology and replace<br>
+with Syncthing for file synchronization, and decouple coordination from storage.<br>
+Deeply investigate all implications and integrations while planning this move.<br>
+Update all informational panels, status outputs, alerts, boot processes, etc."</p>
+<p><strong>Why:</strong> the QNM-Shared LizardFS mount is a single substrate carrying <em>both</em> mesh<br>
+coordination (leader election, the peer directory, health) <em>and</em> bulk files. Two<br>
+reboots in two days proved the failure mode: when the mount is unhealthy the<br>
+whole mesh is down, because leader/directory live as lockfiles + JSON on the<br>
+mount. The fix is to split the two concerns onto purpose-built substrates:<br>
+<strong>etcd</strong> for strongly-consistent coordination (leader/directory/health) and<br>
+<strong>Syncthing</strong> for eventually-consistent file sync. LizardFS — a stagnant MooseFS<br>
+fork with a master SPOF, a FUSE-2 dependency on a FUSE-3 distro, and a fragile<br>
+overlay mount — is removed.</p>
+<h2 id="locked-decisions">Locked decisions</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Question</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>File plane (Syncthing)</strong></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>1</td>
+<td>What Syncthing syncs</td>
+<td><strong>Shared mesh folders only</strong> — the document/file shares; coordination leaves the FS entirely.</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Topology</td>
+<td><strong>Full mesh</strong> — every node ↔ every node shares the folder.</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Folder path</td>
+<td><strong>Keep <code>/mnt/mesh-storage</code></strong> — now a plain local dir (NO FUSE), so every existing reader works unchanged.</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Conflicts/versioning</td>
+<td><strong>Simple trash-can versioning</strong> (<code>.stversions</code>); newest wins, replaced/deleted files recoverable.</td>
+</tr>
+<tr>
+<td><strong>Coordination plane (etcd)</strong></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>5</td>
+<td>etcd quorum</td>
+<td><strong>All server + lighthouse nodes are members</strong>; workstations are etcd <strong>clients</strong> only.</td>
+</tr>
+<tr>
+<td>6</td>
+<td>etcd scope</td>
+<td><strong>Leader election + peer directory + health</strong> ONLY (the strong-consistency core). Revisions/acks, capability tags, compute-inventory, favorites, and the alert-mirror stay <strong>file-based</strong> and ride Syncthing (their per-node-write / read-union pattern tolerates eventual consistency).</td>
+</tr>
+<tr>
+<td>7</td>
+<td>RPC strategy</td>
+<td><strong>Keep the <code>action/*</code> RPC interfaces, swap the backend</strong> to etcd — panels that use the RPCs need zero change; only the few direct-FS readers switch.</td>
+</tr>
+<tr>
+<td>8</td>
+<td>Boot ordering</td>
+<td><strong><code>mackesd After=etcd</code> (not any mount); <code>etcd After=nebula</code>.</strong> Syncthing + <code>/mnt/mesh-storage</code> are NON-critical to mesh liveness.</td>
+</tr>
+<tr>
+<td><strong>Cross-cutting</strong></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>9</td>
+<td>Migration</td>
+<td><strong>Big-bang at a version</strong> — one release flips the substrate; nodes re-enroll/convert onto etcd + Syncthing.</td>
+</tr>
+<tr>
+<td>10</td>
+<td>LizardFS</td>
+<td><strong>Fully removed</strong> — units, <code>mfsmount</code> loop, BIRTHRIGHT fetch, bundled F43 client RPM, <code>fuse-libs</code>/<code>fuse</code> Requires, <code>lizardfs-adm</code>, and the §1–§3 substrate-lock entry.</td>
+</tr>
+<tr>
+<td>11</td>
+<td>Security/discovery</td>
+<td><strong>Overlay-only, TLS optional</strong> — Syncthing global/relay/local discovery OFF + static device IDs over Nebula; etcd bound to the overlay IP, client-cert TLS deferred (the overlay already encrypts).</td>
+</tr>
+<tr>
+<td>12</td>
+<td>Naming</td>
+<td><strong>Rename</strong> the share from "QNM-Shared" → <strong>"Mesh Sync" (MCNF-Sync)</strong>. The path stays <code>/mnt/mesh-storage</code>; the user-facing name + brand change.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="architecture">Architecture</h2>
+<h3 id="coordination-plane-etcd">Coordination plane — etcd</h3>
+<ul>
+<li>A small <strong>etcd cluster on every server+lighthouse node</strong> (overlay-bound,<br>
+<code>:2379</code> client / <code>:2380</code> peer on the Nebula IP). Workstations are clients that<br>
+  target the anchor endpoints. Cluster bootstrap (initial-cluster) is provisioned<br>
+  at enroll from the directory of anchors.</li>
+<li><code>mackesd</code> embeds an etcd client (<code>etcd-client</code> crate). Coordination moves to<br>
+  keys:</li>
+<li><strong>Leader</strong> → <code>/mesh/leader</code> via the etcd lease + election API (a campaign on<br>
+    a 60 s lease; replaces <code>.mackesd-leader.lock</code> + <code>fs2</code> advisory lock).</li>
+<li><strong>Peer directory</strong> → <code>/mesh/peers/&lt;hostname&gt;</code> = the <code>PeerRecord</code> JSON, written<br>
+    by the heartbeat under a <strong>keepalive lease (~90 s TTL)</strong> so liveness is the<br>
+    lease, not a <code>last_seen_ms</code> staleness check. <code>read_peers</code> → an etcd range get<br>
+    on <code>/mesh/peers/</code>.</li>
+<li><strong>Health/heartbeat</strong> → folded into the peer-record lease + a <code>/mesh/health/&lt;node&gt;</code><br>
+    key (or the existing <code>health</code> field on the peer record).</li>
+<li><strong>Syncthing device registry</strong> → <code>/mesh/syncthing/&lt;hostname&gt;</code> = the node's<br>
+    Syncthing device ID, so each node auto-configures the full-mesh share from<br>
+    etcd (closes the discovery loop without public discovery).</li>
+<li>The <code>action/mesh/directory</code>, <code>action/shell/healthz</code>, and related responders<br>
+  keep their exact wire shape — only the backend reads etcd. <strong>All RPC-based<br>
+  panels are unchanged.</strong></li>
+</ul>
+<h3 id="file-plane-syncthing">File plane — Syncthing</h3>
+<ul>
+<li>A <code>syncthing</code> daemon per node (system service, overlay-only): global/relay/local<br>
+  discovery OFF, GUI bound to localhost (or off), the <strong><code>/mnt/mesh-storage</code></strong><br>
+  folder shared <strong>full-mesh</strong> with every node's device ID (from the etcd<br>
+  registry), <strong>trash-can versioning</strong> (<code>.stversions</code>).</li>
+<li><code>/mnt/mesh-storage</code> becomes a <strong>plain directory</strong> (no FUSE mount) → the apps<br>
+  aggregator, compute-inventory, probe-inventory, fleet revisions/acks, tags,<br>
+  favorites, and the alert-mirror all keep their existing file paths and Just<br>
+  Work, now synced by Syncthing instead of replicated by LizardFS.</li>
+</ul>
+<h3 id="boot-model-fixes-the-failure-class">Boot model (fixes the failure class)</h3>
+<ul>
+<li><code>nebula.service</code> → <code>etcd.service</code> (anchors) + <code>syncthing.service</code> (all).</li>
+<li><code>mackesd.service</code> <code>After=etcd.service</code> (Wants, with retry) — <strong>never</strong> ordered<br>
+  after a filesystem mount. A Syncthing hiccup or a slow first sync <strong>cannot</strong><br>
+  stall the mesh; only file access degrades.</li>
+<li><code>qnm-shared.service</code> (the LizardFS mount loop) is <strong>deleted</strong>.</li>
+</ul>
+<h2 id="integration-inventory-from-the-deep-exploration">Integration inventory (from the deep exploration)</h2>
+<h3 id="moves-to-etcd-coordination-backend-swap">Moves to etcd (coordination — backend swap)</h3>
+<ul>
+<li><code>crates/mesh/mackesd/src/leader.rs</code> + <code>workers/leader_election.rs</code> — lease →<br>
+  etcd election. (<code>.mackesd-leader.lock</code> retired.)</li>
+<li><code>crates/mesh/mackes-mesh-types/src/peers.rs</code> — <code>write_peer_record</code>/<code>read_peers</code>/<br>
+<code>peers_dir</code> → etcd <code>/mesh/peers/</code> put/range. <code>PeerRecord</code> schema unchanged.</li>
+<li><code>crates/mesh/mackesd/src/telemetry/mod.rs</code> — heartbeat writes the peer record to<br>
+  etcd under a keepalive lease (replaces the FS heartbeat + <code>last_seen_ms</code>).</li>
+<li><code>crates/mesh/mackesd/src/ipc/directory.rs</code> — <code>build_directory</code> reads etcd; RPC<br>
+  shape unchanged.</li>
+<li><code>crates/mesh/mackesd/src/workers/health_reconciler.rs</code> — peer enumeration from<br>
+  etcd; the lease IS liveness.</li>
+<li><code>crates/mesh/mackesd/src/ipc/shell.rs</code> (healthz) — leader + peer counts from etcd.</li>
+</ul>
+<h3 id="stays-file-based-rides-syncthing-eventual-consistency-ok">Stays file-based → rides Syncthing (eventual consistency OK)</h3>
+<ul>
+<li>Fleet revisions/acks/nudges (<code>magic-fleet/src/store.rs</code>), capability tags<br>
+  (<code>cap_tags.rs</code>), compute-inventory (<code>compute_registry.rs</code>/<code>ipc/apps.rs</code>),<br>
+  apps-favorites (<code>ipc/apps.rs</code>), the alert-mirror (<code>mde-notify/src/lib.rs</code>),<br>
+  probe-inventory, per-node sidecars. All keep their <code>/mnt/mesh-storage</code> paths.</li>
+</ul>
+<h3 id="panels-mostly-unchanged-via-the-rpc-swap">Panels (mostly unchanged via the RPC swap)</h3>
+<ul>
+<li><strong>No change</strong> (use <code>action/mesh/directory</code>/<code>healthz</code>/<code>fleet/*</code>): peers,<br>
+  fleet_rollup, home, config_apply (revisions still files), compute, network_hosts.</li>
+<li><strong>Direct-FS readers to switch to the RPC/etcd</strong> (<code>read_peers</code>/lock reads):<br>
+<code>panels/lighthouses.rs</code> (read_peers + mesh-status lighthouse_ips),<br>
+<code>panels/service_publishing.rs</code> (read_peers), <code>panels/mesh_control.rs</code><br>
+  (<code>.mackesd-leader.lock</code> direct read), <code>bin/mde-notify-center.rs</code> (read_peers).</li>
+</ul>
+<h3 id="status-outputs">Status outputs</h3>
+<ul>
+<li><code>install-helpers/mesh-status-snapshot.sh</code> — peers + leader now from etcd<br>
+  (via a <code>mackesd</code> query or <code>etcdctl</code>) instead of the <code>peers/*.json</code> glob +<br>
+<code>.mackesd-leader.lock</code>. <code>mesh-welcome.py</code>, the bell applet, the apps applet all<br>
+  consume <code>/run/mde/mesh-status.json</code> and need <strong>no change</strong> (snapshot generation<br>
+  changes, not the consumers). The apps applet's "QNM-Shared" usage label →<br>
+  "Mesh Sync".</li>
+</ul>
+<h3 id="alerts">Alerts</h3>
+<ul>
+<li>NO-LEADER / leader-change / peer-down alerts source from etcd watches instead<br>
+  of the lease file. The "QNM-Shared not mounted" alert/guard is replaced by<br>
+  "etcd unreachable" + "Syncthing down / folder out of sync" alerts.</li>
+</ul>
+<h3 id="boot-systemd">Boot / systemd</h3>
+<ul>
+<li>New: <code>etcd.service</code> (anchors), <code>syncthing.service</code> (all), <code>setup-syncthing.sh</code>,<br>
+<code>setup-etcd.sh</code> (replace <code>setup-qnm-shared.sh</code>).</li>
+<li>Removed: <code>qnm-shared.service</code>, the <code>mackesd</code> <code>20-qnm.conf</code> <code>After=qnm-shared</code><br>
+  drop-in, the ONBOARD-6 mount guard (<code>shared_root_writable</code> / canonical-mount<br>
+  poison check — no FUSE mount to poison now).</li>
+</ul>
+<h3 id="health-tests-lint">Health / tests / lint</h3>
+<ul>
+<li><code>install-helpers/mesh-health-check.sh</code> — watchdog checks etcd quorum health +<br>
+  Syncthing folder health instead of <code>mountpoint /mnt/mesh-storage</code>.</li>
+<li><code>install-helpers/lint-shared-substrate.sh</code> — rewrite to assert the etcd<br>
+  readiness guard + the multi-node etcd test exist.</li>
+<li><code>crates/mesh/mackesd/tests/mesh_shared_state.rs</code> — rewrite the leader/peer-<br>
+  visibility test against an <strong>etcd testcontainer</strong> instead of a shared tempdir.</li>
+</ul>
+<h3 id="birthright-packaging">Birthright / packaging</h3>
+<ul>
+<li>RPM: add <code>etcd</code> + <code>syncthing</code> (Fedora repos / pinned fetch); drop <code>fuse-libs</code>,<br>
+<code>fuse</code>, the bundled <code>lizardfs-client</code> F43 RPM, <code>lizardfs-adm</code>. Remove the<br>
+  LizardFS BIRTHRIGHT air-gapped fetch.</li>
+</ul>
+<h3 id="naming">Naming</h3>
+<ul>
+<li>"QNM-Shared" → "Mesh Sync" across UI strings (the Mesh Storage panel label, the<br>
+  apps-applet usage bar, the welcome banner, docs). Env var <code>MDE_WORKGROUP_ROOT</code></li>
+<li>the <code>/mnt/mesh-storage</code> path stay (back-compat); only the brand changes.</li>
+</ul>
+<h2 id="ai_governance-updates-13-substrate-locks">AI_GOVERNANCE updates (§1–§3 substrate locks)</h2>
+<ul>
+<li>Replace the "LizardFS is the mesh filesystem" lock with "<strong>etcd</strong> (coordination)</li>
+<li><strong>Syncthing</strong> (file sync) over Nebula; LizardFS/MooseFS/Gluster/Ceph are<br>
+  retired/forbidden." Keep the Nebula-only transport + Ed25519/AES-256-GCM crypto<br>
+  locks. Note coordination ≠ storage (the SUBSTRATE-V2 split).</li>
+</ul>
+<h2 id="acceptance-high-level-per-task-bullets-in-the-worklist">Acceptance (high level; per-task bullets in the worklist)</h2>
+<ul>
+<li>A node boots: nebula → etcd (anchors) / etcd-client (workstations) → mackesd<br>
+  elects/joins via etcd in seconds, <strong>independent of any file mount</strong>. A reboot<br>
+  with Syncthing slow/down still brings the mesh fully up.</li>
+<li><code>action/mesh/directory</code> + healthz return the live peer set + leader from etcd;<br>
+  every existing panel renders unchanged.</li>
+<li><code>/mnt/mesh-storage</code> is a Syncthing folder: a file written on node A appears on<br>
+  node B; deletes/replacements land in <code>.stversions</code>.</li>
+<li>LizardFS is gone (no <code>qnm-shared.service</code>, no <code>mfsmount</code>, no fuse Requires).</li>
+<li>Status/welcome/applet/alerts reflect etcd + Syncthing health, not a mount.</li>
+</ul>
+<h2 id="risks-notes">Risks / notes</h2>
+<ul>
+<li><strong>etcd on the 947 MB shadow lighthouse</strong> — etcd is light but quorum write<br>
+  latency over the overlay matters; tune heartbeat/election timeouts for WAN RTT<br>
+  (the DO nodes are ~15 ms). Validate memory headroom on the thin anchor.</li>
+<li><strong>Big-bang</strong> has no live fallback — stage + rehearse on the VM bed before the<br>
+  fleet roll; keep a one-release rollback RPM.</li>
+<li><strong>Leaderless revision minting on Syncthing</strong> — eventual consistency means two<br>
+  nodes could mint the same version concurrently; keep the append-only<br>
+  fail-if-exists guard + accept a rare re-mint (or move revisions to etcd later).</li>
+<li><strong>etcd auth deferred</strong> — overlay-only is the security boundary initially; add<br>
+  client-cert TLS as a follow-on before any non-overlay exposure.</li>
+</ul>
+<h2 id="cutover-runbook-substrate-14">Cutover runbook (SUBSTRATE-14)</h2>
+<p>The substrate code (SUBSTRATE-1..13) ships as <strong>dormant bridges</strong>: every reader is<br>
+<code>etcd-when-/etc/mackesd/etcd-endpoints-present, else the LizardFS fs path</code>, so the<br>
+live fleet is byte-for-byte unchanged until a node is provisioned onto etcd. The<br>
+cutover is the operator running <code>cutover-substrate-v2.sh</code> per node — writing the<br>
+endpoints file is what flips that node's coordination onto etcd.</p>
+<ol>
+<li><strong>Rehearse on the VM bed first.</strong> On the founding anchor:<br>
+<code>cutover-substrate-v2 --init --listen &lt;ip&gt;</code>; each other anchor:<br>
+<code>--join &lt;founder-ip&gt; --listen &lt;ip&gt;</code>; workstations: <code>--client-only --anchors &lt;csv&gt;</code>.<br>
+   Then drill: <code>etcdctl … endpoint health</code> shows quorum; <code>… get --prefix /mesh/peers/</code><br>
+   shows the directory; a file written on A appears on B; <strong>reboot a node</strong> + a<br>
+<strong>disconnect</strong> drill — the mesh must re-elect/rejoin in seconds, independent of<br>
+   any mount.</li>
+<li><strong>Roll the fleet</strong> at the 11.0 version (anchors first, then workstations).</li>
+<li><strong>Then</strong> land SUBSTRATE-6 (remove LizardFS) in the <em>next</em> release once the bed +<br>
+   fleet are proven on etcd+Syncthing — never before, so the fs fallback stays as<br>
+   the safety net through the transition.</li>
+</ol>
+<p><strong>Rollback (one release):</strong> <code>rm /etc/mackesd/etcd-endpoints</code> (bridges fall back to<br>
+the LizardFS fs path) + <code>systemctl disable --now etcd syncthing</code>; or reinstall the<br>
+prior NEVRA (still carries <code>setup-qnm-shared</code> + the LizardFS Requires until<br>
+SUBSTRATE-6 lands). This is why SUBSTRATE-6 is <strong>held until after</strong> the cutover is<br>
+proven — removing LizardFS removes the rollback path.</p>
+<h2 id="out-of-scope">Out of scope</h2>
+<ul>
+<li>Moving revisions/acks/tags/compute/favorites/alert-mirror to etcd (they ride<br>
+  Syncthing per the lock; a later epic can promote any that need stronger<br>
+  consistency).</li>
+<li>Multi-cluster / cross-site etcd federation.</li>
+</ul>

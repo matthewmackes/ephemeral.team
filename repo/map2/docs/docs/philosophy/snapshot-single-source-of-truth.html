@@ -1,0 +1,122 @@
+<h1 id="philosophy-snapshot-single-source-of-truth">Philosophy — Snapshot Single Source of Truth</h1>
+<blockquote>
+<p><strong>Audience:</strong> Anyone modifying state, persistence, or the runtime engine.<br>
+<strong>Scope:</strong> Why MAP2's Snapshot subsystem is the <em>only</em> representation of audio state, how the State Authority enforces that, and how runtime, persistence, and the editor stay coherent.</p>
+</blockquote>
+<h2 id="1-the-thesis">1. The thesis</h2>
+<p>There is exactly one canonical representation of "what the audio engine is doing": a <strong>graph document</strong> owned by the State Authority. Every other surface — the JUCE engine's live parameter values, the React editor, the database row, the WebSocket fan-out, the cluster peer's mirror — is <em>derived from</em> that document. Nothing is allowed to drift sideways.</p>
+<p>This is a strong claim. It rules out:</p>
+<ul>
+<li>Sticky UI state that survives a snapshot reload but isn't in the snapshot.</li>
+<li>Engine-side parameter values that have no representation in the document.</li>
+<li>Per-device databases that hold "the real" routing while the snapshot lags.</li>
+</ul>
+<p>If a piece of state matters to the sound, it lives in the graph document. If it doesn't, it doesn't get persisted at all.</p>
+<h2 id="2-the-data-model">2. The data model</h2>
+<p>A snapshot is a JSON document validated against schema version <code>2026.06</code> (<code>app/services/state_authority_graph.py</code>, <code>SNAPSHOT_GRAPH_SCHEMA_PATH</code>). v2026.04 documents migrate transparently on read — <code>ACCEPTED_LEGACY_GRAPH_VERSIONS</code> in the same module lists every accepted legacy version. It has five blocks:</p>
+<table>
+<thead>
+<tr>
+<th>Block</th>
+<th>Holds</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>meta</code></td>
+<td>name, description, tags, community metadata, I/O bindings</td>
+</tr>
+<tr>
+<td><code>graph</code></td>
+<td>channels, chains, plugin nodes, routing/morph configuration, MIDI map, tempo, audio levels</td>
+</tr>
+<tr>
+<td><code>graph.channels[].cluster_owner_node_id</code></td>
+<td>(v2026.06+) optional per-chain cluster owner. <code>null</code> (or omitted) inherits <code>deployment.primary_node_id</code> at compile/consume time — a runtime default, not a stored shim. When a string, it must be a non-empty stable cluster node id.</td>
+</tr>
+<tr>
+<td><code>controls</code></td>
+<td>monitoring outputs, automation lanes, expression mappings</td>
+</tr>
+<tr>
+<td><code>recording</code></td>
+<td>(v2026.05+) optional snapshot-bound recording session: <code>session_id</code>, <code>armed</code>, <code>rolling</code>, <code>started_at</code>, <code>participating_nodes</code>, <code>tap_matrix</code> per chain (pre-fx + post-fx). <code>None</code> when no session is bound. Consumed by the T2504 Multi-Track Recorder.</td>
+</tr>
+<tr>
+<td><code>extensions</code></td>
+<td>vendor-specific payloads (kept additive so old snapshots load)</td>
+</tr>
+</tbody>
+</table>
+<p>Persistence is in SQLite (WAL enabled, <code>app/database.py</code>). The <code>Snapshot</code> ORM row stores the full <code>document</code> JSON plus a few denormalized columns (<code>controls_payload</code>, <code>extensions_payload</code>, <code>live_state_payload</code>) and — critically — a <code>version</code> column used as an <strong>optimistic-concurrency token</strong>. Routes accept an <code>If-Match</code> header and reject stale edits with <code>412 Precondition Failed</code>. Two operators editing the same snapshot cannot both win silently.</p>
+<p>Revisions are kept in <code>snapshot_revisions</code> (capped at 100 per snapshot via <code>MAX_SNAPSHOT_REVISIONS</code>), monotonically numbered, and each row carries the full document at that revision. Rollback is "load revision N's document"; no diff replay is involved.</p>
+<p>Asset references (NAM models, IRs) point into <code>state_authority_assets</code>, indexed by SHA-256 content hash so the same impulse response under two names is one stored blob.</p>
+<h2 id="3-the-state-authority-stack">3. The State Authority stack</h2>
+<p>Three services own the lifecycle:</p>
+<pre><code>StateAuthorityDocumentService    → Owns the document. Atomic versioned writes.
+                                   document_to_normalized() handles legacy versions.
+
+StateAuthorityActivationService  → Drives the activation FSM:
+                                   VALIDATING → STAGING → APPLYING → VERIFYING → LIVE
+
+SnapshotRuntimeStateService      → Projects per-node live state.
+                                   Broadcasts on RUNTIME_LIVE_STATE_TOPIC.
+</code></pre>
+<p>Activation compiles a document into a <code>CompiledSnapshotIntent</code> (see <code>audio_state_snapshot_compiler.py</code>). The intent carries <code>snapshot_id</code>, <code>revision_id</code>, and deployment preferences and is the <em>only</em> thing handed to the JUCE runtime. The engine never reads the document directly; it reads the intent. This separation is what allows the same snapshot to land on multiple cluster nodes safely — each node confirms its own activation phase, and the document is never mutated by a confirmation.</p>
+<h2 id="4-how-the-engine-and-frontend-stay-in-sync">4. How the engine and frontend stay in sync</h2>
+<p>The flow is one-way:</p>
+<pre><code>edit → mutate document → bump version → write revision
+                                   ↓
+                     compile to CompiledSnapshotIntent
+                                   ↓
+                  StateAuthorityActivationService apply
+                                   ↓
+                  juce_engine_service applies parameters
+                                   ↓
+                  SnapshotRuntimeStateService records phase
+                                   ↓
+                  WebSocket → live_snapshot_payload → UI
+</code></pre>
+<p>When the document's <code>recording</code> block transitions through <code>armed</code>/<code>rolling</code>, the same compile-and-apply path threads <code>record_session_id</code> and <code>tap_matrix</code> onto the intent (T2506). The JUCE engine installs T2507 capture taps for each chain marked in <code>tap_matrix</code>, and the T2508 recorder service drives lifecycle (arm → roll → stop) by mutating the <code>recording</code> block — never by side-channel state. The recorder's broadcast topic (<code>RECORDER_SESSION_TOPIC</code>) reflects the live session but is a <em>projection</em>, not authority.</p>
+<p>The frontend hooks <code>useSnapshotLive</code> and <code>useSnapshotPinDetails</code> subscribe to <code>live_snapshot_payload</code> and re-render against it. A recent fix (commit <code>9750ce1f</code> — "re-sync <code>live_snapshot_payload</code> after plugin mutations") tightened exactly this loop: when the engine mutates a plugin, the runtime payload is rebroadcast so the editor never shows a value the engine no longer holds.</p>
+<p>The editor's <code>SnapshotPreloadSlotsPanel</code> is a good example of the discipline: preload pins live in <code>special_settings.snapshot_preload_pins</code> <em>inside the document</em>. Pinning a snapshot is a document mutation, not a UI-only flag.</p>
+<h2 id="5-activation-is-all-or-nothing">5. Activation is all-or-nothing</h2>
+<p><code>ACTIVATION_PHASES</code> in <code>snapshot_runtime_state_service.py</code> are gates, not advisory states. A snapshot is <code>LIVE</code> only when every node confirms <code>VERIFYING → LIVE</code>. Failure at any phase reverts to the previously-live snapshot — there is no "partially applied" state visible to operators.</p>
+<p>This matters in two places:</p>
+<ul>
+<li><strong>Cluster deployments.</strong> A snapshot is live cluster-wide or it is not live. There is no "live on three nodes, applying on the fourth" surface in the UI.</li>
+<li><strong>Hot recall.</strong> Parameters flow through the parameter bridge's smoothing layer (see <em>Audio Artifact Management</em>), so an all-or-nothing apply does not mean a click — the value targets change atomically while the bridge ramps.</li>
+</ul>
+<h2 id="6-why-etcd-backs-the-document">6. Why etcd backs the document</h2>
+<p><code>AudioStateAuthorityService</code> defaults to etcd v3 KV under <code>/map2/audio-state/v1</code>. Three reasons:</p>
+<ol>
+<li><strong>Compare-and-swap as a primitive.</strong> etcd's CAS aligns with the optimistic-concurrency token; no application-layer locking needed.</li>
+<li><strong>Watches.</strong> Cluster peers subscribe to document changes natively — no bespoke replication protocol.</li>
+<li><strong>Bounded recovery.</strong> A node that boots into an existing cluster reads the current document and the last revision in one round trip.</li>
+</ol>
+<p>The SQLite layer is the local mirror, not the truth. The truth is whatever the State Authority KV returns, and that is the value the activation FSM compiles.</p>
+<h2 id="7-what-this-rules-out-deliberately">7. What this rules out (deliberately)</h2>
+<ul>
+<li><strong>Engine-side persistence.</strong> The JUCE engine has no on-disk parameter store. If you can't see it in the document, it isn't real.</li>
+<li><strong>UI-only "session" state for sound parameters.</strong> The editor can hold scratch UI state (collapsed panels, selected tabs), but anything that affects the sound is a mutation against the document.</li>
+<li><strong>Sideband databases for routing.</strong> AVB routes, MIDI maps, mod-matrix entries all live inside the document's <code>graph</code> and <code>controls</code> blocks.</li>
+<li><strong>Implicit defaults.</strong> Missing fields are filled by the schema's <code>default</code>, not by engine code, so the document fully describes the intent.</li>
+</ul>
+<h2 id="8-migrations-and-forward-compatibility">8. Migrations and forward compatibility</h2>
+<p><code>document_to_normalized()</code> is the controlled entry point for older snapshot versions. Schema changes are <em>additive by default</em>: new fields land in <code>extensions</code> first, get promoted into <code>graph</code> or <code>controls</code> only after a migration is written, and the schema version bumps. A snapshot from a previous platform release loads, normalizes, and re-saves at the current version; nothing is lost in either direction during a one-version skew.</p>
+<h2 id="9-operator-implications">9. Operator implications</h2>
+<ul>
+<li>A reload is always safe. Whatever you see after <code>LIVE</code> is exactly the document.</li>
+<li>A diff between two snapshots is a JSON diff of two documents — no engine introspection needed.</li>
+<li>A cluster failover is a re-activation against the same document on a different node; there is nothing to "transfer".</li>
+<li>A bug report can almost always be reproduced from the snapshot ID alone.</li>
+</ul>
+<h2 id="10-where-to-read-next">10. Where to read next</h2>
+<ul>
+<li><code>.claude/plans/keen-growing-tome.md</code> — the original State Authority plan with the full set of locked decisions.</li>
+<li><code>app/services/state_authority_graph.py</code> — the schema constants.</li>
+<li><code>app/services/state_authority_activation_service.py</code> — the FSM.</li>
+<li><code>app/services/snapshot_runtime_state_service.py</code> — runtime projection and broadcast.</li>
+<li><code>docs/design/CARBON_CONFORMANCE_STANDARD.md</code> §10 — operator-state discipline (T2474). The Snapshot Editor consumes the canonical <code>--map2-state-*</code> token group (live / staged / uncommitted / committed) for the live-vs-staged distinction and the <code>LiveStagedToggle</code>, <code>StagedChangesIndicator</code>, and <code>CommitPrompt</code> primitives at <code>web/src/app/components/primitives/</code> for apply/discard affordances. The editor's previous glass-drawer toolbars were migrated to flat Carbon surfaces in T2474 B10; future editor work must consume these primitives rather than re-rolling local equivalents.</li>
+<li><code>docs/design/CARBON_CONFORMANCE_STANDARD.md</code> §8 (Unified Channel Grid) — the canonical Snapshot Editor signal-flow surface. Predates T2474 and remains the authority for plugin-block layout / category hue system / FX icon registry.</li>
+</ul>

@@ -1,0 +1,772 @@
+<h1 id="construct-cloud-the-mesh-becomes-an-openstack-cloud-universal-node">CONSTRUCT-CLOUD — the mesh becomes an OpenStack cloud (universal node)</h1>
+<blockquote>
+<p><strong>HISTORICAL / SUPERSEDED (2026-07-22):</strong> this records the retired OpenStack<br>
+architecture. The live lock is <code>AI_GOVERNANCE.md</code> §5/§9: provider-neutral<br>
+Workloads over OpenTofu + Ansible + local libvirt/KVM and Podman/Quadlet.</p>
+</blockquote>
+<p><strong>Status:</strong> LOCKED 2026-07-03 (90-Q <code>/plan</code> survey, operator).<br>
+<strong>Prompt:</strong> <em>"What would it take to make this platform into a universal OpenStack<br>
+node, based on Red Hat standards"</em> — redirected mid-survey by the operator:<br>
+<strong>"I would like all of these features to replace the methods in the platform<br>
+today when possible."</strong> This is therefore a <strong>replacement epic</strong>, not an<br>
+add-on: where OpenStack has a mature counterpart to a platform method, the<br>
+OpenStack service becomes the method.<br>
+<strong>Supersedes:</strong> <code>mesh-virt-management.md</code> pillar 1 (cloud-hypervisor) and its<br>
+"mesh-native #5" scheduler lock · the Cockpit-interim console · the §9<br>
+Controller plane framing · per-instance mesh certs (the VDI dual-homing<br>
+precedent does not extend to cloud instances).<br>
+<strong>Companions:</strong> <code>quasar-vdi-desktop.md</code> (the shell/VDI premise — unchanged),<br>
+<code>onboarding-wizard.md</code> (2-role model — unchanged), <code>enterprise-readiness.md</code><br>
+(ENT-12 blast-radius doc — extended here).</p>
+<h2 id="one-paragraph-architecture">One-paragraph architecture</h2>
+<p>Every MCNF node is a <strong>universal OpenStack node</strong>: the one bootc image carries<br>
+the host virt bits (libvirt/QEMU-KVM, OVN) and a <strong>mackesd <code>openstack</code> worker</strong><br>
+that runs Red-Hat-convention <strong>Kolla service containers</strong> under Podman on any<br>
+node the fleet state says. The control plane is <strong>distributed — APIs on every<br>
+node, no controller box</strong> (leader-hosted MariaDB, clustered RabbitMQ, tooz on<br>
+the mesh etcd), bound plaintext to the <strong>Nebula overlay, which is the transport<br>
+security</strong>. <strong>Nova+Placement replace the mesh-native VM scheduler</strong>;<br>
+libvirt/QEMU replaces cloud-hypervisor; Glance+DIB replace the golden-image<br>
+script; Cinder (LVM) adds volumes; Neutron/OVN puts every instance on <strong>one<br>
+flat provider network bridged into the mesh</strong> — instances are "inside" without<br>
+their own Nebula certs. Designate replaces DNS/naming, Swift + DO Spaces form<br>
+a two-tier object store, and the Workbench's <strong>Controller plane becomes the<br>
+Cloud plane</strong>, where every mesh member self-serves through typed mackesd verbs<br>
+that wrap the OpenStack APIs. Red Hat <em>conventions</em> (SELinux, systemd/Quadlet,<br>
+OpenSCAP discipline) are the standard; the deployment machinery is mesh-native<br>
+(one-state doctrine → rendered Kolla config), not TripleO/RHOSO.</p>
+<h2 id="lock-table-90-questions-9-rounds">Lock table (90 questions, 9 rounds)</h2>
+<h3 id="round-1-scope-positioning-q110">Round 1 — Scope &amp; positioning (Q1–10)</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Node scope</td>
+<td><strong>Any-role node</strong> — one image serves controller/compute/storage/network duties by config</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Driver</td>
+<td><strong>Own private cloud</strong> for the workgroup</td>
+</tr>
+<tr>
+<td>3</td>
+<td>"Red Hat standards"</td>
+<td><strong>Conventions only</strong> — SELinux/systemd/OpenSCAP/FHS discipline; deploy mesh-native, not RHOSO/TripleO</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Release</td>
+<td><strong>Whatever installs clean</strong> on the Fedora base (via Kolla)</td>
+</tr>
+<tr>
+<td>5</td>
+<td>§0 vs control plane</td>
+<td><strong>Distributed everywhere</strong> — clustered control services, no controller box</td>
+</tr>
+<tr>
+<td>6</td>
+<td>Role model</td>
+<td><strong>Pure workload</strong> — OpenStack services are scheduled workloads; the 2-role lock stands</td>
+</tr>
+<tr>
+<td>7</td>
+<td>Tenancy</td>
+<td><strong>Single tenant</strong> (one domain/project)</td>
+</tr>
+<tr>
+<td>8</td>
+<td>Scale</td>
+<td><strong>Raise §8 for compute</strong> — control small, compute nodes to dozens (carve-out like the VDI one)</td>
+</tr>
+<tr>
+<td>9</td>
+<td>Build farm</td>
+<td><strong>Untouched</strong> — the farm builds the platform; OpenStack deploys over the mesh between node machines, no center</td>
+</tr>
+<tr>
+<td>10</td>
+<td>Sequencing</td>
+<td><strong>Parallel epic</strong> alongside E12 (daemon/infra-side, file-disjoint from GUI)</td>
+</tr>
+</tbody>
+</table>
+<h3 id="round-2-base-os-packaging-foundations-q1120">Round 2 — Base OS, packaging &amp; foundations (Q11–20)</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>11</td>
+<td>Packaging</td>
+<td><strong>Kolla containers</strong> under Podman</td>
+</tr>
+<tr>
+<td>12</td>
+<td>Immutability</td>
+<td><strong>Host bits in the image</strong> (libvirt/QEMU, OVN, kernel modules); services containerized</td>
+</tr>
+<tr>
+<td>13</td>
+<td>§3 OpenSSL lock</td>
+<td><strong>Our code only</strong> — hosted workloads bring their own crypto (governance clarified)</td>
+</tr>
+<tr>
+<td>14</td>
+<td>SELinux</td>
+<td>Enforcing host; <strong>permissive domains for OpenStack services initially</strong>, tighten later</td>
+</tr>
+<tr>
+<td>15</td>
+<td>Database</td>
+<td><strong>Leader-hosted MariaDB</strong> — a workload on the etcd leader, re-placed on failover</td>
+</tr>
+<tr>
+<td>16</td>
+<td>Messaging</td>
+<td><strong>Clustered RabbitMQ</strong> with quorum queues</td>
+</tr>
+<tr>
+<td>17</td>
+<td>Coordination</td>
+<td><strong>tooz on the mesh etcd</strong>; memcached per node</td>
+</tr>
+<tr>
+<td>18</td>
+<td>Image transport</td>
+<td><strong>Syncthing-distributed</strong> archives + <code>podman load</code> — no registry</td>
+</tr>
+<tr>
+<td>19</td>
+<td>Distro fit</td>
+<td><strong>Containers solve it</strong> — CentOS-Stream-based Kolla images on the Fedora host</td>
+</tr>
+<tr>
+<td>20</td>
+<td>Supervision</td>
+<td><strong>mackesd <code>openstack</code> worker</strong> owns the Podman units, reports over the Bus</td>
+</tr>
+</tbody>
+</table>
+<h3 id="round-3-identity-apis-services-q2130">Round 3 — Identity, APIs &amp; services (Q21–30)</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>21</td>
+<td>Keystone backend</td>
+<td><strong>Bridge mesh identity</strong> — enrollment provisions Keystone users + app credentials</td>
+</tr>
+<tr>
+<td>22</td>
+<td>Endpoints</td>
+<td><strong>APIs on every node</strong>; Nebula-DNS/peer-directory resolution</td>
+</tr>
+<tr>
+<td>23</td>
+<td>API TLS</td>
+<td><strong>Nebula is the TLS</strong> — plaintext HTTP bound to the overlay interface only</td>
+</tr>
+<tr>
+<td>24</td>
+<td>MVP services</td>
+<td><strong>Nova+Placement, Neutron, Glance, Cinder</strong> (+Keystone)</td>
+</tr>
+<tr>
+<td>25</td>
+<td>Wave 2</td>
+<td><strong>Horizon, Heat, Designate + Octavia</strong> (no Barbican — Q63)</td>
+</tr>
+<tr>
+<td>26</td>
+<td>Cloud UI</td>
+<td><strong>Workbench first-class</strong> (egui Cloud plane over mackesd verbs); Horizon optional</td>
+</tr>
+<tr>
+<td>27</td>
+<td>CLI</td>
+<td><strong>python-openstackclient in the host image</strong></td>
+</tr>
+<tr>
+<td>28</td>
+<td>Topology</td>
+<td><strong>One region, one cell</strong></td>
+</tr>
+<tr>
+<td>29</td>
+<td>Quotas</td>
+<td><strong>Capacity-derived</strong> (auto from real mesh capacity) — hardened per-user by Q89</td>
+</tr>
+<tr>
+<td>30</td>
+<td>State home</td>
+<td><strong>One-state doctrine</strong> — etcd + TOML-on-Syncthing rendered into Kolla config by the worker</td>
+</tr>
+</tbody>
+</table>
+<h3 id="round-4-compute-replacement-q3140">Round 4 — Compute replacement (Q31–40)</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>31</td>
+<td>Nova verdict</td>
+<td><strong>Full replacement</strong> — Nova+Placement own ALL VM lifecycle; the mesh-native scheduler lock is superseded</td>
+</tr>
+<tr>
+<td>32</td>
+<td>Hypervisor</td>
+<td><strong>libvirt/QEMU-KVM</strong>; cloud-hypervisor retires; virtio-gpu→egui path re-validated on QEMU</td>
+</tr>
+<tr>
+<td>33</td>
+<td>VDI</td>
+<td><strong>Nova + broker overlay</strong> — Nova owns the instance; session-broker layers display path/roaming/seat binding</td>
+</tr>
+<tr>
+<td>34</td>
+<td>Consoles</td>
+<td><strong>SPICE + the mde-vdi-spice egui viewer</strong> as THE console experience</td>
+</tr>
+<tr>
+<td>35</td>
+<td>Containers</td>
+<td><strong>Keep the Podman stack</strong> — no Zun/Magnum; OpenStack replaces VM methods only</td>
+</tr>
+<tr>
+<td>36</td>
+<td>Images</td>
+<td><strong>Glance + diskimage-builder pipeline</strong> replace <code>build-mde-vm-golden.sh</code> and on-disk qcow2s</td>
+</tr>
+<tr>
+<td>37</td>
+<td>Passthrough</td>
+<td><strong>Nova PCI + vGPU flavors</strong> model GPU/device passthrough</td>
+</tr>
+<tr>
+<td>38</td>
+<td>Migration</td>
+<td><strong>Not a goal</strong> — roaming = rebuild from image/volume; no live migration</td>
+</tr>
+<tr>
+<td>39</td>
+<td>Flavors</td>
+<td><strong>Capacity-derived</strong> — generated from real node shapes</td>
+</tr>
+<tr>
+<td>40</td>
+<td>Verbs</td>
+<td><strong>Verbs wrap Nova</strong> — typed Bus verbs stay the contract; OpenStack is the backend. §9 holds</td>
+</tr>
+</tbody>
+</table>
+<h3 id="round-5-networking-replacement-q4150">Round 5 — Networking replacement (Q41–50)</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>41</td>
+<td>Nebula</td>
+<td><strong>Stays the substrate</strong> — identity/WAN/NAT-punch; OVN rides on top. §1 stands</td>
+</tr>
+<tr>
+<td>42</td>
+<td>Neutron driver</td>
+<td><strong>ML2/OVN</strong></td>
+</tr>
+<tr>
+<td>43</td>
+<td>Net model</td>
+<td><strong>One flat provider network bridged into the mesh</strong> — every instance a peer-equivalent</td>
+</tr>
+<tr>
+<td>44</td>
+<td>Guest certs</td>
+<td><strong>None</strong> — instances connect via Neutron and are "inside"; no per-instance Nebula certs (VDI-guest precedent narrowed)</td>
+</tr>
+<tr>
+<td>45</td>
+<td>Firewalling</td>
+<td><strong>Default-open inside</strong> (permissive default security group); host firewalld keeps the public boundary</td>
+</tr>
+<tr>
+<td>46</td>
+<td>DNS</td>
+<td><strong>Designate replaces DNS/naming</strong> — the peer directory feeds it; nodes, instances, services get records</td>
+</tr>
+<tr>
+<td>47</td>
+<td>Ingress/LB</td>
+<td><strong>Octavia for instance workloads</strong>; Lighthouse Caddy keeps platform ingress</td>
+</tr>
+<tr>
+<td>48</td>
+<td>Floating IPs</td>
+<td><strong>FIPs from each site's LAN</strong></td>
+</tr>
+<tr>
+<td>49</td>
+<td>Encap/MTU</td>
+<td><strong>Accept Geneve-over-Nebula double encap</strong>; set tenant MTU correctly (~1342)</td>
+</tr>
+<tr>
+<td>50</td>
+<td>IPv6</td>
+<td><strong>IPv4-only, documented</strong></td>
+</tr>
+</tbody>
+</table>
+<h3 id="round-6-storage-replacement-q5160">Round 6 — Storage replacement (Q51–60)</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>51</td>
+<td>Cinder backend</td>
+<td><strong>LVM per node</strong> (volumes node-local; fits no-live-migration)</td>
+</tr>
+<tr>
+<td>52</td>
+<td>Syncthing</td>
+<td><strong>Stays</strong> — SUBSTRATE-V2 stands; cloud storage is additive</td>
+</tr>
+<tr>
+<td>53</td>
+<td>Glance store</td>
+<td><strong>Local file + Glance replication/caching</strong> between API nodes</td>
+</tr>
+<tr>
+<td>54</td>
+<td>Object storage</td>
+<td><strong>Both tiers</strong> — self-hosted hot + DO Spaces off-site</td>
+</tr>
+<tr>
+<td>55</td>
+<td>Hot-tier impl</td>
+<td><strong>Swift proper</strong> (ring-based, no-center by design, Keystone-native)</td>
+</tr>
+<tr>
+<td>56</td>
+<td>Root disks</td>
+<td><strong>Ephemeral default</strong>; Cinder volumes for data that must survive</td>
+</tr>
+<tr>
+<td>57</td>
+<td>Backups</td>
+<td><strong>cinder-backup to the object tiers</strong></td>
+</tr>
+<tr>
+<td>58</td>
+<td>Existing VMs</td>
+<td><strong>Fresh start</strong> — rebuild, don't import</td>
+</tr>
+<tr>
+<td>59</td>
+<td>Disk layout</td>
+<td><strong>Carve the writable partition</strong> — LVM VG + Swift dir + Nova ephemeral</td>
+</tr>
+<tr>
+<td>60</td>
+<td>Media stack</td>
+<td><strong>Becomes instances</strong> — Navidrome + media re-platform onto the cloud (first proof)</td>
+</tr>
+</tbody>
+</table>
+<h3 id="round-7-orchestration-identity-observability-q6170">Round 7 — Orchestration, identity &amp; observability (Q61–70)</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>61</td>
+<td>Heat vs fleet</td>
+<td><strong>Fleet renders Heat</strong> — etcd/Syncthing state authoritative; the worker renders stacks; Heat executes</td>
+</tr>
+<tr>
+<td>62</td>
+<td>Identity split</td>
+<td><strong>Keystone absorbs human users</strong>; the mesh CA/KDC narrows to machine certs</td>
+</tr>
+<tr>
+<td>63</td>
+<td>Barbican</td>
+<td><strong>Skip</strong> — revisit when a service demands it</td>
+</tr>
+<tr>
+<td>64</td>
+<td>Telemetry</td>
+<td><strong>Keep netdata + mesh-health</strong>, extended with cloud checks</td>
+</tr>
+<tr>
+<td>65</td>
+<td>Alerts</td>
+<td><strong>Mesh chat contacts</strong> (NOTIFY-CHAT) — a mackesd worker folds OpenStack notifications into the chat lanes</td>
+</tr>
+<tr>
+<td>66</td>
+<td>Cockpit</td>
+<td><strong>Retire with Nova</strong> — Workbench (+ optional Horizon) are the consoles</td>
+</tr>
+<tr>
+<td>67</td>
+<td>Bus split</td>
+<td><strong>Strict</strong> — RabbitMQ is OpenStack-internal RPC only; mde-bus stays THE platform bus (§2 untouched)</td>
+</tr>
+<tr>
+<td>68</td>
+<td>Ironic</td>
+<td><strong>Skip</strong> — the ISO + role-chooser stays the enrollment path</td>
+</tr>
+<tr>
+<td>69</td>
+<td>Upgrades</td>
+<td><strong>Pin until forced</strong> (CVEs/EOL)</td>
+</tr>
+<tr>
+<td>70</td>
+<td>Workbench IA</td>
+<td><strong>The Controller plane BECOMES the Cloud plane</strong> — OpenStack is the control brain §9 described</td>
+</tr>
+</tbody>
+</table>
+<h3 id="round-8-migration-testing-program-q7180">Round 8 — Migration, testing &amp; program (Q71–80)</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>71</td>
+<td>Rollout</td>
+<td><strong>Everywhere at once</strong> — fleet state declares the cloud; every node converges together</td>
+</tr>
+<tr>
+<td>72</td>
+<td>Coexistence</td>
+<td><strong>Hard cutover</strong> per node — old-stack or Nova, never both</td>
+</tr>
+<tr>
+<td>73</td>
+<td>Replaced code</td>
+<td><strong>Delete on cutover</strong>, same-epic (§7 tolerates no dead code)</td>
+</tr>
+<tr>
+<td>74</td>
+<td>CI proof</td>
+<td><strong>Own verb-level tests</strong> — Rust integration tests through the mackesd verbs (boot/net/volume round-trips)</td>
+</tr>
+<tr>
+<td>75</td>
+<td>Dev cloud</td>
+<td><strong>Farm VMs as virtual mesh nodes</strong> — disposable, IaC'd</td>
+</tr>
+<tr>
+<td>76</td>
+<td>Packaging</td>
+<td><strong>Host bits + worker in the image</strong>; Kolla images via the Syncthing lane</td>
+</tr>
+<tr>
+<td>77</td>
+<td>Docs</td>
+<td><strong>All four</strong> — operator guide · ENT-12 blast-radius update · architecture (replaced-vs-kept) map · user how-to</td>
+</tr>
+<tr>
+<td>78</td>
+<td>Epic identity</td>
+<td><strong>CONSTRUCT-CLOUD</strong>, tasks <code>QC-N</code>, this file</td>
+</tr>
+<tr>
+<td>79</td>
+<td>MVP bar</td>
+<td><strong>Boot-attach-reach</strong> — from the Workbench Cloud plane, boot from Glance, attach Cinder, reach from any peer, all through verbs</td>
+</tr>
+<tr>
+<td>80</td>
+<td>Governance</td>
+<td><strong>Amend now</strong> — AI_GOVERNANCE.md updated alongside this doc</td>
+</tr>
+</tbody>
+</table>
+<h3 id="round-9-end-user-self-service-q8190">Round 9 — End-user self-service (Q81–90)</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>81</td>
+<td>End user</td>
+<td><strong>Every mesh member</strong> — the mesh account IS the cloud account</td>
+</tr>
+<tr>
+<td>82</td>
+<td>Surface</td>
+<td><strong>One Cloud plane for all</strong> (admin + self-service; no separate "My Cloud")</td>
+</tr>
+<tr>
+<td>83</td>
+<td>Launch UX</td>
+<td><strong>Full picker</strong> — image/flavor/network/volume wizard</td>
+</tr>
+<tr>
+<td>84</td>
+<td>Templates</td>
+<td><strong>Fleet-state records any node can author</strong> (§0)</td>
+</tr>
+<tr>
+<td>85</td>
+<td>Scope</td>
+<td><strong>Everything</strong> — instances · volumes+snapshots · images · networks+stacks</td>
+</tr>
+<tr>
+<td>86</td>
+<td>Access</td>
+<td><strong>Mesh only</strong> — no web exposure; remote access converges on VDI</td>
+</tr>
+<tr>
+<td>87</td>
+<td>Auth UX</td>
+<td><strong>Invisible SSO</strong> — mesh identity mints Keystone tokens automatically</td>
+</tr>
+<tr>
+<td>88</td>
+<td>Instance access</td>
+<td><strong>Console + keys</strong> — one-click SPICE console AND automatic SSH key injection</td>
+</tr>
+<tr>
+<td>89</td>
+<td>Guardrails</td>
+<td><strong>Hard per-user Keystone quotas</strong> — the first hard authorization boundary inside the mesh (documented §9 no-RBAC departure)</td>
+</tr>
+<tr>
+<td>90</td>
+<td>Hygiene</td>
+<td><strong>Idle nudges</strong> — no auto-delete; idle instances trigger a chat nudge to the owner</td>
+</tr>
+</tbody>
+</table>
+<h2 id="replaced-vs-kept-map-the-q-comparison-maintained">Replaced-vs-kept map (the Q-comparison, maintained)</h2>
+<table>
+<thead>
+<tr>
+<th>Domain</th>
+<th>Was</th>
+<th>Becomes</th>
+<th>Verdict</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>VM lifecycle/scheduling</td>
+<td>mackesd vm-lifecycle + mesh-native scheduler</td>
+<td><strong>Nova + Placement</strong></td>
+<td>REPLACED (Q31)</td>
+</tr>
+<tr>
+<td>Hypervisor</td>
+<td>cloud-hypervisor</td>
+<td><strong>libvirt/QEMU-KVM</strong></td>
+<td>REPLACED (Q32)</td>
+</tr>
+<tr>
+<td>VM golden images</td>
+<td><code>build-mde-vm-golden.sh</code> + qcow2s</td>
+<td><strong>Glance + DIB</strong></td>
+<td>REPLACED (Q36)</td>
+</tr>
+<tr>
+<td>VM consoles</td>
+<td>ad-hoc</td>
+<td><strong>SPICE via mde-vdi-spice</strong></td>
+<td>REPLACED (Q34)</td>
+</tr>
+<tr>
+<td>Block storage</td>
+<td>raw disks on writable</td>
+<td><strong>Cinder LVM</strong></td>
+<td>REPLACED (Q51)</td>
+</tr>
+<tr>
+<td>DNS/naming</td>
+<td>peer directory + hostnames</td>
+<td><strong>Designate</strong> (peer directory feeds it)</td>
+<td>REPLACED (Q46)</td>
+</tr>
+<tr>
+<td>VM web console</td>
+<td>Cockpit (interim)</td>
+<td><strong>Cloud plane (+Horizon)</strong></td>
+<td>REPLACED (Q66)</td>
+</tr>
+<tr>
+<td>Human identity</td>
+<td>mesh CA/KDC accounts</td>
+<td><strong>Keystone</strong> (CA/KDC → machine certs only)</td>
+<td>REPLACED (Q62)</td>
+</tr>
+<tr>
+<td>Cloud orchestration</td>
+<td>—</td>
+<td><strong>Heat, rendered from fleet state</strong></td>
+<td>NEW, fleet-authoritative (Q61)</td>
+</tr>
+<tr>
+<td>Object/media store</td>
+<td>DO Spaces only</td>
+<td><strong>Swift hot + DO Spaces off-site</strong>; media → instances</td>
+<td>REPLACED/two-tier (Q54/55/60)</td>
+</tr>
+<tr>
+<td>Instance ingress/LB</td>
+<td>—</td>
+<td><strong>Octavia</strong> (platform ingress keeps Caddy)</td>
+<td>SPLIT (Q47)</td>
+</tr>
+<tr>
+<td>Node-to-node fabric</td>
+<td>Nebula</td>
+<td>Nebula (OVN on top)</td>
+<td><strong>KEPT</strong> (Q41)</td>
+</tr>
+<tr>
+<td>Coordination</td>
+<td>etcd</td>
+<td>etcd (+tooz)</td>
+<td><strong>KEPT</strong> (Q17)</td>
+</tr>
+<tr>
+<td>File sync</td>
+<td>Syncthing SUBSTRATE-V2</td>
+<td>Syncthing</td>
+<td><strong>KEPT</strong> (Q52)</td>
+</tr>
+<tr>
+<td>Containers</td>
+<td>Podman + mackesd</td>
+<td>Podman + mackesd</td>
+<td><strong>KEPT</strong> (Q35)</td>
+</tr>
+<tr>
+<td>Platform bus</td>
+<td>mde-bus</td>
+<td>mde-bus (RabbitMQ internal-only)</td>
+<td><strong>KEPT</strong> (Q67)</td>
+</tr>
+<tr>
+<td>Telemetry</td>
+<td>netdata + mesh-health</td>
+<td>same, + cloud checks</td>
+<td><strong>KEPT</strong> (Q64)</td>
+</tr>
+<tr>
+<td>Notifications</td>
+<td>mesh chat (NOTIFY-CHAT)</td>
+<td>same, + cloud contacts</td>
+<td><strong>KEPT</strong> (Q65)</td>
+</tr>
+<tr>
+<td>Enrollment/install</td>
+<td>ISO + role chooser</td>
+<td>same (no Ironic)</td>
+<td><strong>KEPT</strong> (Q68)</td>
+</tr>
+<tr>
+<td>Typed verbs (§9)</td>
+<td>mackesd Bus verbs</td>
+<td>same, wrapping OpenStack</td>
+<td><strong>KEPT</strong> (Q40)</td>
+</tr>
+</tbody>
+</table>
+<h2 id="acceptance-criteria-mvp-runtime-observable">Acceptance criteria (MVP — runtime-observable)</h2>
+<ol>
+<li><strong>Boot-attach-reach (Q79):</strong> from the Workbench Cloud plane on any node, a<br>
+   member boots an instance from a Glance image, attaches a Cinder volume, and<br>
+   reaches the instance from a different mesh peer over the flat provider net —<br>
+   every step through mackesd verbs; <code>openstack</code> CLI shows the same state.</li>
+<li>The fleet state declares the cloud; <strong>every node converges</strong> (Q71) with the<br>
+   mackesd openstack worker reporting per-service health on the Bus.</li>
+<li>Kill the node hosting MariaDB: the leader moves, the DB workload re-places,<br>
+   APIs recover — <strong>no permanently-special node</strong> (Q5/Q15).</li>
+<li>All API traffic observed only on the Nebula interface (Q23); the public<br>
+   boundary posture is unchanged (<code>CONNECT</code> tiers hold).</li>
+<li>Keystone contains exactly the enrolled members (invisible SSO, Q87);<br>
+   per-user quotas enforce (Q89); an idle instance produces a chat nudge (Q90).</li>
+<li>The old stack is gone on cutover nodes: no cloud-hypervisor binary in use,<br>
+   no Cockpit VM console, <code>build-mde-vm-golden.sh</code> deleted — <code>/audit</code> clean (Q73).</li>
+<li>Verb-level integration tests (boot/net/volume round-trip) run in CI against<br>
+   the farm-VM dev cloud (Q74/Q75).</li>
+</ol>
+<h2 id="risks-accepted-eyes-open">Risks (accepted, eyes-open)</h2>
+<ul>
+<li><strong>"Everywhere at once" first light (Q71)</strong> is the hardest bring-up mode;<br>
+  mitigated by the farm-VM dev cloud proving the convergence path first.</li>
+<li><strong>Leader-hosted MariaDB (Q15)</strong> = brief control-plane write outages on<br>
+  failover; accepted at workgroup scale (workloads keep running).</li>
+<li><strong>Kolla-without-kolla-ansible:</strong> rendering Kolla config from fleet state<br>
+  (Q30) re-implements a slice of kolla-ansible; contained by pinning one<br>
+  release (Q69).</li>
+<li><strong>Permissive SELinux domains (Q14)</strong> weaken the RH-conventions claim until<br>
+  tightened — tracked as a hardening task, not silently deferred.</li>
+<li><strong>Designate as THE name service (Q46)</strong> puts DNS on the cloud's availability;<br>
+  the peer directory remains the source that can re-seed it.</li>
+<li><strong>virtio-gpu→egui on QEMU (Q32)</strong> must be re-validated; the VDI fast path was<br>
+  built on cloud-hypervisor.</li>
+<li><strong>Hard per-user quotas (Q89)</strong> introduce the mesh's first hard authz<br>
+  boundary — a deliberate §9 departure, documented in governance.</li>
+</ul>
+<h2 id="out-of-scope-explicit">Out of scope (explicit)</h2>
+<p>Multi-tenant/customer isolation (Q7) · datacenter scale (Q8) · farm migration<br>
+(Q9) · live migration (Q38) · Ceph (Q51 — LVM chosen; Ceph would be its own<br>
+epic) · Barbican (Q63) · Ironic (Q68) · Aodh/Ceilometer (Q64/65) ·<br>
+Zun/Magnum (Q35) · IPv6 (Q50) · web-exposed self-service (Q86) ·<br>
+Horizon-as-primary (Q26).</p>

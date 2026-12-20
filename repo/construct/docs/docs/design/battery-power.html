@@ -1,0 +1,98 @@
+<h1 id="power-battery-indicator-full-power-settings-construct-shell">POWER — battery indicator + full power settings (Construct shell)</h1>
+<p>Operator-locked 2026-07-03 (live bug "battery does not show" + "include power settings",<br>
+after a 4-reader recon + 3-fork survey). Battery/power is <strong>not</strong> dead: <code>mde-seat</code>'s<br>
+UPower + logind clients are real and the System surface's "Power &amp; Battery" section<br>
+(E12-18) consumes them. The gaps: (a) <strong>no at-a-glance battery in the chrome status bar</strong><br>
+(the "doesn't show"), and (b) power <strong>settings</strong> (profiles, idle/lid, thresholds) are<br>
+absent or unreachable from the shell.</p>
+<h2 id="locked-decisions">Locked decisions</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Battery visibility</td>
+<td><strong>At-a-glance battery slot in the chrome status bar</strong> (<code>battery_view</code>), over the already-polled <code>SeatSnapshot.batteries</code>. It stays only in System today — that's the "doesn't show".</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Power-profile seam</td>
+<td><strong>Native <code>mde-seat</code> zbus client</strong> for <code>net.hadess.PowerProfiles</code> (read active + available, set) — all local, no mesh round-trip; matches "mde-seat is THE hardware library" and how the shell already gets batteries/verbs. (NOT the mackesd Bus relay.) Degrade to honest "unavailable" when power-profiles-daemon is absent.</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Idle / lid</td>
+<td><strong>Build the DRM-native honorer now</strong> — a shell-owned idle timer that calls <code>seat.power(Suspend)</code> after a configurable timeout, plus an <code>mde-seat</code> evdev <strong><code>SW_LID</code></strong> lid-switch watch driving a lid-close action. No inert controls (§7): the settings only ship with a real honorer behind them.</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Battery depth</td>
+<td><strong>Include now</strong> — charge threshold control (sysfs <code>charge_control_end_threshold</code>) + rich telemetry (time-to-empty/full, energy-rate draw in W) folded from UPower.</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Hibernate + AC</td>
+<td>Add <code>PowerVerb::Hibernate</code> (+ <code>PowerCaps.hibernate</code>, <code>CanHibernate</code>) and surface <strong>on-AC / on-battery</strong> (fold the UPower LinePower <code>Online</code> prop the battery fold currently drops).</td>
+</tr>
+<tr>
+<td>6</td>
+<td>Verbs already shipped</td>
+<td>Lock/Suspend/Reboot/Power off stay as-is (mde-seat logind, confirm-gated) — extended with Hibernate.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="architecture">Architecture</h2>
+<ul>
+<li><strong>Chrome indicator (#1):</strong> a <code>battery_view(seat) -&gt; SlotView</code> in <code>chrome.rs</code> mirroring<br>
+<code>bluetooth_view</code>/<code>volume_view</code>: system-pack %, charging bolt, severity dot (OK/WARN/<br>
+  DANGER), honest "No battery"/"unavailable". A clean standalone <code>SlotView</code> so NAVBAR-4<br>
+  folds it into the bottom-bar tray later.</li>
+<li><strong>mde-seat power backend v2 (#2/#4/#5):</strong> all real D-Bus / sysfs / evdev, honest <code>None</code><br>
+  fallbacks, folded into <code>SeatSnapshot</code> (new fields: <code>power_profile: Probe&lt;ProfileState&gt;</code>,<br>
+<code>on_ac</code>/power-source, lid state, thresholds; extended <code>Battery</code> telemetry). A native<br>
+<code>net.hadess.PowerProfiles</code> client (get/set/list), <code>CanHibernate</code>, the LinePower <code>Online</code><br>
+  read, sysfs threshold read/write, and an evdev <code>SW_LID</code> watch. <strong>These all touch<br>
+<code>snapshot.rs</code>/<code>upower.rs</code> — one serialized backend worker owns them.</strong></li>
+<li><strong>Power Settings panel (#2/#4/#5):</strong> extend <code>system.rs</code> "Power &amp; Battery" + a new<br>
+<code>power_settings.rs</code> — a profile segmented control (Performance/Balanced/Power-saver from<br>
+  the native client, honest "unavailable" when absent), a Hibernate verb row (caps-gated),<br>
+  an on-AC/on-battery source line, a charge-threshold slider, the telemetry readout, and<br>
+  the idle-timeout + lid-action settings. §4 tokens, §7 real (each control drives the real<br>
+  backend / the honorer, never inert).</li>
+<li><strong>DRM-native idle honorer (#3):</strong> a shell-owned idle timer (last-input → timeout →<br>
+<code>seat.power(Suspend)</code>) + a lid-close handler reading the <code>SW_LID</code> watch, both driven by<br>
+  the persisted settings. This is what makes the idle/lid settings real on the compositor-<br>
+  less DRM shell (swayidle/Wayland is out of scope).</li>
+</ul>
+<h2 id="acceptance-runtime-observable">Acceptance (runtime-observable)</h2>
+<ul>
+<li>The status bar shows battery % + charging state at a glance; low battery reads WARN/<br>
+  DANGER; a desktop with no battery reads honestly.</li>
+<li>The System Power settings show + change the power profile (verified: <code>powerprofilesctl
+  get</code> reflects it), a working Hibernate (when <code>CanHibernate</code>), the AC/battery source, a<br>
+  charge-threshold cap that writes sysfs, and time-to-empty/draw telemetry.</li>
+<li>Setting an idle timeout actually suspends the machine after that idle; closing the lid<br>
+  performs the configured action. Both work on the DRM shell (no Wayland).</li>
+<li>power-profiles-daemon absent → the profile control reads "unavailable", never a fake<br>
+  active state (§7).</li>
+</ul>
+<h2 id="risks">Risks</h2>
+<ul>
+<li><code>chrome.rs</code> + <code>system.rs</code> are shared with the just-landed BT work and the pending<br>
+  NAVBAR-4 tray fold-in — keep the indicator a standalone <code>SlotView</code>; serialize the<br>
+  system.rs Power settings against other system.rs units.</li>
+<li>The mde-seat backend adds all touch <code>snapshot.rs</code>/<code>upower.rs</code> (shared structs) → they<br>
+<strong>serialize into one backend worker</strong>, landing + pushing before the panel worker<br>
+  (workers branch from pushed master).</li>
+<li>evdev <code>SW_LID</code> + sysfs thresholds need real hardware to fully live-verify (headless farm<br>
+  has none) — code paths real + unit-tested; live-verify on Eagle/a Surface.</li>
+<li>Suspend/Hibernate on a mesh node interacts with the daemon/overlay — the honorer targets<br>
+  the local seat only; confirm no watchdog false-restart on resume.</li>
+</ul>
+<h2 id="tasks-see-docsworklistmd-power-15">Tasks → see <code>docs/WORKLIST.md</code> POWER-1..5.</h2>

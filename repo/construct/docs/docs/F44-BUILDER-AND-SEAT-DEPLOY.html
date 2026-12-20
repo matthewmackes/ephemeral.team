@@ -1,0 +1,457 @@
+<h1 id="f44-builder-physical-seat-deploy-ffmpeg-soname-epoch-skew">F44 builder + physical-seat deploy (ffmpeg soname epoch skew)</h1>
+<blockquote>
+<p><strong>CURRENT DEPLOYMENT AUTHORITY — 2026-08-03:</strong> the Fedora 44 Workstation<br>
+target is exactly five physical seats: T480 <code>172.20.146.68</code>, Eagle<br>
+<code>172.20.146.88</code>, Basement seat 15 <code>172.20.0.15</code>, Dell <code>172.20.146.225</code>, and<br>
+Microsoft Surface <code>172.20.146.79</code>. Their current overlay assignments are in<br>
+§2 and §7. The earlier <code>.13</code>, <code>.2</code>, and <code>.216</code> seat addresses and the July<br>
+mesh map are historical and <strong>must not be used for deployment</strong>. Reconcile<br>
+future inventory changes first in <a href="BUILD-ENVIRONMENT.md">BUILD-ENVIRONMENT.md</a><br>
+and preserve live rollout evidence in<br>
+<a href="ops/f44-seat-rollout-surface-2026-08-03.md">the 2026-08-03 seat record</a>.</p>
+<p><strong>TEST-SEAT CAP — operator lock 2026-08-10:</strong> the five addresses above remain<br>
+the deployment inventory, but no validation, capture, chaos, recovery,<br>
+acceptance, or rollout-proof activity may require or exercise more than three<br>
+physical seats. The required release test baseline is exactly Dell, Basement<br>
+seat 15, and Surface. Eagle and T480 are optional non-gating inspections or<br>
+separately bounded deployment-wave targets.</p>
+<p><strong>Why this doc exists (operator directive 2026-07-12):</strong> <em>"Add all learned<br>
+information so that no other AI need to discover it."</em> Everything below was<br>
+discovered live while cutting the 12.0.0 RPM and deploying it to the physical<br>
+Fedora seats. Read this <strong>before</strong> attempting another seat deploy — it will<br>
+save you the multi-hour rediscovery of the F42↔F44 media-soname blocker.</p>
+</blockquote>
+<h2 id="tldr">TL;DR</h2>
+<p>The build farm is <strong>Fedora 42</strong>; the physical seats are <strong>Fedora 44</strong>. An RPM<br>
+built on F42 <strong>with <code>media-mpv</code></strong> links <strong>ffmpeg-7 sonames</strong> that do not exist on<br>
+F44, so it <strong>cannot install on a seat</strong>. The fix (operator's call: <em>"Stand up an<br>
+F44 builder, keep media-mpv"</em>) is to build the RPM <strong>natively on F44</strong>. Since<br>
+<em>"Build on BigBoy ONLY. Roll new VMs as required"</em> + <em>"The machines run<br>
+terraform"</em>, the F44 builder is a <strong>new VM on the BigBoy dom0</strong>, represented in<br>
+the tofu farm config.</p>
+<h2 id="1-the-blocker-ffmpeg-soname-epoch-skew-f42-vs-f44">1. The blocker: ffmpeg soname epoch skew (F42 vs F44)</h2>
+<p><code>--features media-mpv</code> (mde-shell-egui) / <code>--features mpv</code> (mde-media-core) link<br>
+the system <strong>libmpv</strong> (<code>libmpv2-sys</code>/bindgen), and libmpv pulls the ffmpeg<br>
+stack. cargo-generate-rpm's <code>find-requires</code> reads the built binary's <code>DT_NEEDED</code><br>
+and bakes those sonames into the RPM <code>Requires</code>. <strong>The wrong sonames are in the<br>
+BINARY, not just the RPM metadata</strong> — you cannot fix this by rewriting <code>Requires</code>;<br>
+the ELF references them at runtime. A <strong>native F44 rebuild is mandatory.</strong></p>
+<table>
+<thead>
+<tr>
+<th>lib</th>
+<th>F42 farm (ffmpeg 7)</th>
+<th>F44 seat (ffmpeg 8)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>libavcodec</td>
+<td><code>.so.61</code></td>
+<td><code>.so.62</code></td>
+</tr>
+<tr>
+<td>libavformat</td>
+<td><code>.so.61</code></td>
+<td><code>.so.62</code></td>
+</tr>
+<tr>
+<td>libavutil</td>
+<td><code>.so.59</code></td>
+<td><code>.so.60</code></td>
+</tr>
+<tr>
+<td>libswresample</td>
+<td><code>.so.5</code></td>
+<td><code>.so.6</code></td>
+</tr>
+<tr>
+<td>libswscale</td>
+<td><code>.so.8</code></td>
+<td><code>.so.9</code></td>
+</tr>
+<tr>
+<td>libpostproc</td>
+<td><code>.so.58</code></td>
+<td><code>.so.59</code></td>
+</tr>
+<tr>
+<td>libplacebo</td>
+<td><code>.so.349</code></td>
+<td>(differs)</td>
+</tr>
+<tr>
+<td><strong>libmpv</strong></td>
+<td><code>.so.2</code></td>
+<td><code>.so.2</code> (<strong>same</strong> — present on the seat)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Evidence commands:</strong></p>
+<pre><code class="language-sh"># what the F42-built RPM demands (the .so.5/.so.8/.61/.59 lines are the killers):
+rpm -qpR ~/mcnf-release-artifacts/magic-mesh-12.0.0-1.x86_64.rpm \
+  | grep -iE 'swresample|swscale|avcodec|avformat|avutil|mpv|placebo|postproc'
+# what an F44 seat actually has:
+ssh &lt;seat&gt; 'ls /usr/lib64/libsw*.so.* /usr/lib64/libmpv.so.* /usr/lib64/libavcodec.so.*'
+</code></pre>
+<p>Symptom when you skip this: <code>dnf</code>/<code>rpm</code> install fails with <code>nothing provides
+libswresample.so.5()(64bit)</code> (and .so.8, libplacebo, libpostproc, …). RPM Fusion<br>
+does <strong>not</strong> help — F44's mpv-libs is built against ffmpeg-8, so it provides<br>
+<code>.so.6</code>/<code>.so.9</code>, never the <code>.so.5</code>/<code>.so.8</code> the F42 binary asks for.</p>
+<h2 id="2-seat-inventory-access-the-deploy-targets">2. Seat inventory + access (the deploy targets)</h2>
+<p>All five targets are physical Fedora 44 Workstations, not build-farm or VDI<br>
+VMs. This is the canonical target set as of 2026-08-03:</p>
+<table>
+<thead>
+<tr>
+<th>seat</th>
+<th style="text-align: right;">LAN address</th>
+<th style="text-align: right;">current overlay</th>
+<th>deployment notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>T480</strong></td>
+<td style="text-align: right;"><code>172.20.146.68</code></td>
+<td style="text-align: right;"><code>10.42.0.8</code></td>
+<td>Direct-DRM seat; DHCP address observed 2026-08-04; current-mesh enrollment corrected on 2026-08-03</td>
+</tr>
+<tr>
+<td><strong>Eagle</strong></td>
+<td style="text-align: right;"><code>172.20.146.88</code></td>
+<td style="text-align: right;"><code>10.42.0.6</code></td>
+<td>T470S Workstation; DHCP address observed 2026-08-04; exclude from bench testing, but include in fleet deployment</td>
+</tr>
+<tr>
+<td><strong>Basement seat 15</strong></td>
+<td style="text-align: right;"><code>172.20.0.15</code></td>
+<td style="text-align: right;"><code>10.42.0.5</code></td>
+<td>Low free-space condition; no <code>/dev/kvm</code>, so client/non-KVM placement only</td>
+</tr>
+<tr>
+<td><strong>Dell</strong></td>
+<td style="text-align: right;"><code>172.20.146.225</code></td>
+<td style="text-align: right;"><code>10.42.0.4</code></td>
+<td>Preserve its existing Browser VM domain during package deployment</td>
+</tr>
+<tr>
+<td><strong>Microsoft Surface</strong></td>
+<td style="text-align: right;"><code>172.20.146.79</code></td>
+<td style="text-align: right;"><code>10.42.0.7</code></td>
+<td>Distinct from seat 15; current Browser VM baseline exceeds its local capacity</td>
+</tr>
+</tbody>
+</table>
+<p>These overlay addresses are observed identity assignments, <strong>not inputs to a<br>
+manual allocator</strong>. Never hand-issue a duplicate address or copy another seat's<br>
+Nebula identity. Surface is not seat 15, and no physical seat belongs in the<br>
+build-farm inventory.</p>
+<p>The same verified <code>magic-mesh-12.1.6-1</code> review RPM was installed on all five<br>
+targets on 2026-08-03. Its recorded SHA-256 is<br>
+<code>edb32a228e823a16c12383792b1da63c65326cb1d3f61e3832e8adaf288c9f54</code>;<br>
+consult the rollout record for embedded binary hashes and limitations. This is<br>
+rollout evidence, not permission to reuse that artifact as a future release.</p>
+<p>The historical addresses <code>172.20.146.13</code>, <code>172.20.146.2</code>, and<br>
+<code>172.20.146.216</code> are not current deployment targets. Likewise, <code>.144</code> and <code>.54</code><br>
+were Alpine VDI test endpoints, not desktop seats. Do not substitute any of<br>
+them when a current seat is unreachable; stop and reconcile live inventory.</p>
+<p>No credential is stored in this repository. Use the operator-authorized account<br>
+for each seat and keep the password in the existing root-only credential file.<br>
+When password authentication is required, avoid putting the secret on the<br>
+command line:</p>
+<pre><code class="language-sh">SEAT_USER='&lt;verified seat account&gt;'
+SEAT_IP='&lt;address from the canonical table&gt;'
+sshpass -f /root/.mcnf-xapi-cred ssh \
+  -o PreferredAuthentications=password \
+  -o PubkeyAuthentication=no \
+  -o StrictHostKeyChecking=accept-new \
+  &quot;${SEAT_USER}@${SEAT_IP}&quot;
+</code></pre>
+<p><strong>Version-collision gotcha:</strong> query every seat with <code>rpm -q magic-mesh</code> rather<br>
+than assuming its installed NVR. <code>dnf install</code> of the same version-release says<br>
+<em>"Nothing to do."</em> After the artifact hash and dependency transaction have been<br>
+proved independently on every target, force-replace a same-NVR review build:</p>
+<pre><code class="language-sh">RPM=/tmp/magic-mesh-review.rpm
+rpm -Uvh --test --replacepkgs --force --nosignature &quot;$RPM&quot;
+rpm -Uvh        --replacepkgs --force --nosignature &quot;$RPM&quot;
+#            ^ rpm uses --nosignature, NOT --nogpgcheck (that is a dnf-only flag)
+</code></pre>
+<p><code>rpm</code> does <strong>not</strong> resolve deps — pre-install any missing runtime deps with dnf<br>
+first, or bump the release (<code>-2</code>) and <code>dnf install</code> cleanly. On F44 the media<br>
+deps (mpv-libs → ffmpeg-libs) come from <strong>RPM Fusion free</strong>:<br>
+<code>dnf install https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm</code>.</p>
+<h2 id="3-the-f44-builder-vm-on-bigboy">3. The F44 builder VM on BigBoy</h2>
+<p><strong>BigBoy dom0 = <code>XEN-BIGBOY</code> @ <code>172.20.145.165</code></strong> (12 cores / 34 GB), root pw<br>
+<code>$LAB_PW</code> (also <code>/root/.mcnf-xapi-cred</code>). Local SR<br>
+<code>faa1a7c1-9663-1877-130d-488b1c94015d</code>, <strong>291 G free</strong>; dom0 <code>/</code> only 15 G;<br>
+management network UUID <code>8dee4afc-4fc7-60e5-0a3f-7b9b94954631</code>.</p>
+<ul>
+<li><strong>The dom0 has NO <code>qemu-img</code></strong> (only <code>vhd-util</code>). Convert the cloud image on the<br>
+  dev host (which has <code>qemu-img</code>), then the roll script <code>scp</code>s the raw over.</li>
+<li><strong>Dev host is disk-tight</strong> (<code>/</code> ~91 %, ~7 G free). The raw is 5 G — it fits, but<br>
+  clear <code>/var/tmp/golden-build</code> first for headroom. Do <strong>not</strong> touch<br>
+<code>/var/lib/mcnf-minio</code> (29 G object store — real data).</li>
+</ul>
+<p><strong>RAM contention (important):</strong> BigBoy runs the F42 farm VM <code>mcnf-build-52</code><br>
+(~21.5 G). With it up, only ~9 G is free — not enough for the full native F44<br>
+release link. The classifier <strong>gates</strong> stopping a shared farm VM;<br>
+the operator authorized it per-op. <code>xe vm-shutdown</code> frees the RAM but the<br>
+<code>memory-free</code> metric <strong>lags ~10 s</strong> (it read 12 G then settled at 31 G). Restart<br>
+<code>mcnf-build-52</code> after the cut (<code>xe vm-start</code>; it has <code>auto_poweron=true</code>).</p>
+<p><strong>Roll command</strong> (F44 Cloud image = <code>Fedora-Cloud-Base-Generic-44-1.7.x86_64.qcow2</code>,<br>
+5 GiB virtual, from <code>download.fedoraproject.org/.../releases/44/Cloud/x86_64/images/</code>):</p>
+<pre><code class="language-sh">./install-helpers/setup-xcp-build-vm.sh \
+  --xcp-host 172.20.145.165 --xcp-pass $LAB_PW \
+  --name mcnf-build-f44 \
+  --ip 172.20.0.131/16 --gw 172.20.0.1 \
+  --vcpus 10 --mem 24GiB --disk 80GiB \
+  --qcow2 /root/f44-build/fedora44.qcow2 \
+  --pubkey /root/.ssh/mackes_mesh_ed25519.pub
+</code></pre>
+<p>The VM comes up as <code>mm@172.20.0.131</code> (mesh key). The script writes an NM keyfile<br>
+directly (cloud-init's netplan→NM render is broken on Fedora+Xen — the historic<br>
+"dark VM" root cause) and sets <code>auto_poweron=true</code>.</p>
+<p><strong>Operational note from the 2026-07-15 browser deploy:</strong> the F44 builder may be<br>
+halted while the regular BigBoy farm VM (<code>mcnf-build-52</code> / <code>.130</code>) is running.<br>
+The safe handoff is: confirm no active BigBoy farm slots, shut down<br>
+<code>mcnf-build-52</code>, wait for BigBoy <code>memory-free</code> to rise to roughly 30 GiB, start<br>
+<code>mcnf-build-f44</code>, and only then run <code>MCNF_BUILD_HOST=172.20.0.131
+./install-helpers/xcp-build.sh rpm</code>. On boot, <code>.131</code> can report <code>No route to
+host</code> for several polls and then <code>Connection refused</code> before SSH is ready; XAPI<br>
+may also show no guest metrics during this window even though the VM is healthy.<br>
+Give it at least a minute and verify with SSH before treating it as a dark VM.<br>
+After the cut, shut down <code>mcnf-build-f44</code> and restart <code>mcnf-build-52</code> so the<br>
+normal BigBoy farm capacity returns.</p>
+<p><strong>Current handoff state recorded 2026-08-23:</strong> <code>mcnf-build-f44</code> (<code>.131</code>) is<br>
+halted and the canonical BigBoy farm VM <code>mcnf-build-52</code> (<code>.130</code>) is running.<br>
+Evidence: <code>docs/platform/evidence/WL-REL-002-2026-08-23-farm-restore-r1.md</code>.<br>
+This is a dated observation, not a reason to skip the live VM-state and<br>
+active-slot checks before the next handoff. To cut a native F44 RPM again,<br>
+use the safe handoff above (halt <code>.52</code>, wait for ~30 GiB free, start <code>.131</code>).</p>
+<h2 id="4-toolchain-build-cut">4. Toolchain + build + cut</h2>
+<p><strong>Toolchain gap found live (2026-07-12):</strong> the DRM shell links <code>-linput</code>/<code>-lgbm</code>/<br>
+<code>-ludev</code> directly. On a fresh F44 VM <code>libinput-devel</code> is <strong>not</strong> pulled by anything<br>
+else, so the final relink dies <code>mold: fatal: library not found: input</code>. Fixed in<br>
+<code>setup-build-vm-toolchain.sh</code> (now installs <code>libinput-devel mesa-libgbm-devel
+systemd-devel</code>); if you hit it on an older builder, <code>dnf install -y libinput-devel</code>.</p>
+<pre><code class="language-sh"># 1. bake the toolchain (rust 1.94 + mpv-libs-devel + the -devel set):
+./install-helpers/setup-build-vm-toolchain.sh --host 172.20.0.131 --user mm
+# 2. cut the RPM natively on F44 (xcp-build drives sync + the workspace release,
+#    DRM/live-VDI/media shell relink, and generate-rpm, then pulls the RPM).
+#    The explicit target guard is mandatory for a physical-seat artifact: it
+#    rejects an accidental F42 builder before it can create unusable FFmpeg-7
+#    ELF dependencies for Fedora 44's FFmpeg-8 userspace.
+MCNF_BUILD_HOST=172.20.0.131 MCNF_RPM_TARGET_FEDORA=44 \
+  ./install-helpers/xcp-build.sh rpm
+</code></pre>
+<ul>
+<li>Canonical features: <code>MDE_RPM_SHELL_FEATURES="drm,live-vdi,media-mpv"</code>,<br>
+<code>MDE_RPM_LOCKED="--locked"</code> (<code>install-helpers/rpm-features.sh</code>).</li>
+<li>The host CEF/Servo Browser helpers are retired and are not RPM assets. Guest<br>
+  Chromium is delivered only through <code>browser-vm</code>; do not restore those host<br>
+  binaries to satisfy an obsolete payload expectation.</li>
+<li>DoD for a media build: <code>rpm -qpR &lt;rpm&gt; | grep swresample</code> must show <code>.so.6</code><br>
+  (ffmpeg-8), <code>verify-rpm-payload.sh payload &lt;rpm&gt;</code> must pass, and <code>rpm -qlp
+  &lt;rpm&gt;</code> must include <code>mackesd</code> plus <code>mde-shell-egui</code> without either retired<br>
+  host Browser helper.</li>
+<li>Artifact-name gotcha found during the 2026-07-15 browser deploy: a native F44<br>
+<code>xcp-build.sh rpm</code> may pull a fresh <code>magic-mesh-12.0.0-1.x86_64.rpm</code> while an<br>
+  older <code>magic-mesh-12.0.0-1.f44.x86_64.rpm</code> is still present in<br>
+<code>/root/mcnf-release-artifacts</code>. Do not trust the filename suffix. Verify<br>
+<code>rpm -qip &lt;rpm&gt;</code> build time and <code>rpm -qpR &lt;rpm&gt; | grep -E
+  'libavcodec|libswresample|libswscale'</code> before copying to a physical seat; F44<br>
+  should show <code>.so.62</code>/<code>.so.6</code>/<code>.so.9</code>.</li>
+</ul>
+<h2 id="5-terraform-representation-the-machines-run-terraform">5. Terraform representation (the machines run terraform)</h2>
+<p>The farm is IaC at <strong><code>infra/tofu/xen-xapi/</code></strong> (XAPI-native, 4 aliased providers,<br>
+one per dom0 — the <code>../</code> XO root is <strong>deprecated</strong>). VMs are a shape-model<br>
+<code>for_each</code> over <code>local.build_vm_specs</code>, all cloning <strong>one global golden template</strong><br>
+<code>var.golden_template_name</code> (<code>MDE-VM-golden</code>, <strong>F42</strong>). BigBoy = dom0 key<br>
+<code>xen-bigboy</code>, provider alias <code>big</code>, <code>ip_base 172.20.0.130</code>.</p>
+<p><strong>Historical backend state (2026-07-12):</strong><br>
+<code>http://10.42.0.99:8390/state/xen-xapi</code> (the overlay control-VM etcd backend)<br>
+was unreachable, so <code>tofu apply</code> could not lock state. Re-probe it before every<br>
+plan, import, or apply; do not treat this dated outage as current fact. While<br>
+the backend is unavailable, the F44 builder remains adopt-pending like the<br>
+<code>.170</code> VM in <code>build-vms.tf</code>. When the backend returns, the recorded import form<br>
+is:</p>
+<pre><code>tofu import 'xenserver_vm.build_big[&quot;xen-bigboy-f44&quot;]' &lt;vm-uuid&gt;
+</code></pre>
+<p>To make it a first-class tofu resource you also need a <strong>per-VM template<br>
+override</strong> (the golden is global today) — add an F44 golden<br>
+(<code>setup-xcp-golden-template.sh --name MDE-VM-golden-f44 --qcow2 &lt;F44&gt;</code>) and a<br>
+<code>template_name</code> field in the spec, or keep the builder as an imported one-off.</p>
+<h2 id="6-credentials-quick-reference">6. Credentials quick-reference</h2>
+<blockquote>
+<p><strong><code>$LAB_PW</code></strong> throughout this doc = the operator's single lab password for this<br>
+airgapped fleet. It is <strong>NOT committed</strong> — read it from <code>/root/.mcnf-xapi-cred</code><br>
+(0600, off-repo) on the dev host, or ask the operator. Do not inline it into any<br>
+tracked file.</p>
+</blockquote>
+<table>
+<thead>
+<tr>
+<th>what</th>
+<th>how to authenticate</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>BigBoy dom0 root</td>
+<td><code>root@172.20.145.165</code>, pw in <code>/root/.mcnf-xapi-cred</code></td>
+</tr>
+<tr>
+<td>farm build VMs</td>
+<td><code>mm@</code> + <code>/root/.ssh/mackes_mesh_ed25519</code> (passwordless sudo)</td>
+</tr>
+<tr>
+<td>five canonical seats</td>
+<td>operator-authorized account per seat; use the root-only credential source from §2 when password auth is required</td>
+</tr>
+<tr>
+<td>XO (deprecated)</td>
+<td><code>ws://172.20.145.192:8080</code>, <code>admin@mcnf.local</code>, see <code>/root/.mcnf-xo-admin</code></td>
+</tr>
+<tr>
+<td>dev-host mesh pubkey</td>
+<td><code>ssh-ed25519 AAAAC3…jY1 mcnf-build-farm@rocky9-kvm2</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="7-adding-a-seat-to-the-mesh-nebula-overlay">7. Adding a seat to the mesh (Nebula overlay)</h2>
+<p>The final 2026-08-03 post-reboot snapshot has eight online nodes: three<br>
+lighthouses at <code>10.42.0.1</code>–<code>.3</code> and the five Workstations below. It reports<br>
+seven healthy, seat 15 degraded by its known disk-headroom alarm, zero<br>
+unreachable, and <code>ha_ok=true</code>. Seat 15 still reaches every overlay node and all<br>
+five Workstations report four of four Syncthing folder peers connected.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: right;">overlay</th>
+<th>current Workstation identity</th>
+<th style="text-align: right;">LAN address</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: right;"><code>10.42.0.4</code></td>
+<td>Dell</td>
+<td style="text-align: right;"><code>172.20.146.225</code></td>
+</tr>
+<tr>
+<td style="text-align: right;"><code>10.42.0.5</code></td>
+<td>Basement seat 15</td>
+<td style="text-align: right;"><code>172.20.0.15</code></td>
+</tr>
+<tr>
+<td style="text-align: right;"><code>10.42.0.6</code></td>
+<td>Eagle</td>
+<td style="text-align: right;"><code>172.20.146.88</code></td>
+</tr>
+<tr>
+<td style="text-align: right;"><code>10.42.0.7</code></td>
+<td>Surface (<code>peer:SURFACE</code>)</td>
+<td style="text-align: right;"><code>172.20.146.79</code></td>
+</tr>
+<tr>
+<td style="text-align: right;"><code>10.42.0.8</code></td>
+<td>T480 (<code>peer:T480</code>)</td>
+<td style="text-align: right;"><code>172.20.146.68</code></td>
+</tr>
+</tbody>
+</table>
+<p>The current CA SHA-256 recorded on T480, Surface, and the lighthouses is<br>
+<code>0b359a2378a0407ec824631a153aaaec62485e20f4220061bd3ea383e829bc6c</code>.<br>
+The July two-lighthouse map, the <code>magic-mesh</code> name, and its public endpoint<br>
+mapping are historical. Do not copy them into a token or configuration. Obtain<br>
+a fresh, fingerprint-pinned, single-use token from a currently healthy<br>
+lighthouse; the token itself is the authority for the current mesh name and<br>
+enrollment endpoint.</p>
+<p><strong>Designed path — <code>mackesd join</code> (preferred, boot-durable, registers the node):</strong></p>
+<pre><code class="language-sh"># on a lighthouse (mackesd must be `serve`-ing — the /enroll listener is on :4243):
+mackesd add-peer --role workstation          # emits the current single-use token
+# on the seat (after installing the RPM — install alone does NOT join):
+mackesd join '&lt;fresh-token-from-current-lighthouse&gt;' --role workstation
+</code></pre>
+<p><code>mackesd join</code> does a fingerprint-pinned TLS <code>POST /enroll</code>, materializes<br>
+<code>/etc/nebula/{ca.crt,host.crt,host.key,config.yaml}</code>, <strong>removes the stock<br>
+<code>config.yml</code></strong>, pins the role, and enables+starts <code>nebula.service</code> +<br>
+<code>mackesd.service</code> + <code>mesh-health.timer</code>. Do not trust a helper's embedded<br>
+default lighthouse address: use the endpoint carried by the fresh token. Code:<br>
+<code>crates/mesh/mackesd/src/cli/join.rs</code>,<br>
+<code>nebula_enroll_client.rs</code>, <code>workers/nebula_supervisor.rs:394</code> (config write + stock<br>
+removal), <code>nebula_enroll_endpoint.rs</code> (:4243 signer).</p>
+<p><strong>Historical manual-path lesson — do not execute it on the current mesh:</strong> the<br>
+2026-07-12 bridge manually signed and copied Nebula material to two seats. That<br>
+created overlay-only nodes without the role and registration state maintained<br>
+by <code>mackesd join</code>. Do not copy another seat's config, hand-select an address, or<br>
+manually sign a current Workstation merely because enrollment is inconvenient.</p>
+<p>Verify the joined seat's unique <code>nebula1</code> address, current CA hash, services,<br>
+and control-plane health from all three lighthouses. A first ICMP can drop while<br>
+Nebula establishes a path, so use more than one packet; do not treat ping alone<br>
+as enrollment proof.</p>
+<p><strong>Enrollment lessons retained from live operations:</strong></p>
+<ul>
+<li><strong>Set a distinct hostname before <code>mackesd join</code>.</strong> Two July seats shipped as<br>
+<code>localhost.localdomain</code>; the endpoint deduplicated them onto one identity and<br>
+  overlay address. Normalize and verify the hostname before consuming a token.</li>
+<li>A July seat's public <code>:4243</code> route hit a path-MTU timeout. Diagnose the live<br>
+  route and use a current, fingerprint-pinned endpoint under operator control;<br>
+  do not rewrite a new token to a dated lighthouse address by rote.</li>
+<li>T480's former <code>10.42.0.7</code> belonged to a different obsolete CA. On 2026-08-03<br>
+  that state was backed up, left through the supported path, and T480 joined the<br>
+  current authority as <code>10.42.0.8</code>; Surface legitimately owns current <code>.7</code>.<br>
+  Compare CA hashes before diagnosing an apparent duplicate address.</li>
+<li>A stale relay trust-authority pin correctly refused T480's first cross-mesh<br>
+  enrollment. Preserve old identity material in a root-only backup and perform<br>
+  explicit supported identity teardown; never overwrite a trust pin in place.</li>
+<li><strong>After join, <code>systemctl restart nebula mackesd</code></strong> to converge the running<br>
+  interface IP to the newly-issued cert and clear the "circuit breaker tripped"<br>
+  transient. A full reboot can also converge it, but the physical seats can<br>
+  require encrypted-disk intervention; do not reboot them without explicit<br>
+  operator coordination.</li>
+<li><strong>Same-LAN peers that enrolled at different times may fail to hole-punch each<br>
+  other directly</strong> (e.g. new seats ↔ the long-lived Eagle) even though both reach<br>
+  the lighthouse — a NAT-hairpin quirk. A coordinated reboot historically<br>
+  re-established the path, but service-level recovery and live diagnosis come<br>
+  first; do not turn that lesson into a default fleet-reboot procedure.</li>
+</ul>
+<h2 id="8-historical-fresh-seat-activation-lesson-learned-live-2026-07-12-seat-15">8. Historical fresh-seat activation lesson (learned live 2026-07-12, seat 15)</h2>
+<blockquote>
+<p><strong>Historical, not a current seat-15 procedure:</strong> Basement seat 15 is now an<br>
+enrolled Workstation at <code>172.20.0.15</code> / <code>10.42.0.5</code> and belongs in the current<br>
+three-seat release-test baseline. Do not rerun fresh-seat activation during a<br>
+routine RPM replacement. The steps remain here for a genuinely new or<br>
+reimaged seat.</p>
+</blockquote>
+<p>Installing the RPM does <strong>not</strong> make a seat run — the node is <strong>role-gated fail-closed</strong>.<br>
+The original observation was made on seat 15 while it was still brand new:</p>
+<ol>
+<li><strong><code>mackesd</code> refuses to start unpinned</strong> — <code>serve</code> exits with <em>"no deployment role<br>
+   pinned (/var/lib/mde/role.toml absent) — refuses to start its worker pool (ENT-2<br>
+   fail-closed)"</em>, and systemd hits the restart cap ("start request repeated too quickly").</li>
+<li><strong>The shell unit SKIPS (not fails)</strong> — <code>mde-shell-egui.service</code> has<br>
+<code>ConditionPathExists=/var/lib/mde/role.toml</code>; with no role it logs <em>"skipped, unmet<br>
+   condition check"</em> and never launches. Easy to misread as "installed but broken".</li>
+</ol>
+<p><strong>The one-liner that unblocks both</strong> (needs root — writes <code>/var/lib/mde/</code>):</p>
+<pre><code class="language-sh">sudo mackesd role-pin workstation     # ranks: lighthouse 0 &lt; workstation 1; upgrade-only
+sudo systemctl reset-failed mackesd &amp;&amp; sudo systemctl start mackesd   # now active
+sudo systemctl start mde-shell-egui                                    # now grabs DRM tty1
+</code></pre>
+<p>The shell unit is <code>ExecStart=/usr/bin/mde-shell-egui</code> on <code>TTYPath=/dev/tty1</code>,<br>
+<code>Conflicts=getty@tty1</code>, <code>After=mackesd.service</code>, <code>WantedBy=multi-user.target</code> — so once the<br>
+role is pinned it also <strong>auto-starts on the next boot</strong>. Verify live: <code>systemctl show
+mde-shell-egui -p NRestarts</code> = 0 (stable, not crash-looping) and the boot journal line<br>
+<code>"mde-shell-egui starting" … "drm":true</code>.</p>
+<p><strong>Fresh-seat install path (cleaner than force-rpm):</strong> a seat with NO prior <code>magic-mesh</code><br>
+takes <code>sudo dnf install -y /tmp/&lt;rpm&gt;</code> directly — dnf resolves <strong>all</strong> deps from Fedora +<br>
+RPM Fusion (enable it first: <code>dnf install -y https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-44.noarch.rpm</code>,<br>
+then <code>dnf install -y mpv-libs</code> to pre-stage the ffmpeg-8 sonames). The <code>rpm -Uvh
+--replacepkgs --force</code> dance in §2 is only for seats that already carry the same VR.<br>
+DoD after install: <code>ldd /usr/bin/{mackesd,mde-shell-egui} | grep 'not found'</code><br>
+returns <strong>nothing</strong> (all ffmpeg-8/mpv sonames resolve), and neither retired<br>
+host Browser binary is present.</p>
+<p><strong>Still standalone after this</strong> — role-pin activates the local seat but does NOT join the<br>
+mesh. For overlay membership (chat/peers), follow §7 (<code>mackesd join</code>) after the shell is up.</p>

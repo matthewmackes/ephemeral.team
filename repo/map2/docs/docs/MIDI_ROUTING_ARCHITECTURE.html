@@ -1,0 +1,269 @@
+<h1 id="map2-midi-routing-architecture">MAP2 MIDI Routing Architecture</h1>
+<p><strong>Date:</strong> February 11, 2026<br>
+<strong>Component:</strong> JUCE Audio Graph<br>
+<strong>Pattern:</strong> Series MIDI Flow with Optional Parallel Branching</p>
+<hr>
+<h2 id="overview">Overview</h2>
+<p>MAP2's MIDI routing follows a <strong>series pass-through</strong> model where MIDI messages flow sequentially through the plugin chain. Each plugin can read, modify, or consume MIDI events before passing them to the next plugin.</p>
+<hr>
+<h2 id="midi-flow-topology">MIDI Flow Topology</h2>
+<h3 id="series-chain-default">Series Chain (Default)</h3>
+<pre><code>MIDI Input → Plugin 1 → Plugin 2 → Plugin 3 → ... → Plugin N → MIDI Output
+             ↓           ↓           ↓                 ↓
+           (read)      (read)      (read)           (read)
+        (pass-thru) (pass-thru) (pass-thru)      (pass-thru)
+</code></pre>
+<p><strong>Characteristics:</strong><br>
+- Each plugin receives MIDI from the previous plugin<br>
+- Most guitar effects pass MIDI through unchanged<br>
+- Synth plugins may consume note-on/note-off events<br>
+- CC messages (MIDI Learn) are available to all plugins</p>
+<h3 id="parallel-branches-advanced">Parallel Branches (Advanced)</h3>
+<pre><code>MIDI Input → Split → Branch A → Plugin A1 → Plugin A2 → Merge → Output
+                  ↓                                        ↑
+                  → Branch B → Plugin B1 → Plugin B2 ────┘
+</code></pre>
+<p><strong>Use Cases:</strong><br>
+- Multiple synths need the same MIDI notes<br>
+- Different effects respond to same CC messages<br>
+- A/B comparison of MIDI-controlled effects</p>
+<hr>
+<h2 id="plugin-midi-capabilities">Plugin MIDI Capabilities</h2>
+<h3 id="1-pass-through-plugins-most-common">1. <strong>Pass-Through Plugins</strong> (Most Common)</h3>
+<p><strong>Examples:</strong> Reverb, Delay, EQ, Compressor, Distortion</p>
+<p><strong>Behavior:</strong><br>
+- <code>acceptsMidi()</code> = false (or reads but doesn't modify)<br>
+- MIDI flows through unchanged<br>
+- May read CC messages for parameter automation<br>
+- Typical for audio effects that don't generate sound</p>
+<p><strong>MIDI Flow:</strong></p>
+<pre><code>Input MIDI → [Effect Processor] → Same MIDI → Next Plugin
+             (reads CC for params)
+</code></pre>
+<h3 id="2-midi-consumers-instruments">2. <strong>MIDI Consumers</strong> (Instruments)</h3>
+<p><strong>Examples:</strong> Synths, Samplers, Virtual Instruments</p>
+<p><strong>Behavior:</strong><br>
+- <code>acceptsMidi()</code> = true<br>
+- <code>producesMidi()</code> = false (or true for MIDI effects)<br>
+- Consume note-on/note-off events to generate audio<br>
+- May not pass MIDI to downstream plugins</p>
+<p><strong>MIDI Flow:</strong></p>
+<pre><code>MIDI Notes → [Synth] → Audio Output
+             (consumes notes, generates audio)
+             ↓
+           No MIDI passed → Downstream gets silence
+</code></pre>
+<p><strong>Best Practice:</strong> Place synths <strong>first</strong> in the chain, effects <strong>after</strong>.</p>
+<h3 id="3-midi-generatorstransformers">3. <strong>MIDI Generators/Transformers</strong></h3>
+<p><strong>Examples:</strong> Arpeggiators, Sequencers, MIDI Effects</p>
+<p><strong>Behavior:</strong><br>
+- <code>acceptsMidi()</code> = true<br>
+- <code>producesMidi()</code> = true<br>
+- Transform or generate new MIDI events<br>
+- Pass modified MIDI to next plugin</p>
+<p><strong>MIDI Flow:</strong></p>
+<pre><code>Input MIDI → [Arpeggiator] → Modified MIDI → Synth
+             (transforms notes)
+</code></pre>
+<hr>
+<h2 id="midi-channel-handling">MIDI Channel Handling</h2>
+<h3 id="single-channel-mode-default">Single Channel Mode (Default)</h3>
+<ul>
+<li>All MIDI events on channel 1</li>
+<li>Simplified for guitar processing (monophonic or polyphonic on one channel)</li>
+</ul>
+<h3 id="multi-channel-mode-future">Multi-Channel Mode (Future)</h3>
+<ul>
+<li>Support for multiple MIDI channels</li>
+<li>Each plugin can filter by channel</li>
+<li>Useful for multi-timbral setups</li>
+</ul>
+<p><strong>Current Implementation:</strong></p>
+<pre><code class="language-cpp">// juce::AudioProcessorGraph::midiChannelIndex = all MIDI on virtual channel 0
+graph_-&gt;addConnection({{prevNodeId, juce::AudioProcessorGraph::midiChannelIndex},
+                       {currNodeId, juce::AudioProcessorGraph::midiChannelIndex}});
+</code></pre>
+<hr>
+<h2 id="midi-learn-integration">MIDI Learn Integration</h2>
+<h3 id="how-midi-learn-works">How MIDI Learn Works</h3>
+<ol>
+<li>
+<p><strong>User initiates learn</strong> for a parameter<br>
+<code>python
+   await engine.start_midi_learn(plugin_uri, param_index)</code></p>
+</li>
+<li>
+<p><strong>System listens</strong> for next MIDI CC event<br>
+<code>User moves MIDI controller → CC message received</code></p>
+</li>
+<li>
+<p><strong>Mapping created</strong><br>
+<code>CC#1 (Mod Wheel) → Plugin X, Parameter Y</code></p>
+</li>
+<li>
+<p><strong>Ongoing routing</strong><br>
+<code>MIDI Input → CC#1 value → Plugin X.setParameter(Y, value)
+                           → Pass CC#1 to next plugin</code></p>
+</li>
+</ol>
+<p><strong>Key Point:</strong> CC messages are <strong>not consumed</strong> - they flow to all plugins. This allows multiple plugins to respond to the same controller.</p>
+<hr>
+<h2 id="common-routing-patterns">Common Routing Patterns</h2>
+<h3 id="pattern-1-guitar-fx-chain-no-synths">Pattern 1: Guitar FX Chain (No Synths)</h3>
+<pre><code>MIDI Input → Delay → Reverb → EQ → Compressor → Output
+           (MIDI pass-through for future MIDI-controlled params)
+</code></pre>
+<p><strong>MIDI Flow:</strong> All MIDI passes through unchanged. Useful if you later add MIDI Learn.</p>
+<h3 id="pattern-2-synth-effects">Pattern 2: Synth + Effects</h3>
+<pre><code>MIDI Input → Synth → Chorus → Reverb → Output
+           (notes consumed, audio generated)
+</code></pre>
+<p><strong>MIDI Flow:</strong> Synth consumes notes, generates audio. Downstream effects process audio (MIDI unused).</p>
+<h3 id="pattern-3-parallel-synths">Pattern 3: Parallel Synths</h3>
+<pre><code>MIDI Input → Split → Synth A (Piano) → Merge → Reverb → Output
+                  → Synth B (Strings) →┘
+</code></pre>
+<p><strong>MIDI Flow:</strong> Both synths receive same notes, generate audio, mix together.</p>
+<h3 id="pattern-4-midi-cc-fanout">Pattern 4: MIDI CC Fanout</h3>
+<pre><code>MIDI Input → Plugin A (reads CC#1 for delay time)
+          → Plugin B (reads CC#1 for reverb mix)
+          → Plugin C (reads CC#1 for filter cutoff)
+</code></pre>
+<p><strong>MIDI Flow:</strong> All plugins read same CC#1 value. User controls multiple parameters with one knob.</p>
+<hr>
+<h2 id="implementation-details">Implementation Details</h2>
+<h3 id="code-location">Code Location</h3>
+<ul>
+<li><strong>Series Routing:</strong> <code>JuceAudioGraph::rebuildConnections()</code></li>
+<li><strong>MIDI Learn:</strong> <code>Map2AudioEngine</code> (MIDI CC mapping layer)</li>
+<li><strong>Plugin Wrapper:</strong> <code>JuceAudioGraph::addPluginNode()</code> (passes MIDI to wrapped plugin)</li>
+</ul>
+<h3 id="midi-connection-pattern">MIDI Connection Pattern</h3>
+<pre><code class="language-cpp">// For each plugin in series chain:
+graph_-&gt;addConnection({{prevNodeId, juce::AudioProcessorGraph::midiChannelIndex},
+                       {currNodeId, juce::AudioProcessorGraph::midiChannelIndex}});
+</code></pre>
+<h3 id="parallel-branch-midi">Parallel Branch MIDI</h3>
+<pre><code class="language-cpp">// Each parallel branch receives MIDI from mixer
+for (size_t branchIdx = 0; branchIdx &lt; group.branches.size(); ++branchIdx) {
+    // Mixer sends MIDI to each branch input
+    graph_-&gt;addConnection({{mixerNodeId, juce::AudioProcessorGraph::midiChannelIndex},
+                           {branchFirstNode, juce::AudioProcessorGraph::midiChannelIndex}});
+}
+</code></pre>
+<hr>
+<h2 id="debugging-midi-routing">Debugging MIDI Routing</h2>
+<h3 id="check-plugin-capabilities">Check Plugin Capabilities</h3>
+<pre><code class="language-python">plugin_info = engine.get_plugin_info(plugin_uri)
+print(f&quot;Accepts MIDI: {plugin_info['accepts_midi']}&quot;)
+print(f&quot;Produces MIDI: {plugin_info['produces_midi']}&quot;)
+</code></pre>
+<h3 id="monitor-midi-flow">Monitor MIDI Flow</h3>
+<pre><code class="language-python"># Log MIDI events at input
+midi_input_events = engine.get_midi_input_events()
+
+# Check if MIDI reaches specific plugin
+plugin_midi = engine.get_plugin_midi_activity(plugin_uri)
+</code></pre>
+<h3 id="verify-midi-learn-mappings">Verify MIDI Learn Mappings</h3>
+<pre><code class="language-python">mappings = await engine.get_midi_cc_mappings()
+for m in mappings:
+    print(f&quot;CC#{m['cc']} → {m['plugin_uri']}::{m['param_name']}&quot;)
+</code></pre>
+<hr>
+<h2 id="future-enhancements">Future Enhancements</h2>
+<h3 id="planned-features">Planned Features</h3>
+<ol>
+<li><strong>MIDI Routing Matrix</strong> - Visual editor for MIDI routing</li>
+<li><strong>MIDI Filtering</strong> - Per-plugin MIDI channel/event filtering</li>
+<li><strong>MIDI Merge Nodes</strong> - Combine MIDI from multiple sources</li>
+<li><strong>MIDI Transform Blocks</strong> - Transpose, quantize, arpeggiate</li>
+</ol>
+<h3 id="comparison-to-commercial-units">Comparison to Commercial Units</h3>
+<table>
+<thead>
+<tr>
+<th><strong>Feature</strong></th>
+<th><strong>MAP2 (Current)</strong></th>
+<th><strong>Helix/FM9</strong></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Series MIDI Routing</td>
+<td>✅</td>
+<td>✅</td>
+</tr>
+<tr>
+<td>Parallel MIDI Routing</td>
+<td>✅ (in parallel groups)</td>
+<td>✅ (via split blocks)</td>
+</tr>
+<tr>
+<td>MIDI Learn</td>
+<td>✅</td>
+<td>✅</td>
+</tr>
+<tr>
+<td>MIDI Transform Blocks</td>
+<td>❌ (planned)</td>
+<td>✅</td>
+</tr>
+<tr>
+<td>Multi-Channel Routing</td>
+<td>❌ (planned)</td>
+<td>✅</td>
+</tr>
+<tr>
+<td>MIDI Routing Matrix</td>
+<td>❌ (planned)</td>
+<td>⚠️ (limited)</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="best-practices-summary">Best Practices Summary</h2>
+<ol>
+<li>
+<p><strong>Place synths first, effects after</strong><br>
+   - Synths generate audio from MIDI<br>
+   - Effects process the generated audio</p>
+</li>
+<li>
+<p><strong>Use parallel branches for multiple synths</strong><br>
+   - Share MIDI notes across multiple instruments<br>
+   - Avoid serial synth chains (downstream synths won't get MIDI)</p>
+</li>
+<li>
+<p><strong>MIDI Learn works everywhere</strong><br>
+   - CC messages pass through all plugins<br>
+   - Multiple parameters can respond to one controller</p>
+</li>
+<li>
+<p><strong>Check plugin MIDI capabilities</strong><br>
+   - Not all effects need MIDI<br>
+   - Some may consume events unexpectedly</p>
+</li>
+<li>
+<p><strong>Document your MIDI routing</strong><br>
+   - Complex chains can be hard to debug<br>
+   - Note which plugins consume vs. pass-through MIDI</p>
+</li>
+</ol>
+<hr>
+<h2 id="questions-troubleshooting">Questions &amp; Troubleshooting</h2>
+<p><strong>Q: Why isn't my synth receiving MIDI?</strong><br>
+A: Check if another plugin upstream is consuming the notes. Place synth first in chain.</p>
+<p><strong>Q: Can multiple plugins respond to the same MIDI CC?</strong><br>
+A: Yes! CC messages pass through all plugins. Use MIDI Learn to map CC#1 to multiple parameters.</p>
+<p><strong>Q: How do I route MIDI to only specific plugins?</strong><br>
+A: Use parallel branches. Each branch receives its own MIDI copy.</p>
+<p><strong>Q: What happens if I place two synths in series?</strong><br>
+A: First synth consumes MIDI notes, second synth gets no MIDI (plays silence). Use parallel branches instead.</p>
+<hr>
+<h2 id="references">References</h2>
+<ul>
+<li><strong>JUCE AudioProcessorGraph Documentation:</strong> https://docs.juce.com/master/classAudioProcessorGraph.html</li>
+<li><strong>MIDI Specification:</strong> https://www.midi.org/specifications</li>
+<li><strong>MAP2 Source:</strong> <code>juce-engine/Source/JuceAudioGraph.cpp</code></li>
+</ul>

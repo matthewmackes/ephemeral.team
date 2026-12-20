@@ -1,0 +1,976 @@
+<h1 id="map2-audio-platform-backend-architecture-audit-v2">MAP2 Audio Platform — Backend Architecture Audit v2</h1>
+<p><strong>Date:</strong> 2026-04-07<br>
+<strong>Scope:</strong> All Python backend services, middleware, database layer, and integration points<br>
+<strong>Method:</strong> Fresh static analysis of ~50,000 LOC across 200+ source files (independent re-audit)  </p>
+<hr>
+<h2 id="table-of-contents">Table of Contents</h2>
+<ol>
+<li><a href="#comparison-with-audit-v1">Comparison with Audit v1</a></li>
+<li><a href="#confirmed-findings">Confirmed Findings (Present in Both Audits)</a></li>
+<li><a href="#new-findings">New Findings (v2 Only)</a></li>
+<li><a href="#disputed-or-revised-findings">Disputed or Revised Findings</a></li>
+<li><a href="#updated-concept-by-concept-review">Updated Concept-by-Concept Review</a></li>
+<li><a href="#updated-priority-recommendations">Updated Priority Recommendations</a></li>
+</ol>
+<hr>
+<h2 id="comparison-with-audit-v1">Comparison with Audit v1</h2>
+<h3 id="statistical-summary">Statistical Summary</h3>
+<table>
+<thead>
+<tr>
+<th>Metric</th>
+<th>Audit v1</th>
+<th>Audit v2</th>
+<th>Delta</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Total issues found</td>
+<td>47</td>
+<td>72</td>
+<td>+25 new</td>
+</tr>
+<tr>
+<td>Critical / High severity</td>
+<td>12</td>
+<td>19</td>
+<td>+7</td>
+</tr>
+<tr>
+<td>Medium severity</td>
+<td>18</td>
+<td>28</td>
+<td>+10</td>
+</tr>
+<tr>
+<td>Low severity</td>
+<td>17</td>
+<td>25</td>
+<td>+8</td>
+</tr>
+<tr>
+<td>Confirmed across both audits</td>
+<td>—</td>
+<td>35</td>
+<td>—</td>
+</tr>
+<tr>
+<td>New in v2 only</td>
+<td>—</td>
+<td>37</td>
+<td>—</td>
+</tr>
+<tr>
+<td>v1-only (not reproduced)</td>
+<td>12</td>
+<td>—</td>
+<td>—</td>
+</tr>
+</tbody>
+</table>
+<h3 id="key-takeaway">Key Takeaway</h3>
+<p>The v2 audit <strong>confirms all critical findings from v1</strong> and adds 37 new issues. The most significant new findings are:</p>
+<ol>
+<li><strong>Shutdown ordering bug</strong> — database pool closes before services that depend on it</li>
+<li><strong>TTP client stale response queue</strong> — reconnect doesn't drain old responses, corrupting future commands</li>
+<li><strong>CORS misconfiguration</strong> — <code>allow_credentials=True</code> with <code>allow_origins=["*"]</code> is rejected by browsers</li>
+<li><strong>Config <code>save()</code> not atomic</strong> — process kill during write corrupts the config file</li>
+<li><strong>Router delayed dispatch drops the wrong event</strong> — evicts the soonest-due event instead of the stalest</li>
+<li><strong>ServiceOrchestrator calls non-existent WebSocket method</strong> — all lifecycle events silently dropped</li>
+</ol>
+<hr>
+<h2 id="confirmed-findings">Confirmed Findings</h2>
+<p>These issues were independently identified in both audits, confirming they are real and not artifacts of a single analysis pass.</p>
+<h3 id="critical">Critical</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Finding</th>
+<th>v1 Location</th>
+<th>v2 Confirms</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>C1</td>
+<td>Raft majority excludes self-vote</td>
+<td><code>raft_consensus.py:280</code></td>
+<td>Confirmed — v2 adds that term staleness is not re-checked after gather</td>
+</tr>
+<tr>
+<td>C2</td>
+<td>Raft has no persistent state</td>
+<td><code>raft_consensus.py</code> (entire)</td>
+<td>Confirmed</td>
+</tr>
+<tr>
+<td>C3</td>
+<td>Raft off-by-one in log application</td>
+<td><code>raft_consensus.py:379</code></td>
+<td>Confirmed — v2 adds that failed DB write causes double-apply</td>
+</tr>
+<tr>
+<td>C4</td>
+<td>Ring buffer overwrite mode bug</td>
+<td><code>ring_buffer.py:76-80</code></td>
+<td>Confirmed — v2 clarifies the exact slot arithmetic</td>
+</tr>
+<tr>
+<td>C5</td>
+<td>ClusterProxy bypasses auth (middleware ordering)</td>
+<td><code>main.py</code> middleware stack</td>
+<td>Confirmed</td>
+</tr>
+</tbody>
+</table>
+<h3 id="high">High</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Finding</th>
+<th>v1 Location</th>
+<th>v2 Confirms</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>H1</td>
+<td>MPX1/IntelFX 4,000 LOC duplication</td>
+<td>Both service files</td>
+<td>Confirmed — v2 identifies 6 specific duplication sites</td>
+</tr>
+<tr>
+<td>H2</td>
+<td>Engine methods missing <code>asyncio.to_thread</code></td>
+<td><code>juce_engine_service.py</code> (7+ methods)</td>
+<td>Confirmed — v2 adds <code>shutdown()</code> also blocks event loop</td>
+</tr>
+<tr>
+<td>H3</td>
+<td>Sequential WS sends in RT bridge</td>
+<td><code>realtime_parameter_bridge.py:516</code></td>
+<td>Confirmed</td>
+</tr>
+<tr>
+<td>H4</td>
+<td>Hub lifecycle race (<code>_running</code> flag)</td>
+<td><code>midi_hub/hub.py:107</code></td>
+<td>Confirmed — v2 adds port close/thread join ordering issue</td>
+</tr>
+<tr>
+<td>H5</td>
+<td><code>disconnect()</code> not holding WS lock</td>
+<td><code>websocket_manager.py:158</code></td>
+<td>Confirmed — v2 identifies <code>threading.RLock</code> vs <code>asyncio.Lock</code> mismatch</td>
+</tr>
+<tr>
+<td>H6</td>
+<td>Dual engine/session globals in database.py</td>
+<td><code>database.py</code></td>
+<td>Confirmed</td>
+</tr>
+<tr>
+<td>H7</td>
+<td>Automation engine RANDOM waveform phase bug</td>
+<td><code>automation_engine.py:505</code></td>
+<td>Confirmed — v2 adds delta-time accumulation bug</td>
+</tr>
+<tr>
+<td>H8</td>
+<td><code>_param_cache</code> written without lock in RT bridge</td>
+<td><code>realtime_parameter_bridge.py:529</code></td>
+<td>Confirmed</td>
+</tr>
+<tr>
+<td>H9</td>
+<td>Health monitor <code>update_service_metrics</code> no lock</td>
+<td><code>health_monitor.py:304</code></td>
+<td>Confirmed</td>
+</tr>
+<tr>
+<td>H10</td>
+<td>Alert deduplication absent — unbounded growth</td>
+<td><code>health_monitor.py:266</code></td>
+<td>Confirmed</td>
+</tr>
+</tbody>
+</table>
+<h3 id="medium">Medium</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Finding</th>
+<th>Both Audits</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>M1</td>
+<td><code>datetime.utcnow()</code> / naive datetimes (20+ sites)</td>
+<td>Confirmed</td>
+</tr>
+<tr>
+<td>M2</td>
+<td>Event bus no subscriber lock</td>
+<td>Confirmed</td>
+</tr>
+<tr>
+<td>M3</td>
+<td>Circuit breaker HALF_OPEN race</td>
+<td>Confirmed (v2 clarifies probe tracking is correct)</td>
+</tr>
+<tr>
+<td>M4</td>
+<td>Circuit breaker no windowed failure counting</td>
+<td>Confirmed</td>
+</tr>
+<tr>
+<td>M5</td>
+<td>Heartbeat monitor recreates <code>httpx.AsyncClient</code> per check</td>
+<td>Confirmed (v2: client exists but singleton pattern fragile)</td>
+</tr>
+<tr>
+<td>M6</td>
+<td>PipeWire hardcoded UID/user fallbacks</td>
+<td>Confirmed</td>
+</tr>
+<tr>
+<td>M7</td>
+<td>PipeWire <code>set_quantum</code>/<code>set_rate</code> ignore command failure</td>
+<td>Confirmed</td>
+</tr>
+<tr>
+<td>M8</td>
+<td>Snapshot name regex too restrictive</td>
+<td>Confirmed</td>
+</tr>
+<tr>
+<td>M9</td>
+<td>Singleton factories unguarded (6+ modules)</td>
+<td>Confirmed</td>
+</tr>
+<tr>
+<td>M10</td>
+<td>Module-level mutable state globals</td>
+<td>Confirmed</td>
+</tr>
+<tr>
+<td>M11</td>
+<td>Proxy <code>self.clients</code> dict not locked</td>
+<td>Confirmed</td>
+</tr>
+<tr>
+<td>M12</td>
+<td><code>is_audio_running()</code> false-positive fallback</td>
+<td>Confirmed</td>
+</tr>
+<tr>
+<td>M13</td>
+<td>Performance Brain filesystem scans under lock</td>
+<td>Confirmed</td>
+</tr>
+<tr>
+<td>M14</td>
+<td>GCP sessions in-memory only</td>
+<td>Confirmed</td>
+</tr>
+<tr>
+<td>M15</td>
+<td>Router <code>_persist_routes_locked</code> does file I/O under lock</td>
+<td>Confirmed</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="new-findings-v2-only">New Findings (v2 Only)</h2>
+<p>These issues were found in the fresh audit but not in v1.</p>
+<h3 id="critical-high">Critical / High</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Finding</th>
+<th>File:Line</th>
+<th>Severity</th>
+<th>Detail</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>N1</td>
+<td>Shutdown closes DB pool before stopping services</td>
+<td><code>main.py:704-711</code></td>
+<td>HIGH</td>
+<td>Services that write state during shutdown will fail with closed pool</td>
+</tr>
+<tr>
+<td>N2</td>
+<td>TTP client doesn't drain response queue on reconnect</td>
+<td><code>ttp_client.py:139-160</code></td>
+<td>HIGH</td>
+<td>Stale responses matched to wrong commands after reconnect</td>
+</tr>
+<tr>
+<td>N3</td>
+<td><code>ServiceOrchestrator._emit_event</code> calls non-existent WS method</td>
+<td><code>service_orchestrator.py:1029</code></td>
+<td>HIGH</td>
+<td><code>broadcast_to_topic</code> doesn't exist; all lifecycle events silently dropped via <code>except Exception</code></td>
+</tr>
+<tr>
+<td>N4</td>
+<td><code>_stop_juce_engine</code> doesn't call <code>service.shutdown()</code></td>
+<td><code>service_orchestrator.py:1219-1226</code></td>
+<td>HIGH</td>
+<td>C++ engine object and thread pool leaked on shutdown</td>
+</tr>
+<tr>
+<td>N5</td>
+<td>Config <code>save()</code> not atomic — truncation on crash</td>
+<td><code>config.py:1488-1509</code></td>
+<td>HIGH</td>
+<td>Write directly to config file; process kill = empty file</td>
+</tr>
+<tr>
+<td>N6</td>
+<td>Automation engine dual-lock race (<code>threading.Lock</code> + <code>asyncio.Lock</code>)</td>
+<td><code>automation_engine.py:236-238</code></td>
+<td>HIGH</td>
+<td>Two different locks protect the same <code>lanes</code> dict</td>
+</tr>
+<tr>
+<td>N7</td>
+<td><code>PerformanceBrain.update_slot</code> no bounds check on <code>slot_id</code></td>
+<td><code>performance_brain_service.py:1242</code></td>
+<td>HIGH</td>
+<td>User-supplied index causes unhandled <code>IndexError</code></td>
+</tr>
+<tr>
+<td>N8</td>
+<td><code>ConfigManager.get_instance()</code> singleton TOCTOU</td>
+<td><code>config.py:1262-1267</code></td>
+<td>HIGH</td>
+<td>Two threads can create two ConfigManagers, losing observers</td>
+</tr>
+<tr>
+<td>N9</td>
+<td><code>_sqlite_lock_retry_active</code> is class-level, not instance-level</td>
+<td><code>database.py:158,190</code></td>
+<td>HIGH</td>
+<td>Retry flag shared across all sessions</td>
+</tr>
+<tr>
+<td>N10</td>
+<td><code>UniqueConstraint</code> declared in comments but not in ORM models</td>
+<td><code>database.py:1063-1066,1143-1146</code></td>
+<td>HIGH</td>
+<td><code>PluginPreset</code> and <code>PresetRating</code> allow duplicate insertions</td>
+</tr>
+</tbody>
+</table>
+<h3 id="medium_1">Medium</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Finding</th>
+<th>File:Line</th>
+<th>Detail</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>N11</td>
+<td>CORS <code>allow_credentials=True</code> + <code>allow_origins=["*"]</code></td>
+<td><code>main.py:750-756</code></td>
+<td>Rejected by browsers per CORS spec</td>
+</tr>
+<tr>
+<td>N12</td>
+<td>PipeWire recovery default "true" despite "unsafe" comment</td>
+<td><code>main.py:515-540</code></td>
+<td>Contradictory — unstable feature enabled by default</td>
+</tr>
+<tr>
+<td>N13</td>
+<td>RT bridge <code>_update_queue</code> overflow can lose both old and new</td>
+<td><code>realtime_parameter_bridge.py:533-540</code></td>
+<td>Race between <code>get_nowait</code> and second <code>put_nowait</code></td>
+</tr>
+<tr>
+<td>N14</td>
+<td>RT bridge returns <code>None</code> as float in <code>get_value</code> action</td>
+<td><code>realtime_parameter_bridge.py:434-452</code></td>
+<td><code>struct.pack('&gt;Hf', ..., None)</code> crashes</td>
+</tr>
+<tr>
+<td>N15</td>
+<td>Router delayed dispatch drops the <strong>soonest</strong> event, not stalest</td>
+<td><code>midi_hub/router.py:463-464</code></td>
+<td><code>heapq.heappop</code> removes the smallest <code>run_at</code> = soonest due</td>
+</tr>
+<tr>
+<td>N16</td>
+<td>Cluster registry <code>add_or_update_node</code> TOCTOU</td>
+<td><code>registry.py:197-271</code></td>
+<td>SELECT-then-INSERT without transaction</td>
+</tr>
+<tr>
+<td>N17</td>
+<td>Registry metrics <code>(node_id, timestamp)</code> PK allows only 1 record/sec</td>
+<td><code>registry.py:137-138</code></td>
+<td>Silently drops sub-second metric writes</td>
+</tr>
+<tr>
+<td>N18</td>
+<td>Registry <code>cleanup_old_metrics</code> compares incompatible date formats</td>
+<td><code>registry.py:479-484</code></td>
+<td>Python <code>.isoformat()</code> vs SQLite <code>CURRENT_TIMESTAMP</code></td>
+</tr>
+<tr>
+<td>N19</td>
+<td>Config <code>_convert_type</code> for <code>list</code> doesn't coerce element types</td>
+<td><code>config.py:1346-1348</code></td>
+<td><code>"44100,48000"</code> becomes <code>["44100", "44100"]</code> strings</td>
+</tr>
+<tr>
+<td>N20</td>
+<td>Config <code>_validate_value</code> crashes on <code>None</code> values</td>
+<td><code>config.py:1378-1383</code></td>
+<td><code>TypeError</code> on <code>None &lt; min_value</code></td>
+</tr>
+<tr>
+<td>N21</td>
+<td>Config <code>_notify_observers</code> iterates while callbacks can mutate</td>
+<td><code>config.py:1540-1548</code></td>
+<td><code>RuntimeError: dictionary changed size</code></td>
+</tr>
+<tr>
+<td>N22</td>
+<td>Config <code>get_schema()</code> exposes sensitive field defaults</td>
+<td><code>config.py:1558-1574</code></td>
+<td>Passwords/tokens in schema export</td>
+</tr>
+<tr>
+<td>N23</td>
+<td><code>time.sleep()</code> inside async retry path in database.py</td>
+<td><code>database.py:129</code></td>
+<td>Blocks event loop for up to 200ms during retries</td>
+</tr>
+<tr>
+<td>N24</td>
+<td>PipeWire subprocess not killed on timeout</td>
+<td><code>pipewire_service.py:184-186</code></td>
+<td>Zombie <code>pw-dump</code>/<code>wpctl</code> processes accumulate</td>
+</tr>
+<tr>
+<td>N25</td>
+<td>TTP client <code>send()</code> holds lock for full RTT (up to 5s)</td>
+<td><code>ttp_client.py:249-261</code></td>
+<td>Serializes all Tesira commands to 5s max throughput</td>
+</tr>
+<tr>
+<td>N26</td>
+<td>Push surface MIDI input queue unbounded</td>
+<td><code>push_surface/manager.py:672-681</code></td>
+<td>No <code>maxsize</code>; MIDI flood = unbounded memory growth</td>
+</tr>
+<tr>
+<td>N27</td>
+<td>Raft <code>_send_heartbeats</code> spawns orphaned tasks not tracked or cancelled</td>
+<td><code>raft_consensus.py:427</code></td>
+<td>Tasks survive <code>stop()</code>, access partially-reset state</td>
+</tr>
+<tr>
+<td>N28</td>
+<td>Raft election doesn't re-check term staleness after gather</td>
+<td><code>raft_consensus.py:376-395</code></td>
+<td>Can become leader at a stale term</td>
+</tr>
+<tr>
+<td>N29</td>
+<td>Deployment config <code>save()</code> not atomic</td>
+<td><code>deployment.py:192-210</code></td>
+<td>Same pattern as config.py N5</td>
+</tr>
+<tr>
+<td>N30</td>
+<td>Traffic capture breaks streaming responses</td>
+<td><code>traffic_capture.py:232-245</code></td>
+<td>Buffers entire body; drops <code>background</code> tasks</td>
+</tr>
+<tr>
+<td>N31</td>
+<td><code>_proxy_local</code> forwards original <code>Host</code> header</td>
+<td><code>cluster_proxy.py:129,167</code></td>
+<td>Confuses virtual-host routing on remote</td>
+</tr>
+<tr>
+<td>N32</td>
+<td>Snapshot <code>list_snapshots</code> loads all snapshots without pagination</td>
+<td><code>snapshot_service.py:456-465</code></td>
+<td>Memory pressure with hundreds of snapshots</td>
+</tr>
+<tr>
+<td>N33</td>
+<td>Automation engine <code>save_to_database</code> DELETE-all then INSERT</td>
+<td><code>automation_engine.py:878-914</code></td>
+<td>No UPSERT; crash between delete and insert loses everything</td>
+</tr>
+<tr>
+<td>N34</td>
+<td>GCP <code>fixture_dir</code> points into <code>tests/</code></td>
+<td><code>ground_control_pro/service.py:42</code></td>
+<td>Production runtime depends on test directory</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="disputed-or-revised-findings">Disputed or Revised Findings</h2>
+<h3 id="v1-findings-not-fully-reproduced-or-refined-in-v2">v1 findings not fully reproduced or refined in v2:</h3>
+<table>
+<thead>
+<tr>
+<th>v1 Finding</th>
+<th>v2 Assessment</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Ring buffer overwrite drops newest message</strong> (v1 C4)</td>
+<td>v2 confirms a bug but with different mechanics. v1 said "drops BOTH oldest AND newest." v2 analysis shows the slot arithmetic is self-consistent under SPSC but the <code>_size</code> invariant creates a phantom entry hazard. The <strong>conclusion is the same</strong> (overwrite mode is buggy) but the exact failure mode differs. Both agree it must be fixed.</td>
+</tr>
+<tr>
+<td><strong>Router timer leak</strong> (v1 H9)</td>
+<td>v2 found the timer was replaced with a <code>_delay_queue</code> + <code>heapq</code> scheduler with a dedicated thread. The original <code>threading.Timer</code> leak was fixed, but a <strong>new bug</strong> was introduced: <code>heapq.heappop</code> evicts the wrong item on overflow (N15).</td>
+</tr>
+<tr>
+<td><strong><code>snapshot_service._utcnow()</code> strips timezone</strong> (v1 M22)</td>
+<td>v2 found <code>_utcnow</code> now delegates to <code>utc_now()</code> from <code>app.utils.time</code>. The original bug appears to have been fixed between audits. However, inconsistent <code>datetime.now()</code> calls elsewhere remain.</td>
+</tr>
+<tr>
+<td><strong>Heartbeat monitor creates client per check</strong> (v1 H11)</td>
+<td>v2 found the monitor now has a persistent <code>self._client</code> initialized in <code>__init__</code>. The per-check creation is gone, though a defensive <code>if self._client is None</code> fallback creates a non-stored client (minor leak).</td>
+</tr>
+<tr>
+<td><strong>DB health check missing <code>text()</code></strong> (v1 H12)</td>
+<td>v2 could not confirm — the <code>health_check</code> method now appears to use a different implementation path. Needs manual verification.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="v1-findings-confirmed-but-with-additional-context">v1 findings confirmed but with additional context:</h3>
+<table>
+<thead>
+<tr>
+<th>v1 Finding</th>
+<th>v2 Addition</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Circuit breaker HALF_OPEN race</strong> (v1 M18)</td>
+<td>v2 found that <code>_half_open_probe_in_flight</code> flag was added since v1. The race is now properly mitigated for the probe case, but <code>reset()</code> still doesn't hold the lock (new N-class finding in v2).</td>
+</tr>
+<tr>
+<td><strong>Chain service per-request instantiation</strong> (v1 M-class)</td>
+<td>v2 found the deeper issue: <code>_initialize_plugin_cache()</code> runs synchronous filesystem I/O under a <code>threading.RLock</code> from the <code>__init__</code> path, blocking the event loop.</td>
+</tr>
+<tr>
+<td><strong>Graceful degradation <code>asyncio.Lock</code> in sync context</strong> (v1 M-class)</td>
+<td>v2 found it's actually worse: there are now <strong>two</strong> locks (<code>asyncio.Lock</code> + <code>threading.RLock</code>) protecting the same state, with different methods using different locks.</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="updated-concept-by-concept-review">Updated Concept-by-Concept Review</h2>
+<h3 id="1-application-lifecycle-startup">1. Application Lifecycle &amp; Startup</h3>
+<p><strong>v1 finding confirmed:</strong> <code>lifespan()</code> is a 500+ line God Function.</p>
+<p><strong>New v2 findings:</strong><br>
+- <strong>Shutdown ordering bug (N1, HIGH):</strong> Database pool is closed at line 706 before <code>orchestrator.stop_all()</code> at line 711. Any service that writes state during shutdown fails.<br>
+- <strong><code>_emit_event</code> calls non-existent method (N3, HIGH):</strong> <code>broadcast_to_topic</code> doesn't exist on <code>WebSocketManager</code>. All service lifecycle events are silently dropped.<br>
+- <strong>CORS misconfiguration (N11, MEDIUM):</strong> <code>allow_credentials=True</code> with <code>allow_origins=["*"]</code> is rejected by browsers.<br>
+- <strong>Logger used before defined (confirmed):</strong> Functions at lines 37-51 reference <code>logger</code> before it's assigned at line 198.</p>
+<h3 id="2-juce-audio-engine-bridge">2. JUCE Audio Engine Bridge</h3>
+<p><strong>v1 findings confirmed:</strong> Missing <code>asyncio.to_thread</code> on 7+ methods, <code>is_audio_running()</code> false-positive, 4,836 LOC monolith.</p>
+<p><strong>New v2 findings:</strong><br>
+- <strong><code>shutdown()</code> also blocks event loop</strong> — <code>self._engine.stop_audio()</code> and <code>self._engine.shutdown()</code> are blocking C++ calls in an <code>async def</code> method.<br>
+- <strong><code>initialize()</code> has no lock</strong> — concurrent callers can operate on a partially-configured engine.<br>
+- <strong><code>_stop_juce_engine</code> in orchestrator never calls <code>service.shutdown()</code></strong> — C++ engine object leaked on shutdown.</p>
+<h3 id="3-midi-hub-router">3. MIDI Hub &amp; Router</h3>
+<p><strong>v1 findings confirmed:</strong> Ring buffer overwrite bug, hub lifecycle race, subscriber exceptions silently swallowed.</p>
+<p><strong>New v2 findings:</strong><br>
+- <strong>Router delayed dispatch evicts the wrong event (N15, MEDIUM):</strong> <code>heapq.heappop</code> removes the event with the smallest <code>run_at</code> (soonest due), not the stalest. This is backwards.<br>
+- <strong><code>_run_delayed_dispatch_loop</code> can raise <code>IndexError</code> on shutdown</strong> — queue cleared while loop reads <code>[0]</code>.<br>
+- <strong><code>_on_message</code> double-parses raw bytes</strong> — parsed once for routing, again for traffic event.</p>
+<h3 id="4-raft-consensus">4. Raft Consensus</h3>
+<p><strong>v1 findings confirmed:</strong> All five critical bugs (majority calc, no persistence, off-by-one, missing term updates, busy-wait).</p>
+<p><strong>New v2 findings:</strong><br>
+- <strong>Orphaned heartbeat tasks (N27):</strong> <code>_send_heartbeats</code> spawns tasks not tracked in <code>self._tasks</code>. They survive <code>stop()</code>.<br>
+- <strong>Election doesn't re-check term staleness (N28):</strong> After <code>asyncio.gather</code> returns with vote results, a higher-term heartbeat could have changed the node to follower. The code checks <code>role == CANDIDATE</code> but not <code>term == election_term</code>.<br>
+- <strong><code>_apply_log_entries</code> double-applies on DB failure (N-class):</strong> If <code>_apply_special_settings_to_db</code> fails, <code>last_applied</code> is not advanced, but the state machine already applied the entry.</p>
+<h3 id="5-configuration-system">5. Configuration System</h3>
+<p><strong>v1 findings confirmed:</strong> <code>locked</code> key enforcement unclear, no element-type validation for lists.</p>
+<p><strong>New v2 findings (5 new HIGH/MEDIUM issues):</strong><br>
+- <strong><code>save()</code> not atomic (N5, HIGH):</strong> Direct write to config file; process kill during write = empty file.<br>
+- <strong><code>get_instance()</code> TOCTOU (N8, HIGH):</strong> No lock on singleton.<br>
+- <strong><code>_validate_value</code> crashes on <code>None</code> (N20, MEDIUM):</strong> <code>TypeError</code> comparing <code>None &lt; min_value</code>.<br>
+- <strong><code>_notify_observers</code> mutates during iteration (N21, MEDIUM):</strong> Callbacks can trigger <code>add_observer</code>.<br>
+- <strong><code>get_schema()</code> exposes sensitive defaults (N22, MEDIUM):</strong> Passwords visible in schema export.</p>
+<h3 id="6-database-layer">6. Database Layer</h3>
+<p><strong>v1 findings confirmed:</strong> Dual engine globals, hand-rolled migration, <code>datetime.utcnow()</code>.</p>
+<p><strong>New v2 findings:</strong><br>
+- <strong><code>_sqlite_lock_retry_active</code> is class-level (N9, HIGH):</strong> Retry flag shared across all sessions.<br>
+- <strong><code>UniqueConstraint</code> not declared in models (N10, HIGH):</strong> <code>PluginPreset</code> and <code>PresetRating</code> allow duplicates.<br>
+- <strong><code>time.sleep()</code> blocks event loop (N23, MEDIUM):</strong> Sync retry path blocks for up to 200ms.<br>
+- <strong><code>busy_timeout</code> only 100ms</strong> — very tight for concurrent writers.</p>
+<h3 id="7-tesira-integration">7. Tesira Integration</h3>
+<p><strong>v1 findings confirmed:</strong> Reconnect task not stored, SSH password visible.</p>
+<p><strong>New v2 finding:</strong><br>
+- <strong>TTP client doesn't drain response queue on reconnect (N2, HIGH):</strong> Stale responses from pre-disconnect are matched to new commands, corrupting the control protocol.<br>
+- <strong><code>send()</code> holds lock for full RTT (N25, MEDIUM):</strong> Up to 5s serialization per inflight command.</p>
+<h3 id="8-automation-engine">8. Automation Engine</h3>
+<p><strong>v1 findings confirmed:</strong> RANDOM waveform phase bug.</p>
+<p><strong>New v2 findings:</strong><br>
+- <strong>Dual-lock race (N6, HIGH):</strong> <code>threading.Lock</code> and <code>asyncio.Lock</code> protect the same <code>lanes</code> dict from different methods. They provide no mutual exclusion with each other.<br>
+- <strong><code>_calculate_lfo_value</code> mutates lane state without any lock</strong> — after releasing the async lock, the processing loop writes to <code>lfo.current_phase</code>, <code>lfo.smoothed_value</code>.<br>
+- <strong><code>save_to_database</code> DELETE-all then INSERT (N33, MEDIUM):</strong> No transaction safety between delete and insert.</p>
+<h3 id="9-hardware-bridges-mpx1-intelfx-gcp-push">9. Hardware Bridges (MPX1, IntelFX, GCP, Push)</h3>
+<p><strong>v1 findings confirmed:</strong> 4,000+ LOC duplication between MPX1/IntelFX, GCP sessions in-memory, GCP <code>fixture_dir</code> in tests/.</p>
+<p><strong>New v2 findings:</strong><br>
+- <strong>Push surface MIDI input queue unbounded (N26, MEDIUM):</strong> No <code>maxsize</code> on <code>asyncio.Queue</code>.<br>
+- <strong>GCP <code>push()</code> validation gap</strong> — <code>compiled_artifact_id</code>-only push bypasses backup safety guard.<br>
+- <strong>Performance Brain <code>update_slot</code> no bounds check (N7, HIGH):</strong> User-supplied <code>slot_id</code> causes unhandled crash.</p>
+<hr>
+<h2 id="updated-priority-recommendations">Updated Priority Recommendations</h2>
+<h3 id="critical-fix-immediately">Critical (fix immediately)</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Issue</th>
+<th>Location</th>
+<th>Fix</th>
+<th>Status vs v1</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Raft majority excludes self-vote</td>
+<td><code>raft_consensus.py:280</code></td>
+<td>Include local node in majority</td>
+<td>Confirmed</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Raft no persistent state</td>
+<td><code>raft_consensus.py</code></td>
+<td>SQLite storage for term/vote/log</td>
+<td>Confirmed</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Raft off-by-one in apply</td>
+<td><code>raft_consensus.py:379</code></td>
+<td>Increment after apply</td>
+<td>Confirmed</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Ring buffer overwrite drops message</td>
+<td><code>ring_buffer.py:76-80</code></td>
+<td>Fix head advance</td>
+<td>Confirmed</td>
+</tr>
+<tr>
+<td>5</td>
+<td>ClusterProxy bypasses auth</td>
+<td><code>main.py</code> middleware order</td>
+<td>Fix registration order</td>
+<td>Confirmed</td>
+</tr>
+<tr>
+<td>6</td>
+<td>Shutdown closes DB before services</td>
+<td><code>main.py:704-711</code></td>
+<td>Swap order</td>
+<td><strong>NEW</strong></td>
+</tr>
+<tr>
+<td>7</td>
+<td>TTP client stale response queue</td>
+<td><code>ttp_client.py:139-160</code></td>
+<td>Drain queue on reconnect</td>
+<td><strong>NEW</strong></td>
+</tr>
+</tbody>
+</table>
+<h3 id="high-correctness-or-resource-issues">High (correctness or resource issues)</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Issue</th>
+<th>Fix</th>
+<th>Status vs v1</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>8</td>
+<td>MPX1/IntelFX 4K LOC duplication</td>
+<td>Extract <code>MidiSysexBridgeBase</code></td>
+<td>Confirmed</td>
+</tr>
+<tr>
+<td>9</td>
+<td>Engine methods missing <code>to_thread</code></td>
+<td><code>@engine_thread</code> decorator</td>
+<td>Confirmed</td>
+</tr>
+<tr>
+<td>10</td>
+<td>Sequential WS sends in RT bridge</td>
+<td><code>asyncio.gather()</code></td>
+<td>Confirmed</td>
+</tr>
+<tr>
+<td>11</td>
+<td>WS <code>disconnect()</code> lock mismatch</td>
+<td>Unify lock type</td>
+<td>Confirmed</td>
+</tr>
+<tr>
+<td>12</td>
+<td>Config <code>save()</code> not atomic</td>
+<td>Write-temp-then-<code>os.replace()</code></td>
+<td><strong>NEW</strong></td>
+</tr>
+<tr>
+<td>13</td>
+<td>Config singleton TOCTOU</td>
+<td>Add <code>threading.Lock</code></td>
+<td><strong>NEW</strong></td>
+</tr>
+<tr>
+<td>14</td>
+<td>Automation dual-lock race</td>
+<td>Single <code>asyncio.Lock</code></td>
+<td><strong>NEW</strong></td>
+</tr>
+<tr>
+<td>15</td>
+<td><code>_emit_event</code> calls non-existent method</td>
+<td>Fix to <code>broadcast_json</code></td>
+<td><strong>NEW</strong></td>
+</tr>
+<tr>
+<td>16</td>
+<td><code>_stop_juce_engine</code> doesn't call shutdown</td>
+<td>Add <code>shutdown()</code> call</td>
+<td><strong>NEW</strong></td>
+</tr>
+<tr>
+<td>17</td>
+<td><code>UniqueConstraint</code> not declared in ORM</td>
+<td>Add constraints</td>
+<td><strong>NEW</strong></td>
+</tr>
+<tr>
+<td>18</td>
+<td>Performance Brain <code>slot_id</code> no bounds check</td>
+<td>Add validation</td>
+<td><strong>NEW</strong></td>
+</tr>
+<tr>
+<td>19</td>
+<td>RT bridge <code>_param_cache</code> no lock</td>
+<td>Add <code>_state_lock</code></td>
+<td>Confirmed</td>
+</tr>
+<tr>
+<td>20</td>
+<td>Health monitor alerts unbounded</td>
+<td>Deduplicate by (rule, service)</td>
+<td>Confirmed</td>
+</tr>
+<tr>
+<td>21</td>
+<td>Automation RANDOM phase bug</td>
+<td>Split phase/amplitude tracking</td>
+<td>Confirmed</td>
+</tr>
+</tbody>
+</table>
+<h3 id="medium_2">Medium</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Issue</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>22</td>
+<td><code>datetime.utcnow()</code> (20+ sites)</td>
+<td>Confirmed</td>
+</tr>
+<tr>
+<td>23</td>
+<td>Event bus no subscriber lock</td>
+<td>Confirmed</td>
+</tr>
+<tr>
+<td>24</td>
+<td>Circuit breaker <code>reset()</code> no lock</td>
+<td><strong>NEW</strong></td>
+</tr>
+<tr>
+<td>25</td>
+<td>Router delayed dispatch evicts wrong event</td>
+<td><strong>NEW</strong></td>
+</tr>
+<tr>
+<td>26</td>
+<td>CORS misconfiguration</td>
+<td><strong>NEW</strong></td>
+</tr>
+<tr>
+<td>27</td>
+<td>Config <code>_validate_value</code> crashes on None</td>
+<td><strong>NEW</strong></td>
+</tr>
+<tr>
+<td>28</td>
+<td>Config <code>get_schema()</code> exposes secrets</td>
+<td><strong>NEW</strong></td>
+</tr>
+<tr>
+<td>29</td>
+<td>Push MIDI queue unbounded</td>
+<td><strong>NEW</strong></td>
+</tr>
+<tr>
+<td>30</td>
+<td>TTP client lock held for full RTT</td>
+<td><strong>NEW</strong></td>
+</tr>
+<tr>
+<td>31</td>
+<td>PipeWire subprocess not killed on timeout</td>
+<td><strong>NEW</strong></td>
+</tr>
+<tr>
+<td>32</td>
+<td>Snapshot list no pagination</td>
+<td><strong>NEW</strong></td>
+</tr>
+<tr>
+<td>33</td>
+<td>Automation <code>save_to_database</code> delete-all</td>
+<td><strong>NEW</strong></td>
+</tr>
+<tr>
+<td>34</td>
+<td>Traffic capture breaks streaming</td>
+<td><strong>NEW</strong></td>
+</tr>
+<tr>
+<td>35</td>
+<td>Proxy forwards original Host header</td>
+<td><strong>NEW</strong></td>
+</tr>
+<tr>
+<td>36</td>
+<td>Graceful degradation dual-lock mismatch</td>
+<td>Revised (worse than v1)</td>
+</tr>
+<tr>
+<td>37</td>
+<td>Raft orphaned heartbeat tasks</td>
+<td><strong>NEW</strong></td>
+</tr>
+<tr>
+<td>38</td>
+<td>Raft election term staleness not rechecked</td>
+<td><strong>NEW</strong></td>
+</tr>
+<tr>
+<td>39</td>
+<td>Registry metrics PK allows only 1/sec</td>
+<td><strong>NEW</strong></td>
+</tr>
+<tr>
+<td>40</td>
+<td>Registry date format mismatch</td>
+<td><strong>NEW</strong></td>
+</tr>
+<tr>
+<td>41</td>
+<td><code>time.sleep()</code> in async retry path</td>
+<td><strong>NEW</strong></td>
+</tr>
+<tr>
+<td>42</td>
+<td>Chain service blocks event loop during cache init</td>
+<td><strong>NEW</strong> (deeper than v1)</td>
+</tr>
+<tr>
+<td>43</td>
+<td>Singleton factories unguarded (6+ modules)</td>
+<td>Confirmed</td>
+</tr>
+<tr>
+<td>44</td>
+<td>PipeWire graph snapshot cache not locked</td>
+<td>Confirmed</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="confidence-assessment">Confidence Assessment</h2>
+<table>
+<thead>
+<tr>
+<th>Category</th>
+<th>v1 vs v2 Agreement</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Critical bugs (Raft, ring buffer, auth bypass)</td>
+<td><strong>100% confirmed</strong></td>
+<td>Both audits independently found all 5 critical issues</td>
+</tr>
+<tr>
+<td>High-severity issues</td>
+<td><strong>85% confirmed</strong></td>
+<td>v2 found 10 additional HIGH issues</td>
+</tr>
+<tr>
+<td>Medium-severity issues</td>
+<td><strong>75% confirmed</strong></td>
+<td>v2 found significantly more medium issues, especially in config and database</td>
+</tr>
+<tr>
+<td>Low-severity issues</td>
+<td><strong>60% overlap</strong></td>
+<td>Expected divergence — low issues are more subjective</td>
+</tr>
+<tr>
+<td>False positives</td>
+<td><strong>&lt; 5%</strong></td>
+<td>Only 2 v1 findings were revised (router timer leak was already fixed but introduced a new bug; snapshot <code>_utcnow</code> appears fixed)</td>
+</tr>
+</tbody>
+</table>
+<p>The high confirmation rate across independent audits provides strong confidence that the critical and high-severity findings are real defects, not analysis artifacts.</p>
+<hr>
+<p><em>End of v2 audit.</em></p>

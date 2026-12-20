@@ -1,0 +1,59 @@
+<h1 id="wl-arch-009-r91-mdns-relay-bus-transaction-recovery">WL-ARCH-009 r91 — mDNS relay Bus transaction recovery</h1>
+<p>Date: 2026-08-09<br>
+Scope: <code>crates/mesh/mackesd/src/workers/mdns_relay.rs</code><br>
+Base commit observed at final verification: <code>339678bb3f766d810646bf0e3ef9e4ebbc892fbc</code></p>
+<h2 id="delivered-correction">Delivered correction</h2>
+<ul>
+<li>Each relay pass fresh-opens <code>Persist</code> and binds the connection to the live<br>
+<code>index.sqlite</code> device/inode. Identity is rechecked before and after Bus writes,<br>
+  before and after mDNS registration, and before cursor commit.</li>
+<li>Initial, late-Bus, and same-path replacement activation reads the complete<br>
+  retained announce lane under a 256-row bound and atomically installs its tail.<br>
+  Retained transient announcements are skipped; the first forward row is consumed<br>
+  once without restarting the worker. Oversized retained or forward batches fail<br>
+  closed without advancing a partial cursor.</li>
+<li>Inbound JSON is fully staged before effects and bounded to 64 KiB, 64 TXT<br>
+  records, allowlisted service types, literal peer IPs, and bounded identity<br>
+  fields. Private, malformed, and oversized rows cannot reach <code>mdns_sd</code>.</li>
+<li>Local discoveries survive a missing/replaced Bus in a bounded 512-service<br>
+  corrected-forward queue that coalesces updates by service identity.</li>
+<li>mDNS registration claims are installed only after <code>ServiceDaemon::register</code><br>
+  accepts the command. A failed batch keeps its cursor for retry; successful<br>
+  rows collapse on replay, and <code>mdns-sd</code>'s same-fullname registration contract is<br>
+  an idempotent update. The registration lifetime is the worker-owned daemon<br>
+  lifetime, so restart deliberately re-registers rather than retaining a stale<br>
+  cross-process claim.</li>
+</ul>
+<h2 id="focused-farm-proof">Focused farm proof</h2>
+<p>Host: machine 194 build VM, <code>172.20.0.170</code><br>
+Slot: <code>mdns-relay-r91</code></p>
+<p>The shared checkout contained unrelated in-progress files. The slot was synced<br>
+with the required explicit route, then those unrelated source paths were restored<br>
+to <code>HEAD</code>; r91 remained the only source overlay under test.</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.170 MCNF_BUILD_SLOT=mdns-relay-r91 \
+  install-helpers/xcp-build.sh sync
+
+MCNF_BUILD_HOST=172.20.0.170 MCNF_BUILD_SLOT=mdns-relay-r91 \
+  ssh ... 'cd /home/mm/magic-mesh-farm-mdns-relay-r91 &amp;&amp; \
+  cargo test -p mackesd --lib mdns_r91_ -- --nocapture'
+</code></pre>
+<p>Result: <strong>PASS</strong>, 6 passed, 0 failed, 4,614 filtered out. Covered exact<br>
+same-path replacement retained-skip/first-forward-once behavior, late-Bus<br>
+recovery, complete-batch refusal, hostile rows, success-bound idempotent effect<br>
+claims, and bounded outbound coalescing.</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.170 MCNF_BUILD_SLOT=mdns-relay-r91 \
+  ssh ... 'rustfmt --edition 2021 --check \
+  /home/mm/magic-mesh-farm-mdns-relay-r91/crates/mesh/mackesd/src/workers/mdns_relay.rs'
+</code></pre>
+<p>Result: <strong>PASS</strong>.</p>
+<p>The changed pre-existing cap/dedup regression was also run in the warm slot:</p>
+<pre><code class="language-text">cargo test -p mackesd --lib \
+  republish_candidates_are_capped_but_duplicates_remain_noops -- --nocapture
+</code></pre>
+<p>Result: <strong>PASS</strong>, 1 passed, 0 failed, 4,619 filtered out.</p>
+<h2 id="artifact-identity-and-residual-evidence">Artifact identity and residual evidence</h2>
+<pre><code class="language-text">56b947dcb309f123a655dab9b24c1db503fa1b018303e21cc4a44ddf9e491ff1  crates/mesh/mackesd/src/workers/mdns_relay.rs
+</code></pre>
+<p>No live multicast LAN, real <code>mdns_sd</code> socket registration, peer-to-peer service<br>
+discovery, package install, or worker-restart proof is claimed by r91. Those<br>
+remain live/package acceptance evidence rather than a focused transaction test.</p>

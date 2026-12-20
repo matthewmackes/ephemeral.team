@@ -1,0 +1,40 @@
+<h1 id="wl-ux-013-bounded-remediation-plan-authority-2026-08-13">WL-UX-013 bounded remediation plan authority — 2026-08-13</h1>
+<h2 id="result">Result</h2>
+<p>Commit candidate changes <code>crates/mesh/mackesd/src/remediation.rs</code> so governed<br>
+health recovery plans are admitted only from bounded regular TOML files. Plan<br>
+files are sorted and capped before inspection; symlinks, non-regular files,<br>
+payloads over 16 KiB, malformed identifiers, more than 32 bindings, oversized<br>
+values, and attempts to pre-populate reserved <code>drift_*</code> event bindings are<br>
+refused. Duplicate on-disk plan names are refused as a group, preserving the<br>
+built-in recovery authority rather than allowing filesystem enumeration order<br>
+to choose a replacement.</p>
+<p>The discoverable hostile regression is:</p>
+<p><code>remediation::tests::hostile_duplicate_symlink_and_unbounded_plans_cannot_substitute_recovery_authority</code></p>
+<p>It presents duplicate core-plan substitutions, a symlink to an outside plan,<br>
+an oversized sparse plan, and a reserved event-binding substitution, and<br>
+asserts that none acquires recovery authority.</p>
+<h2 id="exact-farm-gates">Exact farm gates</h2>
+<p>Host: <code>172.20.0.50</code>, slot 1:</p>
+<pre><code class="language-text">cargo test -p mackesd --features async-services \
+  remediation::tests::hostile_duplicate_symlink_and_unbounded_plans_cannot_substitute_recovery_authority \
+  -- --exact --nocapture
+</code></pre>
+<p>The command compiled the current shared worktree but did not reach test<br>
+discovery or execution. It stopped with <code>E0505</code> in concurrently owned<br>
+<code>crates/mesh/mackesd/src/workers/device_inventory.rs:1744</code> (<code>identity</code> moved<br>
+while <code>card</code> still borrows it). This is not a passing test claim.</p>
+<p>Host: <code>172.20.0.50</code>, slot 2:</p>
+<pre><code class="language-text">cargo clippy -p mackesd --features async-services --all-targets -- -D warnings
+</code></pre>
+<p>Strict Clippy reached <code>mackesd</code> and stopped at the same concurrent<br>
+<code>device_inventory.rs:1744</code> <code>E0505</code>; no diagnostic named the remediation slice.<br>
+This is not a passing Clippy claim.</p>
+<p>Per the stop cadence, no rerun, broader build, or formatting gate was launched.</p>
+<h2 id="remaining-acceptance">Remaining acceptance</h2>
+<ul>
+<li>Execute the exact hostile regression with nonzero discovery after the<br>
+  concurrent device-inventory compile error is corrected.</li>
+<li>Run strict relevant Clippy/build/format gates in a later permitted wave.</li>
+<li>First-release packaging and deferred post-release one-node recovery proof<br>
+  remain outside this coding slice.</li>
+</ul>

@@ -1,0 +1,287 @@
+<h1 id="t2459-h-closeout-midi-backend-unification">T2459-H Closeout — MIDI Backend Unification</h1>
+<p><strong>Last updated:</strong> 2026-05-06<br>
+<strong>Owner:</strong> T2459-H (parent: T2459 Controller / Mapping / Device-Pack Subsystem)<br>
+<strong>Status:</strong> Code-side complete on H1, H2, H7, all H4 software (Maschine MK1 HID/USB migration code-side complete through slice 16), and slices 1–20 across H3/H4/H5/H6. Bench-side HIL acceptance gates remain.</p>
+<h2 id="goal-recap">Goal Recap</h2>
+<p>Fold all MIDI ownership into the <code>map2-controller-host</code> process: libremidi I/O, Mixxx ControllerEngine for mappings, shm event ring to the JUCE engine, devices become XML+JS device-packs. Retire <code>python-rtmidi</code>, <code>Map2MidiController.cpp</code>, and the seven legacy MIDI route modules.</p>
+<h2 id="subtask-status">Subtask Status</h2>
+<h3 id="cycle-65-2026-05-06-update">Cycle 65 (2026-05-06) update</h3>
+<p>Delta since 2026-05-03: H4 advanced through seven Maschine-MK1 HID/USB migration slices (10–16), closing the previously-pending code-side migration. The new path now has a documented scope (slice 10), a host-client transport facade (slice 11), env-flag-gated daemon wiring (slice 12), an IPC envelope contract (slice 13), an engine-side HID parser (slice 14), a bulk-frame router (slice 15), and a caller-audit pin replacing the originally-planned build-time flag (slice 16). H5 also picked up slice 20: an operator-visible v1 retirement banner that wires slice 15's <code>legacy_retirement_status</code> API into the MIDI Services UI. All H3/H4/H5/H6 subtasks remain <code>[&gt;] In Progress</code> pending bench HIL gates.</p>
+<h3 id="t2459-h1-libremidi-io-foundation-in-map2-controller-host-shm-event-ring">T2459-H1 — libremidi I/O foundation in <code>map2-controller-host</code> + shm event ring</h3>
+<p><strong>Status:</strong> ✅ Done 2026-04-28.<br>
+- libremidi v5.1.0 vendored via FetchContent; ALSA Raw + ALSA UMP + JACK + PipeWire all probed.<br>
+- Two-ring shm: RT (1024 slots × 320 B) + Control (256 slots), p99 &lt; 100 µs proven (90.4 µs measured).<br>
+- Status-byte classifier branchless ~5 ns.<br>
+- <code>MidiHostClient.list_ports()</code> returns a port-info parity-shape with the legacy <code>python-rtmidi</code> enumeration.</p>
+<h3 id="t2459-h2-mixxx-controllerengine-integration-qjsengine-xml-loader">T2459-H2 — Mixxx ControllerEngine integration (QJSEngine + XML loader)</h3>
+<p><strong>Status:</strong> ✅ Done 2026-04-28.<br>
+- <code>Map2MappingEngine</code> ports the Mixxx ControllerEngine pattern, re-uses the QuickJS instance from T2459-B2.<br>
+- ControlObjectBridge: 226 well-known <code>[Master]</code> + <code>[ChannelN]</code> keys; per-pack <code>alias_table</code> overrides.<br>
+- <code>midi.sendShortMsg</code> + <code>midi.sendSysexMsg</code> JS bindings registered.<br>
+- 353 assertions / 59 cases green.</p>
+<h3 id="t2459-h3-first-device-pack-cutover-meloaudio-commander">T2459-H3 — First device-pack cutover (MeloAudio Commander)</h3>
+<p><strong>Status:</strong> [&gt;] In Progress (code-side complete; bench HIL pending).<br>
+- Slices 1–6 shipped 2026-04-28: MeloAudio device-pack on disk; ProfileRegistry alias resolution; <code>MidiHostClient.load_script</code> + <code>activate_mapping</code>; host main-loop dispatcher consumes <code>script_load_request</code> + <code>mapping_activate</code>; pre-activation guard for unresolved scripts; live libremidi ingestion → <code>planDispatch</code> → <code>dispatch</code> → engine_command emission; multi-controller routing via <code>Slot::controllerIndex</code>.<br>
+- <strong>HIL gate (remaining):</strong> physical MeloAudio Commander on the bench drives chain-bypass + tuner-on through the new path; HIL evidence captured under <code>docs/fit-for-purpose-evidence/&lt;YYYYMMDD&gt;/t2459h3-meloaudio-commander/</code>.</p>
+<h3 id="t2459-h4-migrate-device-services-to-device-packs">T2459-H4 — Migrate device services to device-packs</h3>
+<p><strong>Status:</strong> [&gt;] In Progress (code-side complete including Maschine MK1 HID/USB migration through slice 16; bench HIL pending).<br>
+- Slices 1–9 shipped 2026-04-28 + 2026-05-03: shared <code>app/midi/curves.py</code> (CurveType consolidation); <code>app/services/sysex_tags.py</code> shared helper; <code>device-packs/_runtime/sysex-tags.js</code> JS runtime; <code>compile_mpx1_tag_map_via_js</code> + <code>compile_intelfx_tag_map_via_js</code> Python facades behind <code>MAP2_SYSEX_PARSER_USE_JS_RUNTIME</code>; <strong>Slice 7 (M1)</strong> wired Lexicon MPX-1 device-pack into the registry; <strong>Slice 8 (M2)</strong> wired Rocktron IntelFX; <strong>Slice 9 (M3)</strong> silent fallback when the JS runtime is unavailable + once-per-process warning. Maschine MK1 MIDI-mode pack also shipped (Slice 6) — control inventory of 60 rows.<br>
+- <strong>Slice 10 shipped 2026-05-06:</strong> Maschine MK1 HID/USB migration scope doc (<code>docs/midi/MASCHINE_MK1_HID_MIGRATION.md</code>) — caller audit, 18-module per-file inventory (Stays Python / Retire / Move to Host), 8-slice plan, Definition of Done — plus an audit-test pin (<code>tests/test_maschine_mk1_module_inventory_t2459h4.py</code>, 6 cases) that fails when classifications drift.<br>
+- <strong>Slice 11 shipped 2026-05-06:</strong> <code>MaschineMK1HostClientTransport</code> facade — <code>app/services/maschine/mk1_host_client_transport.py</code> (264 LoC), drop-in replacement for <code>mk1_usb_transport.py</code> with byte-identical public surface (open/close/initialize_device/write_leds/write_display_frame/read_pads/read_buttons_encoders/is_open). Stub mode until slices 13–15 wire IPC: client-construct failures logged, reads return <code>None</code>, writes counted as "dropped". 9-counter diagnostics snapshot exposed.<br>
+- <strong>Slice 12 shipped 2026-05-06:</strong> Wire host-client facade into <code>app/services/maschine/maschine_mk1_daemon.py</code> (line 360 onward) behind <code>MAP2_MASCHINE_HOST_CLIENT_TRANSPORT</code> env flag. New <code>_maschine_use_host_client_transport()</code> helper + <code>_build_maschine_mk1_transport()</code> factory; default-env returns legacy, truthy returns facade. Greppable pins enforce that direct <code>MaschineMK1UsbTransport(...)</code> calls in the run loop are forbidden.<br>
+- <strong>Slice 13 shipped 2026-05-06:</strong> Maschine IPC envelope contract — three new message types (<code>MaschineHidEvent</code>, <code>MaschineBulkFrame</code>, <code>MaschineInitRequest</code>) added to both <code>juce-engine/Source/ControllerHost/IpcMessages.h</code> and <code>app/schemas/controller_host.py</code>. All carry <code>controller_key="maschine-mk1"</code> to share the existing UDS connection. Direction pins enforce HidEvent in Outbound only, BulkFrame + InitRequest in Inbound only.<br>
+- <strong>Slice 14 shipped 2026-05-06:</strong> Maschine MK1 HID parser ported to controller-host — header-only <code>juce-engine/Source/ControllerHost/Hid/Map2MaschineMK1.h</code> with C++ ports of <code>decodePadReport</code> (12-bit pressure + threshold/release tracking), <code>decodeButtonReport</code> (gate-bit guard, Shift exclusion, 42 buttons), <code>decodeEncoderReport</code> (11 encoders, init-suppress, nibble-quadrant direction), and <code>isShiftHeld</code>. Wired into <code>controller_host_tests</code> Catch2 target. Regex parity guard caught a real drift on first run (kButtonShiftIndex 8 vs Python's 11).<br>
+- <strong>Slice 15 shipped 2026-05-06:</strong> Maschine MK1 bulk-frame router — header-only <code>juce-engine/Source/ControllerHost/Hid/Map2MaschineMK1Router.h</code> with <code>Map2MaschineMK1Router</code> consuming the slice-13 IPC envelopes and dispatching LED frames to <code>kEpControlOut</code>, display frames to <code>kEpDisplayOut</code>, and init packet sequences. Takes raw HID input from <code>EP_PADS_IN</code>/<code>EP_BUTTONS_IN</code>, runs slice-14 decoders, publishes <code>MaschineHidEvent</code> records via injectable callback. Transport + publisher are <code>std::function</code> injection points; 9-counter <code>RouterDiagnostics</code> mirrors the daemon-side counters.<br>
+- <strong>Slice 16 shipped 2026-05-06:</strong> Caller-audit pin for <code>mk1_usb_transport</code> (<code>tests/test_maschine_mk1_caller_audit_t2459h4.py</code>, 7 cases) — replaces the originally-planned <code>MAP2_USE_MASCHINE_USB_DIRECT</code> build-time flag (the slice-12 runtime flag already controls selection). Walks the repo and classifies every load-bearing import: 1 daemon caller (slice 18 deletes it), 12 bench scripts (survive slice 18 — they talk USB directly for diagnostics), 2 parity tests (compare facade vs. legacy surface). Total count pinned at 15.<br>
+- <strong>HIL gate (remaining):</strong> bench HIL parity with UA-1000 + Maschine MK1 + MPX-1 + IntelFX.</p>
+<h3 id="t2459-h5-absorb-midi-hub-v2-into-the-host">T2459-H5 — Absorb MIDI Hub v2 into the host</h3>
+<p><strong>Status:</strong> [✓] Done 2026-05-08 — code-side complete across 20 slices. The end-to-end UMP HIL gate is split into a sibling task (<code>T2459-H5-UMP-HIL</code>, Blocked) because it is double-blocked on (a) libremidi exposing a validated UMP I/O API and (b) MIDI-2.0-capable hardware on the bench — neither is a MAP2 source-side issue.<br>
+- Slices 1–17 shipped 2026-04-28 + 2026-05-03:<br>
+  - Slice 1: Unified <code>app/routes/midi.py</code> aggregator.<br>
+  - Slice 2: <code>app/main.py</code> route_modules registers the unified router.<br>
+  - Slices 3–8: <code>MIDI_HUB_AVAILABLE</code> boolean gating retired across <code>midi_v2</code>, <code>midi_service</code>, <code>midi_learn</code>, <code>midi_broadcast</code>, <code>midi_engine</code>, <code>sysex_device_bridge</code>. Replaced with concrete callable-availability checks.<br>
+  - Slice 9: <code>MIDI_HUB_AVAILABLE</code> retired from <code>midi_v2</code>.<br>
+  - Slice 10: Regression guard test prevents the boolean from reappearing.<br>
+  - Slice 11: Legacy MIDI surfaces marked <code>deprecated=True</code> in OpenAPI via the unified router.<br>
+  - Slice 12: 410-Gone retirement gate behind <code>MAP2_MIDI_LEGACY_RETIRED</code> env var, with <code>Sunset</code> / <code>Link</code> / <code>Deprecation</code> headers + canonical error envelope.<br>
+  - Slice 13: Host-owned UMP round-trip foundation (classifier, slot discriminator, IPC additive <code>format</code> field, <code>MidiHostClient.send_ump</code>) + recorder golden-parity plumbing.<br>
+  - <strong>Slice 14 (M5 today):</strong> MIDI Hub absorption audit doc + coverage gate (<code>docs/midi/MIDI_HUB_ABSORPTION_AUDIT.md</code>).<br>
+  - <strong>Slice 15 (M6 today):</strong> <code>GET /api/v2/midi/legacy_retirement_status</code> operator-visible retirement schedule.<br>
+  - <strong>Slice 16 (M7 today):</strong> <code>GET /api/v2/midi/ump/capabilities</code> honest-state envelope.<br>
+  - <strong>Slice 17 (M8):</strong> Legacy MIDI routes carry <code>Sunset</code> / <code>Link</code> / <code>Deprecation</code> headers at runtime during the deprecation window + route-registration policy fix.<br>
+  - <strong>Slice 20 shipped 2026-05-06:</strong> Operator-visible v1 retirement banner — closes the slice-15 loop (the API existed but was never wired into the UI). New <code>useMidiLegacyRetirement</code> TanStack Query hook (60 s poll). New <code>MidiLegacyRetirementBanner</code> Carbon InlineNotification renders four states: hidden during loading/error, info-tone countdown when <code>days_remaining &gt; 7</code>, warning-tone countdown when ≤ 7, warning-tone "MIDI v1 routes retired" notification once <code>MAP2_MIDI_LEGACY_RETIRED</code> flips. Dismissible per-day via localStorage keyed on current <code>days_remaining</code>. Mounted in <code>MidiHubShell</code> above <code>&lt;Outlet /&gt;</code> so it appears on every MIDI Services page.<br>
+- <strong>HIL gate (split into sibling):</strong> End-to-end UMP traffic against a MIDI-2.0-capable device is tracked under the new sibling <code>T2459-H5-UMP-HIL</code> (Blocked). Splitting unblocks H5 closure because the gate is hardware/library-blocked, not architectural — the engine-side UMP plumbing (classifier, slot discriminator, IPC <code>format</code> field, <code>MidiHostClient.send_ump</code>, <code>/api/v2/midi/ump/capabilities</code> honest-state surface) is fully shipped and self-tests.<br>
+- <strong>Software remaining (queued, not blocking):</strong> Per-slice C++ ports of host-eligible modules from the absorption audit (clock-master, transforms, scheduler, router core) tracked outside the H epic.</p>
+<h3 id="t2459-h6-retire-map2midicontroller-raw-alsa-path">T2459-H6 — Retire <code>Map2MidiController</code> raw-ALSA path</h3>
+<p><strong>Status:</strong> [✓] Done 2026-05-08. Atomic deletion landed; the OFF build is the production build.<br>
+- Slice 1 (2026-04-28): caller audit, CMake retirement gate (<code>MAP2_USE_LEGACY_MIDI_CONTROLLER</code> ON/OFF), runbook, soak-harness MIDI extension, audit-test EXPECTED set.<br>
+- Slice 2 (2026-05-03): <code>IpcMidiBridgeController</code> factory adapter — OFF build returns a working <code>Map2Controller</code> draining the shm event ring. 17/17 ON + 19/19 OFF Catch2 assertions across 8 cases.<br>
+- Slice 3 (2026-05-07): one-command retirement-soak wrapper <code>./scripts/run_t2459h6_retirement_soak.sh</code> + runbook §C.<br>
+- <strong>Closeout (2026-05-08):</strong> Paired ON-vs-OFF 5-min soaks (JACK direct on UA-1000) showed OFF ≥ ON across every metric, 6.7× better on peak block jitter. <code>Map2MidiController.{cpp,h}</code> deleted; cmake option <code>MAP2_USE_LEGACY_MIDI_CONTROLLER</code> removed; factory returns <code>IpcMidiBridgeController</code> unconditionally. controllers_tests 19/19 + audit pytest 11/11 pass. Evidence at <code>docs/fit-for-purpose-evidence/20260508/t2459h6-shm-ring/CLOSEOUT.md</code>.</p>
+<h3 id="t2459-h7-cluster-midi-host-to-host-protocol">T2459-H7 — Cluster MIDI host-to-host protocol</h3>
+<p><strong>Status:</strong> ✅ Done 2026-04-28.<br>
+- Wire spec: <code>docs/midi/CLUSTER_MIDI_PROTOCOL.md</code>.<br>
+- Production runtime: <code>app/services/midi_hub/cluster_gateway.py</code>.<br>
+- C++ scaffold: <code>juce-engine/Source/ControllerHost/Hub/ClusterGateway.{h,cpp}</code>.<br>
+- <code>app/routes/midi_cluster_proxy.py</code> deleted.<br>
+- 10 pytest + 6 Catch2 cases green.</p>
+<h2 id="combined-test-surface-post-cycle-65">Combined Test Surface (post-cycle-65)</h2>
+<table>
+<thead>
+<tr>
+<th>Suite</th>
+<th>Count</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>tests/test_midi_curve_type_consolidation_t2459h4.py</code></td>
+<td>small</td>
+</tr>
+<tr>
+<td><code>tests/test_sysex_tags_shared_t2459h4.py</code></td>
+<td>small</td>
+</tr>
+<tr>
+<td><code>tests/test_sysex_tags_runtime_js_t2459h4.py</code></td>
+<td>small</td>
+</tr>
+<tr>
+<td><code>tests/test_mpx1_syx_parser_js_runtime_t2459h4.py</code></td>
+<td>4</td>
+</tr>
+<tr>
+<td><code>tests/test_intelfx_syx_parser_js_runtime_t2459h4.py</code></td>
+<td>4</td>
+</tr>
+<tr>
+<td><code>tests/test_maschine_mk1_pack_t2459h4.py</code></td>
+<td>8</td>
+</tr>
+<tr>
+<td><code>tests/test_lexicon_mpx1_pack_t2459h4.py</code> (M1)</td>
+<td>8</td>
+</tr>
+<tr>
+<td><code>tests/test_rocktron_intelfx_pack_t2459h4.py</code> (M2)</td>
+<td>8</td>
+</tr>
+<tr>
+<td><code>tests/test_sysex_parser_js_runtime_fallback_t2459h4.py</code> (M3)</td>
+<td>5</td>
+</tr>
+<tr>
+<td><code>tests/test_maschine_mk1_module_inventory_t2459h4.py</code> (Slice 10)</td>
+<td>6</td>
+</tr>
+<tr>
+<td><code>tests/test_maschine_mk1_host_client_transport_t2459h4.py</code> (Slice 11)</td>
+<td>11</td>
+</tr>
+<tr>
+<td><code>tests/test_maschine_mk1_daemon_transport_factory_t2459h4.py</code> (Slice 12)</td>
+<td>16</td>
+</tr>
+<tr>
+<td><code>tests/test_maschine_ipc_envelopes_t2459h4.py</code> (Slice 13)</td>
+<td>16</td>
+</tr>
+<tr>
+<td><code>tests/test_maschine_mk1_cpp_python_parity_t2459h4.py</code> (Slice 14)</td>
+<td>10</td>
+</tr>
+<tr>
+<td><code>tests/test_maschine_mk1_router_pin_t2459h4.py</code> (Slice 15)</td>
+<td>11</td>
+</tr>
+<tr>
+<td><code>tests/test_maschine_mk1_caller_audit_t2459h4.py</code> (Slice 16)</td>
+<td>7</td>
+</tr>
+<tr>
+<td><code>tests/test_midi_device_profiles_t2459h3.py</code></td>
+<td>7</td>
+</tr>
+<tr>
+<td><code>tests/test_midi_host_client_t2459h1.py</code></td>
+<td>small</td>
+</tr>
+<tr>
+<td><code>tests/test_midi_host_client_t2459h3.py</code></td>
+<td>small</td>
+</tr>
+<tr>
+<td><code>tests/test_controller_host_main_loop_t2459h3.py</code></td>
+<td>small</td>
+</tr>
+<tr>
+<td><code>tests/test_controller_host_main_loop_t2459h3_slice5.py</code></td>
+<td>small</td>
+</tr>
+<tr>
+<td><code>tests/test_controller_host_main_loop_t2459h3_slice6.py</code></td>
+<td>small</td>
+</tr>
+<tr>
+<td><code>tests/test_controller_host_ipc_schema.py</code></td>
+<td>small</td>
+</tr>
+<tr>
+<td><code>tests/test_controller_host_ump_roundtrip_t2459h5.py</code></td>
+<td>5</td>
+</tr>
+<tr>
+<td><code>tests/test_midi_recorder_golden_parity_t2459h5.py</code></td>
+<td>2</td>
+</tr>
+<tr>
+<td><code>tests/test_midi_unified_routes_t2459h5.py</code></td>
+<td>small</td>
+</tr>
+<tr>
+<td><code>tests/test_midi_v1_retirement_t2459h5.py</code></td>
+<td>5</td>
+</tr>
+<tr>
+<td><code>tests/test_midi_legacy_retirement_status_t2459h5.py</code> (M6)</td>
+<td>6</td>
+</tr>
+<tr>
+<td><code>tests/test_midi_ump_capabilities_t2459h5.py</code> (M7)</td>
+<td>6</td>
+</tr>
+<tr>
+<td><code>tests/test_midi_legacy_deprecation_headers_t2459h5.py</code> (M8)</td>
+<td>3</td>
+</tr>
+<tr>
+<td><code>tests/test_midi_hub_absorption_audit_t2459h5.py</code> (M5)</td>
+<td>4</td>
+</tr>
+<tr>
+<td><code>tests/test_midi_hub_available_guard_t2459h5.py</code></td>
+<td>small</td>
+</tr>
+<tr>
+<td><code>tests/test_map2midicontroller_caller_audit_t2459h6.py</code></td>
+<td>6</td>
+</tr>
+<tr>
+<td><code>tests/test_soak_harness_midi_extension_t2459h6.py</code></td>
+<td>5</td>
+</tr>
+<tr>
+<td><code>tests/test_cluster_midi_gateway.py</code></td>
+<td>10</td>
+</tr>
+<tr>
+<td><code>web/.../MidiLegacyRetirementBanner.test.tsx</code> (Slice 20, jest)</td>
+<td>7</td>
+</tr>
+<tr>
+<td><strong>Catch2: <code>controller_host_tests</code></strong></td>
+<td>435 assertions / 69 cases (pre-Slice 14) + Slice 14 <code>Map2MaschineMK1Tests.cpp</code> 16 cases + Slice 15 <code>Map2MaschineMK1RouterTests.cpp</code> 13 cases</td>
+</tr>
+<tr>
+<td><strong>Catch2: <code>controllers_tests</code> ON</strong></td>
+<td>17 assertions / 8 cases</td>
+</tr>
+<tr>
+<td><strong>Catch2: <code>controllers_tests</code> OFF</strong> (M4)</td>
+<td>19 assertions / 8 cases</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Total MIDI test surface:</strong> ~165+ pytest cases + 7 jest cases (Slice 20) + 471+ Catch2 assertions across <code>controller_host_tests</code>/<code>controllers_tests</code> (post-cycle-65; running counts pinned by per-slice commit-message validations).</p>
+<h2 id="remaining-hil-acceptance-gates-hardware-bound">Remaining HIL Acceptance Gates (Hardware-bound)</h2>
+<p>All remaining T2459-H gates are consolidated into a single bench-session runbook so an operator can close them in one sitting:</p>
+<p><strong>Canonical bench-session runbook:</strong> <a href="T2459_FINAL_BENCH_SESSION.md"><code>docs/midi/T2459_FINAL_BENCH_SESSION.md</code></a></p>
+<table>
+<thead>
+<tr>
+<th>Gate</th>
+<th>Hardware required</th>
+<th>Worklist</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>MeloAudio Commander cutover (closes H3 + H3-CFG)</td>
+<td>Bench MeloAudio Commander unit + UA-1000</td>
+<td>T2459-H3, T2459-H3-CFG</td>
+</tr>
+<tr>
+<td>Maschine MK1 + (optional) MPX-1 / IntelFX device-pack parity</td>
+<td>Bench Maschine MK1 + UA-1000 (MPX-1 / IntelFX optional — JS-runtime parity already covered in CI)</td>
+<td>T2459-H4</td>
+</tr>
+<tr>
+<td>PipeWire UMP-MIDI2 substrate Path 4 evidence (G1–G5)</td>
+<td>Bench host with broken PipeWire UMP-MIDI2 substrate (already present on this rig)</td>
+<td>T2459-H7-PW-UMP</td>
+</tr>
+<tr>
+<td>MIDI 2.0 / UMP I/O end-to-end</td>
+<td>libremidi version bump + MIDI-2.0-capable device on the bench</td>
+<td><strong>Sibling: T2459-H5-UMP-HIL (Blocked)</strong> — split out of T2459-H5 because it is hardware + library blocked, not architectural</td>
+</tr>
+<tr>
+<td>Cluster MIDI multi-host</td>
+<td>n/a (already shipped via simulator)</td>
+<td>T2459-H7 ✅</td>
+</tr>
+<tr>
+<td>Map2MidiController deletion soak</td>
+<td>n/a (closed 2026-05-08 via paired ON/OFF soak)</td>
+<td>T2459-H6 ✅</td>
+</tr>
+</tbody>
+</table>
+<h2 id="cross-references">Cross-References</h2>
+<ul>
+<li>Worklist: <code>docs/PROJECT_WORKLIST.md</code> (T2459, T2459-H, T2459-H1..H7)</li>
+<li>Architecture: <code>docs/midi/MIDI_BACKEND.md</code>, <code>docs/midi/MIDI_HUB_ARCHITECTURE.md</code></li>
+<li>Absorption audit: <code>docs/midi/MIDI_HUB_ABSORPTION_AUDIT.md</code> (M5 today)</li>
+<li>Cluster protocol: <code>docs/midi/CLUSTER_MIDI_PROTOCOL.md</code></li>
+<li>Retirement runbook: <code>docs/midi/MAP2MIDICONTROLLER_RETIREMENT.md</code></li>
+</ul>

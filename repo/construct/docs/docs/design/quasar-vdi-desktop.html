@@ -1,0 +1,466 @@
+<h1 id="construct-the-egui-native-mesh-thin-client-desktop-os-e12-revised">Construct — the egui-native mesh thin-client desktop OS (E12, revised)</h1>
+<blockquote>
+<p><strong>Design-standard note (2026-07-22):</strong> look-and-feel guidance in this doc is subordinate to the platform interface standard — see <a href="platform-interfaces.md">platform-interfaces.md</a> (Apple-HIG-principled Construct + Car). Feature/behavior content remains authoritative.</p>
+<p><strong>Status:</strong> LOCKED (design) · 2026-06-30 · 50-question <code>/plan</code> survey.<br>
+<strong>Series:</strong> MCNF <strong>12.0 "Construct"</strong> (package/repo id stays <code>magic-mesh</code>).<br>
+<strong>Authority:</strong> <code>AI_GOVERNANCE.md</code> &gt; this doc &gt; <code>docs/platform/WORKLIST.md</code> body.<br>
+<strong>Supersedes (in part):</strong> <code>docs/design/cosmic-magic-mesh-egui.md</code> — the<br>
+<strong>forked-compositor</strong> desktop model (its locks 1/5/6/12: fork <code>cosmic-comp</code>,<br>
+compositor-up desktop, two-bucket boundary, mesh-aware compositor) is<br>
+<strong>retired</strong>. What carries forward from that doc: <strong>egui as the one toolkit</strong><br>
+(lock 2), the <strong>fresh egui-native design / <code>Style</code> source</strong> (locks 3/9), and<br>
+<strong>egui built-in motion</strong> (lock 10) — i.e. the <code>mde-egui</code> harness (E12-1, landed).</p>
+<p><strong>Revision 2026-07-30 — provider-neutral Workloads.</strong> The retired<br>
+OpenStack/Nova framing below is historical context only. Current implementation<br>
+and packaging use typed Workloads contracts over OpenTofu + Ansible and local<br>
+libvirt/QEMU-KVM; no OpenStack compatibility backend is required.</p>
+</blockquote>
+<h2 id="what-this-is">What this is</h2>
+<p>MCNF 12.0 is a <strong>mesh-native thin-client desktop OS</strong> whose entire interface is<br>
+<strong>egui</strong>. The host is not a general Linux desktop that runs native apps — it is a<br>
+single egui shell that <strong>brokers and displays full OS desktops</strong> (Windows / Ubuntu<br>
+/ etc.) running either <strong>locally through typed Workloads on libvirt/QEMU-KVM</strong> or <strong>remotely on any<br>
+mesh peer</strong>, reached over the Nebula overlay.</p>
+<p>The decisive insight: <strong>a web browser, office suite, or game is never a host app —<br>
+it runs inside a VM guest.</strong> That dissolves the "do we need a Wayland compositor to<br>
+host a browser" question — the host stays pure egui, and the heavy third-party<br>
+software lives in a guest desktop the shell renders as an egui texture.</p>
+<p>Two roles, one shell: <strong>Lighthouse · Workstation</strong> all run the <em>same</em> stack.<br>
+Headless Workstations serve VM/container capacity without starting the egui seat;<br>
+Workstations with a display add the local DRM seat + VDI layer. There is exactly<br>
+<strong>one shell to build</strong>; VDI is a capability layered onto it. XCP-ng is day-2<br>
+adopted capacity, never an install-time role.</p>
+<h2 id="locked-decisions-the-50-question-survey-2026-06-30">Locked decisions (the 50-question survey, 2026-06-30)</h2>
+<h3 id="round-1-shell-session-model">Round 1 — Shell &amp; session model</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>VM presentation</td>
+<td><strong>Fullscreen, one desktop at a time</strong> (not tiled/windowed).</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Shell ⇄ VM switch</td>
+<td>A <strong>thin persistent egui chrome bar</strong> (peers · sessions · status) frames the fullscreen VM.</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Input grab</td>
+<td><strong>Always passthrough</strong> to the focused guest; one <strong>reserved escape chord</strong> returns to the shell.</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Clipboard</td>
+<td><strong>Bidirectional host⇄guest, integrated with mesh clipboard-sync</strong> (flows across peers + VMs).</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Audio</td>
+<td><strong>virtio-sound</strong> for local VMs (low latency) + the <strong>protocol channel</strong> (RDP/VNC) for remote.</td>
+</tr>
+<tr>
+<td>6</td>
+<td>File transfer</td>
+<td>A <strong>mesh-synced share folder</strong> (Syncthing on host → virtio-fs/redirect into the guest).</td>
+</tr>
+<tr>
+<td>7</td>
+<td>Workspaces</td>
+<td><strong>A workspace <em>is</em> a session</strong> — switching workspaces switches desktops (folds E12 lock 12).</td>
+</tr>
+<tr>
+<td>8</td>
+<td>Multi-monitor</td>
+<td><strong>Operator-configurable</strong> per-monitor mapping (a VM can span all, or one-per-monitor).</td>
+</tr>
+<tr>
+<td>9</td>
+<td>Workbench</td>
+<td>The thin bar <strong>expands into the full mesh-control Workbench</strong> on demand, then collapses.</td>
+</tr>
+<tr>
+<td>10</td>
+<td>Session state</td>
+<td><strong>Persisted per-peer in mesh state</strong> (etcd/Syncthing) — open sessions + layout <strong>roam</strong> to any Workstation.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="round-2-local-kvm-workstation-local-vms">Round 2 — Local KVM (Workstation-local VMs)</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>11</td>
+<td>VMM</td>
+<td><strong>Typed Workloads:</strong> local libvirt/QEMU-KVM is the supported execution path; provider details stay behind the Workloads contract.</td>
+</tr>
+<tr>
+<td>12</td>
+<td>Local display</td>
+<td><strong>virtio-gpu zero-copy</strong> (dmabuf → wgpu texture) fast path; RDP/VNC fallback.</td>
+</tr>
+<tr>
+<td>13</td>
+<td>GPU</td>
+<td><strong>Operator choice per host</strong> — shared virtio-gpu (virgl/venus) <em>or</em> dGPU passthrough (VFIO).</td>
+</tr>
+<tr>
+<td>14</td>
+<td>Guest images</td>
+<td><strong>Mesh-distributed golden images</strong> (Syncthing) + operator ISOs.</td>
+</tr>
+<tr>
+<td>15</td>
+<td>Windows tooling</td>
+<td>Golden Windows image <strong>pre-tooled</strong>: virtio drivers (net/disk/gpu) + RDP enabled + guest agent.</td>
+</tr>
+<tr>
+<td>16</td>
+<td>Lifecycle UI</td>
+<td><strong>Extend the existing Workloads surface</strong> to local VM instances (one VM UI, local + remote).</td>
+</tr>
+<tr>
+<td>17</td>
+<td>Resources</td>
+<td><strong>Reserved fixed slice for the shell</strong> + operator-capped per VM.</td>
+</tr>
+<tr>
+<td>18</td>
+<td>Disk storage</td>
+<td><strong>Running disks local</strong> (<code>~/Local</code>, never mesh-synced, §1); only golden bases are mesh-distributed.</td>
+</tr>
+<tr>
+<td>19</td>
+<td>Guest network</td>
+<td><strong>Dual-homed: every VM is its own Nebula mesh peer AND has a virtual NIC on the host's LAN.</strong></td>
+</tr>
+<tr>
+<td>20</td>
+<td>Local vs remote</td>
+<td><strong>Operator chooses</strong>, with a smart default (heavy/GPU → local; always-on → remote peer).</td>
+</tr>
+</tbody>
+</table>
+<h3 id="round-3-remote-desktops-over-the-mesh">Round 3 — Remote desktops over the mesh</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>21</td>
+<td>Protocol</td>
+<td><strong>RDP primary</strong> (ironrdp into the guest), <strong>VNC/XAPI console fallback</strong> (universal, any guest state).</td>
+</tr>
+<tr>
+<td>22</td>
+<td>Discovery</td>
+<td><strong>Mesh service registry + DATACENTER inventory</strong> — aggregated mesh-wide desktop list.</td>
+</tr>
+<tr>
+<td>23</td>
+<td>Auth</td>
+<td><strong>Mesh cert gates the connection</strong> (§8 flat trust / W1); guest-OS login still applies; optional sealed cred vault for auto-login.</td>
+</tr>
+<tr>
+<td>24</td>
+<td>Transport</td>
+<td><strong>Direct over Nebula</strong> peer-to-peer; Nebula hole-punch + <strong>auto-relay via a lighthouse</strong> for NAT.</td>
+</tr>
+<tr>
+<td>25</td>
+<td>Roaming</td>
+<td><strong>Persistent VM, reconnect from any Workstation</strong> (the live session follows the user).</td>
+</tr>
+<tr>
+<td>26</td>
+<td>Codec</td>
+<td><strong>Adaptive to mesh link quality</strong> (H.264/RemoteFX on good links → lighter on weak/relayed).</td>
+</tr>
+<tr>
+<td>27</td>
+<td>Lifecycle owner</td>
+<td><strong>The hosting peer owns lifecycle; the leader coordinates;</strong> the Workstation requests via typed mackesd verbs (§9, no push-SSH).</td>
+</tr>
+<tr>
+<td>28</td>
+<td>Concurrency</td>
+<td><strong>One active fullscreen session; others connected in the chrome bar</strong>, switchable instantly.</td>
+</tr>
+<tr>
+<td>29</td>
+<td>Who serves</td>
+<td><strong>Any Workstation can serve desktops</strong> through the libvirt/QEMU-KVM cloud stack; XCP-ng hosts are optional day-2 adopted capacity.</td>
+</tr>
+<tr>
+<td>30</td>
+<td>On disconnect</td>
+<td><strong>VM keeps running</strong> (reconnect later); operator can set a per-VM suspend/shutdown policy.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="round-4-display-boot-foundation">Round 4 — Display &amp; boot foundation</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>31</td>
+<td>Compositor</td>
+<td><strong>NONE — the egui shell owns DRM/KMS directly.</strong> No Wayland compositor.</td>
+</tr>
+<tr>
+<td>32</td>
+<td>egui→screen</td>
+<td>A <strong>winit-less smithay DRM/GBM + libinput runner in <code>mde-egui</code></strong> drives egui+wgpu on a GBM surface.</td>
+</tr>
+<tr>
+<td>33</td>
+<td>Native host apps</td>
+<td><strong>None.</strong> Every native app (browser/office/games) runs inside a VM guest.</td>
+</tr>
+<tr>
+<td>34</td>
+<td>Boot / seat</td>
+<td><strong>systemd launches the egui shell on the DRM seat</strong> (greetd-style, no display manager); libinput feeds the shell.</td>
+</tr>
+<tr>
+<td>35</td>
+<td>Login / lock</td>
+<td><strong>egui login + lock screen</strong>, PAM tied to mesh identity.</td>
+</tr>
+<tr>
+<td>36</td>
+<td>cosmic-comp fork</td>
+<td><strong>RETIRED</strong> — replaced by the egui-on-DRM runner + this VDI design (kills the E12-2/9 compositor-maintenance burden).</td>
+</tr>
+<tr>
+<td>37</td>
+<td>Surface rewrites</td>
+<td>The Workbench/files/music/voice/applet/role-chooser become <strong>panels/modules inside the one shell</strong>, not separate Wayland-client binaries.</td>
+</tr>
+<tr>
+<td>38</td>
+<td>Surface scope</td>
+<td><strong>Keep Workbench (control) · Files (mesh browser) · Music (mesh media) · Voice (mesh VoIP) as egui panels</strong> — they're mesh-native features. General computing is in VMs.</td>
+</tr>
+<tr>
+<td>39</td>
+<td>Future-proofing</td>
+<td><strong>Commit to egui-on-DRM</strong>; the VM is the escape hatch for any native-app need. Revisit a compositor only on a hard requirement.</td>
+</tr>
+<tr>
+<td>40</td>
+<td>GPU baseline</td>
+<td><strong>Vulkan + OpenGL fallback</strong> (wgpu) — broad hardware reach.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="round-5-identity-packaging-scope-sequencing">Round 5 — Identity, packaging, scope, sequencing</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>41</td>
+<td>Identity</td>
+<td><strong>Keep E12 "Construct"; revise the design</strong> (this doc + governance §4/§5/§6) to the VDI/egui-DRM model.</td>
+</tr>
+<tr>
+<td>42</td>
+<td>Packaging</td>
+<td><strong>Immutable bootc/ostree image</strong> for the Workstation (image-based, appliance-style updates).</td>
+</tr>
+<tr>
+<td>43</td>
+<td>Crate structure</td>
+<td><strong>Many small crates</strong> (granular: shell, chrome, each panel, RDP, VNC, KVM-broker, session-broker).</td>
+</tr>
+<tr>
+<td>44</td>
+<td>Roles</td>
+<td><strong>Lighthouse · Workstation</strong> plus a <code>desktop-host</code> capability tag for peers that serve VMs; XCP-ng is optional day-2 adopted capacity.</td>
+</tr>
+<tr>
+<td>45</td>
+<td>VDI control</td>
+<td><strong>mackesd workers</strong> — a session-broker worker + a vm-lifecycle worker. The shell renders; mackesd brokers (§1/§9).</td>
+</tr>
+<tr>
+<td>46</td>
+<td>§8 envelope</td>
+<td><strong>Raise the envelope</strong> — VM desktop guests are first-class nodes; the supported node count grows to accommodate them.</td>
+</tr>
+<tr>
+<td>47</td>
+<td>Guest security</td>
+<td><strong>Full flat-trust mesh members</strong> — guests are full peers (§0-Simple). The widened blast radius is documented for operators.</td>
+</tr>
+<tr>
+<td>48</td>
+<td>v1 scope</td>
+<td><strong>Everything in v1</strong> — GPU passthrough, USB redirection, per-monitor-different-VM, live migration all in the first cut.</td>
+</tr>
+<tr>
+<td>49</td>
+<td>First milestone</td>
+<td><strong>The egui-DRM shell + chrome bar showing ONE remote desktop over the mesh</strong> (reusing existing DATACENTER/XCP-ng VMs) — proves the whole loop.</td>
+</tr>
+<tr>
+<td>50</td>
+<td>Sequencing</td>
+<td><strong>Foundation-first on the hard deps, then farm fan-out</strong> for the disjoint parts.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="resulting-architecture">Resulting architecture</h2>
+<pre><code>                MCNF 12.0 &quot;Construct&quot; — one egui shell, mesh VDI, no compositor
+  ┌──────────────────────────────────────────────────────────────────────────┐
+  │  desktop-shell (one egui binary on the DRM seat — immutable bootc spin)    │
+  │    mde-shell-egui:  thin chrome bar  ⇕expand→  Workbench                   │
+  │      session view = a FULLSCREEN VM desktop rendered as an egui texture    │
+  │      mesh-native panels:  Workbench · Files · Music · Voice                │
+  │    mde-egui:   smithay DRM/GBM + libinput runner · Style · Motion          │
+  │    mde-vdi:    ironrdp · vnc-rs → egui texture · virtio-gpu fast path ·    │
+  │                clipboard/audio/mesh-share bridges · adaptive codec         │
+  │                              │  deps point inward  ▼                       │
+  ├──────────────────────────────────────────────────────────────────────────┤
+  │  platform-services    mackesd:  session-broker worker · vm-lifecycle       │
+  │    local VMs: typed Workloads → libvirt/QEMU-KVM                           │
+  │    remote: typed verbs to the hosting peer; leader coordinates             │
+  │                              │  deps point inward  ▼                       │
+  ├──────────────────────────────────────────────────────────────────────────┤
+  │  mesh-substrate    Nebula overlay · etcd · Syncthing · CA/KDC  (unchanged) │
+  └──────────────────────────────────────────────────────────────────────────┘
+   lint: a dependency edge pointing OUTWARD (substrate→services, services→shell)
+         is a CI failure (the layered-tiers gate carries forward).
+</code></pre>
+<h3 id="crate-plan-many-small-crates-lock-43">Crate plan (many small crates, lock 43)</h3>
+<table>
+<thead>
+<tr>
+<th>Crate</th>
+<th>Role</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>mde-egui</code> <em>(landed, E12-1)</em></td>
+<td>Harness: <strong>+ the smithay DRM/GBM + libinput runner</strong>, the shared <code>Style</code>, the Motion table.</td>
+</tr>
+<tr>
+<td><code>mde-shell-egui</code></td>
+<td>The single shell: chrome bar, session view (fullscreen VM texture), panel host, login/lock, boot-to-seat.</td>
+</tr>
+<tr>
+<td><code>mde-vdi-rdp</code></td>
+<td>ironrdp → egui texture + input forward (RDP primary).</td>
+</tr>
+<tr>
+<td><code>mde-vdi-vnc</code></td>
+<td>vnc-rs → egui texture (VNC/XAPI-console fallback).</td>
+</tr>
+<tr>
+<td><code>mde-vdi-core</code></td>
+<td>Session model, adaptive codec, clipboard/audio/mesh-share bridges, protocol-agnostic surface the shell renders.</td>
+</tr>
+<tr>
+<td><code>mde-kvm</code></td>
+<td>Superseded local cloud-hypervisor broker; retained only until CONSTRUCT-CLOUD cutover deletes the replaced stack.</td>
+</tr>
+<tr>
+<td><code>mde-panel-*</code></td>
+<td>The mesh-native panels (Workbench/Files/Music/Voice) as in-shell modules reusing today's non-GUI logic.</td>
+</tr>
+<tr>
+<td><code>mackesd</code> <em>(extend)</em></td>
+<td><code>session_broker</code> + <code>vm_lifecycle</code> workers; the <code>desktop-host</code> capability.</td>
+</tr>
+<tr>
+<td>Reuse</td>
+<td><code>mde-bus</code>, typed Workload operations and projections, <code>mackes-mesh-types</code>, Nebula/etcd/Syncthing substrate.</td>
+</tr>
+<tr>
+<td>Retire</td>
+<td>the iced/libcosmic GUI crates and retired token-gate code; retain <code>mde-theme</code> only for licensed brand assets if needed.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="acceptance-criteria-epic-level-runtime-observable-per-7">Acceptance criteria (epic-level, runtime-observable per §7)</h2>
+<ol>
+<li>The Workstation <strong>boots (bootc image) straight to the egui shell on the DRM seat</strong> — no Wayland compositor, no X — and the shell renders through the shared <code>Style</code>.</li>
+<li>The <strong>thin chrome bar</strong> lists mesh peers + sessions + status and <strong>expands into the full Workbench</strong>; the mesh-control panels (Workbench/Files/Music/Voice) work live over the Bus.</li>
+<li>A <strong>remote desktop</strong> on another mesh peer (Workstation or optional adopted XCP-ng capacity) is <strong>discovered</strong>, connected over <strong>Nebula via RDP (ironrdp)</strong>, <strong>rendered as an egui texture</strong>, and is <strong>interactive</strong> (input forwarded; reserved escape chord returns to the shell). VNC/XAPI fallback works for a guest with no RDP.</li>
+<li>A <strong>local QEMU/KVM desktop instance</strong> runs through the typed Workloads host stack and its desktop renders in the shell.</li>
+<li><strong>Sessions roam:</strong> open sessions + layout persist to mesh state and reappear on a second Workstation; a disconnected VM <strong>keeps running</strong> and reconnects.</li>
+<li><strong>Clipboard + the mesh-share folder</strong> move data host⇄guest⇄mesh; <strong>audio</strong> plays (virtio-sound local / protocol remote).</li>
+<li><code>mackesd</code> runs the <strong>session-broker + vm-lifecycle</strong> workers; remote VM actions go through <strong>typed verbs</strong> to the hosting peer (no push-SSH); the leader coordinates.</li>
+<li>The <strong>layered-tiers lint</strong> passes and fails on a planted outward edge; no<br>
+   retired libcosmic/iced GUI stack or <code>mde-theme</code> token authority remains;<br>
+   About/greeter reads <code>MCNF 12.0 "Construct"</code>.</li>
+<li>v1 includes <strong>GPU passthrough, USB redirection, per-monitor-different-VM, and live migration</strong> (lock 48) — each runtime-demonstrated.</li>
+</ol>
+<h2 id="risks">Risks</h2>
+<ul>
+<li><strong>R1 — egui-on-DRM backend.</strong> No winit KMS backend exists; the smithay DRM/GBM + libinput + wgpu/GBM path is real new engineering. <em>Mitigate:</em> smithay provides the DRM/GBM/libinput primitives; scope it inside <code>mde-egui</code> with a headless-testable seam; it is far less to own than a full compositor fork.</li>
+<li><strong>R2 — QEMU/KVM display path + passthrough.</strong> CONSTRUCT-CLOUD deliberately moves the local VMM to the better-trodden libvirt/QEMU-KVM stack. <em>Mitigate:</em> pre-tooled images (virtio drivers); RDP/VNC/SPICE fallback if the virtio-gpu fast path lags; passthrough is operator-opt per host.</li>
+<li><strong>R3 — Guests as full flat-trust mesh peers (lock 47) + a raised envelope (lock 46).</strong> A Windows guest on flat trust reaches every peer/service — a large blast radius, and more nodes stress etcd/Nebula. <em>Mitigate:</em> document the widened blast radius for operators (extends ENT-12); keep guests behind default-deny inbound; revisit per-service ACLs if the envelope grows materially.</li>
+<li><strong>R4 — "Everything in v1" (lock 48).</strong> Passthrough + USB + multi-mon + migration in the first cut is a large surface. <em>Mitigate:</em> the foundation-first sequence (lock 50) lands the core loop early; advanced features fan out across the farm once the shell + <code>mde-vdi</code> exist.</li>
+<li><strong>R5 — Immutable bootc (lock 42).</strong> A new delivery model vs RPM+kickstart; VM disks + mesh state must live on the writable/state partition, not the immutable image. <em>Mitigate:</em> <code>~/Local</code> + <code>/mnt/mesh-storage</code> are state, the egui shell + stack are the image.</li>
+<li><strong>R6 — Pure-Rust remote-desktop maturity.</strong> ironrdp is strong; pure-Rust VNC (<code>vnc-rs</code>) and especially SPICE are thinner. <em>Mitigate:</em> RDP-primary (the rich path); VNC only as the universal fallback; SPICE out of scope unless needed.</li>
+</ul>
+<h2 id="out-of-scope-this-epic">Out of scope (this epic)</h2>
+<ul>
+<li>A Wayland compositor of any kind (retired; egui owns DRM) and native host apps.</li>
+<li>SPICE as a primary protocol (RDP-primary / VNC-fallback only).</li>
+<li>Per-service ACLs / zero-trust within the mesh (flat trust holds, §8 — now extended to guests).</li>
+<li>Hyperscale (the envelope is raised for guests but the platform stays workgroup-grade, not multi-tenant).</li>
+<li>Mesh substrate redesign (§1–§3 unchanged; only additive session/desktop-state + the raised node envelope).</li>
+</ul>
+<h2 id="build-sequencing-lock-50-foundation-first-then-farm-fan-out">Build sequencing (lock 50 — foundation-first, then farm fan-out)</h2>
+<ol>
+<li><strong><code>mde-egui</code> DRM runner</strong> — the winit-less smithay DRM/GBM + libinput backend (extends the landed harness).</li>
+<li><strong><code>mde-shell-egui</code></strong> on the DRM seat — chrome bar + the Workbench panel + login/lock + systemd boot-to-seat. <em>(First visible milestone.)</em></li>
+<li><strong><code>mde-vdi</code></strong> — <code>mde-vdi-rdp</code> (ironrdp→egui texture + input) + <code>mde-vdi-core</code> (session model) + the <code>mackesd</code> session-broker.</li>
+<li><strong>Remote desktop over the mesh</strong> — discover (registry+DATACENTER) → connect over Nebula → render → interact. <strong>(Lock 49: the first end-to-end milestone.)</strong> Add <code>mde-vdi-vnc</code> fallback.</li>
+<li><strong>Local libvirt/QEMU-KVM</strong> — typed Workloads lifecycle + the VDI broker overlay; fold into the Workloads surface.</li>
+<li><strong>Advanced (fan out):</strong> GPU passthrough · USB redirection · per-monitor VM · live migration · adaptive codec · clipboard/audio/mesh-share bridges.</li>
+<li><strong>Port the panels</strong> — Files/Music/Voice as in-shell modules over their existing non-GUI logic.</li>
+<li><strong>Packaging</strong> — the immutable <strong>bootc</strong> Workstation image; mesh-only set for headless roles; gh-pages channel.</li>
+<li><strong>Decommission</strong> — remove libcosmic/iced and retired token-gate tasks; preserve any licensed <code>mde-theme</code> brand assets; revise the About/version to 12.0 "Construct".</li>
+</ol>
+<h2 id="open-items-resolved">Open items — resolved</h2>
+<ul>
+<li>All 50 survey questions are locked (above). <code>E12-0</code> (governance lock) and <code>E12-1</code><br>
+  (the <code>mde-egui</code> harness) have landed; this doc <strong>re-scopes E12-2…E12-12</strong> into the<br>
+  thin-client VDI execution backlog in <code>docs/platform/WORKLIST.md</code> under the<br>
+  owning <code>WL-*</code> epics (primarily <code>WL-ARCH-008</code> and <code>WL-CRIT-006</code>).</li>
+</ul>

@@ -1,0 +1,108 @@
+<h1 id="cloud-backend-ansible-configure-automationansible">Cloud backend — Ansible configure (<code>automation/ansible/</code>)</h1>
+<p><strong>WL-ARCH-001 Phase B.</strong> The Ansible half of the cloud backend that <strong>replaces the<br>
+deleted OpenStack config plane</strong>. OpenTofu (<code>infra/tofu/cloud/</code>) <em>provisions</em> the<br>
+libvirt/KVM VMs; this tree <em>configures</em> each one by driving the existing<br>
+mackesd-written <code>/etc/mackesd/site.yml</code> convergence (SETUP-7) over a<br>
+<strong>mesh-derived dynamic inventory</strong> — no static host files, no Ansible Vault.</p>
+<p>The mackesd <code>cloud</code> worker runs this<br>
+(<code>ansible-playbook -i inventory/mesh.py playbooks/site.yml</code>) after a Tofu apply,<br>
+behind the <code>MDE_CLOUD_APPLY=1</code> operator gate.</p>
+<h2 id="layout">Layout</h2>
+<pre><code>ansible.cfg                     wires the dynamic inventory + the mde_seal lookup
+inventory/mesh.py               mesh-derived dynamic inventory (script inventory)
+plugins/lookup/mde_seal.py      the mde-seal → Ansible secrets bridge (no Vault)
+roles/cloud_vm/                 base: configure a VM via the SETUP-7 site.yml convergence
+roles/desktop_seat/             Desktop-VM: install/enable the Quasar VDI seat
+roles/service/                  Service-VM: headless systemd service(s) from a spec
+roles/app_forward/              App-only-VM: VDI app-mode forwarding (session_broker)
+roles/cuttlefish_host/          Android-VM: Cuttlefish + cvd (VNC), runs in the Debian VM
+roles/container_host/           Service-Container: Podman + Quadlet host prep (rootless)
+playbooks/site.yml              the configure entrypoint (base + per-delivery-type passes)
+tests/roster.fixture.json       a fixture roster for the offline self-test
+tests/selftest.sh               offline self-test (no live mesh / no live store)
+</code></pre>
+<h2 id="delivery-type-roles-wl-arch-006-u13">Delivery-type roles (WL-ARCH-006 / U13)</h2>
+<p>The Workloads cockpit places five delivery types, each with a real role selected by<br>
+the node's delivery group (see below):</p>
+<table>
+<thead>
+<tr>
+<th>Delivery type</th>
+<th>Group</th>
+<th>Role</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Desktop-VM</td>
+<td><code>delivery_desktop_vm</code></td>
+<td><code>desktop_seat</code></td>
+<td>Pins the Workstation role + converges its unit set (<code>mackesd role-pin</code> / <code>onboard role-provision</code>) so the DRM egui seat (<code>mde-shell-egui.service</code>) runs.</td>
+</tr>
+<tr>
+<td>Service-VM</td>
+<td><code>delivery_service_vm</code></td>
+<td><code>service</code></td>
+<td>Templates each <code>service_units</code> spec into a headless <code>/etc/systemd/system</code> unit, enables + starts it.</td>
+</tr>
+<tr>
+<td>App-only-VM</td>
+<td><code>delivery_app_vm</code></td>
+<td><code>app_forward</code></td>
+<td>Marks the VM as an app-mode provider + declares/installs its forwarded app catalog; the existing <code>session_broker</code> (universal rank-0 worker) forwards them.</td>
+</tr>
+<tr>
+<td>Android-VM</td>
+<td><code>delivery_android_vm</code></td>
+<td><code>cuttlefish_host</code></td>
+<td>Installs android-cuttlefish + runs <code>cvd start --start_vnc_server</code> inside the Debian VM.</td>
+</tr>
+<tr>
+<td>Service-Container</td>
+<td><code>delivery_service_container</code></td>
+<td><code>container_host</code></td>
+<td>Installs Podman, provisions the Quadlet drop-in dir, enables the Podman socket (rootless by default).</td>
+</tr>
+</tbody>
+</table>
+<p><code>site.yml</code> runs a BASE <code>cloud_vm</code> pass on every <code>scope:cloud</code> mesh VM first, then<br>
+the per-delivery-type pass. Roles are idempotent (guarded <code>command</code>s, native<br>
+<code>systemd</code>/<code>package</code> modules, <code>creates:</code> guards) — no <code>ignore_errors</code>.</p>
+<h2 id="dynamic-inventory-decided-stack-7">Dynamic inventory (decided-stack #7)</h2>
+<p><code>inventory/mesh.py</code> is a <code>script</code> inventory that reads the LIVE mesh roster and<br>
+groups hosts:<br>
+- node ids + role/scope tags from etcd <code>/mcnf/node-tags/&lt;id&gt;</code> (SEC-003),<br>
+- live membership from etcd <code>/mesh/peers/&lt;hostname&gt;</code> (the mackesd peer set).</p>
+<p>Groups: <code>role_&lt;role&gt;</code>, <code>scope_&lt;scope&gt;</code>, <code>mesh</code> (all), <code>cloud_vm</code> (nodes tagged<br>
+<code>scope:cloud</code> — the VMs the Tofu root provisions), and <code>delivery_&lt;type&gt;</code> per<br>
+Workloads delivery type. A node's delivery type comes from a <code>delivery:&lt;type&gt;</code> tag<br>
+line OR a <code>scope:&lt;type&gt;</code> whose value is a known delivery token (mirroring<br>
+<code>DeliveryType::as_str</code> in <code>mackes-mesh-types/src/cloud.rs</code>), so the existing<br>
+<code>MCNF_NODE_SCOPES</code> publisher works unchanged. A Fedora mesh VM is tagged<br>
+<code>scope:cloud</code> + its delivery (base pass <strong>and</strong> specialization); an <code>android_vm</code> is<br>
+a Debian Cuttlefish VM that is NOT a mackesd mesh node, so it carries only its<br>
+delivery tag and is intentionally absent from <code>cloud_vm</code>. Each host's<br>
+<code>ansible_host</code> is its mesh hostname, reached over the Nebula overlay via mesh DNS.</p>
+<p>Roster source: <code>MESH_INVENTORY_FIXTURE=&lt;json&gt;</code> (tests / offline) wins; otherwise<br>
+etcd at <code>MCNF_ETCD</code> or the first <code>/etc/mackesd/etcd-endpoints</code>. An unreachable<br>
+store with no fixture yields an empty-but-valid inventory (fail-soft, honest).</p>
+<pre><code class="language-sh">cd automation/ansible
+MESH_INVENTORY_FIXTURE=tests/roster.fixture.json ansible-inventory --list
+ansible-inventory --graph        # live: reads etcd
+</code></pre>
+<h2 id="secrets-mde-seal-decided-stack-8-no-vault">Secrets (mde-seal, decided-stack #8 — NO Vault)</h2>
+<p><code>plugins/lookup/mde_seal.py</code> resolves an age-sealed secret from the mesh store at<br>
+run time — the SAME store the Tofu external data source reads:</p>
+<pre><code class="language-yaml">join_token: &quot;{{ lookup('mde_seal', 'nebula-join-token') }}&quot;   # no_log the task
+</code></pre>
+<h2 id="self-test-offline-no-live-mesh">Self-test (offline — no live mesh)</h2>
+<pre><code class="language-sh">bash automation/ansible/tests/selftest.sh          # full harness
+python3 automation/ansible/inventory/mesh.py --selftest   # inventory groups only
+</code></pre>
+<p>Proves <code>mesh.py --selftest</code> (a synthetic roster → role/scope/cloud_vm +<br>
+<code>delivery_&lt;type&gt;</code> group membership, with the android_vm excluded from <code>cloud_vm</code>),<br>
+the inventory groups the fixture roster, <code>playbooks/site.yml</code> passes<br>
+<code>ansible-playbook --syntax-check</code>, and the <code>mde_seal</code> lookup resolves a fixture<br>
+secret through a stubbed store. When ansible is absent on the builder it falls<br>
+back to <code>py_compile</code> + <code>bash -n</code> (still exercised above).</p>

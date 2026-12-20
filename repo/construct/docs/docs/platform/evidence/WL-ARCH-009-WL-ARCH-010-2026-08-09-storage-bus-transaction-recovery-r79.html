@@ -1,0 +1,58 @@
+<h1 id="wl-arch-009-wl-arch-010-storage-bus-transaction-recovery-r79">WL-ARCH-009 / WL-ARCH-010 — Storage Bus transaction recovery (r79)</h1>
+<p>Date: 2026-08-09</p>
+<p>Farm: BigBoy <code>172.20.0.130</code>, slot <code>storage-bus-r79</code></p>
+<h2 id="production-semantics">Production semantics</h2>
+<ul>
+<li>The storage worker no longer freezes an optional Bus root at startup. Each cycle and publication phase opens a fresh transaction against the explicit test root, or the current default root followed by canonical <code>mde_bus::SYSTEM_BUS_ROOT</code>. A late Bus and a same-path <code>index.sqlite</code> replacement are therefore visible to the same worker.</li>
+<li>Bus activation identifies the index by device/inode and atomically tail-primes both physical and virtual transient mutation topics. Failure to open, read either tail, or verify the final identity leaves the index and both cursors inactive, so retained destructive commands cannot replay when a Bus appears later.</li>
+<li>Runtime reads stage the complete virtual-lane preflight and physical action batch before physical authorization or effects. Open/list/identity errors defer the whole sweep instead of masquerading as an empty lane.</li>
+<li>The existing storage authority is unchanged: signed mutation authorization, typed device arming, live-topology drift validation, protected-device/in-use interlocks, bounded queue execution, and UDisks2 execution remain the gates around physical effects.</li>
+<li>Per-operation progress and the resulting topology projection are staged as an in-memory pending commit. Strict Bus writes and identity checks must succeed before the physical cursor advances. A write fault retains the pending result and retries publication without rerunning the already-authorized storage operation; replacement during correction resets the output position and corrects the complete result into the new index.</li>
+<li>Heartbeat/replacement snapshots are staged before opening their publication transaction. <code>last_at</code> advances only after a successful write and stable-index check. Typed UDisks unavailability remains an honest published backend state, while Bus unavailability remains a deferred transaction.</li>
+<li>The run loop performs an immediate attempt and then retries on the existing bounded poll interval, with shutdown remaining selectable while the Bus is absent or unopenable.</li>
+</ul>
+<h2 id="focused-hostile-coverage">Focused hostile coverage</h2>
+<ul>
+<li><code>storage_recovers_late_and_replaced_bus_without_replaying_retained_apply</code>: starts with an unopenable root, activates a late Bus without replaying its retained apply, executes its first forward apply, then replaces <code>index.sqlite</code> at the same path and repeats the retained/forward assertions.</li>
+<li><code>action_read_failure_is_effect_free_and_preserves_cursor_for_retry</code>: lets the sibling-lane preflight complete, fails the final physical action read, proves zero executor/cursor/pending effects, then proves corrected-forward processing.</li>
+<li><code>publication_failure_keeps_pending_cursor_and_retries_without_repeating_apply</code>: fails the first required result write after one physical execution, proves the cursor remains uncommitted, then publishes the exact pending result with no second execution.</li>
+<li>Existing exact tests retain authorization/replay-ledger rejection, typed unavailable-state publication, and shutdown behavior.</li>
+</ul>
+<h2 id="verification">Verification</h2>
+<p>The farm helper explicitly selected and synchronized the requested BigBoy slot:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.130 \
+MCNF_BUILD_SLOT=storage-bus-r79 \
+install-helpers/xcp-build.sh sync
+# exit 0
+</code></pre>
+<p>The final source was run in that warmed slot with each operation-impacting filter separately and <code>--exact --nocapture</code>:</p>
+<pre><code class="language-text">cargo test -p mackesd --features async-services \
+  workers::storage::tests::&lt;test-name&gt; -- --exact --nocapture
+
+storage_recovers_late_and_replaced_bus_without_replaying_retained_apply ... ok
+action_read_failure_is_effect_free_and_preserves_cursor_for_retry ... ok
+publication_failure_keeps_pending_cursor_and_retries_without_repeating_apply ... ok
+hostile_storage_applies_never_reach_the_executor ... ok
+unavailable_backend_publishes_typed_state ... ok
+tick_loop_exits_on_shutdown ... ok
+# loop exit 0; every invocation: 1 passed, 0 failed
+</code></pre>
+<p>Formatting and scoped integrity:</p>
+<pre><code class="language-text">rustfmt --edition 2021 crates/mesh/mackesd/src/workers/storage.rs
+rustfmt --edition 2021 --check crates/mesh/mackesd/src/workers/storage.rs
+# exit 0 on BigBoy
+
+git diff --check -- crates/mesh/mackesd/src/workers/storage.rs
+# exit 0 locally
+</code></pre>
+<p>The first exact compile found a <code>Persist</code> guard crossing an await and making the worker future non-<code>Send</code>; the final implementation uses short-lived synchronous Bus phases and the rerun compiled and passed. BigBoy free space fell below the farm helper's resync floor after the cold build, so subsequent final-source transfers reused the already-synchronized explicit slot rather than initiating another broad sync. Committed <code>HEAD</code> copies of unrelated concurrently dirty worker files were used only inside this disposable farm slot to isolate storage compilation; no local unrelated file was changed.</p>
+<h2 id="residual-effect-boundary">Residual effect boundary</h2>
+<ul>
+<li>Physical storage mutation and Bus publication cannot be one atomic transaction. The existing durable <code>ActionAuthorizer</code> replay ledger prevents an accepted signed apply from executing again, and same-process pending output corrects forward after write failure. A process death after a physical operation but before its in-memory progress/snapshot commit can lose that exact per-operation progress row; later topology publication reports authoritative current state, but it cannot reconstruct the exact interrupted result stream.</li>
+<li><code>virtual_storage.rs</code> was outside this slice's permitted write scope. The outer storage loop now requires a successful strict preflight, atomically tail-primes its transient lane per index, and does not commit its outer cursor across replacement. The nested virtual worker still owns legacy internal effect/publication ordering, including best-effort publication; a fault after preflight inside that nested tick remains outside r79's corrected transaction boundary.</li>
+<li>Existing post-apply workload-pool layout reconciliation remains a separately logged best-effort follow-up. This slice did not weaken or broaden any destructive-action gate to make that follow-up atomic.</li>
+</ul>
+<h2 id="hash">Hash</h2>
+<pre><code class="language-text">c9de624da6200999b7611790fd92ebee045775ea37022319e0654c174f33a56f  crates/mesh/mackesd/src/workers/storage.rs
+</code></pre>
+<p>No WORKLIST edit, commit, or push was performed.</p>

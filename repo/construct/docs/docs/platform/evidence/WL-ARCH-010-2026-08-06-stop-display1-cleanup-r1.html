@@ -1,0 +1,44 @@
+<h1 id="wl-arch-010-terminal-stop-releases-display1-immediately-2026-08-06">WL-ARCH-010 — terminal Stop releases Display1 immediately (2026-08-06)</h1>
+<p>Status: implementation slice complete; WL-ARCH-010 remains <code>Remaining</code> because<br>
+live QEMU Display1/KMS, adapter recovery, caller migration, and Dell/seat-15<br>
+acceptance are still open.</p>
+<h2 id="invariant">Invariant</h2>
+<p>The sole typed Workload actuator owns the node-local Display1 runtime. A normal<br>
+terminal Stop must release that runtime at completion; lease expiry remains a<br>
+crash/restart safety net rather than the normal Stop cleanup mechanism.</p>
+<h2 id="implementation">Implementation</h2>
+<ul>
+<li><code>crates/mesh/mackesd/src/workers/workload_compute.rs</code> adds the production<br>
+<code>SystemWorkloadActuator::stopped_outcome</code> path. It removes the workload's<br>
+  attachment from the actuator map and returns the existing typed terminal<br>
+  projection (<code>Completed</code>, <code>Stopped</code>, <code>Unavailable</code>) with no attachment.</li>
+<li>The stopped/non-running observation branch uses this helper, so dropping the<br>
+  final runtime closes the listener and removes the node-local Unix socket as<br>
+  part of the existing runtime <code>Drop</code> path.</li>
+<li>The focused regression creates an actual Display1 attachment, invokes the<br>
+  production Stop outcome path, and proves the socket and attachment are gone.<br>
+  This keeps cleanup inside the Workload authority and does not create a<br>
+  second journal, worker, or presentation authority.</li>
+</ul>
+<h2 id="farm-verification">Farm verification</h2>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.50 MCNF_BUILD_SLOT=arch010-stop-cleanup-focused-r4 \
+  install-helpers/xcp-build.sh cargo test -p mackesd --features async-services \
+  --lib workers::workload_compute::tests::stopped_workload_releases_display1_runtime_immediately \
+  -- --nocapture
+</code></pre>
+<ul>
+<li><code>.50</code> focused regression: <strong>1 passed, 0 failed</strong>; 4,407 tests filtered out.</li>
+<li>BigBoy <code>.130</code> full <code>workers::workload_compute</code> module: <strong>22 passed, 0<br>
+  failed</strong>; 4,386 tests filtered out.</li>
+<li>The farm emitted the crate's existing warning set; no failure was caused by<br>
+  this slice. The local host has no Rust/rustfmt installation, so compilation<br>
+  and tests ran on the farm.</li>
+</ul>
+<h2 id="source-hash">Source hash</h2>
+<pre><code class="language-text">0f4d5f2965c0d8b901681028107d4227f9cde5a3d23969e73734a0f56c2af9f1  crates/mesh/mackesd/src/workers/workload_compute.rs
+</code></pre>
+<h2 id="open-acceptance">Open acceptance</h2>
+<p>This proves fixture-backed terminal cleanup, not live QEMU Display1/KMS scanout<br>
+or Dell acceptance. Live adapter recovery, libvirt/Quadlet recovery, caller<br>
+migration, crash/restart proof, seat-15 acceptance, and the remaining Workload<br>
+adapters stay open under WL-ARCH-010.</p>

@@ -1,0 +1,41 @@
+<h1 id="wl-arch-009-reconcile-failure-backoff-r516">WL-ARCH-009 reconcile failure backoff — r516</h1>
+<h2 id="acceptance-link">Acceptance link</h2>
+<p>This closes a concrete portion of WL-ARCH-009 S4, whose deliverable explicitly<br>
+requires <code>shutdown, queue, retry, watchdog, and cgroup tests</code> and whose done<br>
+condition requires all six groups to <code>start/stop/recover under declared
+budgets</code>. The reconcile worker previously retried a persistently unavailable or<br>
+corrupt store every healthy 30-second cadence forever. That was an unbounded<br>
+failure retry budget, not speculative cleanup.</p>
+<p>Consecutive failed reconcile ticks now back off from 30 seconds through 60,<br>
+120, and 240 seconds to a five-minute cap. Arithmetic saturates for hostile<br>
+failure counts, shutdown continues to interrupt every wait, and the first<br>
+successful tick resets the failure generation so a later outage starts at the<br>
+normal cadence.</p>
+<p>This does not duplicate the generation ownership landed in <code>7d372caf</code>.<br>
+<code>spawn_reconcile_worker_rejects_duplicate_live_generation_and_releases_on_exit</code><br>
+covers exclusive process-local ownership. The existing<br>
+<code>spawn_reconcile_worker_exits_when_shutdown_flips</code> and<br>
+<code>interruptible_sleep_returns_when_flag_flips_mid_sleep</code> tests cover healthy<br>
+shutdown and wait interruption. None covered consecutive failed ticks, delay<br>
+growth, the retry cap, overflow, or recovery reset.</p>
+<h2 id="farm-verification">Farm verification</h2>
+<ul>
+<li><code>.196</code> (<code>172.20.0.196</code>), workspace<br>
+<code>magic-mesh-farm-arch009-reconcile-backoff-test-reroute</code>:<br>
+<code>cargo test -p mackesd reconcile_failure_backoff_is_exponential_bounded_and_restart_safe -- --nocapture</code><br>
+  passed 1/1 with 4,959 filtered out.</li>
+<li><code>.170</code> (<code>172.20.0.170</code>), workspace<br>
+<code>magic-mesh-farm-arch009-reconcile-backoff-clippy-final</code>:<br>
+<code>cargo clippy -p mackesd --lib -- -D warnings</code> passed.</li>
+<li><code>.90</code> (<code>172.20.0.90</code>), workspace<br>
+<code>magic-mesh-farm-arch009-reconcile-backoff-fmt</code>:<br>
+<code>rustfmt --edition 2021 --check crates/mesh/mackesd/src/worker.rs</code> passed.</li>
+<li><code>git diff --check</code> passed.</li>
+</ul>
+<p>The stale <code>.50</code> copy was terminated by exact process identity after contention<br>
+was discovered and is excluded from evidence. BigBoy was not used.</p>
+<h2 id="remaining-acceptance">Remaining acceptance</h2>
+<p>ARCH-009 still requires first-release package integration and the deferred<br>
+post-release one-node process/cgroup census, crash and Bus-loss recovery,<br>
+bounded snapshot convergence, Workers/Action Console route ownership, and<br>
+installed-seat corrected-forward proof.</p>

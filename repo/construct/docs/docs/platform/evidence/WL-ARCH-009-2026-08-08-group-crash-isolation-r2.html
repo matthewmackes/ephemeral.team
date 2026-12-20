@@ -1,0 +1,140 @@
+<h1 id="wl-arch-009-grouped-daemon-crash-isolation-2026-08-08">WL-ARCH-009 grouped-daemon crash isolation — 2026-08-08</h1>
+<p>One grouped daemon failure no longer deactivates <code>mackesd.target</code> or restarts<br>
+otherwise-healthy groups. The RPM upgrade path also restarts an already-active<br>
+grouped target after replacing its binary and unit relationships.</p>
+<h2 id="release-21-failure-and-root-cause">Release 21 failure and root cause</h2>
+<p>An authorized live <code>SIGKILL</code> of <code>mackesd-integrations.service</code> on Dell Release<br>
+21 changed all six process PIDs. The pre-crash PIDs were control <code>25802</code>,<br>
+observation <code>26032</code>, actions <code>26025</code>, data <code>26030</code>, compute <code>26181</code>, and<br>
+integrations <code>26037</code>. The journal recorded integrations failing, followed by<br>
+<code>mackesd.target</code> stopping and <code>PartOf=mackesd.target</code> propagating that stop to<br>
+the five healthy groups.</p>
+<p>The target used <code>Requires=</code> for every grouped service, and the five non-control<br>
+services used <code>Requires=mackesd-control.service</code>. Those requirement edges made<br>
+an individual process failure a target-wide failure. They now use <code>Wants=</code> with<br>
+the existing <code>After=</code> ordering; <code>nebula.service</code> remains a required substrate.<br>
+The source validator rejects either crash-cascade relationship and includes a<br>
+hostile self-test fixture.</p>
+<p>Release 22 package inspection then found that an active grouped target was not<br>
+restarted during upgrade. Release 23 records whether <code>mackesd.target</code> was<br>
+active and <code>try-restart</code>s it after package setup, ensuring the replacement<br>
+binary and dependency graph are actually live. The package activation gate now<br>
+enforces that ordering.</p>
+<h2 id="farm-and-artifact-verification">Farm and artifact verification</h2>
+<ul>
+<li>Machine 9 (<code>172.20.0.50</code>), slot <code>arch009-upgrade-contract-r2</code>: the RPM seat<br>
+  activation contract and extracted shell syntax passed.</li>
+<li>Machine 193 (<code>172.20.0.90</code>), slot <code>arch009-boundary-r2</code>: process-boundary<br>
+  self-test and source validation passed.</li>
+<li>Earlier package gates in slots <code>arch009-crash-isolation-rpm-r1</code> and<br>
+<code>arch009-crash-isolation-contract-r1</code> passed grouped base/server/lighthouse<br>
+  payload and upgrade-lifecycle checks.</li>
+<li>BigBoy (<code>172.20.0.130</code>), slot <code>arch009-release22-f44-r1</code>, produced Fedora 44<br>
+<code>magic-mesh-12.1.6-23.x86_64.rpm</code> at 85.6 MiB. Its SHA-256 is<br>
+<code>9ffcba3861aaad07098dfea64215d6a407a0e2212261b858f77846f2c6c29148</code>.<br>
+  The Fedora base was tag-pinned rather than digest-pinned, so this is an<br>
+  engineering live-proof artifact, not a reproducible production release.</li>
+<li>The RPM payload contains all six grouped units and the target with the new<br>
+<code>Wants=</code> edges. Its scriptlet contains active-target capture and the ordered<br>
+  grouped-target restart. The seat transaction test passed before installation.</li>
+</ul>
+<h2 id="live-corrected-forward-proof">Live corrected-forward proof</h2>
+<p>Dell was offline (<code>No route to host</code>) for corrected-package deployment, so the<br>
+same physical Fedora 44 Workstation proof ran on seat 15,<br>
+<code>Basement-Test-Workstation</code> (<code>172.20.0.15</code>). It upgraded from Release 21 to<br>
+Release 23. The package-owned upgrade restart changed all six old PIDs, all six<br>
+services returned active, <code>mackesd.target</code> remained active, and <code>rpm -V
+magic-mesh</code> produced no output.</p>
+<p>An integrations crash produced this exact isolation matrix:</p>
+<table>
+<thead>
+<tr>
+<th>Group</th>
+<th>Before PID/restarts</th>
+<th>After PID/restarts</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>control</td>
+<td><code>288251 / 0</code></td>
+<td><code>288251 / 0</code></td>
+</tr>
+<tr>
+<td>observation</td>
+<td><code>288449 / 0</code></td>
+<td><code>288449 / 0</code></td>
+</tr>
+<tr>
+<td>actions</td>
+<td><code>288440 / 0</code></td>
+<td><code>288440 / 0</code></td>
+</tr>
+<tr>
+<td>data</td>
+<td><code>288442 / 0</code></td>
+<td><code>288442 / 0</code></td>
+</tr>
+<tr>
+<td>compute</td>
+<td><code>288445 / 0</code></td>
+<td><code>288445 / 0</code></td>
+</tr>
+<tr>
+<td>integrations</td>
+<td><code>288447 / 0</code></td>
+<td><code>291790 / 1</code></td>
+</tr>
+</tbody>
+</table>
+<p>A subsequent control crash recovered in six seconds while retaining every<br>
+worker process:</p>
+<table>
+<thead>
+<tr>
+<th>Group</th>
+<th>Before PID/restarts</th>
+<th>After PID/restarts</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>control</td>
+<td><code>292633 / 0</code></td>
+<td><code>296764 / 1</code></td>
+</tr>
+<tr>
+<td>observation</td>
+<td><code>288449 / 0</code></td>
+<td><code>288449 / 0</code></td>
+</tr>
+<tr>
+<td>actions</td>
+<td><code>288440 / 0</code></td>
+<td><code>288440 / 0</code></td>
+</tr>
+<tr>
+<td>data</td>
+<td><code>288442 / 0</code></td>
+<td><code>288442 / 0</code></td>
+</tr>
+<tr>
+<td>compute</td>
+<td><code>288445 / 0</code></td>
+<td><code>288445 / 0</code></td>
+</tr>
+<tr>
+<td>integrations</td>
+<td><code>291790 / 1</code></td>
+<td><code>291790 / 1</code></td>
+</tr>
+</tbody>
+</table>
+<p>After both crashes, the target and every group were active, an explicit<br>
+<code>mesh-health.service</code> pass succeeded, no grouped service was failed, and RPM<br>
+verification remained clean.</p>
+<h2 id="remaining-acceptance-gap">Remaining acceptance gap</h2>
+<p>The S4 group-crash isolation and active-upgrade portions are proven on one live<br>
+physical seat. Complete ownership/provider assignment, optional-worker<br>
+quiescence, declared cgroup/resource refusal across all six groups, responsive<br>
+Workers captures, and fleet convergence remain; ARCH-009 stays <code>Remaining</code>.</p>

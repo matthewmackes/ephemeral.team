@@ -1,0 +1,96 @@
+<h1 id="maps-location-world-class-built-for-purpose-build-plan">Maps &amp; Location → world-class, built-for-purpose — build plan</h1>
+<p>Grounded scope from a read-only investigation (2026-07-22) of<br>
+<code>crates/desktop/mde-maps-location-egui/</code> (<code>model.rs</code> 2966L, <code>view.rs</code> 5426L, <code>car_status.rs</code>,<br>
+<code>airspace.rs</code>) + the shell embed in <code>mde-shell-egui/src/main.rs</code>. Data flows:<br>
+<code>simulated()</code> fixture (<code>model.rs:140</code>) → <code>refresh_from_bus()</code> (<code>model.rs:467</code>) folds the retained<br>
+<code>state/vehicle/&lt;node&gt;</code> mirror via <code>refresh_from_vehicle()</code> (<code>model.rs:345</code>), called every frame by<br>
+the shell (<code>main.rs:1445-1449</code>). Wire GPS = <code>mackes_mesh_types::vehicle::GpsFix</code>; indoors it is the<br>
+honest sparse case (<code>fix_type="no-fix"</code>, <code>satellites=0</code>, <code>hdop=99</code>, <code>lat/lon=0</code>).</p>
+<p><strong>DECISIVE RENDER CONSTRAINT:</strong> the DRM seat runs <strong><code>egui_glow</code> (GLES)</strong>, windowed runs <code>wgpu</code><br>
+(<code>mde-egui/Cargo.toml</code>). A wgpu paint-callback vector map would only work windowed and silently<br>
+break the in-vehicle seat. → basemap MUST be <strong>raster tiles → egui texture</strong> (a plain textured<br>
+quad works on both backends). Reject wgpu-vector for v1.</p>
+<h2 id="root-cause-of-looks-like-fake-data-the-dominant-one-is-not-sparse-data">Root cause of "looks like fake data" (the dominant one is NOT sparse data)</h2>
+<ul>
+<li><strong>1a (dominant):</strong> <code>LocationManager::simulated()</code> seeds ALL sources — including the PRIMARY<br>
+<code>Mg90Gnss</code> — at a hard-coded Pittsburgh fix (<code>40.4406,-79.9959</code>, 27mph, "US-30 W", "patrol<br>
+  staging", ETA "14:32", "Heavy rain…") (<code>model.rs:1764-1775</code>, <code>959-969</code>). <code>drive_hud()</code> paints<br>
+  that fake route UNCONDITIONALLY every frame (<code>view.rs:585-648</code>), and **Car Mode drops the header</li>
+<li>tab-rail** (<code>view.rs:62-77</code>) — the only "simulated" markers. So Car Mode shows a full guided<br>
+  route to a fake destination with zero "this is fixture" signal.</li>
+<li><strong>1b:</strong> the map chevron honestly gates on <code>has_fix()</code> ("Acquiring GPS" — already good,<br>
+<code>view.rs:610-618</code>), but the <code>CarStatus</code> instrument strip does NOT (<code>car_status.rs:190-260</code>):<br>
+  unfixed GPS renders <code>0.0000</code> coords, <code>0°</code>, <code>0</code> sats, fabricated <code>495 m</code> accuracy; and the<br>
+<strong><code>bars(0)==5</code> bug</strong> (<code>0 &gt;= -70</code>, <code>car_status.rs:295-305</code>) shows an absent cell signal as FULL<br>
+  bars. Empty carrier/latency/loss don't <code>empty_dash</code>.</li>
+</ul>
+<h2 id="prioritized-build-units">Prioritized build units</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Unit</th>
+<th>Crate(s)</th>
+<th>Effort</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>P0</strong></td>
+<td><strong>Sparse-data honesty pass</strong> — gate <code>CarStatus</code> GPS/cell tiles on <code>has_fix</code>/empty → <code>"—"</code>/"No fix"; fix <code>bars(0)=5</code>; add idle-Drive (no-route) state; un-hideable "SIMULATED" ribbon in Car Mode; retire fixture coords from the primary source when no live mirror</td>
+<td>maps (<code>car_status.rs</code>,<code>view.rs</code>,<code>model.rs</code>)</td>
+<td>S–M (2–3d)</td>
+<td>Kills "looks fake", <strong>no new deps</strong></td>
+</tr>
+<tr>
+<td><strong>P0</strong></td>
+<td><strong>Mode-button fix</strong> — direct labeled Car↔Desktop toggle, distinct glyph, de-conflict the lower-right corner vs the maps FAB stack</td>
+<td>shell <code>main.rs</code> (<code>mount_layout_profile_control</code>/<code>layout_mode_*</code>) + maps <code>view.rs</code> FAB placement</td>
+<td>S (&lt;1d)</td>
+<td>Not dead code — a UX/corner-collision + "single tap only opens a menu" problem. 5s press-hold also opens it (undiscoverable).</td>
+</tr>
+<tr>
+<td><strong>P1</strong></td>
+<td><strong>Address entry UI</strong> — real <code>egui::TextEdit</code> in <code>show_destination_search</code> (<code>view.rs:1223</code>, currently click does nothing), live results, add <code>lat/lon</code> to <code>Destination</code></td>
+<td>maps <code>view.rs</code>,<code>model.rs</code></td>
+<td>S–M (1–2d)</td>
+<td>Removes "cannot enter addresses"</td>
+</tr>
+<tr>
+<td><strong>P1</strong></td>
+<td><strong>Offline geocoder</strong> — bundled SQLite <strong>FTS5</strong> gazetteer via <code>rusqlite</code> (already in-tree) behind the <code>ProviderContract</code> seam (<code>model.rs:935</code>); house-number/street match. (Full Nominatim=PostGIS, reject.)</td>
+<td>maps + <code>client_data_dir</code></td>
+<td>M (2–4d)</td>
+<td>+ region pipeline</td>
+</tr>
+<tr>
+<td><strong>P2</strong></td>
+<td><strong>Raster basemap</strong> — MBTiles(<code>rusqlite</code>) or <code>pmtiles</code>; Web-Mercator <code>(z,x,y)</code> math; decode via in-tree <code>image</code>; cache via the <code>carbon_texture</code> pattern (<code>mde-egui/carbon.rs:316</code>); replace the procedural grid/road splines (<code>view.rs:2091-2113</code>) in <code>paint_map_scene</code>, keep chevron/route on top</td>
+<td>maps + <code>mde-egui</code></td>
+<td>M (3–5d)</td>
+<td>RASTER (glow+wgpu), NOT wgpu-vector</td>
+</tr>
+<tr>
+<td><strong>P3</strong></td>
+<td><strong>Offline region-build tooling</strong> (shared by P1+P2): OSM extract → styled dark raster MBTiles + gazetteer DB per region → <code>client_data_dir/maps/&lt;region&gt;.*</code></td>
+<td>tooling</td>
+<td>M</td>
+<td>One-time pipeline</td>
+</tr>
+<tr>
+<td>Later</td>
+<td>Real offline routing (Valhalla) + optional mesh geocode service over the Bus (<code>action/geocode</code>→<code>state/geocode</code>)</td>
+<td>—</td>
+<td>L</td>
+<td>True turn-by-turn / fleet gazetteer</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Reusable seams:</strong> texture cache <code>mde-egui/src/carbon.rs:316</code>; storage dir <code>mde-bus/src/lib.rs:103</code>;<br>
+SQLite <code>rusqlite</code> (<code>mde-bus/src/persist.rs</code>); <code>image</code> decode (in-tree); wire registry<br>
+<code>mackes-mesh-types</code> for any meshed geocode/route.</p>
+<p><strong>Serialization note:</strong> P0-sparse / P1-address / P2-basemap all touch maps <code>view.rs</code>+<code>model.rs</code> →<br>
+they SERIALIZE (a pipeline, not a fan-out). The shell half of P0-mode-button parallelizes; its maps<br>
+<code>view.rs</code> FAB de-conflict serializes with the others. The 2026-07-22 "Advanced menu + floating<br>
+buttons" operator directives land first (also <code>view.rs</code>/<code>model.rs</code>), then this pipeline.</p>

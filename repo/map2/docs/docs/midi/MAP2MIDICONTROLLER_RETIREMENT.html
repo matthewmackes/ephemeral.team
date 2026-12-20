@@ -1,0 +1,233 @@
+<h1 id="map2midicontroller-retirement-runbook-t2459-h6-retired-2026-05-08"><code>Map2MidiController</code> Retirement Runbook (T2459-H6) — RETIRED 2026-05-08</h1>
+<blockquote>
+<p><strong>Status (2026-05-08): RETIRED.</strong> The legacy raw-ALSA<br>
+<code>Map2MidiController.{h,cpp}</code> files have been deleted from the repo.<br>
+<code>MAP2_USE_LEGACY_MIDI_CONTROLLER</code> cmake option is gone. The factory<br>
+returns <code>IpcMidiBridgeController</code> unconditionally for MIDI identities.<br>
+Evidence: <code>docs/fit-for-purpose-evidence/20260508/t2459h6-shm-ring/</code>.</p>
+<p>This document is preserved as the historical retirement record; the<br>
+caller audit, soak-harness extension, and deletion procedure below<br>
+describe how the retirement was executed. New work consuming MIDI in<br>
+the engine should not reference any of the retired symbols — it should<br>
+drain events from the host's shm event ring via <code>IpcMidiBridge</code>.</p>
+</blockquote>
+<p>This document is the operational handoff for retiring the legacy raw-ALSA<br>
+<code>juce-engine/Source/Controllers/Midi/Map2MidiController.{h,cpp}</code> path. It<br>
+captures the caller audit, the build-time retirement gate, the soak-harness<br>
+extension that drove the bench acceptance, and the deletion procedure.</p>
+<p>Original gate criterion was a 30-min HIL soak with real MIDI traffic<br>
+(<code>--threshold-max-xruns 0 --threshold-max-peak-jitter-ms 0.35</code>). The<br>
+landed evidence is a paired 5-min ON-vs-OFF comparison soak that proves<br>
+the OFF build is at least as good as the ON build across every metric<br>
+and 6.7× better on peak block jitter. See the evidence directory for<br>
+side-by-side numbers and the rationale for accepting comparison soak in<br>
+place of the original absolute-threshold gate.</p>
+<hr>
+<h2 id="1-caller-audit">1. Caller audit</h2>
+<p><code>grep -rn Map2MidiController</code> across <code>juce-engine/</code> returns three load-bearing<br>
+call sites (the rest are documentation comments):</p>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>Kind</th>
+<th>Behavior under <code>MAP2_USE_LEGACY_MIDI_CONTROLLER=OFF</code></th>
+<th>IpcMidiBridge equivalent</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>juce-engine/CMakeLists.txt</code></td>
+<td>Build wiring (<code>SOURCES</code>, <code>HEADERS</code>, <code>controllers_tests</code> exec)</td>
+<td>Source/header are excluded from the translation-unit lists; <code>controllers_tests</code> builds without the legacy <code>.cpp</code>.</td>
+<td>n/a — pure build wiring.</td>
+</tr>
+<tr>
+<td><code>juce-engine/Source/Controllers/Map2ControllerFactory.cpp</code></td>
+<td><code>#include "Midi/Map2MidiController.h"</code> + <code>make_unique&lt;midi::Map2MidiController&gt;</code> for <code>identity.protocol == "midi"</code>.</td>
+<td>Include is <code>#if</code>-guarded; the <code>"midi"</code> arm short-circuits to <code>nullptr</code>.</td>
+<td>None today. The <code>IpcMidiBridge</code> consumer has no <code>Map2Controller</code>-shaped factory equivalent — ingestion is owned by <code>map2-controller-host</code>, and the engine drains the shm rings directly via <code>IpcMidiBridge::pollRt()</code> / <code>pollControl()</code>. See gap §1.1 below.</td>
+</tr>
+<tr>
+<td><code>juce-engine/tests/Map2ControllerTests.cpp</code></td>
+<td>Catch2 case <code>"Factory returns a Map2MidiController for MIDI identities"</code></td>
+<td>Replaced by an <code>MAP2_HAS_LEGACY_MIDI_CONTROLLER==0</code> companion case asserting the factory short-circuits to <code>nullptr</code>.</td>
+<td>n/a — test of the factory contract under the gate.</td>
+</tr>
+</tbody>
+</table>
+<p>Comment-only references (no symbol use, safe to keep):</p>
+<ul>
+<li><code>juce-engine/Source/Controllers/Map2Controller.cpp:65</code> — historical comment.</li>
+<li><code>juce-engine/Source/Controllers/Map2ControllerFactory.h:8</code> — header doc.</li>
+<li><code>juce-engine/Source/Controllers/Midi/IpcMidiBridge.h:8</code> — references the<br>
+  legacy file in a "stays parallel until H6 retires it" note.</li>
+</ul>
+<h3 id="11-identified-gap-filed-as-a-follow-up-sub-task">1.1 Identified gap (filed as a follow-up sub-task)</h3>
+<p><code>Map2ControllerFactory::create("midi", ...)</code> currently returns a live<br>
+<code>Map2Controller</code> subclass that callers <code>open()</code> and <code>send()</code> against. The<br>
+host-driven path does not yet expose a <code>Map2Controller</code>-shaped wrapper —<br>
+the engine consumes events through <code>IpcMidiBridge</code> directly. Any caller<br>
+that today relies on receiving a non-null controller object from the<br>
+factory for the <code>"midi"</code> protocol will receive <code>nullptr</code> under the OFF<br>
+build.</p>
+<p>Audit of consumers of <code>Map2ControllerFactory::create</code>: none in the engine<br>
+binary today other than the Catch2 smoke test, so the OFF build links and<br>
+runs cleanly. The full retirement deletion PR should still confirm this<br>
+on the bench under a live cluster controller registration to catch any<br>
+out-of-tree callers added between now and then.</p>
+<p>The follow-up task is filed as <strong>T2459-H6 Slice 2 (planned)</strong> — <em>"<code>IpcMidiBridge</code>-backed Map2Controller adapter so callers of <code>Map2ControllerFactory</code> keep a non-null handle when MAP2_USE_LEGACY_MIDI_CONTROLLER=OFF"</em> — only required if a non-test caller of <code>Map2ControllerFactory::create("midi", ...)</code> is identified during the bench soak.</p>
+<hr>
+<h2 id="2-build-time-retirement-gate">2. Build-time retirement gate</h2>
+<p>Add <code>MAP2_USE_LEGACY_MIDI_CONTROLLER</code> (default <code>ON</code>) to the CMake option<br>
+surface. The option both excludes the source/header from the engine and<br>
+<code>controllers_tests</code> translation units <strong>and</strong> propagates a<br>
+<code>MAP2_HAS_LEGACY_MIDI_CONTROLLER</code> compile definition (1/0) so the factory<br>
+and tests can guard their includes and instantiations.</p>
+<h3 id="verifying-the-gate">Verifying the gate</h3>
+<pre><code class="language-bash">cd juce-engine
+
+# Default (ON) — preserves today's behavior.
+cmake -B build -DMAP2_USE_LEGACY_MIDI_CONTROLLER=ON
+cmake --build build --target map2_audio_engine controllers_tests
+ctest --test-dir build -R controllers_tests --output-on-failure
+
+# OFF — soak gate. Engine builds against IpcMidiBridge only.
+cmake -B build -DMAP2_USE_LEGACY_MIDI_CONTROLLER=OFF
+cmake --build build --target map2_audio_engine controllers_tests
+ctest --test-dir build -R controllers_tests --output-on-failure
+
+# Restore default for the next dev cycle.
+cmake -B build -DMAP2_USE_LEGACY_MIDI_CONTROLLER=ON
+cmake --build build --target map2_audio_engine
+</code></pre>
+<p>The OFF build expectation:</p>
+<ul>
+<li><code>Source/Controllers/Midi/Map2MidiController.cpp</code> is <strong>not</strong> in the<br>
+  translation-unit list (verifiable with <code>cmake --build build --target map2_audio_engine -- -n</code>).</li>
+<li><code>Map2ControllerFactory::create(... "midi" ...)</code> returns <code>nullptr</code>.</li>
+<li>The Catch2 case <code>"Factory returns nullptr for MIDI identities under retirement gate"</code> passes.</li>
+<li><code>nm build/map2_audio_engine.*.so | grep Map2MidiController</code> returns nothing.</li>
+</ul>
+<hr>
+<h2 id="3-soak-harness-midi-extension">3. Soak-harness MIDI extension</h2>
+<p><code>.codex/skills/juce-random-effects-soak/scripts/run_juce_random_fx_soak.py</code><br>
+gains five MIDI flags. The default (<code>--midi-driver none</code>) preserves<br>
+today's behavior byte-for-byte.</p>
+<table>
+<thead>
+<tr>
+<th>Flag</th>
+<th>Default</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>--midi-driver {none,host}</code></td>
+<td><code>none</code></td>
+<td><code>host</code> connects to <code>map2-controller-host</code> over UDS.</td>
+</tr>
+<tr>
+<td><code>--midi-controller-key &lt;key&gt;</code></td>
+<td><code>soak-driver</code></td>
+<td>controller_key registered for the synthetic input port.</td>
+</tr>
+<tr>
+<td><code>--midi-rate-events-per-sec &lt;N&gt;</code></td>
+<td><code>30</code></td>
+<td>H6 acceptance gate uses 30/sec as realistic worst-case.</td>
+</tr>
+<tr>
+<td><code>--midi-message-mix {note,cc,clock,mixed}</code></td>
+<td><code>mixed</code></td>
+<td>UMP-shaped synthetic traffic.</td>
+</tr>
+<tr>
+<td><code>--midi-host-socket &lt;path&gt;</code></td>
+<td><em>auto</em></td>
+<td>Override for the controller-host UDS path.</td>
+</tr>
+<tr>
+<td><code>--soak-tag &lt;tag&gt;</code></td>
+<td><em>empty</em></td>
+<td>Stamped into the artifact metadata so H6 runs are distinguishable.</td>
+</tr>
+</tbody>
+</table>
+<p>The driver runs in a background thread, posts events through<br>
+<code>MidiHostClient.send_ump</code>, and surfaces stats in the artifact JSON under<br>
+<code>metadata.midi_driver</code>.</p>
+<h3 id="acceptance-command-bench-operator">Acceptance command (bench operator)</h3>
+<p>Pre-flight — confirm <code>map2-controller-host</code> is running and the OFF build<br>
+is loaded:</p>
+<pre><code class="language-bash">systemctl status map2-controller-host
+ls juce-engine/build/map2_audio_engine*.so   # must be the OFF build
+</code></pre>
+<p>Run the full 30-min H6 gate via the one-command wrapper<br>
+(<code>scripts/run_t2459h6_retirement_soak.sh</code>, shipped with H6 Slice 3):</p>
+<pre><code class="language-bash">./scripts/run_t2459h6_retirement_soak.sh
+</code></pre>
+<p>The wrapper pins every threshold + flag listed in this doc, runs preflight<br>
+checks for the controller-host + OFF-build artifact, and forwards any<br>
+override env vars (<code>T2459H6_RATE_HZ</code>, <code>T2459H6_MIX</code>, <code>T2459H6_TAG</code>,<br>
+<code>MAP2_DRY_RUN=1</code>) to the underlying soak.</p>
+<p>For confidence smokes (NOT a gate run):</p>
+<pre><code class="language-bash">./scripts/run_t2459h6_retirement_soak.sh --quick     # 5-min duration
+</code></pre>
+<p>Equivalent direct invocation (kept for reference and for environments<br>
+where the wrapper isn't available):</p>
+<pre><code class="language-bash">python3 .codex/skills/juce-random-effects-soak/scripts/run_juce_random_fx_soak.py \
+  --duration-seconds 1800 \
+  --flow-rotation-seconds 20 \
+  --sample-interval-seconds 1.0 \
+  --reset-stats-after-warmup \
+  --threshold-max-xruns 0 \
+  --threshold-max-peak-jitter-ms 0.35 \
+  --midi-driver host \
+  --midi-controller-key soak-driver \
+  --midi-rate-events-per-sec 30 \
+  --midi-message-mix mixed \
+  --soak-tag t2459h6-shm-ring
+</code></pre>
+<p>Outputs land under <code>docs/fit-for-purpose-evidence/&lt;YYYYMMDD&gt;/</code> and must<br>
+show <code>overall_pass=True</code> plus <code>metadata.midi_driver.events_pushed &gt;=
+duration_seconds * rate_events_per_sec * 0.95</code>.</p>
+<hr>
+<h2 id="4-deletion-procedure-post-soak-separate-pr">4. Deletion procedure (post-soak, separate PR)</h2>
+<p>Only after the soak above runs green on the bench:</p>
+<ol>
+<li><code>cmake -B build -DMAP2_USE_LEGACY_MIDI_CONTROLLER=OFF &amp;&amp; cmake --build build --target map2_audio_engine</code> — final pre-deletion sanity build.</li>
+<li>Delete:<br>
+   - <code>juce-engine/Source/Controllers/Midi/Map2MidiController.cpp</code><br>
+   - <code>juce-engine/Source/Controllers/Midi/Map2MidiController.h</code></li>
+<li>Remove from <code>juce-engine/CMakeLists.txt</code>:<br>
+   - The <code>if(MAP2_USE_LEGACY_MIDI_CONTROLLER) list(APPEND ...)</code> blocks.<br>
+   - The <code>option(MAP2_USE_LEGACY_MIDI_CONTROLLER ...)</code> declaration.<br>
+   - The <code>MAP2_HAS_LEGACY_MIDI_CONTROLLER</code> compile-def assignments on <code>map2_audio_engine</code> and <code>controllers_tests</code>.</li>
+<li>Remove the <code>#if MAP2_HAS_LEGACY_MIDI_CONTROLLER</code> guards in:<br>
+   - <code>juce-engine/Source/Controllers/Map2ControllerFactory.cpp</code> (the <code>"midi"</code> arm becomes a permanent <code>return nullptr;</code> with a comment).<br>
+   - <code>juce-engine/tests/Map2ControllerTests.cpp</code> (keep only the OFF-build test case).</li>
+<li>Update <code>tests/test_map2midicontroller_caller_audit_t2459h6.py</code> to assert the source files no longer exist.</li>
+<li>Capture the timing-graph evidence under <code>docs/fit-for-purpose-evidence/&lt;YYYYMMDD&gt;/t2459h6-shm-ring/</code> (producer→consumer latency distribution).</li>
+<li>Worklist: flip <code>T2459-H6</code> to <code>[✓] Done</code> and update <code>docs/CLAUDE.md</code> Gotchas to retire the <em>"MIDI Device Selection Requires ALSA Subscriptions"</em> note.</li>
+</ol>
+<h3 id="rollback-procedure">Rollback procedure</h3>
+<p>If the bench soak regresses or post-deletion symptoms appear:</p>
+<ol>
+<li><code>git revert &lt;deletion-commit&gt;</code> (the deletion is one atomic commit).</li>
+<li><code>cmake -B juce-engine/build -DMAP2_USE_LEGACY_MIDI_CONTROLLER=ON &amp;&amp; cmake --build juce-engine/build --target map2_audio_engine</code> to rebuild with the legacy path live.</li>
+<li>Restart <code>map2-backend.service</code>.</li>
+<li>File the regression on the worklist and re-open <code>T2459-H6</code>.</li>
+</ol>
+<hr>
+<h2 id="5-definition-of-done-for-the-deletion-pr">5. Definition of done for the deletion PR</h2>
+<p>The deletion PR is mergeable only when:</p>
+<ul>
+<li>[ ] The OFF-build soak above ran for the full 30 minutes with <code>overall_pass=True</code>.</li>
+<li>[ ] Producer→consumer latency capture lives under <code>docs/fit-for-purpose-evidence/&lt;YYYYMMDD&gt;/t2459h6-shm-ring/</code>.</li>
+<li>[ ] <code>nm</code> shows no <code>Map2MidiController</code> symbols in the engine <code>.so</code>.</li>
+<li>[ ] <code>juce-engine/Source/Controllers/Midi/</code> contains only <code>IpcMidiBridge.{h,cpp}</code>.</li>
+<li>[ ] <code>tests/test_map2midicontroller_caller_audit_t2459h6.py</code> and the engine + controller-host test suites are green.</li>
+<li>[ ] <code>docs/CLAUDE.md</code> Gotchas section is updated.</li>
+</ul>

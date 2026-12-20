@@ -1,0 +1,123 @@
+<h1 id="wl-crit-007-t480-lighthouse-drift-and-watchdog-recovery">WL-CRIT-007 — T480 lighthouse drift and watchdog recovery</h1>
+<p>Date: 2026-08-10</p>
+<p>Seat: T480 (<code>172.20.146.68</code>, overlay <code>10.42.0.8</code>)</p>
+<p>Comparison seat: Dell (<code>172.20.146.225</code>, overlay <code>10.42.0.4</code>)</p>
+<h2 id="root-cause">Root cause</h2>
+<p>T480's Nebula process and <code>nebula1</code> interface were active, but no lighthouse<br>
+answered. <code>mesh-health.service</code> consequently restarted Nebula about every two<br>
+minutes. Because <code>mackesd.target</code> and its control group require<br>
+<code>nebula.service</code>, each watchdog restart stopped the grouped daemon; the old<br>
+watchdog did not start the target or its six children again.</p>
+<p>The installed <code>magic-mesh-12.1.6-29</code> and <code>nebula-1.10.3</code> payloads, Nebula unit<br>
+hashes, drop-in hashes, capability bound, address-family restriction, and<br>
+system-call policy matched healthy Dell. <code>sendto</code> was allowed, there were no<br>
+SELinux or seccomp denials, and repeated ordinary UDP plus exact source-port<br>
+4242 probes from T480 succeeded to all configured addresses. A real-process<br>
+trace also observed Nebula <code>sendto(7, ..., 4242)</code> calls succeeding. The host<br>
+firewall, service sandbox, source port, and package bytes were therefore not<br>
+the persistent fault.</p>
+<p>The authoritative live difference was the lighthouse roster:</p>
+<ul>
+<li>T480's own epoch-0<br>
+<code>/mnt/mesh-storage/peer:T480/mackesd/nebula-bundle.json</code> named the retired<br>
+<code>167.71.247.150</code>, <code>104.131.64.207</code>, and <code>68.183.55.253</code> endpoints.</li>
+<li>Healthy Dell used the current <code>104.236.118.177</code>, <code>46.101.219.245</code>, and<br>
+<code>64.23.131.57</code> endpoints for overlays <code>.1</code>, <code>.2</code>, and <code>.3</code>.</li>
+<li>T480's supervisor regenerated <code>/etc/nebula/config.yaml</code> from its stale local<br>
+  bundle at 23:59:55, proving that a manual config-only correction would recur.</li>
+<li>The old endpoint set produced the journal's intermittent UDP <code>sendto: operation
+  not permitted</code> errors. Replacing the bundle roster and restarting once<br>
+  eliminated both the errors and total overlay loss.</li>
+</ul>
+<h2 id="corrected-forward-live-action">Corrected-forward live action</h2>
+<p>Every mutation was preceded by the installed red <code>AI-GENERATED-ALERT</code> and its<br>
+enforced five-second operator window. No reboot occurred.</p>
+<p>Only T480's <code>lighthouses</code> array was atomically replaced from Dell's validated<br>
+three-member current bundle. T480's CA certificate, peer certificate, mesh ID,<br>
+overlay address, trust authority, creation time, and epoch were preserved; the<br>
+canonicalized identity-field digest remained<br>
+<code>a6a520cb456e6f2f3553389c5a1322b706dd259d2e867023f7de8eb70968f9c2</code>.<br>
+A mode-0600 rollback copy remains at<br>
+<code>/var/lib/mackesd/recovery-backups/nebula-bundle.pre-crit007-t480-20260810T040639Z.json</code>.</p>
+<p>The supervisor then materialized all three current endpoints into<br>
+<code>/etc/nebula/config.yaml</code>. Nebula was restarted once at 00:07:12, the target and<br>
+six groups were started additively, and the temporary <code>strace</code> diagnostic<br>
+package was removed. T480's etcd client list was also put in the same<br>
+healthy-first order used on Dell and seat 15 (<code>.3</code>, <code>.2</code>, then degraded <code>.1</code>);<br>
+the prior file is recoverable at<br>
+<code>/var/lib/mackesd/recovery-backups/etcd-endpoints.pre-crit007-t480-20260810T041320Z</code>.</p>
+<h2 id="repository-correction-and-farm-gate">Repository correction and farm gate</h2>
+<p><code>install-helpers/mesh-health-check.sh</code> now:</p>
+<ul>
+<li>restores <code>mackesd.target</code> and only missing grouped children after a Nebula<br>
+  restart;</li>
+<li>records an unreachable-overlay restart before acting and suppresses another<br>
+  such restart for 600 seconds; and</li>
+<li>clears the cooldown only after a lighthouse answers, while retaining a<br>
+  degraded health result during the outage; and</li>
+<li>warns on a timed-out extra coordination probe on a client-only workstation<br>
+  without futilely restarting its condition-skipped local <code>etcd.service</code>, while<br>
+  the lease-backed publication stamp remains the authoritative client result;<br>
+  and</li>
+<li>bounds stale-publication recovery to one observation restart per 600 seconds<br>
+  instead of restarting that group on every timer tick.</li>
+</ul>
+<p>The hostile regression<br>
+<code>install-helpers/test-mesh-health-nebula-recovery.sh</code> simulates a Nebula restart<br>
+that tears down every grouped child. It proves all six are restored, the next<br>
+timer pass cannot restart Nebula again, an expired cooldown permits one bounded<br>
+retry, and successful lighthouse reachability clears the guard.<br>
+The same fixture also proves that a client-only probe timeout with a fresh<br>
+publication causes zero local etcd restart attempts, and that persistent stale<br>
+publication triggers one observation restart followed by cooldown suppression.</p>
+<p>Farm lane <code>.50</code>, isolated slot <code>crit007-t480-r1</code>, passed exact shell syntax and<br>
+the complete hostile regression:</p>
+<pre><code class="language-text">mesh-health nebula recovery hostile regression: passed
+</code></pre>
+<h2 id="live-acceptance">Live acceptance</h2>
+<p>After one full publication cycle and a later timer interval:</p>
+<ul>
+<li><code>10.42.0.1</code>, <code>.2</code>, and <code>.3</code> each answered two overlay pings;</li>
+<li>Nebula, <code>mesh-health.timer</code>, <code>mackesd.target</code>, all six grouped services, and<br>
+  the DRM shell were active;</li>
+<li><code>peer-publication.ok</code> became fresh at 00:09:58 after observation recovery;</li>
+<li>the timer's 00:09:41 health run completed with <code>Result=success</code> and<br>
+<code>ExecMainStatus=0</code>;</li>
+<li>Nebula's 00:07:12 start timestamp did not change across the 75-second hold;<br>
+  and</li>
+<li>zero <code>sendto: operation not permitted</code> records appeared after the corrected<br>
+  restart.</li>
+</ul>
+<p>The Browser VM has no Nebula process or host certificate. A one-time<br>
+<code>Refusing to handshake with myself</code> record through the libvirt bridge appeared<br>
+immediately after restart and did not repeat; it was not a copied guest<br>
+identity.</p>
+<p>The final farm-verified watchdog payload was installed byte-for-byte at<br>
+<code>/usr/libexec/mackesd/mesh-health-check</code> with SHA-256<br>
+<code>9c1024941633d74c8befbb388d7a1aa5b52685a0fa0b6e48f00b78995b6b82e0</code>.<br>
+The release-29 original and the preceding first hotfix remain recoverable at<br>
+<code>/var/lib/mackesd/recovery-backups/mesh-health-check.release29-20260810T041649Z</code><br>
+and<br>
+<code>/var/lib/mackesd/recovery-backups/mesh-health-check.hotfix1-20260810T042136Z</code>.</p>
+<p>The deliberately hostile live follow-through also exercised the new<br>
+publication cooldown. A stale stamp caused one observation restart at 00:21,<br>
+and the next two timer passes remained degraded while suppressing another<br>
+restart. Publication then committed at 00:23:19. The 00:23:38 timer pass logged<br>
+the client-only endpoint-probe warning, accepted the 33-second-old committed<br>
+stamp as authoritative, logged <code>mesh-health: ok</code>, and exited 0. At that point<br>
+all six groups, <code>mackesd.target</code>, the shell, timer, and Nebula were active;<br>
+Nebula still had its single 00:07:12 start timestamp and <code>NRestarts=0</code>. There<br>
+were zero later Nebula stops and zero later UDP EPERM records.</p>
+<h2 id="remaining-limits">Remaining limits</h2>
+<p>Lighthouse <code>.1</code> answered Nebula traffic but could not commit an etcd proposal;<br>
+<code>.2</code> and <code>.3</code> committed through <code>etcdctl</code>, but took about three seconds and<br>
+T480's heartbeat client continued to log intermittent lease-backed transaction<br>
+failure after the first fresh stamp. Thus the Nebula/target collapse is fixed,<br>
+but durable peer publication is not claimed; repairing the slow/degraded quorum<br>
+is a separate fleet task. The bundle<br>
+format still carries <code>epoch: 0</code> and permits divergent same-path content without<br>
+a generation/integrity winner; this slice repairs T480 and contains the restart<br>
+blast radius but does not redesign that Rust-owned bundle authority. The new<br>
+watchdog was installed as an exact farm-verified live hotfix with a rollback<br>
+copy, but the next signed package rollout is still required to return T480 to<br>
+unmodified RPM payload integrity.</p>

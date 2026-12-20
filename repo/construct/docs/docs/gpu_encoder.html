@@ -1,0 +1,162 @@
+<h1 id="gpu-accelerated-media-pipeline-plan">GPU-Accelerated Media Pipeline Plan</h1>
+<p>Status: planning/validation draft, 2026-07-06.</p>
+<p>This document covers the GPU side of the native media player work: real video<br>
+decode/display, thumbnail and metadata acceleration, and the validation gates that<br>
+prove the shipped shell is not using <code>FakeMpv</code> or a placeholder video rectangle.</p>
+<h2 id="objective">Objective</h2>
+<p>Make <code>mde-media-egui</code> a real VLC-class player in the Construct shell:</p>
+<ul>
+<li>local AV1/Opus/Matroska and common H.264/H.265 media plays with video and audio;</li>
+<li>hardware decode is used where the seat exposes it, with an honest software<br>
+  fallback;</li>
+<li>the UI renders actual frames, not a simulated playback state;</li>
+<li>library indexing can generate thumbnails, probes, and media metadata without<br>
+  blocking the shell;</li>
+<li>validation can run in three stages: fixture, farm, and live seat.</li>
+</ul>
+<h2 id="current-gap">Current Gap</h2>
+<p><code>docs/WORKLIST.md</code> marks MEDIA-1..18 complete, but <code>BUG-VIDEO-1</code> records two<br>
+remaining runtime blockers:</p>
+<ul>
+<li>the shipped player may still build without the real <code>mpv</code> feature, leaving the<br>
+  surface backed by <code>FakeMpv</code>;</li>
+<li>the player stage can paint a placeholder instead of displaying frames from<br>
+  mpv's render path or a DRM overlay plane.</li>
+</ul>
+<p>The validation plan below treats those as release blockers for the media player.</p>
+<h2 id="recommended-path">Recommended Path</h2>
+<p>Use a two-step display path:</p>
+<ol>
+<li>
+<p><strong>Render API to egui texture first.</strong><br>
+   This is the fastest way to prove real decode and visible frames inside the<br>
+   existing shell. It should use libmpv's render API to produce frames that the<br>
+   shell uploads to an <code>egui::TextureHandle</code>. This closes the FakeMpv/placeholder<br>
+   gap and gives stable headless-ish fixture tests around frame flow.</p>
+</li>
+<li>
+<p><strong>DRM overlay plane second.</strong><br>
+   Keep the locked MEDIA-2 target: a hardware overlay plane under egui chrome/OSD<br>
+   for lower power and smoother playback. Treat it as a performance path that must<br>
+   pass live-seat validation, not as the first proof that playback works.</p>
+</li>
+</ol>
+<p>This preserves the existing design lock while making the completion path testable.</p>
+<h2 id="architecture">Architecture</h2>
+<h3 id="crates">Crates</h3>
+<ul>
+<li><code>mde-media-core</code></li>
+<li>owns player state, mpv command/property folds, stream classification, playlists,<br>
+    subtitles, audio/video configuration, and metadata models;</li>
+<li>real engine is compiled behind the <code>mpv</code> feature;</li>
+<li>
+<p>validation must prove the release build enables the real engine.</p>
+</li>
+<li>
+<p><code>mde-media-egui</code></p>
+</li>
+<li>owns Sources/Library/Player/Queue/PiP/OSD UI;</li>
+<li>must expose a frame sink abstraction that can accept either an egui texture<br>
+    frame or a DRM overlay plane handle;</li>
+<li>
+<p>must not silently fall back to <code>FakeMpv</code> in a production Workstation build.</p>
+</li>
+<li>
+<p><code>mde-shell-egui</code></p>
+</li>
+<li>mounts the media surface;</li>
+<li>owns DRM and must broker any overlay-plane allocation;</li>
+<li>release features should include the real media path, e.g. a shell feature that<br>
+    forwards to <code>mde-media-egui/mpv</code>.</li>
+</ul>
+<h3 id="frame-flow">Frame Flow</h3>
+<p>Minimum viable real playback:</p>
+<ol>
+<li>UI selects a local or remote media item.</li>
+<li><code>mde-media-egui</code> issues <code>Player::load</code>.</li>
+<li>real <code>MpvEngine</code> opens the URL/path and emits state plus decoded frame events.</li>
+<li>the frame sink uploads the newest frame to an egui texture.</li>
+<li><code>player_stage</code> paints the texture with the Quazar/Construct OSD above it.</li>
+<li>audio goes through mpv/PipeWire.</li>
+</ol>
+<p>Overlay playback:</p>
+<ol>
+<li>shell allocates or selects a DRM overlay plane compatible with the active CRTC;</li>
+<li>mpv/VA-API path produces an importable buffer or an agreed scanout target;</li>
+<li>shell positions the overlay plane under egui chrome and OSD;</li>
+<li>fallback to texture mode if plane allocation, format import, or synchronization<br>
+   fails.</li>
+</ol>
+<h3 id="metadatathumbnail-pipeline">Metadata/Thumbnail Pipeline</h3>
+<p>The GPU-accelerated metadata pipeline is separate from interactive playback. It<br>
+should serve library indexing and Files previews:</p>
+<ul>
+<li>probe container metadata with ffprobe/mpv/metadata readers;</li>
+<li>generate bounded thumbnails and preview strips;</li>
+<li>compute media fingerprints or stable IDs for resume/library dedup;</li>
+<li>write results to a cache keyed by file identity and mtime;</li>
+<li>throttle work so indexing cannot starve playback or shell rendering.</li>
+</ul>
+<p>Use hardware decode for thumbnail extraction when available, but keep software<br>
+fallback. Cache outputs as ordinary files plus a small index, not GPU-only state.</p>
+<h2 id="build-requirements">Build Requirements</h2>
+<ul>
+<li>farm build VMs need the libmpv development package for link-time validation;</li>
+<li>Workstation RPM needs runtime libmpv and codecs sufficient for AV1/H.264/H.265,<br>
+  Opus/AAC/FLAC, Matroska/MP4/HLS;</li>
+<li>release build path must enable the media real-engine feature;</li>
+<li><code>rpm -qlp</code> should prove the media surface and relevant runtime dependencies ship.</li>
+</ul>
+<h2 id="validation-gates">Validation Gates</h2>
+<h3 id="l0-pure-model">L0: Pure Model</h3>
+<ul>
+<li>playlist, subtitle, audio, video, stream, Jellyfin, and metadata folds pass unit<br>
+  tests without libmpv;</li>
+<li>production-feature detection has a test that fails if the release shell is built<br>
+  without the real media engine.</li>
+</ul>
+<h3 id="l1-fixture-decode">L1: Fixture Decode</h3>
+<ul>
+<li>short fixture files decode through real mpv when the feature and system lib are<br>
+  present;</li>
+<li>the test captures at least one nonblank frame checksum;</li>
+<li>audio state reaches playing or a typed no-audio-device gate;</li>
+<li>no <code>FakeMpv</code> type is used in the release feature configuration.</li>
+</ul>
+<h3 id="l2-farm-build">L2: Farm Build</h3>
+<ul>
+<li><code>xcp-build.sh rpm</code> completes with media real-engine features enabled;</li>
+<li>the generated RPM contains the media player and shell;</li>
+<li><code>rpm -qlp</code> evidence is captured in the worklist.</li>
+</ul>
+<h3 id="l3-live-seat">L3: Live Seat</h3>
+<p>On Eagle or the clean <code>.2</code> seat:</p>
+<ul>
+<li>open <code>~/Downloads/*.mkv</code> AV1/Opus/Matroska;</li>
+<li>video frames visibly change over time;</li>
+<li>audio plays through PipeWire;</li>
+<li>pause/seek/fullscreen/OSD controls work;</li>
+<li>logs show real mpv engine, selected hwdec mode, and whether VA-API was active;</li>
+<li>fallback mode is explicit if overlay plane is unavailable.</li>
+</ul>
+<h2 id="open-decisions">Open Decisions</h2>
+<ul>
+<li>First live implementation target: egui texture first, then DRM overlay plane<br>
+  optimization. Recommended: yes.</li>
+<li>Exact feature names for release builds. Recommended: <code>media-mpv</code> on<br>
+<code>mde-shell-egui</code>, forwarding to <code>mde-media-egui/mpv</code>.</li>
+<li>Whether thumbnail generation belongs in <code>mde-media-core</code>, <code>mde-files-egui</code>, or a<br>
+  small shared media-index crate. Recommended: core model in <code>mde-media-core</code>,<br>
+  callers in Files/Media.</li>
+<li>Whether GPU thumbnail work should be a daemon queue or local UI task.<br>
+  Recommended: daemon or background worker for library indexing; local task for<br>
+  one-off previews.</li>
+</ul>
+<h2 id="next-work-items">Next Work Items</h2>
+<ol>
+<li>Add the release feature wiring for real mpv.</li>
+<li>Install/build-gate libmpv development packages on the farm.</li>
+<li>Replace placeholder <code>player_stage</code> with a real frame sink.</li>
+<li>Add fixture decode tests that assert nonblank changing frames.</li>
+<li>Add live-seat validation steps for AV1/Opus/Matroska and overlay/texture mode.</li>
+</ol>

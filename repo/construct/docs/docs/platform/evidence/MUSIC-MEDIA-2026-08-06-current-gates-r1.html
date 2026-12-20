@@ -1,0 +1,128 @@
+<h1 id="music-and-media-player-drain-evidence-2026-08-06">Music and Media Player drain evidence — 2026-08-06</h1>
+<p>This evidence records the current farm verification for the active Music<br>
+Workspace / Media Player drain goal. It is evidence for the canonical active<br>
+epics, not a second worklist.</p>
+<h2 id="mediajellyfin-persisted-store-integration">Media/Jellyfin persisted-store integration</h2>
+<p><code>mde-media-egui</code> now loads the persisted Jellyfin <code>ServerStore</code> during real<br>
+media construction, refreshes it during the controller pump, selects the first<br>
+valid saved profile when the selected profile is absent, and surfaces reload<br>
+errors through the existing honest UI status path. Missing persisted state is<br>
+normal and does not fabricate a server or profile.</p>
+<p>Focused farm verification:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.170 MCNF_BUILD_SLOT=media-current-ui-jellyfin-r1 \
+  install-helpers/xcp-build.sh cargo test -p mde-media-egui
+result: 104 passed, 0 failed; doctests: 0 passed, 0 failed
+
+MCNF_BUILD_HOST=172.20.0.50 MCNF_BUILD_SLOT=media-current-jellyfin-r1 \
+  install-helpers/xcp-build.sh cargo test -p mde-jellyfin
+result: 108 passed, 0 failed across unit, browse, playback, and doctest lanes
+</code></pre>
+<p>Live Jellyfin credentials/server playback, mpv/frame/audio proof, target<br>
+handoff/casting, and live-seat acceptance remain open. No provider or live<br>
+hardware success is inferred from these fixture-backed tests.</p>
+<h2 id="jellyfin-token-store-durability">Jellyfin token-store durability</h2>
+<p>Jellyfin bearer-token saves now write a same-directory temporary file with<br>
+owner-only permissions, sync its contents, atomically replace the destination,<br>
+and sync the parent directory. A failed write removes only the temporary file;<br>
+the prior complete store remains in place. The regression test confirms an<br>
+existing store is replaced and no temporary credential file is left behind.</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.130 MCNF_BUILD_SLOT=media-store-atomic-r1-big \
+  install-helpers/xcp-build.sh cargo test -p mde-jellyfin
+result: 86 unit + 12 browse + 9 playback + 1 doctest = 108 passed, 0 failed
+
+MCNF_BUILD_HOST=172.20.0.90 MCNF_BUILD_SLOT=media-store-atomic-fmt-r1 \
+  install-helpers/xcp-build.sh sync
+ssh mm@172.20.0.90 'cd /home/mm/magic-mesh-farm-media-store-atomic-fmt-r1 &amp;&amp; \
+  rustfmt --check --edition 2021 crates/desktop/mde-jellyfin/src/store.rs'
+result: pass
+</code></pre>
+<h2 id="music-workspace-retained-state-surface">Music workspace retained-state surface</h2>
+<p>The daemon-owned Music workspace retains bounded source-aware catalog/search,<br>
+finite download lifecycle, cache usage/cap, pin state, source fallback, local<br>
+target, and finite MPRIS seek state. The UI reads the validated<br>
+<code>state/music/workspace</code> projection and renders the Downloaded view without<br>
+owning provider, queue, or playback state.</p>
+<p>The current latest Music farm result is 146 daemon tests passed, with 35 Music<br>
+UI tests passed after the daemon persistence change. Remaining obligations are<br>
+live network-loss playback, target/DLNA handoff, download migration,<br>
+GUI-worker removal, deterministic render/live proof, and direct-DRM evidence.</p>
+<h2 id="music-retained-state-atomic-persistence-2026-08-06">Music retained-state atomic persistence (2026-08-06)</h2>
+<p>The Music daemon's workspace-action ledger, download lifecycle store, and<br>
+source-aware catalog store now share one same-directory atomic JSON writer. It<br>
+uses a collision-resistant per-process temporary name, syncs file contents<br>
+before replacement, syncs the parent directory after rename, removes a<br>
+temporary file if the write fails, and creates new retained files as <code>0600</code> on<br>
+Unix. This keeps the daemon as the sole retained-state authority and prevents<br>
+partial action/download/catalog records across a crash or overlapping restart.</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.90 MCNF_BUILD_SLOT=music-json-atomic-r1 \
+  CARGO_INCREMENTAL=0 install-helpers/xcp-build.sh cargo test -p mde-musicd
+result: 146 passed, 0 failed; doctests: 0 passed, 0 failed
+
+MCNF_BUILD_HOST=172.20.0.50 MCNF_BUILD_SLOT=music-json-atomic-fmt-r2 \
+  install-helpers/xcp-build.sh cargo fmt -p mde-musicd -- --check
+result: pass
+</code></pre>
+<p>The regression replaces the retained ledger twice, confirms that only the<br>
+canonical file remains, and checks owner-only permissions on Unix. This does<br>
+not claim live two-catalog playback, provider failover, target/DLNA handoff,<br>
+or GUI-worker/direct-DRM migration.</p>
+<h2 id="music-ui-integration-after-daemon-persistence-2026-08-06">Music UI integration after daemon persistence (2026-08-06)</h2>
+<p>The UI crate still compiles and folds the daemon's validated workspace<br>
+projection after the persistence authority change; its retained download view,<br>
+read-only workspace reader, and existing honest setup/error states remain<br>
+intact.</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.90 MCNF_BUILD_SLOT=music-ui-atomic-r1 \
+  CARGO_INCREMENTAL=0 install-helpers/xcp-build.sh cargo test -p mde-music-egui
+result: 35 passed, 0 failed; doctests: 0 passed, 0 failed
+</code></pre>
+<h2 id="music-workspace-revision-recovery-2026-08-06">Music workspace revision recovery (2026-08-06)</h2>
+<p>The retained <code>state/music/workspace</code> projection now uses a durable monotonic<br>
+revision record. The daemon persists the next revision before publishing its<br>
+snapshot, so a restart cannot reset the UI's stale-result guard or reuse a<br>
+revision that was already visible before a crash. A corrupt revision record<br>
+fails closed and disables snapshot publication rather than publishing a reset<br>
+revision.</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.90 MCNF_BUILD_SLOT=music-workspace-revision-r2 \
+  CARGO_INCREMENTAL=0 install-helpers/xcp-build.sh cargo test -p mde-musicd
+result: 148 passed, 0 failed; doctests: 0 passed, 0 failed
+
+MCNF_BUILD_HOST=172.20.0.50 MCNF_BUILD_SLOT=music-workspace-revision-fmt-r2 \
+  install-helpers/xcp-build.sh cargo fmt -p mde-musicd -- --check
+result: pass
+</code></pre>
+<p>The focused tests cover first start, persisted revision reload, monotonic<br>
+advance after a simulated restart, and corrupt-record refusal. Live provider,<br>
+audio, target/DLNA, GUI-worker, direct-DRM, and Dell/seat-15 proof remain open.</p>
+<h2 id="media-source-roster-bounded-refresh-2026-08-06">Media source-roster bounded refresh (2026-08-06)</h2>
+<p><code>mde-media-egui</code> now reads the retained <code>state/media/sources</code> roster through<br>
+the Bus <code>read_latest</code> path instead of loading the full topic history on every<br>
+refresh. The reader still treats a missing Bus as empty and malformed JSON as<br>
+an honest visible error; the regression writes two records and confirms the<br>
+newest one is selected.</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.50 MCNF_BUILD_SLOT=media-roster-latest-r1 \
+  CARGO_INCREMENTAL=0 install-helpers/xcp-build.sh cargo test -p mde-media-egui
+result: 104 passed, 0 failed; doctests: 0 passed, 0 failed
+
+MCNF_BUILD_HOST=172.20.0.50 MCNF_BUILD_SLOT=media-roster-latest-r1 \
+  cargo fmt -p mde-media-egui -- --check
+result: pass
+</code></pre>
+<p>This bounds roster refresh cost but does not claim live Jellyfin credentials,<br>
+mpv/frame/audio, casting, or live-seat acceptance.</p>
+<h2 id="music-source-aware-workspace-queue-projection-2026-08-06">Music source-aware workspace queue projection (2026-08-06)</h2>
+<p>The retained Music workspace now resolves queued and current song identities<br>
+through the catalog's admitted source variants using the same deterministic<br>
+cache/reachability ordering as transport. A queue row falls back to the<br>
+explicit <code>legacy</code> source only when no matching catalog variant is retained;<br>
+the projection no longer hides a known source behind a legacy identity.</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.90 MCNF_BUILD_SLOT=music-workspace-source-r1 \
+  CARGO_INCREMENTAL=0 install-helpers/xcp-build.sh cargo test -p mde-musicd
+result: 149 passed, 0 failed; doctests: 0 passed, 0 failed
+
+MCNF_BUILD_HOST=172.20.0.50 MCNF_BUILD_SLOT=music-workspace-source-fmt-r1 \
+  install-helpers/xcp-build.sh cargo fmt -p mde-musicd -- --check
+result: pass
+</code></pre>
+<p>The focused regression covers an admitted source variant and the explicit<br>
+legacy fallback. Live two-catalog playback/failover and GUI-worker migration<br>
+remain open.</p>

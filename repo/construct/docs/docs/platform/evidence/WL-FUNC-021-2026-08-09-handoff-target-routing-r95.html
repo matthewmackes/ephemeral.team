@@ -1,0 +1,44 @@
+<h1 id="wl-func-021-owner-yield-target-resume-routing-checkpoint-2026-08-09">WL-FUNC-021 owner-yield / target-resume routing checkpoint (2026-08-09)</h1>
+<h2 id="behavior-delivered">Behavior delivered</h2>
+<p>The reachable <code>mde-musicd</code> service pump now treats the replicated handoff<br>
+completion directory as a shared mailbox. A completion addressed to another<br>
+peer is ignored before authorization or cleanup. Only the peer named by<br>
+<code>HandoffCompletion::from_peer</code> may either resume its exact transferred queue or<br>
+retire that completion when its own newest intent no longer authorizes it.</p>
+<p>Previously, every daemon evaluated every completion under its local hostname.<br>
+The yielding owner (or any unrelated peer) therefore rejected and deleted a<br>
+valid target completion before the requested seat could consume it. The new<br>
+target-routing decision closes that reachable owner-yield/target-resume race<br>
+without weakening stale, superseded, expired, wrong-owner, or replay checks.</p>
+<h2 id="hostile-regression">Hostile regression</h2>
+<p><code>shared_handoff_completion_survives_owner_and_bystander_pumps_for_target_resume</code><br>
+drives one completion through three peer identities:</p>
+<ul>
+<li>the source owner and an unrelated bystander must return <code>IgnoreForeign</code>;</li>
+<li>the named target must receive the owner's exact three-song queue, current<br>
+  song, and 73,250 ms resume position;</li>
+<li>after a newer target-owned intent supersedes the transfer, that same target<br>
+  must return <code>DropInvalid</code> rather than resume stale authority.</li>
+</ul>
+<p>The production completion pump consumes this routing result before any call to<br>
+<code>clear_completion</code>, queue persistence, source resolution, or engine start.</p>
+<h2 id="focused-farm-proof">Focused farm proof</h2>
+<p>BigBoy <code>172.20.0.130</code>, explicit slot<br>
+<code>func021-handoff-target-routing-r95</code>:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.130 \
+MCNF_BUILD_SLOT=func021-handoff-target-routing-r95 \
+install-helpers/xcp-build.sh \
+  cargo test -p mde-musicd handoff -- --nocapture
+
+12 passed; 0 failed; 227 filtered out
+</code></pre>
+<p>The passing slice includes durable completion admission, alias/oversize/backlog<br>
+guards, exact-once source reclaim behavior, exact queue transfer, the new<br>
+owner/bystander race regression, and finite handoff seek before audio decode.</p>
+<p><code>cargo fmt -p mde-musicd -- --check</code> reported only concurrent formatting drift<br>
+in <code>seat_audio.rs</code> and <code>state.rs</code>; it reported no diff in the changed<br>
+<code>bus_responder.rs</code>. Those unrelated edits were preserved.</p>
+<h2 id="remaining-live-boundary">Remaining live boundary</h2>
+<p>No package was built or installed and no host was mutated. This checkpoint is<br>
+source- and farm-proven. Physical two-seat audible continuity, replicated-file<br>
+latency, output-device behavior, and live target acknowledgement remain open.</p>

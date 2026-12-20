@@ -1,0 +1,63 @@
+<h1 id="wl-arch-009-process-infrastructure-ownership-r103">WL-ARCH-009 process-infrastructure ownership — r103</h1>
+<p>Date: 2026-08-09<br>
+Base revision: <code>3f260a94</code> (<code>unify runtime projections and truthful boot status</code>)<br>
+Status: implementation and focused combined-source rerun complete</p>
+<h2 id="scope">Scope</h2>
+<p>This slice censuses and group-owns three production-reachable infrastructure<br>
+paths that previously bypassed the canonical worker registry:</p>
+<ul>
+<li>Control exclusively owns <code>mesh_service_key_reconciler</code>, including service<br>
+  account/key installation and the 30-second retry task.</li>
+<li>Observation exclusively owns the one-shot <code>etcd_startup_probe</code>.</li>
+<li>Each packaged <code>Type=notify</code> process owns exactly one of six group-specific<br>
+  watchdog registrations (<code>process_watchdog_control</code> through<br>
+<code>process_watchdog_integrations</code>).</li>
+</ul>
+<p><code>SpawnBinding::ProcessInfrastructure</code> distinguishes these starts from supervised<br>
+workers and responder threads. <code>register_process_infrastructure</code> parses the<br>
+exact <code>serve --group</code> argument, requires the matching canonical binding and<br>
+owner, records the admitted start in the process roster, and fails closed before<br>
+filesystem, network, task, or watchdog effects. The service-key retry also<br>
+checks daemon shutdown every 250 ms and immediately before each retry effect.</p>
+<p>The canonical registry now contains 160 rows. Its complete runtime-field digest<br>
+is <code>a1665a1cfd364133b5adcf9f0b4003913bd5972aa5bca9c827628a05d56dde79</code>.</p>
+<h2 id="verification">Verification</h2>
+<p>Farm host/slot:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.90
+MCNF_BUILD_SLOT=arch009-runtime-status-owner-r98
+</code></pre>
+<p>Command:</p>
+<pre><code class="language-text">install-helpers/xcp-build.sh cargo test -p mackesd --features async-services worker_role::tests --locked -- --nocapture
+</code></pre>
+<p>Completed first result:</p>
+<pre><code class="language-text">26 passed; 2 failed; 0 ignored; 4604 filtered out
+</code></pre>
+<p>Both failures were exact expected-value drift caused by this slice, not behavior<br>
+failures:</p>
+<ul>
+<li><code>canonical_registry_inventory_hash_covers_every_runtime_field</code> observed the<br>
+  new digest above while the test still expected the prior digest.</li>
+<li><code>workers_for_rank_is_a_growing_superset</code> observed 122 Lighthouse rows while<br>
+  the test still expected 114; the Workstation expectation likewise advanced<br>
+  from 152 to 160.</li>
+</ul>
+<p>Those expectations were corrected in the patch. The integrator then synced the<br>
+complete release-28 worktree, including the concurrent storage and Android<br>
+changes, and reran both focused suites on <code>.90</code>:</p>
+<pre><code class="language-text">cargo test -p mackesd --lib worker_role::tests --locked -- --nocapture
+28 passed; 0 failed; 4604 filtered out
+
+cargo test -p mackesd --bin mackesd process_group_thread_admission_tests \
+  --locked -- --nocapture
+6 passed; 0 failed; 56 filtered out
+</code></pre>
+<p>This passing rerun includes the exact<br>
+<code>process_infrastructure_is_admitted_only_by_its_registered_group</code> regression<br>
+and the final registry digest/count checks.</p>
+<p>Local scoped <code>git diff --check</code> passed for <code>mackesd.rs</code>, <code>spawn.rs</code>, and<br>
+<code>worker_role.rs</code>.</p>
+<h2 id="remaining-proof">Remaining proof</h2>
+<ul>
+<li>Prove the eight roster rows and six watchdog owners in an installed grouped<br>
+  package.</li>
+</ul>

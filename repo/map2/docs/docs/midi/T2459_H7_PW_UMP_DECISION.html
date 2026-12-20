@@ -1,0 +1,292 @@
+<h1 id="t2459-h7-pw-ump-pipewire-ump-midi2-midi-10-bridge-gap-decision-doc">T2459-H7-PW-UMP — PipeWire UMP-MIDI2 → MIDI 1.0 bridge gap (decision doc)</h1>
+<p><strong>Worklist anchor:</strong> <a href="../PROJECT_WORKLIST.md"><code>T2459-H7-PW-UMP</code></a> (In progress, parent T2459-H7).<br>
+<strong>Filed:</strong> 2026-05-07 (HIL bench, Claude).<br>
+<strong>Decision locked:</strong> 2026-05-08 — <strong>Path 4 selected (ALSA-seq direct subscription as the production answer).</strong><br>
+<strong>Owner:</strong> Claude (implementation-side); operator owns HIL evidence capture.<br>
+<strong>Substrate:</strong> PipeWire 1.4.10, libremidi v5.1.0, ALSA seq, JACK MIDI.</p>
+<hr>
+<h2 id="decision-path-4-selected-2026-05-08">Decision: Path 4 selected (2026-05-08)</h2>
+<p>The operator chose <strong>Path 4</strong> — declare the existing ALSA-seq direct-subscription fallback the <strong>production</strong> answer for the UMP-MIDI2 → MIDI 1.0 bridge gap, and add the missing pieces that make it operationally complete.</p>
+<h3 id="rationale">Rationale</h3>
+<ul>
+<li><strong>Already proven on the bench.</strong> The MeloAudio Commander discovery wizard (T2459-H3-CFG Phase 2b) routes live MIDI through <code>app/services/devices/meloaudio/commander_discovery_subscriber.py</code> using <code>mido</code> + <code>python-rtmidi</code> ALSA-seq direct subscription — exactly the path this decision generalizes. It worked first try at the bench session that surfaced the gap.</li>
+<li><strong>Already in the libremidi probe order.</strong> <code>Map2MidiBackend::probe()</code> already lists <code>AlsaSeq</code> as the third backend; the C++ adapter binds to a real ALSA-seq client via libremidi when forced there. There is no new C++ DSP, no new IPC contract, no new daemon process.</li>
+<li><strong>Lowest possible blast radius.</strong> Path 3 (backend-priority bypass) and Path 4 land on the same destination — <code>AlsaSeq</code> carrying the traffic — but Path 4 ships <strong>without</strong> modifying the C++ probe-order code at all. The decision moves to a Python-side environment probe that flips <code>MAP2_MIDI_BACKEND_FORCE=alsa_seq</code> before the controller-host spawns. No C++ rebuild on the operator's bench is required to ship the fix.</li>
+<li><strong>Reversible at zero cost.</strong> When PipeWire 1.5 closes the substrate gap, the Python probe naturally returns <code>HEALTHY</code> and the C++ side keeps the original <code>JackMidi → PipewireNative → AlsaSeq → AlsaRaw</code> order. The probe code can be deleted with no migration; nothing else changes.</li>
+<li><strong>Per-installation, not per-device.</strong> The current <code>Map2MidiBackend</code> is process-global (one selected backend per host). Path 4 takes the host-wide posture: if any legacy MIDI 1.0 device on this host shows the gap signature, force <code>alsa_seq</code> for the controller-host's libremidi observer. UMP-MIDI2-native devices still work through ALSA seq (which subscribes the kernel client directly without any UMP translation step). A future iteration can move per-device backend selection into the C++ adapter if a multi-device rig actually needs it.</li>
+</ul>
+<h3 id="what-ships-under-path-4">What ships under Path 4</h3>
+<table>
+<thead>
+<tr>
+<th>Piece</th>
+<th>File</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Environment-detection probe (Python)</td>
+<td><code>app/services/controller_host_pipewire_substrate.py</code></td>
+<td>Shipped 2026-05-08</td>
+</tr>
+<tr>
+<td>Hooked into controller-host spawn env</td>
+<td><code>app/services/controller_host_service.py</code> (consumer of <code>apply_to_env_overrides</code>)</td>
+<td><strong>LANDED 2026-05-08.</strong> <code>ControllerHostService.start()</code> calls <code>_apply_substrate_probe()</code> once before kicking off the supervisor; on <code>BROKEN_UMP_BRIDGE</code>, merges <code>MAP2_MIDI_BACKEND_FORCE=alsa_seq</code> into <code>self.env_overrides</code> (operator-supplied values win). Probe failure is logged + non-fatal. Tests: <code>tests/test_t2459h7_pw_ump_service_wiring.py</code> (4 cases).</td>
+</tr>
+<tr>
+<td>C++ env-var consumption (<code>MAP2_MIDI_BACKEND_FORCE</code>)</td>
+<td><code>juce-engine/Source/ControllerHost/main.cpp</code></td>
+<td><strong>LANDED 2026-05-08.</strong> Reads <code>std::getenv("MAP2_MIDI_BACKEND_FORCE")</code> inside the accept loop before <code>Map2MidiBackend::probe()</code>. Lowercases the value, maps to the <code>MidiBackend</code> enum (<code>jack</code> / <code>pipewire</code> / <code>alsa_seq</code> / <code>alsa_raw</code>), calls <code>forceSelect()</code> on a recognized value, falls back to <code>probe()</code> on unrecognized with a stderr warning. Audit pin: <code>tests/test_t2459h7_pw_ump_main_cpp_wiring.py</code> (4 cases).</td>
+</tr>
+<tr>
+<td>Regression test (unit + HIL gate)</td>
+<td><code>tests/test_t2459h7_pw_ump_fallback.py</code></td>
+<td>Shipped 2026-05-08 (12 unit cases pass; HIL case gated by <code>MAP2_HIL_PIPEWIRE_UMP=1</code>)</td>
+</tr>
+<tr>
+<td>Backend-architecture doc update</td>
+<td><code>docs/midi/MIDI_BACKEND.md</code> §"PipeWire 1.4.10 UMP-MIDI2 substrate gap"</td>
+<td>Shipped 2026-05-08</td>
+</tr>
+<tr>
+<td>Evidence directory</td>
+<td><code>docs/fit-for-purpose-evidence/20260508/t2459h7-pw-ump-path4/</code></td>
+<td>Stub shipped 2026-05-08; operator fills in actual HIL traces at the bench</td>
+</tr>
+</tbody>
+</table>
+<h3 id="operator-visible-behaviour">Operator-visible behaviour</h3>
+<p>When the probe fires on a broken substrate, journalctl on the backend will carry:</p>
+<pre><code>[map2-backend] T2459-H7-PW-UMP probe: BROKEN_UMP_BRIDGE — PipeWire 1.4.10 UMP-MIDI2 bridge gap detected:
+  orphan kernel MIDI 1.0 clients ['TSMIDI2.0'] have no peer subscription from ['Midi-Bridge'].
+  Forcing controller-host to alsa_seq backend (Path 4).
+[map2-controller-host] midi backend = alsa_seq
+[map2-controller-host] degraded: midi_backend_degraded — MIDI backend bound to alsa_seq …
+</code></pre>
+<p>The <code>midi_backend_degraded</code> Warning diagnostic is intentional — it tells the operator that traffic is on the substrate-aware fallback rather than the preferred JACK-MIDI cycle-aligned path. If the operator believes it's a false positive, they can short-circuit with <code>MAP2_PW_UMP_PROBE_DISABLE=1</code> (skip the probe) or <code>MAP2_MIDI_BACKEND_FORCE=jack_midi</code> (force the original backend regardless of the probe outcome).</p>
+<h3 id="what-this-decision-does-not-do">What this decision <strong>does not</strong> do</h3>
+<ul>
+<li>Does not retire Paths 1 / 2 / 3. Path 1 (upstream PipeWire fix) remains the long-term right answer; if it lands the Python probe becomes a no-op and is deleted. Path 2 (bridge daemon) stays in reserve. Path 3 (in-binary backend reordering) is superseded — Path 4 is strictly simpler at the same destination.</li>
+<li>Does not change the C++ probe order. The C++ side continues to walk <code>JackMidi → PipewireNative → AlsaSeq → AlsaRaw</code> whenever the env-var override is absent.</li>
+<li>Does not change the libremidi vendoring or the ni-midi2 dependency.</li>
+</ul>
+<hr>
+<h2 id="tldr-historical-superseded-by-the-2026-05-08-decision">TL;DR (historical — superseded by the 2026-05-08 decision)</h2>
+<p>Per the locked-decision summary in §6 below, the <strong>recommended path is #3 (backend-priority bypass)</strong> as the immediate ship — it requires only an environment-detection probe in MAP2 source, no PipeWire patch, no extra daemon, no kernel work. Path #1 (upstream PipeWire fix) and Path #2 (in-platform bridge daemon) remain on the table for the long run; both are larger lifts. Path #4 (ALSA-raw bypass) is a per-device fallback that is already implicitly covered by the existing libremidi probe order — listed for completeness, not as a primary plan.</p>
+<blockquote>
+<p><strong>Note (2026-05-08):</strong> the operator selected Path 4 instead. See the decision section above. The original recommendation is preserved here for context.</p>
+</blockquote>
+<hr>
+<h2 id="1-the-gap">1. The gap</h2>
+<p><strong>Observed (HIL 2026-05-07):</strong></p>
+<ul>
+<li>MeloAudio MIDI Commander on USB → kernel registers ALSA-seq client <code>32:0 (TSMIDI2.0)</code>, <code>[type=kernel]</code>.</li>
+<li><code>aseqdump -p 32:0</code> works — the device is healthy at the ALSA-seq layer.</li>
+<li>PipeWire 1.4.10 is running with its <code>module-rt</code> + UMP-MIDI2 setup. PipeWire registers its own ALSA-seq clients <code>142</code> + <code>143</code>.</li>
+<li>Client 32 (the kernel MIDI device) shows <strong>no <code>Connecting To:</code> line</strong> — PipeWire's MIDI2 clients have not subscribed to it.</li>
+<li>libremidi opens the JACK MIDI port <code>Midi-Bridge:TSMIDI2-0 MIDI 1</code> cleanly. The port appears, but <strong>no events ever arrive at the libremidi callback</strong>.</li>
+</ul>
+<p><strong>Mechanism:</strong></p>
+<p>PipeWire's UMP-MIDI2 ALSA-seq clients consume legacy MIDI 1.0 sources by <strong>explicit subscription</strong>. They don't auto-bridge <code>[type=kernel]</code> clients into the JACK MIDI graph. The MAP2 controller-host's <code>JackMidi</code> backend therefore sees a discoverable port name but no MIDI traffic.</p>
+<p><strong>Scope:</strong></p>
+<p>This affects <strong>every legacy MIDI 1.0 USB device</strong> on a PipeWire 1.4.10+ host. It is not specific to the MeloAudio Commander — that's just where it surfaced. Any future device-pack inherits the blocker until the substrate is fixed.</p>
+<p>The MAP2 Commander Discovery Wizard (Phase 2 of <code>T2459-H3-CFG</code>) sidesteps it via <code>mido</code> + <code>python-rtmidi</code> direct ALSA-seq subscription. That works for one wizard at a time, but the controller-host's normal hot-path (<code>JackMidi</code> first via libremidi) stays broken.</p>
+<hr>
+<h2 id="2-resolution-paths">2. Resolution paths</h2>
+<h3 id="path-1-pipewire-upstream-patch-config">Path 1 — PipeWire upstream patch / config</h3>
+<p><strong>Idea:</strong> Make PipeWire's UMP-MIDI2 clients auto-bridge <code>[type=kernel]</code> MIDI 1.0 sources into the JACK MIDI graph by default, or expose a config knob that opts them in.</p>
+<p><strong>Pros:</strong><br>
+- Permanent fix for every consumer of the platform — every distro, every application, every operator gets it.<br>
+- No MAP2 source change at the runtime layer.<br>
+- Aligns with PipeWire's stated mission of being the unification layer for legacy + modern audio/MIDI.</p>
+<p><strong>Cons:</strong><br>
+- <strong>Long lead time.</strong> Upstream review + acceptance + distro packaging is 3-12 months minimum, often longer for substrate changes that touch default behaviour.<br>
+- <strong>Out of MAP2's control.</strong> Patch may be rejected, mutated, or land behind a config flag operators forget to flip.<br>
+- <strong>Distro fragmentation.</strong> Even after merge, MAP2 still ships on hosts running older PipeWire versions for years.</p>
+<p><strong>Effort:</strong> Small from MAP2's side (write the patch, file the upstream MR), large in calendar time.</p>
+<p><strong>Risk:</strong> Upstream rejection or a year-long review cycle. MAP2 has no leverage to shorten it.</p>
+<p><strong>Verdict:</strong> Worth pursuing in parallel as the <em>long-term right answer</em>. Not a viable <em>immediate</em> unblocker.</p>
+<hr>
+<h3 id="path-2-map2-substrate-adapter-daemon-map2-midi-bridge">Path 2 — MAP2 substrate adapter daemon (<code>map2-midi-bridge</code>)</h3>
+<p><strong>Idea:</strong> Ship a tiny separate daemon that subscribes to ALSA-seq legacy clients and re-emits via PipeWire's UMP-MIDI2 graph (or directly into the JACK MIDI graph) so the controller-host's <code>JackMidi</code> backend sees them.</p>
+<p><strong>Architecture sketch:</strong></p>
+<pre><code>[ALSA-seq kernel client 32]
+        ↓ snd_seq_subscribe
+[map2-midi-bridge daemon]
+        ↓ libremidi or PipeWire native
+[PipeWire UMP-MIDI2 graph]
+        ↓ JACK MIDI port
+[controller-host LibremidiAdapter (JackMidi)]
+</code></pre>
+<p><strong>Pros:</strong><br>
+- Fully under MAP2's control. Ships with the platform.<br>
+- Closes the gap <em>for every operator on day one of the next release</em>, regardless of PipeWire version.<br>
+- Isolated: a separate daemon means a bridge crash can't take down the controller-host.</p>
+<p><strong>Cons:</strong><br>
+- <strong>New process to supervise.</strong> Adds another systemd unit, another crash budget, another logging surface, another upgrade story.<br>
+- <strong>Duplicates work</strong> that PipeWire is <em>supposed</em> to do — every cycle this code lives in MAP2 is a cycle PipeWire's eventual fix isn't being adopted.<br>
+- <strong>Latency hop.</strong> Two extra context switches and two extra ring traversals on the MIDI hot path. For audio-rate MIDI (clock, sample-accurate triggers) this matters; for footswitch CCs it doesn't.<br>
+- <strong>Thread-safety burden.</strong> Needs RT scheduling, lock-free queue between the ALSA-seq subscriber thread and the JACK/PipeWire emit thread, careful PortDescriptor lifecycle.</p>
+<p><strong>Effort:</strong> ~1.5–2.5 weeks for a production-quality v1. ~3–5 days for a feature-flagged minimum that works for the bench.</p>
+<p><strong>Risk:</strong> Medium. The daemon itself is small but it sits on the platform's MIDI hot path, so bugs there manifest as silent event drops or jitter spikes that look like audio engine problems.</p>
+<p><strong>Verdict:</strong> The <em>deliverable</em> fix if Path 3 doesn't cover enough cases. Don't build it unless Path 3 turns out to be insufficient.</p>
+<hr>
+<h3 id="path-3-backend-priority-bypass-recommended-immediate-ship">Path 3 — Backend-priority bypass (recommended immediate ship)</h3>
+<p><strong>Idea:</strong> Detect the PipeWire-1.4.10-on-MIDI2 substrate at controller-host start, and make the libremidi backend probe order <em>demote</em> <code>JackMidi</code> and <em>promote</em> <code>AlsaSeq</code> for the affected case. The controller-host already supports all four backends (<code>JackMidi</code>, <code>PipewireNative</code>, <code>AlsaSeq</code>, <code>AlsaRaw</code>); only the probe order needs to change.</p>
+<p><strong>Today's order</strong> (<code>juce-engine/Source/ControllerHost/Midi/Map2MidiBackend.cpp:34</code>):</p>
+<pre><code class="language-cpp">const MidiBackend probeOrder[] = {
+    MidiBackend::JackMidi,
+    MidiBackend::PipewireNative,
+    MidiBackend::AlsaSeq,
+    MidiBackend::AlsaRaw,
+};
+</code></pre>
+<p><strong>Proposed:</strong></p>
+<ol>
+<li>Add a probe at controller-host start that returns <code>bool isPipewireUmpMidi2BridgeBroken()</code>. Heuristic: PipeWire daemon present + version ≥ 1.4.10 + UMP-MIDI2 ALSA-seq clients present + a recent kernel <code>[type=kernel]</code> MIDI 1.0 client with no <code>Connecting To:</code> peer.</li>
+<li>When the heuristic fires, demote <code>JackMidi</code> to last and promote <code>AlsaSeq</code> to first. Or simpler: skip <code>JackMidi</code> entirely on these hosts and use <code>AlsaSeq</code> as the default.</li>
+<li>Log the chosen backend + reason at startup so operators can see the substrate decision in journalctl.</li>
+<li>Expose the chosen backend through <code>GET /api/v2/midi/ump/capabilities</code> (already shipped per H5 Slice 16, has a <code>host_side.backend</code> field).</li>
+</ol>
+<p><strong>Pros:</strong><br>
+- <strong>Smallest possible change.</strong> ~150 LOC of detection + a probe-order reshuffle. No new processes, no new dependencies, no kernel work.<br>
+- <strong>Immediate.</strong> Lands in the next ship cycle.<br>
+- <strong>Reversible.</strong> If a future PipeWire version closes the gap, flip the heuristic to a no-op.<br>
+- <strong>Honest.</strong> Tells operators which backend is actually carrying their traffic.<br>
+- <strong>No latency hop.</strong> ALSA-seq direct is at most one hop fewer than the JACK path; this is a win for hot-path latency in the broken case, neutral elsewhere.</p>
+<p><strong>Cons:</strong><br>
+- <strong>Loses some unification benefits.</strong> If two MAP2 services both want to subscribe to client 32, ALSA-seq doesn't multiplex the way JACK does. Practical impact: low. The controller-host is the only MAP2 consumer of MIDI today.<br>
+- <strong>Heuristic will eventually rot.</strong> PipeWire 1.5 may close the gap and the detection logic stays in source. Treat it as technical debt with an obvious removal path.<br>
+- <strong>Doesn't help applications outside MAP2.</strong> PipeWire's broader MIDI ecosystem keeps the gap. (Path 1 fixes this; Path 3 doesn't.)</p>
+<p><strong>Effort:</strong> ~3–5 days end-to-end including detection probe + order change + tests + capability surface update + doc.</p>
+<p><strong>Risk:</strong> Low. The fallback is the existing behaviour — if detection produces a false negative, MAP2 stays exactly where it is today (broken on PipeWire 1.4.10). False positive on a healthy PipeWire host would take JACK off the path; mitigated by an env override <code>MAP2_MIDI_BACKEND_FORCE=jack_midi</code> (already supported by <code>forceSelect()</code> at <code>Map2MidiBackend.cpp:62</code>).</p>
+<p><strong>Verdict:</strong> <strong>Recommended.</strong> Smallest, fastest, reversible, honest. Buys time to pursue Path 1 in parallel without holding T2459 closure hostage to upstream review.</p>
+<hr>
+<h3 id="path-4-direct-alsa-raw-bypass-per-device">Path 4 — Direct ALSA-raw bypass per device</h3>
+<p><strong>Idea:</strong> Detect the gap at the per-device layer and probe <code>AlsaRaw</code> (kernel raw-MIDI character device, <code>/dev/snd/midiCnD0</code>) for affected USB devices.</p>
+<p><strong>Pros:</strong><br>
+- Bypasses PipeWire entirely — works without PipeWire even running.<br>
+- Per-device fallback, not a global posture change.</p>
+<p><strong>Cons:</strong><br>
+- <strong>Already covered by Path 3.</strong> The libremidi probe order already includes <code>AlsaRaw</code> as the last fallback. Path 3 makes this strictly better by promoting the more-appropriate <code>AlsaSeq</code> first.<br>
+- <strong>Loses unified routing.</strong> Raw-MIDI bypasses the entire ALSA-seq + PipeWire graph, so MAP2 can't route the device's events to other applications, can't use virtual ports, can't do clock distribution.<br>
+- <strong>Per-device permission surface.</strong> <code>/dev/snd/midiCnD0</code> may need udev rules.</p>
+<p><strong>Effort:</strong> Already implicitly shipped via libremidi's existing probe order.</p>
+<p><strong>Risk:</strong> N/A — already in production as a last-resort.</p>
+<p><strong>Verdict:</strong> Listed for completeness. No standalone action required; it falls out for free under Paths 2 + 3.</p>
+<hr>
+<h2 id="3-comparison-matrix">3. Comparison matrix</h2>
+<table>
+<thead>
+<tr>
+<th>Criterion</th>
+<th>Path 1 (PipeWire patch)</th>
+<th>Path 2 (bridge daemon)</th>
+<th>Path 3 (backend bypass)</th>
+<th>Path 4 (ALSA-raw fallback)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Effort (MAP2 source)</td>
+<td>XS</td>
+<td>L</td>
+<td>S</td>
+<td>XS (already shipped)</td>
+</tr>
+<tr>
+<td>Lead time to operator</td>
+<td>3-12 months</td>
+<td>1.5-2.5 weeks</td>
+<td>3-5 days</td>
+<td>now</td>
+</tr>
+<tr>
+<td>Permanent fix</td>
+<td>✅</td>
+<td>✅</td>
+<td>⚠️ may rot at PipeWire 1.5+</td>
+<td>⚠️ per-device</td>
+</tr>
+<tr>
+<td>Latency-neutral</td>
+<td>✅</td>
+<td>❌ (extra hop)</td>
+<td>✅</td>
+<td>✅</td>
+</tr>
+<tr>
+<td>Helps non-MAP2 apps</td>
+<td>✅</td>
+<td>❌</td>
+<td>❌</td>
+<td>❌</td>
+</tr>
+<tr>
+<td>Reversible</td>
+<td>n/a</td>
+<td>medium</td>
+<td>✅ trivial</td>
+<td>n/a</td>
+</tr>
+<tr>
+<td>Closes T2459 in next release</td>
+<td>❌</td>
+<td>✅</td>
+<td>✅</td>
+<td>❌ (substrate-still-broken at default backend)</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="4-recommendation">4. Recommendation</h2>
+<p><strong>Ship Path 3 in the next release.</strong> Smallest change, immediate operator unblock, honest about which backend is carrying traffic, reversible when PipeWire upstream fixes the substrate.</p>
+<p><strong>File Path 1 as a parallel backlog item</strong> with a tag on the PipeWire upstream tracker. MAP2 doesn't depend on it landing, but if it lands, Path 3's heuristic becomes a no-op and we delete the detection code.</p>
+<p><strong>Hold Path 2 in reserve.</strong> Build it only if Path 3 turns out to miss cases (e.g., a PipeWire 1.4.x point release tightens behaviour in a way that breaks ALSA-seq direct subscription too). Re-evaluate after one ship cycle of Path 3 in production.</p>
+<p><strong>Path 4 is already shipped</strong> — no action required, but document the order so operators understand the fallback chain.</p>
+<hr>
+<h2 id="5-if-path-3-is-approved-implementation-plan">5. If Path 3 is approved — implementation plan</h2>
+<ol>
+<li><strong>Detection probe</strong> — <code>juce-engine/Source/ControllerHost/Midi/PipewireSubstrateProbe.{h,cpp}</code>:<br>
+   - Read PipeWire version from <code>pw-cli info 0</code> (parse <code>core.version</code>).<br>
+   - List ALSA-seq clients via <code>snd_seq_query_next_client</code>. Record kernel-type clients with no <code>Connecting To:</code> peer + presence of UMP-MIDI2 clients (default-named <code>Midi-Bridge</code>).<br>
+   - Return <code>enum class PipewireSubstrateState { Healthy, BrokenUmpMidi2Bridge, NoPipewire, ProbeError }</code>.<br>
+   - Probe runs once at controller-host start and is cached for the daemon lifetime. (Operator can <code>systemctl restart map2-controller-host</code> to force re-probe.)</li>
+<li><strong>Probe-order selection</strong> — <code>Map2MidiBackend::probe()</code> consults the substrate probe; on <code>BrokenUmpMidi2Bridge</code>, swap to <code>AlsaSeq, AlsaRaw, PipewireNative, JackMidi</code>. On every other state, keep today's order.</li>
+<li><strong>Operator override</strong> — <code>MAP2_MIDI_BACKEND_FORCE</code> env var already supported via <code>Map2MidiBackend::forceSelect()</code>. Document as the escape hatch.</li>
+<li><strong>Capability surface</strong> — <code>GET /api/v2/midi/ump/capabilities</code> already exposes <code>host_side.backend</code>. Add <code>host_side.substrate_state</code> so the operator UI can render <code>"AlsaSeq (PipeWire UMP bridge gap detected)"</code>.</li>
+<li><strong>Tests:</strong><br>
+   - Unit: substrate probe with synthetic <code>pw-cli</code> + <code>snd_seq</code> fixtures for each state.<br>
+   - Integration: <code>tests/test_pipewire_substrate_t2459h7.py</code> asserts probe-order swap fires when fixture matches the broken case; gated by <code>MAP2_HIL_PIPEWIRE_UMP=1</code> for any test that needs a real PipeWire daemon.</li>
+<li><strong>Doc:</strong> update <a href="MIDI_BACKEND.md"><code>MIDI_BACKEND.md</code></a> §<code>Backend probe order</code> with the substrate-aware reordering + the <code>MAP2_MIDI_BACKEND_FORCE</code> escape hatch + a pointer to this decision doc.</li>
+<li><strong>Evidence:</strong> 30-min HIL on a broken host with the Commander attached, <code>journalctl -u map2-controller-host</code> showing the substrate-state log line, libremidi callback receiving events end-to-end. Captured at <code>docs/fit-for-purpose-evidence/&lt;YYYYMMDD&gt;/t2459h7-pw-ump/</code>.</li>
+</ol>
+<p><strong>Acceptance:</strong> Commander events reach the controller-host's mapping engine on the broken-substrate host without operator-side <code>aconnect</code> workarounds. <code>engine_command</code> emission verified in the journalctl trace.</p>
+<hr>
+<h2 id="6-locked-decisions">6. Locked decisions</h2>
+<p><strong>2026-05-08 — Path 4 selected</strong> (see top-of-doc Decision section for rationale and shipped artifacts).</p>
+<ul>
+<li><strong>Why not Path 3?</strong> Path 3 reaches the same destination (AlsaSeq carrying traffic) but requires modifying the C++ probe-order code, recompiling the controller-host binary, and reasoning about probe-order-state machines. Path 4 ships the same outcome through a Python-side environment probe + the existing <code>MAP2_MIDI_BACKEND_FORCE</code> env override on the C++ side. Smaller blast radius, identical operator behaviour.</li>
+<li><strong>Why not Path 1 or Path 2?</strong> Both remain on the table for the long term. Path 1 (upstream PipeWire fix) is a 3–12 month calendar lift outside MAP2's control; Path 4 unblocks operators today and removes itself when Path 1 lands. Path 2 (bridge daemon) adds a supervised process and a latency hop — overkill while Path 4 is sufficient.</li>
+<li><strong>What about the env-var override?</strong> The earlier draft of this doc claimed <code>MAP2_MIDI_BACKEND_FORCE=jack_midi</code> was already wired in <code>forceSelect()</code> — that was true at the API layer but <strong>not</strong> at the consumer layer. An audit on 2026-05-08 caught that <code>main.cpp</code> called <code>probe()</code> directly without ever reading the env var; the consumer was added in the same day's commit. The override is now genuinely end-to-end: Python probe → <code>MAP2_MIDI_BACKEND_FORCE</code> in env → <code>main.cpp</code> reads it → <code>forceSelect()</code> binds the requested backend.</li>
+</ul>
+<p><strong>Implementation slices:</strong></p>
+<ol>
+<li>✅ <strong>Landed 2026-05-08</strong> — <code>MAP2_MIDI_BACKEND_FORCE</code> consumer in <code>juce-engine/Source/ControllerHost/main.cpp</code>. Reads <code>std::getenv("MAP2_MIDI_BACKEND_FORCE")</code> inside the accept loop; lowercases and maps to the <code>MidiBackend</code> enum (<code>jack</code> / <code>pipewire</code> / <code>alsa_seq</code> / <code>alsa_raw</code>); calls <code>forceSelect()</code> on a recognized value; falls back to the locked <code>probe()</code> order on an unrecognized value with a stderr warning. Audit pin: <code>tests/test_t2459h7_pw_ump_main_cpp_wiring.py</code> (4 cases pass).</li>
+<li>✅ <strong>Landed 2026-05-08</strong> — <code>ControllerHostService.start()</code> invokes <code>detect_substrate_state()</code> once before kicking off the supervisor; on <code>BROKEN_UMP_BRIDGE</code>, merges <code>MAP2_MIDI_BACKEND_FORCE=alsa_seq</code> into <code>self.env_overrides</code> so the spawn picks it up. Operator-supplied values in <code>env_overrides</code> win (base-wins merge). Probe failure logs a warning and falls through to the locked C++ probe order. Tests: <code>tests/test_t2459h7_pw_ump_service_wiring.py</code> (4 cases pass).</li>
+<li>⏳ <strong>Operator HIL</strong> — Run on the bench with the MeloAudio Commander; confirm <code>journalctl -u map2-backend</code> carries the <code>BROKEN_UMP_BRIDGE</code> log line and <code>midi backend = alsa_seq (forced)</code>; capture in <code>docs/fit-for-purpose-evidence/20260508/t2459h7-pw-ump-path4/</code>.</li>
+<li>⏳ <strong>Operator HIL</strong> — 30-min soak under live mapping load with the Commander on the bus to verify event flow and no drops; same evidence directory.</li>
+</ol>
+<p><strong>Code-side closure (2026-05-08):</strong> Slices 1 + 2 + the Python detection probe + 20 unit tests are all on <code>master</code>. Path 4 is fully implemented end-to-end. Slices 3–4 are operator-driven HIL evidence capture, not further code work.</p>
+<hr>
+<h2 id="7-cross-references">7. Cross-references</h2>
+<ul>
+<li>Worklist: <code>T2459-H7-PW-UMP</code> (Todo).</li>
+<li>Bench evidence that surfaced the gap: <code>docs/fit-for-purpose-evidence/20260507/t2459h3-meloaudio-commander/alsa_midi_dump.txt</code>.</li>
+<li>The wizard that sidesteps the gap per-device: <a href="MELOAUDIO_COMMANDER_CONFIGURATOR.md"><code>MELOAUDIO_COMMANDER_CONFIGURATOR.md</code></a> §4.2.</li>
+<li>Backend probe order today: <code>juce-engine/Source/ControllerHost/Midi/Map2MidiBackend.cpp:34</code>.</li>
+<li>Capability surface (already shipped): <code>GET /api/v2/midi/ump/capabilities</code> (T2459-H5 Slice 16).</li>
+<li>Override mechanism (already shipped): <code>MAP2_MIDI_BACKEND_FORCE</code> env var consumed by <code>Map2MidiBackend::forceSelect()</code>.</li>
+</ul>

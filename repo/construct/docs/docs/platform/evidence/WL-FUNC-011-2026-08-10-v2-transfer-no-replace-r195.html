@@ -1,0 +1,31 @@
+<h1 id="wl-func-011-v2-transfer-no-replace-admission-r195">WL-FUNC-011 — V2 transfer no-replace admission (r195)</h1>
+<p>Date: 2026-08-10</p>
+<h2 id="gap">Gap</h2>
+<p><code>V2Ledger::submit</code> checked whether a transfer record existed and then called<br>
+the replace-on-rename update path. Two concurrent or replayed submissions<br>
+could therefore pass the check and overwrite the first admitted record.</p>
+<h2 id="correction">Correction</h2>
+<p><code>crates/mesh/mackesd/src/workers/transfers/ledger.rs</code> now writes the complete<br>
+temporary record first and atomically installs new submissions with a<br>
+same-directory hard link. An existing record, including a hostile final<br>
+symlink, wins the race and is mapped to the typed <code>Duplicate</code> refusal. Existing<br>
+controls retain the replace-on-rename path because they update an already<br>
+admitted identity.</p>
+<h2 id="focused-farm-proof">Focused farm proof</h2>
+<p>Farm host: <code>172.20.0.90</code></p>
+<p>Slot: <code>func011-v2-no-replace-r195</code></p>
+<p>Command:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.90 MCNF_BUILD_SLOT=func011-v2-no-replace-r195 \
+  install-helpers/xcp-build.sh cargo test -p mackesd --lib \
+  workers::transfers::ledger::tests::v2_ledger_admits_controls_and_survives_reopen \
+  -- --exact --nocapture
+</code></pre>
+<p>Result:</p>
+<pre><code class="language-text">1 passed; 0 failed; 0 ignored; 0 measured; 4727 filtered out
+</code></pre>
+<p>The regression submits a valid row, attempts a replay with the same transfer<br>
+identity but changed update metadata, requires <code>Duplicate</code>, and verifies that<br>
+the originally admitted row remains unchanged.</p>
+<h2 id="limits">Limits</h2>
+<p>This is a durable local-ledger admission proof. It does not prove cross-node<br>
+transport delivery, executor completion, or physical-seat transfer UX.</p>

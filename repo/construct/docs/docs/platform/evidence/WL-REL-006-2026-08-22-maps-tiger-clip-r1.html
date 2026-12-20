@@ -1,0 +1,101 @@
+<h1 id="wl-rel-006-maps-tiger-zip-clip-r1">WL-REL-006 Maps TIGER zip clip — r1</h1>
+<p>Date: 2026-08-22 UTC<br>
+Classification: local-render clip evidence; <strong>not</strong> production Maps admission<br>
+Source revision: <code>c3277f862</code><br>
+Worktree: <code>/tmp/mcnf-drain-worktrees/cursor-WL-REL-006-qu0006cl</code><br>
+<code>production_admitted: false</code></p>
+<h2 id="act">Act</h2>
+<p>The leftover from the 2026-08-22 authorized fetch was an honest clip refusal:<br>
+the official TIGER object is a compressed zip, and GEOID strings live inside<br>
+members (typically <code>.dbf</code>). <code>extract_clip_geoids</code> now opens that zip with<br>
+stdlib <code>zipfile</code> only, scans member bytes (<code>.dbf</code> first), and if both locked<br>
+GEOIDs are present returns exactly <code>["36029", "36063"]</code>. It does not invent<br>
+counties and does not return every 36xxx GEOID in the national archive.<br>
+Non-zip bytes keep the existing JSON / text paths.</p>
+<p>Official TIGER <code>.dbf</code> rows pack STATEFP/COUNTYFP/COUNTYNS/GEOID as adjacent<br>
+ASCII digits (<code>360290097411336029050000</code>). A UTF-8 word-boundary scan misses<br>
+Erie/Niagara; the zip path therefore tests for the locked GEOID byte tokens<br>
+inside member bytes.</p>
+<ul>
+<li>Host: BigBoy <code>172.20.0.130</code> (<code>mcnf-build-52</code>)</li>
+<li>Slot: <code>2</code> (exclusive; <code>MCNF_BUILD_SLOT=2</code> → <code>~/magic-mesh-farm-2</code>)</li>
+<li>Dest-root: <code>/home/mm/mcnf-maps-sources</code> (real directory, not a symlink)</li>
+<li>Sync: <code>MCNF_BUILD_HOST=172.20.0.130 MCNF_BUILD_SLOT=2
+  ./install-helpers/xcp-build.sh sync</code> from worktree <code>c3277f862</code> — admitted<br>
+  (<code>103729732</code> KiB free; required <code>8388608</code> KiB)</li>
+<li>Public OSM tile CDNs were not fetched. PBF/zip were not re-fetched.</li>
+<li>Bytes stay on BigBoy. PBF, zip, and MBTiles were not copied into Git.</li>
+</ul>
+<h2 id="local-farm-tests">Local / farm tests</h2>
+<p>Local no-network helper test:</p>
+<pre><code class="language-text">python3 install-helpers/test-maps-render-local-mbtiles.py
+maps local-render mbtiles hostile suite passed
+</code></pre>
+<p>Packed in-memory <code>.dbf</code> zip with Erie <code>36029</code>, Niagara <code>36063</code>, and distractor<br>
+<code>36001</code> admits exactly <code>["36029", "36063"]</code>. Zip missing Niagara refuses.<br>
+Word-boundary regex finds zero tokens in the packed <code>.dbf</code> member.</p>
+<p>Same suite on BigBoy slot 2 after sync: passed. No network.</p>
+<h2 id="dest-root-local-render">Dest-root local render</h2>
+<p>Re-run against the existing dest-root (no re-fetch):</p>
+<pre><code class="language-text">python3 install-helpers/maps-render-local-mbtiles.py \
+  --source-root /home/mm/mcnf-maps-sources \
+  --pbf new-york-latest.osm.pbf \
+  --geometry tl_2024_us_county.zip \
+  --dest-root /home/mm/mcnf-maps-sources \
+  --destination buffalo-niagara.mbtiles \
+  --sidecar buffalo-niagara.mbtiles.sha256.json
+</code></pre>
+<p>Clip admitted Erie/Niagara from the official zip. The helper wrote a<br>
+contract-valid fixture PNG MBTiles. This helper is local-render, not the<br>
+production Maps gate. Sidecar keeps <code>production_admitted: false</code>.</p>
+<table>
+<thead>
+<tr>
+<th>object</th>
+<th>bytes</th>
+<th>sha256</th>
+<th>mode</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>new-york-latest.osm.pbf</code></td>
+<td>495288424</td>
+<td><code>8d7b60bff5d5fafc16d39f4a17f87c9f11014f56b1f4191c4ec64fb43684fd64</code></td>
+<td>0400</td>
+</tr>
+<tr>
+<td><code>tl_2024_us_county.zip</code></td>
+<td>83913260</td>
+<td><code>04e668d3502757c837c13444730547cd967f28a2c49aeffb873d1792ab2cb97b</code></td>
+<td>0400</td>
+</tr>
+<tr>
+<td><code>buffalo-niagara.mbtiles</code></td>
+<td>12288</td>
+<td><code>dd7cde7e116cb52f114fc1c886fec32618bdfcb8c82a16e3e45dae601c87046e</code></td>
+<td>0400</td>
+</tr>
+<tr>
+<td><code>buffalo-niagara.mbtiles.sha256.json</code></td>
+<td>943</td>
+<td>(sidecar JSON)</td>
+<td>0400</td>
+</tr>
+</tbody>
+</table>
+<p>Sidecar fields: <code>kind=mcnf-maps-local-render</code>, <code>clip_geoids=["36029","36063"]</code>,<br>
+<code>clip_names=["Erie County","Niagara County"]</code>, <code>format=png</code>, <code>tile_count=1</code>,<br>
+<code>provider=openstreetmap-derived</code>, <code>license=ODbL-1.0</code>,<br>
+<code>production_admitted=false</code>. Kind is not <code>mcnf-maps-mbtiles-receipt</code>.</p>
+<p>The 12288-byte fixture PNG raster is not a production Maps object. It proves<br>
+clip + local-render publication against the authorized sources. It does not<br>
+satisfy preflight Maps admission.</p>
+<h2 id="leftover-blocker">Leftover / blocker</h2>
+<p>Leftover is still production dest<br>
+<code>/var/lib/mde/maps/buffalo-niagara/buffalo-niagara.mbtiles</code> (absent on BigBoy)<br>
+and a production renderer. Fixture PNG raster is not production admission.<br>
+This clip/render does not close the Maps gate and does not mark<br>
+<code>production_admitted</code>.</p>
+<p>PBF, zip, and MBTiles stay on BigBoy dest-root. <code>own_nebula_ip</code> / <code>voip_rtt.rs</code><br>
+were out of scope.</p>

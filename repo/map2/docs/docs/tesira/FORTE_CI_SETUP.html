@@ -1,0 +1,511 @@
+<h1 id="biamp-tesira-forte-ci-reset-connection-guide">Biamp Tesira Forte CI — Reset &amp; Connection Guide</h1>
+<blockquote>
+<p><strong>Use case</strong>: AVB I/O expander — additional analog inputs/outputs for MAP2 signal chains, transported over AVB.</p>
+<p><strong>Two paths documented</strong>:<br>
+- <strong>Path A</strong> (Steps 1-8): Linux / MAP2 only — works if the used unit already has a DSP config with AVB streams<br>
+- <strong>Path B</strong> (<a href="#appendix--windows-path-using-biamp-tesira-software">Appendix</a>): Windows + Biamp Tesira Software — required for firmware updates, factory-reset recovery, and creating a new DSP config</p>
+</blockquote>
+<hr>
+<h2 id="prerequisites">Prerequisites</h2>
+<table>
+<thead>
+<tr>
+<th>Item</th>
+<th>Details</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>MAP2 Audio</strong></td>
+<td>Running on Linux with AVB support configured (<code>docs/avb-setup.md</code>)</td>
+</tr>
+<tr>
+<td><strong>AVB NIC</strong></td>
+<td>Intel I210 or I225 on the MAP2 host, with PTP/TSN qdiscs set up</td>
+</tr>
+<tr>
+<td><strong>Network</strong></td>
+<td>AVB-capable managed switch <strong>or</strong> direct Ethernet cable between Forte CI AVB port and MAP2 NIC</td>
+</tr>
+<tr>
+<td><strong>Control network</strong></td>
+<td>Forte CI control port on same subnet as MAP2 host (DHCP or link-local)</td>
+</tr>
+<tr>
+<td><strong>Biamp Tesira Software</strong> <em>(optional)</em></td>
+<td>Free download from <a href="https://www.biamp.com/support/downloads?products=Tesira&amp;resources=Software/Firmware">biamp.com/support/downloads</a> — requires Windows 10/11. Needed <strong>only if</strong>: firmware update required, factory reset wiped the DSP config, or you want to create a custom DSP design. See <a href="#appendix--windows-path-using-biamp-tesira-software">Appendix</a> for full steps.</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="decision-factory-reset-or-keep-existing-config">Decision: Factory Reset or Keep Existing Config?</h2>
+<p>A <strong>used</strong> Forte CI likely has a compiled DSP configuration with AVB stream blocks already set up by the previous owner. <strong>Factory reset wipes that DSP config</strong>, and recompiling one requires Biamp Tesira Software (Windows only).</p>
+<table>
+<thead>
+<tr>
+<th>Scenario</th>
+<th>Recommended Action</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>TTP port 23 is accessible and AVB streams exist</td>
+<td><strong>Skip factory reset</strong> — go straight to <a href="#step-3--verify-ttp-access">Step 3</a></td>
+</tr>
+<tr>
+<td>TTP port 23 is closed and you can't control the unit</td>
+<td><strong>Factory reset</strong> — then see <a href="#step-5--dsp-configuration-caveat">Step 5</a> for DSP config options</td>
+</tr>
+<tr>
+<td>You have security concerns about the previous config</td>
+<td><strong>Factory reset</strong> — accept that you'll need Windows access for DSP recompile</td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p><strong>Need Biamp Tesira Software?</strong> It's a single free application (no license key) — download it from <a href="https://www.biamp.com/support/downloads?products=Tesira&amp;resources=Software/Firmware">biamp.com/support/downloads</a>. Runs on Windows 10/11 only. You'll need it for firmware updates, DSP config creation after a factory reset, or enabling TTP on a locked-down unit. Full walkthrough in the <a href="#appendix--windows-path-using-biamp-tesira-software">Windows Appendix</a>.</p>
+</blockquote>
+<p><strong>Quick test</strong> — plug in the control port and try:</p>
+<pre><code class="language-bash">telnet &lt;forte-ip&gt; 23
+# Type: device get hostname
+# If you get +OK — skip factory reset
+# If connection refused — factory reset required
+</code></pre>
+<hr>
+<h2 id="step-1-factory-reset-if-needed">Step 1 — Factory Reset (if needed)</h2>
+<blockquote>
+<p>Skip this step if TTP is already accessible on the used unit.</p>
+</blockquote>
+<ol>
+<li><strong>Power off</strong> the Forte CI</li>
+<li><strong>Locate the reset pinhole</strong> on the rear panel, between the GPIO terminal block and the power connector</li>
+<li><strong>Power on</strong> the unit</li>
+<li><strong>Press and hold</strong> the reset button with a paperclip for <strong>at least 10 seconds</strong>, then release</li>
+<li>Wait for the front-panel LCD to display <strong>"Configuring Network Interface..."</strong></li>
+<li>The unit will reboot with:<br>
+   - DHCP or link-local IP addressing<br>
+   - TTP (Telnet) port 23 <strong>open</strong> with no password<br>
+   - All presets and DSP configuration <strong>cleared</strong></li>
+</ol>
+<p><strong>Reference</strong>: <a href="https://support.biamp.com/Tesira/Miscellaneous/How_to_reset_a_Tesira_device_to_factory_defaults">Biamp — How to reset a Tesira device to factory defaults</a></p>
+<hr>
+<h2 id="step-2-find-the-ip-address">Step 2 — Find the IP Address</h2>
+<p>Connect the Forte CI <strong>control port</strong> (not the AVB port) to the same network as the MAP2 host.</p>
+<h3 id="option-a-dhcp-network">Option A: DHCP network</h3>
+<pre><code class="language-bash"># Scan for Biamp devices on the local subnet
+sudo arp-scan -l | grep -i biamp
+
+# Or use mDNS discovery
+avahi-browse -art | grep -i tesira
+</code></pre>
+<h3 id="option-b-no-dhcp-link-local-fallback">Option B: No DHCP (link-local fallback)</h3>
+<p>The Forte CI falls back to a 169.254.x.x link-local address. Configure the MAP2 NIC on the same segment:</p>
+<pre><code class="language-bash"># Add a link-local address to your control NIC (adjust interface name)
+sudo ip addr add 169.254.1.1/16 dev enp3s0
+
+# Scan link-local range for the Forte
+sudo arp-scan --interface=enp3s0 169.254.0.0/16
+</code></pre>
+<h3 id="verify-connectivity">Verify connectivity</h3>
+<pre><code class="language-bash">ping &lt;forte-ip&gt;
+</code></pre>
+<hr>
+<h2 id="step-3-verify-ttp-access">Step 3 — Verify TTP Access</h2>
+<pre><code class="language-bash">telnet &lt;forte-ip&gt; 23
+</code></pre>
+<p>At the blank prompt, type:</p>
+<pre><code>device get hostname
+</code></pre>
+<p>Expected response:</p>
+<pre><code>+OK value=&quot;TesiraFORTE-XXXXXX&quot;
+</code></pre>
+<p>Useful identity commands:</p>
+<pre><code>device get hostname
+device get serialNumber
+device get version
+device get model
+device get macAddress
+</code></pre>
+<p><strong>If port 23 is refused</strong>: the unit needs a factory reset (go back to <a href="#step-1--factory-reset-if-needed">Step 1</a>).</p>
+<hr>
+<h2 id="step-4-check-firmware-version">Step 4 — Check Firmware Version</h2>
+<p>From the TTP session:</p>
+<pre><code>device get version
+</code></pre>
+<p>Expected format: <code>+OK value="X.Y.Z"</code></p>
+<ul>
+<li><strong>Firmware &gt;= 3.12</strong>: proceed to next step</li>
+<li><strong>Firmware &lt; 3.12</strong>: firmware update is required for reliable AVB and TTP operation. Firmware updates <strong>require Biamp Tesira Software on Windows</strong> — see <a href="#w2--update-firmware-if-needed">Appendix W2</a>. Use the <a href="https://support.biamp.com/Tesira/Software-Firmware/Tesira_firmware_update_path_calculator">firmware update path calculator</a> to determine the upgrade path.</li>
+</ul>
+<hr>
+<h2 id="step-5-dsp-configuration-caveat">Step 5 — DSP Configuration Caveat</h2>
+<blockquote>
+<p>This step only applies if you performed a factory reset.</p>
+</blockquote>
+<p>A factory-reset Forte CI has <strong>no compiled DSP configuration</strong>. Without a DSP config, there are <strong>no AVB stream blocks</strong> — the unit cannot send or receive AVB audio.</p>
+<h3 id="options">Options</h3>
+<ol>
+<li>
+<p><strong>You have the original <code>.sdx</code> file</strong> from the previous owner<br>
+   - Re-compile and deploy via Biamp Tesira Software (Windows)</p>
+</li>
+<li>
+<p><strong>No <code>.sdx</code> file available</strong><br>
+   - Create a minimal DSP config in Biamp Tesira Software:</p>
+<ul>
+<li>Add <code>ExplicitAVBOutStream1</code> block (routes analog inputs to AVB talker)</li>
+<li>Add <code>ExplicitAVBInStream1</code> block (routes AVB listener to analog outputs)</li>
+<li>Wire analog input → AVB out, AVB in → analog output</li>
+<li>Compile and deploy to device</li>
+</ul>
+</li>
+<li>
+<p><strong>Best option (if applicable)</strong>: don't factory-reset<br>
+   - If TTP was accessible on the used unit, the existing DSP config's AVB streams are still intact<br>
+   - Just change the hostname and register in MAP2</p>
+</li>
+</ol>
+<h3 id="verify-avb-streams-exist">Verify AVB streams exist</h3>
+<p>From TTP:</p>
+<pre><code># Check for a talker stream (outputs from Forte to network)
+ExplicitAVBOutStream1 get numChannels
+
+# Check for a listener stream (inputs from network to Forte)
+ExplicitAVBInStream1 get numChannels
+</code></pre>
+<p>If you get <code>+OK value="..."</code> responses, AVB streams are configured. If you get <code>-ERR</code>, the DSP config is missing or has no AVB stream blocks.</p>
+<hr>
+<h2 id="step-6-avb-network-setup">Step 6 — AVB Network Setup</h2>
+<ol>
+<li>
+<p><strong>Connect the AVB port</strong> on the Forte CI to your AVB network:<br>
+   - Direct cable to MAP2 host's Intel I210/I225 NIC, <strong>or</strong><br>
+   - AVB-managed switch with IEEE 802.1AS (gPTP) support</p>
+</li>
+<li>
+<p><strong>Verify MAP2 AVB config</strong>:<br>
+   ```bash<br>
+   # Check the AVB interface env var<br>
+   echo $MAP2_AVB_INTERFACE   # Should be e.g. enp2s0</p>
+</li>
+</ol>
+<p># Verify PTP is running<br>
+   systemctl status map2-ptp4l.service<br>
+   systemctl status map2-phc2sys.service<br>
+   ```</p>
+<ol start="3">
+<li><strong>Verify gPTP sync</strong> via TTP:<br>
+<code>AVBInterface1 get ptpStatus</code><br>
+   Expected: <code>+OK value="Locked"</code> (may take 10-30 seconds after cable connect)</li>
+</ol>
+<p>Or via MAP2 API (after registration in next step):<br>
+<code>bash
+   curl http://localhost:8080/api/tesira/devices/&lt;device_id&gt;/avb/ptp</code></p>
+<hr>
+<h2 id="step-7-register-in-map2">Step 7 — Register in MAP2</h2>
+<h3 id="option-a-auto-discovery">Option A: Auto-discovery</h3>
+<pre><code class="language-bash"># Start discovery scan
+curl -X POST http://localhost:8080/api/tesira/discovery/start
+
+# Poll until complete
+curl http://localhost:8080/api/tesira/discovery/status
+
+# Adopt the discovered device
+curl -X POST http://localhost:8080/api/tesira/discovery/adopt \
+  -H &quot;Content-Type: application/json&quot; \
+  -d '{&quot;host&quot;: &quot;&lt;forte-ip&gt;&quot;, &quot;name&quot;: &quot;Forte CI&quot;}'
+</code></pre>
+<h3 id="option-b-manual-registration">Option B: Manual registration</h3>
+<pre><code class="language-bash">curl -X POST http://localhost:8080/api/tesira/devices \
+  -H &quot;Content-Type: application/json&quot; \
+  -d '{&quot;host&quot;: &quot;&lt;forte-ip&gt;&quot;, &quot;port&quot;: 23, &quot;name&quot;: &quot;Forte CI&quot;}'
+</code></pre>
+<h3 id="verify">Verify</h3>
+<pre><code class="language-bash">curl http://localhost:8080/api/tesira/devices | python3 -m json.tool
+</code></pre>
+<p>Look for <code>"connected": true</code> in the response. MAP2 will automatically:<br>
+- Connect via TTP and fetch device identity<br>
+- Enumerate all AVB send/receive streams<br>
+- Register them as AudioEndpoints in the AVB router</p>
+<hr>
+<h2 id="step-8-connect-avb-io-streams">Step 8 — Connect AVB I/O Streams</h2>
+<h3 id="list-available-streams">List available streams</h3>
+<pre><code class="language-bash">curl http://localhost:8080/api/tesira/devices/&lt;device_id&gt;/avb/streams | python3 -m json.tool
+</code></pre>
+<p>You should see talker streams (Forte CI analog inputs → AVB network) and listener streams (AVB network → Forte CI analog outputs).</p>
+<h3 id="connect-streams-to-map2">Connect streams to MAP2</h3>
+<p><strong>Forte CI inputs → MAP2</strong> (receive analog audio from Forte CI):</p>
+<pre><code class="language-bash">curl -X POST http://localhost:8080/api/avb/router/connect \
+  -H &quot;Content-Type: application/json&quot; \
+  -d '{
+    &quot;talker_endpoint_id&quot;: &quot;&lt;forte-ci-talker-endpoint-id&gt;&quot;,
+    &quot;listener_endpoint_id&quot;: &quot;&lt;map2-listener-endpoint-id&gt;&quot;
+  }'
+</code></pre>
+<p><strong>MAP2 → Forte CI outputs</strong> (send audio to Forte CI analog outputs):</p>
+<pre><code class="language-bash">curl -X POST http://localhost:8080/api/avb/router/connect \
+  -H &quot;Content-Type: application/json&quot; \
+  -d '{
+    &quot;talker_endpoint_id&quot;: &quot;&lt;map2-talker-endpoint-id&gt;&quot;,
+    &quot;listener_endpoint_id&quot;: &quot;&lt;forte-ci-listener-endpoint-id&gt;&quot;
+  }'
+</code></pre>
+<h3 id="verify-endpoints-are-visible">Verify endpoints are visible</h3>
+<pre><code class="language-bash"># List all talker endpoints
+curl &quot;http://localhost:8080/api/avb/router/endpoints?direction=talker&quot;
+
+# List all listener endpoints
+curl &quot;http://localhost:8080/api/avb/router/endpoints?direction=listener&quot;
+</code></pre>
+<h3 id="assign-to-signal-chain">Assign to signal chain</h3>
+<hr>
+<h2 id="map2-manual-sagevue-package-no-map2sagevue-api-link">MAP2 Manual SageVue Package (No MAP2↔SageVue API Link)</h2>
+<p>If you prefer manual SageVue operation, MAP2 can export a package for upload.</p>
+<h3 id="download-package-from-map2-ui">Download package from MAP2 UI</h3>
+<ol>
+<li>Open <strong>Tesira AVB &gt; select device &gt; Export for SageVue</strong>.</li>
+<li>Choose the layout.</li>
+<li>Click <strong>Download Manual Package</strong>.</li>
+</ol>
+<p>The ZIP includes:<br>
+- <code>README_UPLOAD_TO_SAGEVUE.md</code> (upload steps)<br>
+- <code>&lt;layout&gt;_&lt;version&gt;.manifest.json</code> (MAP2 metadata/checksum context)<br>
+- <code>&lt;layout&gt;_&lt;version&gt;.tmf</code> if MAP2 can resolve a local TMF artifact path</p>
+<p>If TMF is not included, the ZIP includes <code>MISSING_TMF.txt</code> with remediation steps.</p>
+<h3 id="upload-in-sagevue">Upload in SageVue</h3>
+<ol>
+<li>Sign in to SageVue.</li>
+<li>Open Tesira layout management.</li>
+<li>Upload the <code>.tmf</code> file.</li>
+<li>Deploy to target unit(s).</li>
+<li>Return to MAP2 and verify device connection, AVB streams, and PTP lock.</li>
+</ol>
+<p>For required instance tags and the full TMF registration workflow, use:<br>
+- <code>docs/tesira/MAP2_TMF_AUTHORING_GUIDE.md</code></p>
+<p>In the MAP2 JUCE-GRID UI:<br>
+1. Click the <strong>INPUT</strong> endpoint card on your signal chain<br>
+2. In the audio port modal, select the Forte CI AVB endpoint under the AVB tab<br>
+3. Repeat for <strong>OUTPUT</strong> to route audio back to the Forte CI's analog outputs</p>
+<hr>
+<h2 id="verification-checklist">Verification Checklist</h2>
+<ul>
+<li>[ ] TTP port 23 responding (<code>device get hostname</code> returns <code>+OK</code>)</li>
+<li>[ ] Firmware &gt;= 3.12 (<code>device get version</code>)</li>
+<li>[ ] DSP config has AVB stream blocks (<code>ExplicitAVBOutStream1 get numChannels</code> returns <code>+OK</code>)</li>
+<li>[ ] AVB PTP locked (<code>AVBInterface1 get ptpStatus</code> = <code>"Locked"</code>)</li>
+<li>[ ] Device in MAP2: <code>GET /api/tesira/devices</code> shows <code>connected: true</code></li>
+<li>[ ] AVB streams visible: <code>GET /api/avb/router/endpoints</code> includes Forte CI endpoints</li>
+<li>[ ] Audio passes: analog in on Forte CI → AVB → MAP2 chain → AVB → analog out on Forte CI</li>
+</ul>
+<hr>
+<h2 id="troubleshooting">Troubleshooting</h2>
+<table>
+<thead>
+<tr>
+<th>Symptom</th>
+<th>Cause</th>
+<th>Fix</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Port 23 connection refused</td>
+<td>TTP disabled (configured unit) or incomplete reset</td>
+<td>Factory reset: hold reset &gt;=10s. Or try MAP2 port-61451 probe: <code>POST /api/tesira/devices/{id}/reconnect</code></td>
+</tr>
+<tr>
+<td>PTP not locking</td>
+<td>Switch doesn't support 802.1AS</td>
+<td>Use direct Ethernet cable between Forte CI and MAP2 NIC</td>
+</tr>
+<tr>
+<td>No AVB streams found</td>
+<td>DSP config missing or has no ExplicitAVBStream blocks</td>
+<td>Requires Biamp Tesira Software (Windows) to create and compile a DSP config</td>
+</tr>
+<tr>
+<td>Device shows offline in MAP2</td>
+<td>Firewall blocking TCP port 23</td>
+<td><code>sudo firewall-cmd --add-port=23/tcp --permanent &amp;&amp; sudo firewall-cmd --reload</code></td>
+</tr>
+<tr>
+<td>Audio dropouts</td>
+<td>AVB QoS not configured on switch</td>
+<td>Set VLAN 2, PCP 5 on switch; verify CBS/ETF qdiscs on MAP2 NIC (see <code>docs/avb-setup.md</code>)</td>
+</tr>
+<tr>
+<td>Link-local IP not found</td>
+<td>NIC not on same link-local segment</td>
+<td>Add <code>169.254.1.1/16</code> to your control NIC: <code>sudo ip addr add 169.254.1.1/16 dev &lt;iface&gt;</code></td>
+</tr>
+<tr>
+<td>Firmware too old</td>
+<td>Version &lt; 3.12</td>
+<td>Use <a href="https://support.biamp.com/Tesira/Software-Firmware/Tesira_firmware_update_path_calculator">Biamp firmware update path calculator</a> — requires Windows</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="forte-ci-specifications-quick-reference">Forte CI Specifications (Quick Reference)</h2>
+<table>
+<thead>
+<tr>
+<th>Spec</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Analog inputs</td>
+<td>12 mic/line (configurable)</td>
+</tr>
+<tr>
+<td>Analog outputs</td>
+<td>8 line</td>
+</tr>
+<tr>
+<td>AVB channels</td>
+<td>Up to 32x32 (depends on DSP config)</td>
+</tr>
+<tr>
+<td>AVB sample rates</td>
+<td>48 kHz (standard), 96 kHz (reduced channel count)</td>
+</tr>
+<tr>
+<td>Control protocol</td>
+<td>TTP (Telnet Text Protocol) on port 23</td>
+</tr>
+<tr>
+<td>Control network</td>
+<td>1x Gigabit Ethernet (DHCP or static)</td>
+</tr>
+<tr>
+<td>AVB network</td>
+<td>1x Gigabit Ethernet (Layer 2, IEEE 802.1AS/gPTP)</td>
+</tr>
+<tr>
+<td>Default after reset</td>
+<td>DHCP, TTP open, no password, no DSP config</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="appendix-windows-path-using-biamp-tesira-software">Appendix — Windows Path Using Biamp Tesira Software</h2>
+<p>Use this path when:<br>
+- You performed a factory reset and need to create a new DSP config with AVB stream blocks<br>
+- Firmware is below 3.12 and needs updating<br>
+- You want to enable TTP on a configured unit without factory-resetting<br>
+- You want full control over the DSP routing (EQ, mixing, AEC, etc.)</p>
+<h3 id="what-you-need">What You Need</h3>
+<table>
+<thead>
+<tr>
+<th>Item</th>
+<th>Details</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Windows PC</strong></td>
+<td>Windows 10 or 11 (64-bit)</td>
+</tr>
+<tr>
+<td><strong>Biamp Tesira Software</strong></td>
+<td>Download from <a href="https://www.biamp.com/support/downloads?products=Tesira&amp;resources=Software/Firmware">biamp.com/support/downloads</a> — free, no license required</td>
+</tr>
+<tr>
+<td><strong>Firmware file</strong></td>
+<td><code>.tfa</code> or <code>.tfa2</code> file from the same downloads page (match to your target version)</td>
+</tr>
+<tr>
+<td><strong>Ethernet</strong></td>
+<td>Cat5e cable from Windows PC to Forte CI <strong>control port</strong> (direct or via switch)</td>
+</tr>
+<tr>
+<td><strong>Network config</strong></td>
+<td>PC set to DHCP ("Obtain an IP address automatically")</td>
+</tr>
+</tbody>
+</table>
+<h3 id="w1-install-tesira-software-and-connect">W1 — Install Tesira Software and Connect</h3>
+<ol>
+<li>Download and install the latest <strong>Biamp Tesira Software</strong> from the <a href="https://www.biamp.com/support/downloads?products=Tesira&amp;resources=Software/Firmware">downloads page</a></li>
+<li>Connect the Windows PC to the Forte CI <strong>control port</strong> via Ethernet (direct cable or same switch/subnet)</li>
+<li>Set the PC's Ethernet adapter to <strong>DHCP</strong> — both PC and Forte CI will auto-negotiate link-local addresses if no DHCP server is present (169.254.x.x range, may take up to 60 seconds)</li>
+<li>Open Tesira Software — it should auto-discover the Forte CI via the network<br>
+   - If not found: go to <strong>Tools &gt; Options &gt; Application Settings &gt; Network &gt; Device Discovery</strong> and verify the correct network interface is selected</li>
+</ol>
+<p><strong>Reference</strong>: <a href="https://support.biamp.com/Tesira/Programming/TesiraFORTE_Quickstart">TesiraFORTE Quickstart</a></p>
+<h3 id="w2-update-firmware-if-needed">W2 — Update Firmware (if needed)</h3>
+<blockquote>
+<p>Skip if <code>device get version</code> already shows &gt;= 3.12.</p>
+</blockquote>
+<ol>
+<li>Check the <a href="https://support.biamp.com/Tesira/Software-Firmware/Tesira_firmware_update_path_calculator">firmware update path calculator</a> — enter your current version to see if intermediate updates are required</li>
+<li>Download the required <code>.tfa</code> / <code>.tfa2</code> firmware files from the <a href="https://www.biamp.com/support/downloads?products=Tesira&amp;resources=Software/Firmware">downloads page</a></li>
+<li>In Tesira Software: <strong>System &gt; Network &gt; Perform Device Maintenance</strong> (or click the <strong>Device Maintenance</strong> button)</li>
+<li>Select the Forte CI device</li>
+<li>Click <strong>Update Firmware</strong>, browse to the <code>.tfa</code> / <code>.tfa2</code> file</li>
+<li>Wait for the update to complete (5-15 minutes) — <strong>do not disconnect power or Ethernet during this process</strong></li>
+<li>If an intermediate version was required, repeat with the next firmware file in the upgrade path</li>
+<li>After final update, verify: <strong>Device Maintenance &gt; Device Info</strong> should show the target version</li>
+</ol>
+<p><strong>Reference</strong>: <a href="https://support.biamp.com/Tesira/Miscellaneous/Tesira_firmware_update_instructions">Tesira firmware update instructions</a></p>
+<h3 id="w3-enable-ttp-telnet-for-linuxmap2-control">W3 — Enable TTP (Telnet) for Linux/MAP2 Control</h3>
+<blockquote>
+<p>Factory-reset units already have TTP open. This step is only needed if you're keeping an existing DSP config where TTP was disabled.</p>
+</blockquote>
+<ol>
+<li>In Tesira Software: <strong>System &gt; Network &gt; Perform Device Maintenance</strong></li>
+<li>Select the Forte CI</li>
+<li>Go to <strong>Network Settings</strong></li>
+<li>Enable <strong>Telnet</strong> (TTP on port 23)</li>
+<li>Click <strong>Apply</strong></li>
+<li>Verify from your Linux box: <code>telnet &lt;forte-ip&gt; 23</code> → <code>device get hostname</code> → <code>+OK</code></li>
+</ol>
+<h3 id="w4-create-a-minimal-avb-io-dsp-configuration">W4 — Create a Minimal AVB I/O DSP Configuration</h3>
+<blockquote>
+<p>Skip if the used unit already has a working DSP config with AVB streams (check via TTP: <code>ExplicitAVBOutStream1 get numChannels</code>).</p>
+</blockquote>
+<p>This creates a clean config that routes all 12 analog inputs out over AVB, and routes AVB audio in to all 8 analog outputs.</p>
+<ol>
+<li>In Tesira Software: <strong>File &gt; New</strong> to create a blank system design</li>
+<li>From the <strong>Device</strong> palette, drag a <strong>TesiraFORTE AVB CI</strong> onto the canvas</li>
+<li>Double-click the device to open the DSP block editor</li>
+<li>Add the following blocks from the palette:</li>
+</ol>
+<p><strong>Input side</strong> (Forte CI analog → AVB network):<br>
+   - <strong>Input</strong> block: 12-channel analog input (this represents the Forte CI's physical mic/line inputs)<br>
+   - <strong>AVB.1 Output</strong> block (<code>ExplicitAVBOutStream1</code>): set to desired channel count (e.g., 8 or 12 channels)<br>
+   - Wire: Input → AVB.1 Output</p>
+<p><strong>Output side</strong> (AVB network → Forte CI analog):<br>
+   - <strong>AVB.1 Input</strong> block (<code>ExplicitAVBInStream1</code>): set to desired channel count (e.g., 8 channels)<br>
+   - <strong>Output</strong> block: 8-channel analog output (this represents the Forte CI's physical line outputs)<br>
+   - Wire: AVB.1 Input → Output</p>
+<ol start="5">
+<li><strong>Compile</strong>: click the <strong>Compile</strong> button (or Ctrl+F7) — resolve any errors</li>
+<li><strong>Deploy</strong>: click <strong>Go Live</strong> (or press F5) — this pushes the compiled config to the Forte CI</li>
+<li>The device will restart its DSP engine — front-panel LCD should show normal operation within a few seconds</li>
+</ol>
+<h3 id="w5-save-and-export">W5 — Save and Export</h3>
+<ol>
+<li><strong>Save the <code>.sdx</code> file</strong> — keep this somewhere safe for future re-deploys</li>
+<li>Optionally save presets on the device: <strong>System &gt; Presets &gt; Store Preset</strong></li>
+</ol>
+<h3 id="w6-return-to-linux-path">W6 — Return to Linux Path</h3>
+<p>Once the DSP config is deployed and TTP is enabled, disconnect the Windows PC and return to the Linux guide:<br>
+- Continue from <a href="#step-6--avb-network-setup">Step 6 — AVB Network Setup</a> to connect the AVB port and register in MAP2</p>
+<hr>
+<h2 id="references">References</h2>
+<ul>
+<li><a href="https://support.biamp.com/Tesira/Miscellaneous/How_to_reset_a_Tesira_device_to_factory_defaults">Biamp — Factory reset procedure</a></li>
+<li><a href="https://support.biamp.com/Tesira/Programming/TesiraFORTE_Quickstart">Biamp — TesiraFORTE Quickstart</a></li>
+<li><a href="https://support.biamp.com/Tesira/Control/Tesira_network_ports_and_protocols">Biamp — Network ports and protocols</a></li>
+<li><a href="https://support.biamp.com/Tesira/Software-Firmware/Tesira_firmware_update_path_calculator">Biamp — Firmware update path calculator</a></li>
+<li><a href="https://support.biamp.com/Tesira/AVB/Separated_or_converged_Control_and_AVB_networks">Biamp — Separated or converged AVB networks</a></li>
+<li><a href="https://support.biamp.com/Tesira/AVB/AVB_streams_(IEEE_1722.1)">Biamp — AVB streams (IEEE 1722.1)</a></li>
+<li><a href="https://www.biamp.com/support/downloads?products=Tesira&amp;resources=Software/Firmware">Biamp — Tesira Software &amp; Firmware downloads</a></li>
+<li><a href="https://support.biamp.com/Tesira/Miscellaneous/Tesira_firmware_update_instructions">Biamp — Firmware update instructions</a></li>
+<li><a href="https://downloads.biamp.com/assets/docs/default-source/data-sheets/biamp_data_sheet_tesiraforte_avb_ci.pdf">Biamp — Forte CI data sheet</a></li>
+<li>MAP2 AVB setup: <code>docs/avb-setup.md</code></li>
+</ul>

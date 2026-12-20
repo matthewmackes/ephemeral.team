@@ -1,0 +1,106 @@
+<h1 id="fedora-installation">Fedora installation</h1>
+<p>Build the x86_64 release bundle from the repository root:</p>
+<pre><code class="language-text">cargo build --release
+sudo scripts/install-fedora.sh --check
+sudo scripts/install-fedora.sh
+</code></pre>
+<p>When upgrading an installation that already contains <code>/etc/mackes-midi-matrix</code> entries, provide<br>
+an explicit backup acknowledgement:</p>
+<pre><code class="language-text">sudo MACKES_CONFIRM_CONFIG_BACKUP=1 scripts/install-fedora.sh
+</code></pre>
+<p>For an existing <code>/etc/mackes-midi-matrix</code>, the installer requires an explicit backup acknowledgement:</p>
+<pre><code class="language-text">sudo MACKES_CONFIRM_CONFIG_BACKUP=1 scripts/install-fedora.sh
+</code></pre>
+<p>The installer places <code>mackes-midi-matrix</code> in <code>/usr/local/bin</code>, <code>mackes-midi-matrixd</code> in<br>
+<code>/usr/local/libexec/mackes-midi-matrix</code>, configuration in <code>/etc/mackes-midi-matrix</code>, state in<br>
+<code>/var/lib/mackes-midi-matrix</code>, and the runtime socket directory in <code>/run/mackes-midi-matrix</code>. It creates the<br>
+system account <code>mackes</code> and group <code>mackes-control</code>. When Fedora's <code>audio</code> group is<br>
+available, the installer adds the daemon account to it so ALSA MIDI devices can be opened.<br>
+It never adds an operator to <code>mackes-control</code> implicitly.</p>
+<p>The installer enables and starts the service automatically:</p>
+<pre><code class="language-text">systemctl status mackes-midi-matrix.service
+systemctl status mackes-web.service
+curl http://127.0.0.1:8081/api/v1/health
+</code></pre>
+<p>The independent <code>mackes-web.service</code> serves the bundled browser shell and versioned API on<br>
+<code>0.0.0.0:8081</code> without login or authorization. Reachable LAN clients can operate the exposed<br>
+controls; apply the host firewall policy appropriate for the installation. The web process uses<br>
+the daemon's local IPC socket and does not own MIDI, configuration writes, or processor state.<br>
+It restarts independently from the daemon:</p>
+<pre><code class="language-text">sudo systemctl restart mackes-web.service
+sudo systemctl enable mackes-web.service
+</code></pre>
+<p>Use <code>mackes-web --bind ADDRESS --origin ORIGIN</code> for a one-off explicit policy, or configure<br>
+<code>MACKES_WEB_BIND</code>, <code>MACKES_WEB_ORIGIN</code>, and <code>MACKES_SOCKET</code> in a systemd drop-in for a persistent<br>
+installation. A bind or port conflict is reported at startup rather than silently selecting<br>
+another port.</p>
+<p>For local testing from a shell that has not yet refreshed its group membership, launch the<br>
+TUI through the installed session wrapper:</p>
+<pre><code class="language-text">mackes-midi-matrix-local
+</code></pre>
+<p>The service validates <code>/etc/mackes-midi-matrix/config.json5</code> before accepting IPC. For a development<br>
+instance, use an explicit configuration path: <code>mackesd --config PATH</code>.</p>
+<p>The CLI queries daemon health through <code>/run/mackes-midi-matrix/control.sock</code> by default. For a<br>
+temporary or development daemon, override the path with <code>MACKES_SOCKET</code>:</p>
+<pre><code class="language-text">MACKES_SOCKET=/tmp/mackes/control.sock mackes-midi-matrix status --json
+</code></pre>
+<p>The local control socket is restricted to its owner and <code>mackes-control</code> group. Add a<br>
+trusted operator only after reviewing local access:</p>
+<pre><code class="language-text">sudo usermod --append --groups mackes-control &quot;$USER&quot;
+</code></pre>
+<p>Log out and back in after group enrollment. Network MIDI peers are not granted local<br>
+IPC authority; configure and review RTP-MIDI trust separately. Do not put preshared keys<br>
+or device serials in shared fixtures or logs. Use <code>mackes doctor</code> before connecting<br>
+hardware, and retain configuration backups before upgrades.</p>
+<p>Qualification commands are available from the repository root:</p>
+<pre><code class="language-text">scripts/qualify-hardware.sh
+scripts/installer-smoke.sh
+scripts/benchmark-routing.sh
+scripts/soak-routing.sh 3600
+scripts/release-gate.sh
+scripts/integration-suite.sh
+</code></pre>
+<p><code>benchmark-routing.sh</code>, <code>soak-routing.sh</code>, and the release-gate routing benchmark use the<br>
+in-memory <code>VirtualLaunchControlXl</code> fixture; they do not require a physical Novation controller<br>
+or ALSA access. Use <code>qualify-hardware.sh</code> separately for host/device observation.</p>
+<p>The hardware report is observation-only and never sends MIDI. Physical vendor-map<br>
+validation and long-duration soak evidence must be recorded separately before release.</p>
+<p>Qualification commands are observation/test procedures:</p>
+<pre><code class="language-text">scripts/qualify-hardware.sh
+scripts/installer-smoke.sh
+scripts/benchmark-routing.sh
+scripts/soak-routing.sh 3600
+scripts/release-gate.sh
+scripts/physical-write-guard.sh path/to/verified-map.record
+</code></pre>
+<p>The hardware report never sends MIDI. Physical vendor-map validation and long-duration<br>
+soak evidence must be recorded separately before production release.<br>
+The current per-device qualification matrix is maintained in<br>
+<code>docs/hardware-qualification.md</code>.</p>
+<p>For MIDISPORT 4x4 qualification on Fedora, install the firmware loader and<br>
+ALSA diagnostic tools before connecting or re-triggering the device:</p>
+<pre><code class="language-text">sudo dnf install fxload midisport-firmware alsa-utils
+</code></pre>
+<p>The production daemon only requires the ALSA runtime library; these packages<br>
+are qualification prerequisites and are not silently installed by MACKES.<br>
+Physical writes additionally require a map record containing <code>status=verified</code> and<br>
+<code>physical_test=pass</code>, plus <code>MACKES_CONFIRM_PHYSICAL_WRITE=1</code>.</p>
+<h2 id="native-alsa-recovery">Native ALSA recovery</h2>
+<p>The production service owns one native ALSA Sequencer client. Verify ownership and the<br>
+configured input registrations with:</p>
+<pre><code class="language-text">systemctl status mackes-midi-matrix.service --no-pager
+/usr/local/bin/mackes-midi-matrix status --json
+aconnect -l
+journalctl -u mackes-midi-matrix.service -b --no-pager
+</code></pre>
+<p>The expected service identity is <code>User=mackes</code>, <code>Group=mackes-control</code>, with <code>audio</code><br>
+supplementary access and <code>/dev/snd/seq</code> read/write access. Do not run the daemon as root or<br>
+change the control socket to world-writable. If a controller is reconnected, restart the<br>
+service only after confirming the device has returned in <code>aconnect -l</code>; mappings are retained<br>
+and native subscriptions are reconciled by the daemon.</p>
+<p>For a failed native migration, restore the previously installed daemon binary from the retained<br>
+release artifact, restart the service, and confirm <code>health=ready</code> plus the expected input count.<br>
+Snapshots report <code>native_backend</code> as <code>alsa-seq</code> for the production Linux path or<br>
+<code>midir-rollback</code> only when the daemon is built without <code>alsa-seq-backend</code>; those backends are<br>
+mutually exclusive for hardware input. The rollback is software-only and does not reset the<br>
+controller or overwrite processor presets.</p>

@@ -1,0 +1,52 @@
+<h1 id="wl-func-017-restart-safe-physical-offline-cache-quota-r515">WL-FUNC-017 — restart-safe physical offline-cache quota (r515)</h1>
+<p>Date: 2026-08-13</p>
+<p>Branch: <code>agent/drain-worklist-20260725</code></p>
+<p>Source scope: <code>crates/desktop/mde-maps-location-egui/src/offline_cache.rs</code></p>
+<h2 id="gap-closed">Gap closed</h2>
+<p>The offline cache previously reconstructed quota usage from index-declared byte<br>
+lengths only. A crash after index publication but before retired-payload cleanup,<br>
+or corrupt-index recovery to an empty index, could leave regular tile files in<br>
+the cache tree that consumed disk while being invisible to quota admission.<br>
+An otherwise valid index could also assign a future <code>last_access_ms</code> and protect<br>
+that entry from deterministic LRU eviction during the next transaction.</p>
+<p><code>OfflineTileCache::open</code> now performs one bounded, non-symlink-following cache<br>
+tree reconciliation before returning authority. Indexed payloads survive only<br>
+when their real file type and byte length match admission. The reduced index is<br>
+published before invalid payloads are removed, and every other regular file in<br>
+the dedicated cache tree is quarantined and removed as an orphan. Traversal is<br>
+depth- and entry-bounded, so hostile directory growth fails closed instead of<br>
+creating unbounded startup work. A same-size byte replacement remains charged<br>
+to quota and is still digest-verified before lookup. The next store transaction<br>
+also excludes future-dated access metadata before calculating quota and<br>
+deterministic eviction.</p>
+<p>The hostile regression creates two quota-filling admitted tiles, an orphan that<br>
+models a same-size retired payload, and future LRU metadata. Restart removes the<br>
+orphan; the next admission revokes the manipulated entry without exceeding the<br>
+quota; a subsequent syntactically corrupt index recovers empty and removes all<br>
+now-unindexed payloads.</p>
+<h2 id="farm-evidence">Farm evidence</h2>
+<ul>
+<li>BigBoy <code>.130</code>, slot <code>func017-offline-quota-r515-test</code>:<br>
+<code>cargo test -p mde-maps-location-egui offline_cache::tests::restart_reconciles_orphans_and_future_lru_before_quota_admission -- --exact --nocapture</code><br>
+  passed <strong>1/1</strong> (<code>320</code> filtered).</li>
+<li><code>.170</code>, slot <code>func017-offline-quota-r515-clippy</code>:<br>
+<code>cargo clippy -p mde-maps-location-egui --all-targets -- -D warnings</code><br>
+  passed.</li>
+<li><code>.170</code>, slot <code>func017-offline-quota-r515-fmt</code>:<br>
+<code>cargo fmt -p mde-maps-location-egui -- --check</code> passed after the first run<br>
+  identified two touched-file formatting differences and the exact rerun<br>
+  verified their correction.</li>
+<li>Local <code>git diff --check</code> passed. The local dev host has no Cargo binary, so no<br>
+  local Rust build/test was attempted.</li>
+</ul>
+<p>The initial <code>.90</code> Clippy dispatch was stopped when farm reconciliation exposed<br>
+three Cargo jobs against that cap-2 node. No result from that interrupted run is<br>
+claimed. Its process was terminated, ownership was checked, and only the<br>
+disposable <code>func017-offline-quota-r515-clippy</code> workspace was removed before the<br>
+unique gate was rerouted to <code>.170</code>.</p>
+<h2 id="remaining-epic-acceptance">Remaining epic acceptance</h2>
+<p>This closes S5's physical quota/restart reconciliation gap. WL-FUNC-017 still<br>
+requires first-release Maps/weather integration and package verification.<br>
+Installed one-seat offline map/route, provider-loss, restart, sleep/rejoin,<br>
+MG90, weather, and visual proof remains deferred and non-blocking until after<br>
+the first full release under the operator's current acceptance policy.</p>

@@ -1,0 +1,153 @@
+<h1 id="avb-qualification-matrix">AVB Qualification Matrix</h1>
+<p>Last updated: 2026-03-13 18:14 - Codex<br>
+Scope: AVB/AVDECC release-readiness gates for MAP2 with software and hardware evidence.</p>
+<h2 id="status-legend">Status Legend</h2>
+<ul>
+<li><code>PASS</code>: criteria met with current evidence</li>
+<li><code>FAIL</code>: criteria not met</li>
+<li><code>PENDING</code>: not yet executed in current cycle</li>
+<li><code>BLOCKED</code>: cannot run due environment/lab constraints</li>
+</ul>
+<h2 id="matrix">Matrix</h2>
+<table>
+<thead>
+<tr>
+<th>ID</th>
+<th>Domain</th>
+<th>Scenario</th>
+<th>Procedure</th>
+<th>Pass Criteria</th>
+<th>Latest Outcome</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Q01</td>
+<td>Web UI</td>
+<td>AVB routing regressions</td>
+<td><code>npm run test:avb-routing</code></td>
+<td>All suites pass with zero failed tests</td>
+<td>19 suites, 233 tests passed (2026-02-21)</td>
+<td>PASS</td>
+</tr>
+<tr>
+<td>Q02</td>
+<td>Backend</td>
+<td>AVB service/router/SRP contracts</td>
+<td><code>pytest tests/test_avb_service_engine_contract.py tests/test_avb_router_map2.py tests/test_avb_routes_srp.py -q</code></td>
+<td>Zero failed tests</td>
+<td>95 passed in 0.83s (2026-02-21)</td>
+<td>PASS</td>
+</tr>
+<tr>
+<td>Q03</td>
+<td>JUCE C++</td>
+<td>AVB + AVDECC model harness</td>
+<td><code>cmake --build juce-engine/build --target check-avb -j4</code></td>
+<td><code>avb_tests</code> and <code>avdecc_model_tests</code> both pass</td>
+<td>Both suites passed, including AVTP init/teardown hardening coverage (2026-02-21)</td>
+<td>PASS</td>
+</tr>
+<tr>
+<td>Q04</td>
+<td>Hardware (HIL)</td>
+<td>Multi-node discovery and route churn</td>
+<td><code>pytest -m avb tests/test_avb_integration.py -q</code> on AVB-capable lab network</td>
+<td>Discovery completes &lt;=10s and route churn succeeds &gt;=99% with no orphaned routes</td>
+<td>HIL run 2026-02-26T23:29:57Z; see /tmp/map2-avb-hil-20260226-182951/q04_pytest.log</td>
+<td>PASS</td>
+</tr>
+<tr>
+<td>Q05</td>
+<td>Hardware (HIL)</td>
+<td>PTP lock and transport timing</td>
+<td><code>scripts/avb_capture_clock_drift.sh &lt;iface&gt; &lt;duration_seconds&gt; &lt;output_dir&gt;</code> during active traffic</td>
+<td>100% active streams report PTP lock; max timestamp skew within release target</td>
+<td>Blocked: Environment prevented Q05 execution; see /tmp/map2-avb-hil-20260226-182951/q05_capture.log; packet capture no longer requires <code>tshark</code> specifically, but live AVB traffic is still required</td>
+<td>BLOCKED</td>
+</tr>
+<tr>
+<td>Q06</td>
+<td>Hardware (HIL)</td>
+<td>24h endurance soak (8 streams)</td>
+<td>Run <code>scripts/run_avb_24h_soak.sh</code> (or execute <code>docs/AVB_24H_SOAK_TEMPLATE.md</code>) and archive artifacts</td>
+<td>No unrecovered stream failures; no sustained transport degradation; no orphaned SRP state</td>
+<td>Deferred in this run; see /tmp/map2-avb-hil-20260226-182951/q06_soak.log. Software-side gating now rejects idle or unlocked soak windows without live AVB evidence.</td>
+<td>PENDING</td>
+</tr>
+<tr>
+<td>Q07</td>
+<td>Failure Handling</td>
+<td>Rollback and SRP release behavior under faults</td>
+<td>Included in Q02 (<code>test_avb_routes_srp.py</code>)</td>
+<td>Failure paths clean up reservations and surface explicit errors/warnings</td>
+<td>Covered in Q02 (2026-02-21)</td>
+<td>PASS</td>
+</tr>
+<tr>
+<td>Q08</td>
+<td>Rollout/Backout</td>
+<td>Feature-flag and rollback playbook validation</td>
+<td><code>pytest tests/test_avb_routes_srp.py -k "rollback or release_warning or exception_releases" -q</code> + runbook checks in <code>docs/AVB_ROLLOUT_BACKOUT_RUNBOOK.md</code></td>
+<td>Rollback-focused tests pass and runbook no-orphan checks return zero active streams/connections/unreleased reservations</td>
+<td>7 passed, 44 deselected (2026-02-21)</td>
+<td>PASS</td>
+</tr>
+<tr>
+<td>Q09</td>
+<td>Installer Automation</td>
+<td>AVB default/skip/uninstall/interface branch controls</td>
+<td><code>pytest tests/test_avb_ops_scripts.py -q</code></td>
+<td>Dry-run installer branch checks pass for default, <code>--skip-avb</code>, <code>--uninstall-avb</code>, and <code>--avb-interface</code> flows</td>
+<td>8 passed (2026-02-21)</td>
+<td>PASS</td>
+</tr>
+</tbody>
+</table>
+<h2 id="reproducible-command-set">Reproducible Command Set</h2>
+<pre><code class="language-bash"># Web regression
+npm run test:avb-routing
+
+# Backend AVB contracts
+pytest tests/test_avb_service_engine_contract.py tests/test_avb_router_map2.py tests/test_avb_routes_srp.py -q
+
+# JUCE AVB harness
+cmake --build juce-engine/build --target check-avb -j4
+
+# PTP drift + AVTP capture evidence (hardware required)
+# Host tools: `pmc` plus one of `tshark`, `tcpdump`, or `dumpcap`
+# Q05 now exits non-zero when no AVTP frames or valid PTP offset samples are captured.
+./scripts/avb_capture_clock_drift.sh enp2s0 600 /tmp/map2-avb-evidence
+
+# 24h soak runner (hardware required)
+# Q06 now exits non-zero when the soak never observes running streams or locked PTP snapshots.
+./scripts/run_avb_24h_soak.sh --duration-hours 24 --checkpoint-minutes 60 --output-dir /tmp/map2-avb-soak
+
+# Optional: run Q04/Q05/Q06 gate commands in one wrapper
+./scripts/run_avb_hil_qualification.sh --interface enp2s0 --capture-seconds 600 --run-q06-soak --soak-hours 24
+
+# Generates:
+# - /tmp/.../summary.txt
+# - /tmp/.../matrix_update.md (copy/paste-ready Q04-Q06 row update snippet)
+# - BLOCKED gate reasons in summary when lab prerequisites are missing
+
+# Apply summary output directly into this matrix (Q04/Q05/Q06 latest outcome + status)
+./scripts/apply_avb_hil_matrix_update.sh /tmp/.../summary.txt docs/AVB_QUALIFICATION_MATRIX.md
+
+# Rollback/backout focused route safeguards
+pytest tests/test_avb_routes_srp.py -k &quot;rollback or release_warning or exception_releases&quot; -q
+
+# Installer AVB branch controls (dry-run)
+pytest tests/test_avb_ops_scripts.py -q
+</code></pre>
+<h2 id="remaining-hardware-inputs-needed">Remaining Hardware Inputs Needed</h2>
+<ol>
+<li>AVB-capable multi-node lab network for <code>pytest -m avb</code> scenarios.</li>
+<li>PTP grandmaster/clock telemetry capture during live stream traffic (<code>scripts/avb_capture_clock_drift.sh</code>).</li>
+<li>24-hour soak capture window with stream, SRP, and transport diagnostics archived (<code>scripts/run_avb_24h_soak.sh</code> or <code>docs/AVB_24H_SOAK_TEMPLATE.md</code>).</li>
+</ol>
+<h2 id="runbooks">Runbooks</h2>
+<ul>
+<li>Rollout/backout operations: <code>docs/AVB_ROLLOUT_BACKOUT_RUNBOOK.md</code></li>
+</ul>

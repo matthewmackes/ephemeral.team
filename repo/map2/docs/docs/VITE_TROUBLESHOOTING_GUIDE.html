@@ -1,0 +1,234 @@
+<h1 id="vite-build-server-troubleshooting-guide">Vite Build &amp; Server Troubleshooting Guide</h1>
+<h2 id="postmortem-server-down-issue-february-12-2026">Postmortem: "Server Down" Issue (February 12, 2026)</h2>
+<h3 id="incident-summary">Incident Summary</h3>
+<p><strong>Reported Issue</strong>: "Pages are not loading correctly" / "Server down"<br>
+<strong>Actual Cause</strong>: Build folder (<code>dist/</code>) was deleted, rebuild in progress, server waiting for files<br>
+<strong>Resolution Time</strong>: ~60 seconds (build completion time)<br>
+<strong>Root Cause</strong>: <code>rm -rf dist</code> removed build output while the production web server on port <code>3000</code> was still running, so operators saw an empty/incomplete bundle until the rebuild finished</p>
+<hr>
+<h2 id="critical-diagnostic-steps-do-these-first">Critical Diagnostic Steps (DO THESE FIRST)</h2>
+<h3 id="1-check-the-full-stack-status">1. Check the FULL Stack Status</h3>
+<p><strong>DO NOT assume server down = pages broken</strong>. Check ALL layers:</p>
+<pre><code class="language-bash"># Layer 1: Is the build complete?
+ls -lh /home/mm/map2-audio/web/dist/index.html 2&gt;&amp;1 | head -1
+
+# Layer 2: Is the server process running?
+ps aux | grep -E &quot;serve_web_dist.mjs|node.*3000&quot; | grep -v grep
+
+# Layer 3: Is the server responding?
+curl -s -I http://localhost:3000/ 2&gt;&amp;1 | head -1
+
+# Layer 4: What files are being served?
+curl -s http://localhost:3000/ | grep -o 'index-[^&quot;]*\.js' | head -1
+</code></pre>
+<h3 id="2-identify-the-actual-problem">2. Identify the Actual Problem</h3>
+<table>
+<thead>
+<tr>
+<th>Symptom</th>
+<th>Diagnosis</th>
+<th>Fix</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>dist/index.html</code> missing</td>
+<td>Build incomplete/failed</td>
+<td>Wait or rebuild</td>
+</tr>
+<tr>
+<td>Server process not found</td>
+<td>Server not running</td>
+<td>Start server</td>
+</tr>
+<tr>
+<td>Server responds but 404</td>
+<td>Wrong port/path</td>
+<td>Check logs/config</td>
+</tr>
+<tr>
+<td>Old files being served</td>
+<td>Stale cache</td>
+<td>Clear browser cache</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="common-scenarios-solutions">Common Scenarios &amp; Solutions</h2>
+<h3 id="scenario-a-build-deleted-server-running">Scenario A: Build Deleted, Server Running</h3>
+<p><strong>Symptoms</strong>:<br>
+- Server process exists<br>
+- <code>dist/</code> folder missing or empty<br>
+- Server responds with errors or empty page</p>
+<p><strong>Solution</strong>:</p>
+<pre><code class="language-bash"># Check if build is already running
+ps aux | grep -E &quot;build_web_dist_atomic.py|vite build&quot; | grep -v grep
+
+# If not running, start build
+cd /home/mm/map2-audio/web &amp;&amp; npm run build
+
+# Server will automatically serve new files
+</code></pre>
+<p><strong>⚠️ DO NOT</strong>:<br>
+- Kill and restart server unnecessarily<br>
+- Run multiple builds in parallel<br>
+- Use <code>rm -rf dist</code> during active development</p>
+<hr>
+<h3 id="scenario-b-stale-browser-cache">Scenario B: Stale Browser Cache</h3>
+<p><strong>Symptoms</strong>:<br>
+- Build has correct files (verified with <code>grep</code>)<br>
+- Server serving correct files<br>
+- Browser shows old version</p>
+<p><strong>Solution</strong>:</p>
+<pre><code class="language-bash"># Verify build has changes
+grep -c '00d9ff' /home/mm/map2-audio/web/dist/assets/*.js
+
+# If build is correct, problem is browser cache
+# Instruct user to:
+# 1. Open DevTools (F12)
+# 2. Network tab → Disable cache checkbox
+# 3. Hard reload (Ctrl+Shift+R)
+# 4. Or: Application → Clear storage → Clear site data
+</code></pre>
+<hr>
+<h3 id="scenario-c-server-actually-down">Scenario C: Server Actually Down</h3>
+<p><strong>Symptoms</strong>:<br>
+- No production web server process<br>
+- <code>curl</code> connection refused</p>
+<p><strong>Solution</strong>:</p>
+<pre><code class="language-bash"># Start server
+cd /home/mm/map2-audio/web
+nohup npm run serve &gt; /tmp/map2-web-prod.log 2&gt;&amp;1 &amp;
+
+# Verify
+curl --silent --show-error --fail --retry 30 --retry-delay 0 --retry-connrefused \
+  --retry-all-errors --retry-max-time 15 http://localhost:3000/ &gt;/dev/null
+curl -s -I http://localhost:3000/ | head -1
+</code></pre>
+<hr>
+<h2 id="best-practices-for-ai-agents">Best Practices for AI Agents</h2>
+<h3 id="do">✅ DO</h3>
+<ol>
+<li>
+<p><strong>Check build status first</strong> before assuming server issues<br>
+<code>bash
+   test -f /home/mm/map2-audio/web/dist/index.html &amp;&amp; echo "Built" || echo "Building"</code></p>
+</li>
+<li>
+<p><strong>Let long-running processes finish</strong> (builds take ~30s)<br>
+<code>bash
+   cd /home/mm/map2-audio/web &amp;&amp; npm run build</code></p>
+</li>
+<li>
+<p><strong>Verify the complete chain</strong>:<br>
+   - Source has changes<br>
+   - Build includes changes<br>
+   - Server serves build<br>
+   - Browser receives server output</p>
+</li>
+<li>
+<p><strong>Use background processes properly</strong>:<br>
+<code>bash
+   nohup command &gt; logfile 2&gt;&amp;1 &amp;  # Correct
+   command &amp;  # Wrong - will stop when terminal closes</code></p>
+</li>
+<li>
+<p><strong>Check logs before making assumptions</strong>:<br>
+<code>bash
+   journalctl -u map2-web-prod.service -n 20 --no-pager
+   tail -20 /home/mm/map2-audio/logs/deploy-build.log</code></p>
+</li>
+</ol>
+<h3 id="dont">❌ DON'T</h3>
+<ol>
+<li><strong>Don't kill servers unnecessarily</strong> - the production web server will serve the rebuilt <code>dist/</code> once the deploy/build finishes</li>
+<li><strong>Don't run parallel builds</strong> - causes conflicts and wasted resources</li>
+<li><strong>Don't use <code>rm -rf dist</code></strong> during development - breaks hot module reload</li>
+<li><strong>Don't assume terminal output = ground truth</strong> - verify with filesystem checks</li>
+<li><strong>Don't interrupt build processes</strong> - let them complete (~30s)</li>
+</ol>
+<hr>
+<h2 id="quick-reference-commands">Quick Reference Commands</h2>
+<h3 id="health-check-copy-paste">Health Check (Copy-Paste)</h3>
+<pre><code class="language-bash">echo &quot;=== BUILD STATUS ===&quot; &amp;&amp; \
+test -f /home/mm/map2-audio/web/dist/index.html &amp;&amp; echo &quot;✓ Built&quot; || echo &quot;✗ Missing&quot; &amp;&amp; \
+echo &quot;=== SERVER STATUS ===&quot; &amp;&amp; \
+ps aux | grep &quot;serve_web_dist.mjs&quot; | grep -v grep &amp;&amp; echo &quot;✓ Running&quot; || echo &quot;✗ Stopped&quot; &amp;&amp; \
+echo &quot;=== SERVER RESPONSE ===&quot; &amp;&amp; \
+curl -s -o /dev/null -w &quot;HTTP %{http_code}\n&quot; http://localhost:3000/ || echo &quot;✗ No response&quot;
+</code></pre>
+<h3 id="full-recovery-copy-paste">Full Recovery (Copy-Paste)</h3>
+<pre><code class="language-bash"># Full rebuild + restart
+cd /home/mm/map2-audio/web &amp;&amp; npm run deploy
+</code></pre>
+<hr>
+<h2 id="debugging-checklist">Debugging Checklist</h2>
+<p>When a user reports "pages not loading" or "server down":</p>
+<ul>
+<li>[ ] Check if <code>dist/index.html</code> exists</li>
+<li>[ ] Check if the production web server process is running</li>
+<li>[ ] Check if build process is running</li>
+<li>[ ] Test server response with curl</li>
+<li>[ ] Verify build output contains expected changes</li>
+<li>[ ] Check for port conflicts (<code>sudo lsof -ti:3000</code>)</li>
+<li>[ ] Review server logs (<code>journalctl -u map2-web-prod.service -n 50 --no-pager</code> or <code>/tmp/map2-web-prod.log</code> for manual starts)</li>
+<li>[ ] Review build logs (<code>/tmp/build.log</code>)</li>
+<li>[ ] Only after ALL checks: restart server</li>
+</ul>
+<hr>
+<h2 id="common-mistakes-made-in-this-incident">Common Mistakes Made in This Incident</h2>
+<ol>
+<li>✗ Assumed server down when actually build was incomplete</li>
+<li>✗ Tried multiple redundant rebuilds</li>
+<li>✗ Killed server unnecessarily (it was working fine)</li>
+<li>✗ Didn't wait for long-running build to complete</li>
+<li>✓ Eventually verified the full stack and found build was the issue</li>
+</ol>
+<h2 id="lessons-learned">Lessons Learned</h2>
+<ol>
+<li><strong>Build takes time</strong> (~30s) - don't panic and restart</li>
+<li><strong>Server auto-serves new files</strong> - no need to restart after build</li>
+<li><strong>Check filesystem first</strong> - more reliable than terminal output</li>
+<li><strong>One fix at a time</strong> - don't compound problems</li>
+<li><strong>Browser cache is sneaky</strong> - always verify server-side first</li>
+</ol>
+<hr>
+<h2 id="file-locations-reference">File Locations Reference</h2>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>/home/mm/map2-audio/web/dist/</code></td>
+<td>Build output folder</td>
+</tr>
+<tr>
+<td><code>/home/mm/map2-audio/web/src/</code></td>
+<td>Source files</td>
+</tr>
+<tr>
+<td><code>/tmp/map2-web-prod.log</code></td>
+<td>Manual server log</td>
+</tr>
+<tr>
+<td><code>/home/mm/map2-audio/logs/deploy-build.log</code></td>
+<td>Deploy/build log</td>
+</tr>
+<tr>
+<td><code>http://localhost:3000/</code></td>
+<td>Local server</td>
+</tr>
+<tr>
+<td><code>http://172.20.234.234:3000/</code></td>
+<td>Network server</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<p><strong>Last Updated</strong>: February 12, 2026<br>
+<strong>Incident</strong>: Pages not loading (build in progress)<br>
+<strong>Resolution</strong>: Wait for build completion, verify stack, no server restart needed</p>

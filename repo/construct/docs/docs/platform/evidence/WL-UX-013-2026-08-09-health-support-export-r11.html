@@ -1,0 +1,36 @@
+<h1 id="wl-ux-013-s4-redacted-health-support-export-r11">WL-UX-013 S4 — redacted health support export (r11)</h1>
+<p>Date: 2026-08-09</p>
+<p>Base commit: <code>961589a0452c8c7e80fae5f54c331bdad8f526b6</code></p>
+<p>Source SHA-256: <code>120ef924b9e2d2d87635300a44a365c2be5e5e12d1968aba72518e9015cd1c9e</code></p>
+<h2 id="delivered-behavior">Delivered behavior</h2>
+<ul>
+<li>The Health modal exposes a visible <strong>Export redacted support bundle</strong> action when a current snapshot exists and preserves an honest success path or bounded failure message in modal-local state.</li>
+<li>The explicit click handler is the only render path that performs filesystem I/O.</li>
+<li><code>mde.health.support-bundle.v1</code> JSON deterministically includes snapshot generation/time, bounded node grades and factors, mesh summary, active conditions, and resolved 24-hour history.</li>
+<li>Output is capped at 64 KiB; node, active, resolved, fact, filename, and text collections/fields have independent ceilings. Bounded top-N selection never clones an entire hostile snapshot collection. Credential-shaped fields/material, raw authorization, private-key markers, and path-shaped values are omitted or replaced.</li>
+<li>Production resolves one fixed <code>&lt;account-home&gt;/.local/share/mde/health-support</code> directory from the current UID's bounded <code>/etc/passwd</code> record. It does not trust <code>XDG_DATA_HOME</code>, <code>HOME</code>, or a temporary-directory fallback.</li>
+<li>Every directory component is walked relative to a directory descriptor with <code>O_DIRECTORY|O_NOFOLLOW</code>; missing components are mode 0700 and their parent entry is synced. The final directory must be owned by the current UID and have no group/other permissions.</li>
+<li>Each write uses a random mode-0600 <code>O_EXCL|O_NOFOLLOW</code> temporary, writes and syncs the file, renames within the anchored parent, then syncs the parent directory. Post-create failures remove only the temporary created by that attempt. Existing destination symlinks, directory symlinks, unsafe filenames, and preplanted temporary collisions fail closed.</li>
+</ul>
+<h2 id="focused-farm-verification">Focused farm verification</h2>
+<p>Host: machine 196 (<code>172.20.0.196</code>)</p>
+<p>Slot: <code>health-support-export-r11</code></p>
+<p>Exact format command:</p>
+<pre><code class="language-text">rustfmt --edition 2021 --check crates/desktop/mde-shell-egui/src/health_modal.rs
+</code></pre>
+<p>Result: passed.</p>
+<p>Exact test commands:</p>
+<pre><code class="language-text">cargo test -p mde-shell-egui health_modal::tests::support_bundle_is_deterministic_byte_bounded_and_redacts_hostile_material -- --exact
+cargo test -p mde-shell-egui health_modal::tests::support_bundle_writer_rejects_escape_and_filename_is_sanitized -- --exact
+cargo test -p mde-shell-egui health_modal::tests::support_bundle_rejects_symlinked_directory_and_destination -- --exact
+cargo test -p mde-shell-egui health_modal::tests::support_bundle_exclusive_temp_collision_is_not_followed_or_removed -- --exact
+cargo test -p mde-shell-egui health_modal::tests::support_bundle_export_writes_atomic_round_trip_json -- --exact
+cargo test -p mde-shell-egui health_modal::tests::support_bundle_write_failure_is_preserved_in_modal_state -- --exact
+cargo test -p mde-shell-egui health_modal::tests::zero_state_and_escape_are_rendered_and_functional -- --exact
+</code></pre>
+<p>Results: each command ran one exact test and passed (<code>1 passed; 0 failed; 1,513 filtered out</code>). No broad test or workspace gate ran.</p>
+<p>After review replaced whole-collection cloning with bounded top-N selection,<br>
+BigBoy (<code>172.20.0.130</code>) slot <code>health-topn-r17</code> reran the hostile deterministic,<br>
+byte-bound, and redaction test: <code>1 passed; 0 failed; 1,513 filtered out</code>. The<br>
+single-file format check passed again.</p>
+<p>Scoped <code>git diff --check</code> passed. No commit was created.</p>

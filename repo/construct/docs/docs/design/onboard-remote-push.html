@@ -1,0 +1,149 @@
+<h1 id="ow-15-the-onboard-remote-push-executor-transport-decision-brief">OW-15 — the onboard remote-push executor (transport decision brief)</h1>
+<blockquote>
+<p><strong>HISTORICAL / SUPERSEDED (2026-07-23):</strong> The media-lighthouse branch in<br>
+this design is retired. See the policy note below; only non-media typed<br>
+onboard actions remain in scope.</p>
+<p><strong>MEDIA PATH RETIRED (2026-07-23):</strong> DigitalOcean lighthouses are thin<br>
+control-plane nodes. The former <code>service-add music</code> → Media-role push shown<br>
+below is historical and must not be implemented; media/file-sharing duties<br>
+belong on non-lighthouse hosts. The bootstrap/day-2 transport analysis remains<br>
+relevant to the other typed onboard actions.</p>
+<p><strong>Status: DECISION-PENDING (operator).</strong> This is a <code>/plan</code> decision brief, not a<br>
+lock — it lays out the transport options + a recommendation so the choice can be<br>
+made in one read. Authored 2026-07-01 (autonomous prep during the <code>/polish /ship</code><br>
+loop) to unblock OW-7/OW-8/OW-11, all stalled on the <em>same</em> missing capability.<br>
+Nothing is built until the transport below is chosen.</p>
+</blockquote>
+<h2 id="the-problem-one-gate-three-verbs">The problem (one gate, three verbs)</h2>
+<p>Three <code>onboard</code> verbs deliver a pure planner + an injectable <code>LiveX</code> seam, and all<br>
+three <code>LiveX</code> impls return the <strong>same</strong> <code>IntegrationGated</code> for the <strong>same</strong> reason —<br>
+there is no way to <em>reach a target node and apply a bounded set of actions to it</em>:</p>
+<table>
+<thead>
+<tr>
+<th>Verb</th>
+<th><code>LiveX</code> seam</th>
+<th>What it must push to the target</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>OW-7</strong> <code>spawn-lighthouse</code></td>
+<td><code>LiveProvisioner::{push_enroll, migrate_ca}</code></td>
+<td>run <code>enroll</code> on a fresh box; move/cross-sign the CA</td>
+</tr>
+<tr>
+<td><strong>OW-8</strong> <code>first-desktop</code></td>
+<td><code>LiveFirstDesktop</code></td>
+<td>open a broker session via Nova cloud placement (<code>LiveNovaPlacement</code>) + Bus</td>
+</tr>
+<tr>
+<td><strong>OW-11</strong> <code>service-add music</code></td>
+<td><code>LiveServiceApply::provision_music</code></td>
+<td>pin the <strong>Media role</strong> + seal the <code>media-spaces</code> secret on a lighthouse (then its <code>navidrome_supervisor</code>/<code>media_registry</code> do the rest — [[worklist E12-POLISH]] proven live on LH1+LH2)</td>
+</tr>
+</tbody>
+</table>
+<p>So OW-15 is <strong>one shared executor</strong>: <code>reach(target) → apply([RoleP­in | SecretSeal |
+RunEnroll | OpenBroker …])</code>, that every onboard verb's <code>LiveX</code> calls instead of<br>
+returning gated.</p>
+<h2 id="the-load-bearing-distinction-bootstrap-vs-day-2">The load-bearing distinction: bootstrap vs. day-2</h2>
+<p>The target's mesh-membership state decides what transports are even <em>possible</em>:</p>
+<ul>
+<li><strong>Bootstrap targets</strong> (OW-3/4/5 join, OW-7 fresh lighthouse) are <strong>not on the mesh<br>
+  yet</strong> — no Nebula cert, not on the Bus. You can only reach them out-of-band (SSH<br>
+  over the LAN/public IP + the enroll bearer). This is exactly OW-7's existing model:<br>
+<code>push_enroll</code> is documented as <em>"SSH in and run enroll."</em></li>
+<li><strong>Day-2 targets</strong> (OW-11's media-lighthouse, any existing peer) are <strong>already full<br>
+  mesh members</strong> — reachable over the Nebula overlay, running <code>mackesd</code>, on the Bus.<br>
+  For these, §9 applies in full: <em>remote execution is typed verbs + signed job<br>
+  bundles only, no raw shell.</em></li>
+</ul>
+<p>Forcing one transport across both is the mistake. A fresh box <strong>can't</strong> use the Bus<br>
+(chicken-and-egg: enrollment is what puts it on the Bus); an enrolled peer<br>
+<strong>shouldn't</strong> be driven by raw SSH (§9).</p>
+<h2 id="the-options">The options</h2>
+<p><strong>A. Raw SSH everywhere.</strong> One SSH executor for both bootstrap + day-2.<br>
+<em>Pro:</em> simplest; matches OW-7's <code>push_enroll</code> today. <em>Con:</em> <strong>violates §9</strong> for day-2<br>
+(raw shell to an enrolled peer); ambient SSH key management is a second trust root<br>
+next to the Nebula CA; host-key pinning is on us.</p>
+<p><strong>B. Typed Bus verb + signed job bundle everywhere</strong> (§9-native). A <code>mackesd</code><br>
+<code>onboard-apply</code> action over the overlay Bus; the target's worker validates the<br>
+signed bundle + applies the allow-listed actions.<br>
+<em>Pro:</em> fully §9-compliant, auditable (hash-chain), reuses the Bus + the CA trust<br>
+root, no second credential. <em>Con:</em> <strong>can't reach a bootstrap target</strong> (not on the<br>
+Bus yet) — OW-7/join still need an out-of-band path.</p>
+<p><strong>C. Hybrid (recommended).</strong> <strong>Bootstrap → mesh-CA-scoped SSH; day-2 → typed Bus<br>
+verb + signed bundle.</strong> One <code>RemotePush</code> trait, two impls behind the same allow-list:<br>
+- <code>SshBootstrap</code> — reaches a not-yet-enrolled box over SSH <strong>gated by the single-use<br>
+  enroll bearer</strong> (the same token OW-4 mints), runs only the enroll/<code>role-provision</code><br>
+  step, then the box is a mesh member and never touched by SSH again. This is OW-7's<br>
+  accepted model, scoped to bootstrap only.<br>
+- <code>BusApply</code> — for an enrolled peer (OW-11, day-2 OW-7 CA-migrate, OW-8 broker), a<br>
+  typed <code>action/onboard/apply</code> verb carrying a <strong>signed job bundle</strong> (§9); the<br>
+  target's <code>onboard_apply</code> worker validates signer + freshness + the action<br>
+  allow-list, applies (<code>RolePin</code>/<code>SecretSeal</code>/…), and replies with observed-state.</p>
+<h2 id="recommendation-c-hybrid">Recommendation: <strong>C (hybrid)</strong></h2>
+<p>It's the only option that honors §9 <em>and</em> actually reaches a fresh box. It keeps the<br>
+raw-SSH surface to the <strong>bootstrap instant only</strong> (bearer-scoped, single action, then<br>
+gone), and makes all steady-state remote config §9-native + auditable. It matches how<br>
+the platform already thinks: enrollment is the trust boundary; after it, everything is<br>
+typed Bus verbs (§9) over the CA-rooted overlay.</p>
+<h2 id="acceptance-each-runtime-observable">Acceptance (each runtime-observable)</h2>
+<ol>
+<li><strong>Day-2 (OW-11):</strong> from node A, <code>onboard service-add music</code> pins the Media role +<br>
+   seals <code>media-spaces</code> on a <em>different</em> live lighthouse B <strong>over the Bus (no SSH)</strong>;<br>
+   B's <code>navidrome_supervisor</code>/<code>media_registry</code> bring Navidrome + <code>music.mesh</code> up.</li>
+<li><strong>Bootstrap (OW-7):</strong> from A, <code>spawn-lighthouse</code> reaches a fresh box over<br>
+   bearer-scoped SSH, runs enroll, and the box joins — with <strong>no ambient SSH key</strong>,<br>
+   only the single-use enroll bearer; SSH is never used to it again.</li>
+<li>The executor <strong>refuses any action outside the typed allow-list</strong> (RolePin /<br>
+   SecretSeal / RunEnroll / OpenBroker), and a transport/auth failure surfaces a typed<br>
+   error leaving the target <strong>unchanged</strong> (no partial state); the day-2 path is<br>
+   hash-chain audited (§8).</li>
+</ol>
+<h2 id="build-plan-once-c-is-chosen">Build plan (once C is chosen)</h2>
+<ol>
+<li><code>onboard/remote_push.rs</code>: the <code>RemotePush</code> trait + the <code>Action</code> allow-list enum +<br>
+   the signed-<code>JobBundle</code> type (reuse <code>ca</code>/signing + the SEC-6 evict signer).</li>
+<li><code>BusApply</code> impl + a <code>mackesd</code> <code>onboard_apply</code> worker (subscribe <code>action/onboard/apply</code>,<br>
+   validate, apply, publish observed-state) — reachable, leader-gated where needed.</li>
+<li><code>SshBootstrap</code> impl scoped to the enroll bearer (reuse OW-4's mint + OW-5's enroll).</li>
+<li>Wire the 3 <code>LiveX</code> seams onto <code>RemotePush</code>; each stops returning <code>IntegrationGated</code>.</li>
+<li>Live-verify acceptance 1 + 2 on the magic-mesh (LH1/LH2 + a throwaway node).</li>
+</ol>
+<h2 id="decisions-locked-2026-07-01-during-the-polish-ship-loop">Decisions (locked 2026-07-01, during the <code>/polish /ship</code> loop)</h2>
+<ul>
+<li><strong>Transport = C (hybrid).</strong> Operator-confirmed via the gate-lift survey. Bootstrap<br>
+  targets → bearer-scoped SSH; day-2 enrolled peers → typed Bus verb + signed bundle.</li>
+<li><strong>Bundle signer = the issuing node's mesh identity key, authorized by leadership</strong><br>
+  (not the Nebula CA key). The issuer signs the [<code>JobBundle</code>] with its <code>identity.rs</code><br>
+  Ed25519 key — the <strong>same trust primitive the SEC-6 blocklist already uses</strong><br>
+  (<code>ca/blocklist.rs</code> signs revocations with the node identity's <code>verifying_key()</code>).<br>
+  The target's <code>onboard_apply</code> worker: (1) resolves the <em>claimed issuer's</em> identity<br>
+  pubkey from the CA <strong><code>nodes</code> registry</strong> (the mackesd SQLite <code>nodes</code> table —<br>
+<code>node_id → public_key, role</code>, populated at enrollment from the request's<br>
+<code>public_key_hex</code>; see <code>nebula_roster.rs</code> / <code>enrollment.rs</code> — <strong>NOT</strong> the<br>
+<code>PeerRecord</code> roster, which carries no identity key), (2) verifies the signature<br>
+  against it (proves the claimant holds that identity), and (3) <strong>authorizes</strong> by<br>
+  requiring the issuer's registered <code>role</code> to be leader-eligible (<strong>Lighthouse</strong>) — so<br>
+  only a lighthouse may push a role-pin / secret-seal to a peer (§8 privileged issuer;<br>
+  a compromised workstation cannot). <em>Rationale:</em> reuses mesh-native identity + the<br>
+  enrollment registry (no new distributed authority key, no coupling to Nebula CA-key<br>
+  extraction). The bundle carries an <code>issuer</code> node-id field (signed). <em>Scope:</em> the<br>
+  registry lives on CA-holding nodes; OW-11's day-2 targets (media-lighthouses) hold<br>
+  it, so the first cut is covered — a non-CA target would need the issuer pubkey<br>
+  delivered another way (future, tracked when a non-CA day-2 target appears).<br>
+  → <code>process_apply</code> already takes the trusted <code>signer: &amp;VerifyingKey</code> injected, so the<br>
+  worker owns resolution (roster-lookup + leader-check) and the pure core is unchanged.</li>
+<li><strong><code>SshBootstrap</code> auth scope = the single-use enroll bearer</strong> (OW-4's mint), matching<br>
+  OW-7's accepted <code>push_enroll</code> model — scoped to the bootstrap instant only, never a<br>
+  standing SSH key. (A mesh-CA-signed SSH cert stays a future hardening, not needed for<br>
+  the first cut.)</li>
+</ul>
+<h2 id="historical-open-questions-now-resolved-above">Historical open questions (now resolved above)</h2>
+<ul>
+<li>~~Confirm C (hybrid) vs A vs B?~~ → C.</li>
+<li>~~<code>SshBootstrap</code> auth: enroll bearer vs mesh-CA-signed SSH cert?~~ → enroll bearer.</li>
+<li>~~Bundle signer: CA vs per-node key?~~ → issuing node's identity, leader-authorized.</li>
+</ul>

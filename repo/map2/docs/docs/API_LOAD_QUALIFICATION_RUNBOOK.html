@@ -1,0 +1,44 @@
+<h1 id="api-load-qualification-runbook">API Load Qualification Runbook</h1>
+<p>Use <code>scripts/run_t209_api_load_qualification.py</code> before any smoke or full Locust run.</p>
+<p><code>tests/load_test.py</code> now starts and stops an API Observatory recording session automatically for each qualification run, then evaluates the server-side REST gate from that full-run recording instead of the bounded live ring buffer. The default steady-state REST gate is <code>p95 &lt;= 100ms</code>, measured after the startup grace window and before the final tail-exclusion window.</p>
+<h2 id="what-the-preflight-checks">What The Preflight Checks</h2>
+<ul>
+<li>open-file soft limit (<code>RLIMIT_NOFILE</code>)</li>
+<li><code>/api/ready</code> accepting-traffic state</li>
+<li><code>/api/services/startup-order</code> completion state and traffic-gate presence</li>
+<li><code>/api/services/status/websocket_manager</code> readiness</li>
+<li><code>/api/chains/</code> route availability</li>
+<li><code>/api/plugins/discover</code> route availability</li>
+</ul>
+<p>If any gate is not ready, the runner exits <code>1</code> with overall status <code>BLOCKED</code> and does not run the load command.</p>
+<h2 id="preflight-only">Preflight Only</h2>
+<pre><code class="language-bash">python3 scripts/run_t209_api_load_qualification.py \
+  --output-dir docs/fit-for-purpose-evidence/$(date -u +%Y%m%dT%H%M%SZ)-t209-preflight \
+  --api-base http://127.0.0.1:8080
+</code></pre>
+<h2 id="preflight-plus-smoke">Preflight Plus Smoke</h2>
+<pre><code class="language-bash">export MAP2_LOAD_RUN_ID=t209-smoke-$(date -u +%Y%m%dT%H%M%SZ)
+python3 scripts/run_t209_api_load_qualification.py \
+  --output-dir docs/fit-for-purpose-evidence/${MAP2_LOAD_RUN_ID} \
+  --api-base http://127.0.0.1:8080 \
+  --run-id ${MAP2_LOAD_RUN_ID} \
+  --run-load-command \
+  --load-command &quot;MAP2_LOCUST_WS_CLIENTS=100 MAP2_LOCUST_SOAK_SECONDS=65 python3 -m locust -f tests/load_test.py --headless -u 10 -r 2 -t 70s --host http://127.0.0.1:8080&quot;
+</code></pre>
+<h2 id="preflight-plus-full-qualification">Preflight Plus Full Qualification</h2>
+<pre><code class="language-bash">export MAP2_LOAD_RUN_ID=t209-full-$(date -u +%Y%m%dT%H%M%SZ)
+python3 scripts/run_t209_api_load_qualification.py \
+  --output-dir docs/fit-for-purpose-evidence/${MAP2_LOAD_RUN_ID} \
+  --api-base http://127.0.0.1:8080 \
+  --run-id ${MAP2_LOAD_RUN_ID} \
+  --run-load-command \
+  --load-command &quot;MAP2_LOCUST_WS_CLIENTS=100 MAP2_LOCUST_SOAK_SECONDS=300 python3 -m locust -f tests/load_test.py --headless -u 10 -r 2 -t 310s --host http://127.0.0.1:8080 --csv docs/fit-for-purpose-evidence/${MAP2_LOAD_RUN_ID}/locust --csv-full-history&quot;
+</code></pre>
+<h2 id="artifacts">Artifacts</h2>
+<p>Each run writes:</p>
+<ul>
+<li><code>t209-api-load-preflight.json</code></li>
+<li><code>T209_API_LOAD_PREFLIGHT.md</code></li>
+<li><code>load.stdout.txt</code> / <code>load.stderr.txt</code> when a load command is executed</li>
+</ul>
+<p>Use the same <code>MAP2_LOAD_RUN_ID</code> with the observability queries from <code>docs/API_QUALIFICATION_OBSERVABILITY.md</code> to export correlated HTTP and WebSocket evidence for the run.</p>

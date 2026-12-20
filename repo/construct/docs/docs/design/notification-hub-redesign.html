@@ -1,0 +1,101 @@
+<h1 id="notification-hub-redesign-operator-locked-2026-06-30">Notification Hub redesign (operator-locked 2026-06-30)</h1>
+<blockquote>
+<p><strong>HISTORICAL / SUPERSEDED IN PART (2026-07-19):</strong> describes the retired <code>mde-workbench</code> notify-center binary. The live desktop is the egui-native, DRM-native shell <code>mde-shell-egui</code> — see <a href="quasar-vdi-desktop.md"><code>quasar-vdi-desktop.md</code></a>. Read the <code>mde-workbench</code> crate references below as historical.</p>
+</blockquote>
+<p>Locked via the <code>/loop /polish /ship /no-flinch</code> session surveys (Round 1 + Round 2<br>
++ the 10-question viewer survey). Builds on the shipped <strong>NOTIFY-STATUS-STRIP</strong><br>
+(Carbon-icon header/severity/lighthouse-shield footer). All changes land in<br>
+<code>crates/workbench/mde-workbench/src/bin/mde-notify-center.rs</code> (+ its helper<br>
+modules) — so they ship as SEQUENTIAL units (one mde-workbench-bin editor at a<br>
+time), not in parallel.</p>
+<h2 id="build-sequence">Build sequence</h2>
+<ul>
+<li><strong>NOTIFY-REDESIGN-A</strong> — tabs + message-first flat list <em>(in flight)</em></li>
+<li><strong>NOTIFY-REDESIGN-B</strong> — Voice &amp; Music icon in the footer</li>
+<li><strong>NOTIFY-REDESIGN-C</strong> — the click-opened notification viewer</li>
+</ul>
+<hr>
+<h2 id="a-tabs-message-first-list-round-1">A — Tabs + message-first list (Round 1)</h2>
+<ul>
+<li><strong>Tabs at the TOP</strong>, a <strong>segmented/pill</strong> control: <strong>Notifications</strong> (default) +<br>
+<strong>Clipboard</strong>. The existing Clipboard section (<code>clips</code>/<code>ClipRow</code>) MOVES into the<br>
+  Clipboard tab; the Notifications tab holds the notification list.</li>
+<li><strong>Status footer persists on BOTH tabs</strong> — the severity strip + the<br>
+<code>lighthouses_footer</code> (+ the B Voice&amp;Music icon) stay visible regardless of tab.</li>
+<li><strong>Rows = MESSAGE-FIRST</strong>: the message/body is the prominent primary line. At rest<br>
+  a row is message-only (severity icon + message). <strong>No hover-reveal</strong> — the source<br>
+  detail moves to the C viewer (clicking a row opens it; for A, click is a<br>
+  no-op/select).</li>
+<li><strong>FLATTEN the grouping</strong>: drop the per-source group headers AND the same-source<br>
+  stacking/collapse — render ONE chronological newest-first flat list. (Operator<br>
+  accepted losing same-source stacking.) Remove the now-dead grouping/stack code.</li>
+</ul>
+<h2 id="b-voice-music-icon-round-2">B — Voice &amp; Music icon (Round 2)</h2>
+<p>Convert the Music (<code>MusicNow</code>) + Voice (<code>VoiceStatus</code>) status BARS into<br>
+lighthouse-style ICONS, placed to the RIGHT of the Lighthouses under a <strong>"Voice &amp;<br>
+Music"</strong> heading (the footer becomes two labeled sections side by side).<br>
+- <strong>Two icons</strong> (Voice + Music), each its own state. Reconciliation of the two<br>
+  survey answers ("hide whichever is idle" + "always visible, muted when idle"):<br>
+<strong>show greyed/muted when the service is present-but-idle; HIDE only when truly<br>
+  offline/absent</strong> (no music daemon / no voice agent). The "Voice &amp; Music" section<br>
+  follows the lighthouse-footer convention (hide if BOTH are absent).<br>
+- <strong>Rich state by colour + motion</strong>: Music — playing = accent (gentle pulse),<br>
+  paused = accent static, idle = muted, offline = hidden. Voice — in-call = accent<br>
+  (blink), registered/ready = ok-tone, idle = muted, offline = hidden. All via<br>
+<code>mde-theme</code> tokens + the established beacon/motion idiom.<br>
+- <strong>Music click → a small popover</strong> with the now-playing track + transport<br>
+  (prev / play-pause / next) — keeps the transport reachable in-Hub. <strong>Voice click →<br>
+  open the Voice HUD</strong> (or a small call-status popover).</p>
+<h2 id="c-reusable-hub-detail-viewer-10-question-survey-reuse-directive">C — Reusable hub detail viewer (10-question survey + reuse directive)</h2>
+<p><strong>REUSE (operator 2026-06-30): this is a GENERIC detail viewer reused for EVERY hub<br>
+item that can show more detail — not notification-specific.</strong> Build it as one<br>
+component: a <code>DetailContent { title, severity (optional → tints the header band),
+fields: [(label, value)], body, raw (mono), actions: [Action] }</code> + the shared<br>
+center-modal shell (hero band + elevation, scrim+blur, layered Esc/scrim/X,<br>
+responsive ~70%/≤760px, raw-block-mono, selectable + Copy-all/Copy-raw). Each item<br>
+type provides its own <code>DetailContent</code>; clicking the item opens the shared shell.</p>
+<p><strong>Consumers (each item type → what the viewer shows + its actions):</strong><br>
+- <strong>Notification</strong> (primary): the full spec below (title/body/severity/source/host/<br>
+  ts/id + raw; Copy, Mark read/unread, Dismiss, Open source, Mute source).<br>
+- <strong>Clipboard row</strong> (<code>ClipRow</code>): full verbatim clip text in the mono raw block +<br>
+  source-node + age; actions: Copy (→ <code>wl-copy</code>), Dismiss/clear-this.<br>
+- <strong>Lighthouse beacon</strong>: host, health tier, relay/direct path, last-seen; action:<br>
+  Open the Lighthouses tab (the existing <code>OpenLighthouse</code> deep-link).<br>
+- <strong>Voice / Music</strong> (the B icons): now-playing track / call detail in the body;<br>
+  actions = the transport (prev/play-pause/next) / call controls + Open the<br>
+  Music player / Voice HUD. (This SUBSUMES B's "popover" — the reused viewer IS<br>
+  the detail surface; a lighter inline popover is optional if the full viewer feels<br>
+  heavy for quick transport.)</p>
+<p>Build order: the viewer shell + the <strong>notification</strong> consumer first (C1); wire the<br>
+clip / lighthouse / voice-music consumers into it next (C2) — all sequential in the<br>
+same bin.</p>
+<h3 id="notification-consumer-detail">Notification consumer detail</h3>
+<p>Clicking a notification row opens the shared viewer with this content.<br>
+- <strong>Trigger</strong>: click anywhere on the row (the hover-peek is dropped — see A).<br>
+- <strong>Modal</strong>: centered, <strong>dimming scrim + blur</strong> backdrop (fall back to scrim if a<br>
+  cheap blur isn't available in the iced/cosmic stack). <strong>Dismiss layered</strong>: X<br>
+  button + scrim-click + Esc all close JUST the viewer; a SECOND Esc (viewer<br>
+  already closed) closes the Hub.<br>
+- <strong>Size</strong>: responsive ~70% of the window, capped ~760px wide, sensible min.<br>
+- <strong>Hero look</strong>: a <strong>severity-coloured header band</strong> (large severity icon + title)<br>
+  over an <strong>elevated card with a drop shadow</strong>.<br>
+- <strong>Content</strong> (everything): title, full message body, severity, source, host,<br>
+  absolute + relative timestamp, id, PLUS a <strong>raw/structured block</strong> (the verbatim<br>
+  event).<br>
+- <strong>Mono font</strong>: ONLY the raw block is monospace; the rest is Carbon sans (but all<br>
+  text is selectable).<br>
+- <strong>Copy</strong>: all text selectable, PLUS a <strong>Copy-all</strong> button (full detail as text)<br>
+  and a <strong>Copy-raw</strong> button (the raw block). Reuse the <code>wl-copy</code> path the clipboard<br>
+  feature uses.<br>
+- <strong>Actions — full set</strong> (shown only when applicable): Copy-all, Copy-raw, <strong>Mark<br>
+  read/unread</strong> (per-item, using the <code>read</code> field), <strong>Dismiss this</strong> (remove by id),<br>
+<strong>Open source</strong> (deep-link to the owning Workbench panel where the <code>source</code> maps —<br>
+  e.g. a lighthouse alert → the Lighthouses tab), <strong>Mute source</strong> (suppress future<br>
+  from this source via the SoundSettings muted-sources store).<br>
+- <strong>Action layout</strong>: a <strong>footer button row</strong> (Open source · Mark read · Dismiss);<br>
+  the <strong>Copy-all / Copy-raw</strong> buttons sit by the content/raw block; X top-right.</p>
+<h2 id="gates-each-unit-7">Gates (each unit, §7)</h2>
+<p>Farm-built (<code>xcp-build.sh</code>, mde-workbench): <code>cargo test -p mde-workbench --lib</code> +<br>
+<code>--bin mde-notify-center</code>, <code>cargo clippy --all-targets</code>, rustfmt, +<br>
+<code>lint-carbon-tokens.sh</code> / <code>lint-motion.sh</code>. §4 tokens (no raw hex/metrics), §6<br>
+reuse the existing model/<code>mde_icon</code>/<code>wl-copy</code>, no new bus paths.</p>

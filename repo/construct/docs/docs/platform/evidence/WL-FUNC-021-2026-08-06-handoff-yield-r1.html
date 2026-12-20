@@ -1,0 +1,44 @@
+<h1 id="wl-func-021-music-owner-yield-handoff-2026-08-06">WL-FUNC-021 — Music owner-yield handoff (2026-08-06)</h1>
+<p>Status: implementation slice complete; WL-FUNC-021 remains <code>Remaining</code> because<br>
+position-continuous target resume, live DLNA/provider playback, and hardware<br>
+acceptance are not yet proven.</p>
+<h2 id="invariant">Invariant</h2>
+<p>The daemon's existing <code>Engine</code> and state file remain the sole Music playback<br>
+authorities. After peer polling admits a targeted or general takeover intent,<br>
+the daemon selects the newest applicable intent, pauses the local engine,<br>
+persists <code>playing=false</code> with the current queue song and exact engine position,<br>
+and clears the intent only after the authoritative state write succeeds. A<br>
+daemon without an engine leaves the intent pending rather than claiming a<br>
+handoff that did not occur.</p>
+<h2 id="implementation">Implementation</h2>
+<ul>
+<li><code>crates/services/mde-musicd/src/state.rs</code> now treats an unset <code>to_peer</code> as a<br>
+  general claim for the current owner, while retaining self-intent rejection<br>
+  and deterministic timestamp/intent-id selection.</li>
+<li><code>crates/services/mde-musicd/src/bus_responder.rs</code> applies the admitted intent<br>
+  in the production serve loop, preserving the queue's current song and the<br>
+  engine's millisecond position in the durable paused snapshot.</li>
+<li>The bounded, validated handoff readers and path-safe intent deletion from the<br>
+  preceding slice remain in force; no second Bus, queue, or playback authority<br>
+  was introduced.</li>
+</ul>
+<h2 id="farm-verification">Farm verification</h2>
+<ul>
+<li><code>.50</code> focused <code>cargo test -p mde-musicd handoff -- --nocapture</code>: <strong>3 passed,<br>
+  0 failed</strong>.</li>
+<li>BigBoy <code>.130</code> full <code>cargo test -p mde-musicd -- --nocapture</code>: <strong>155 passed,<br>
+  0 failed</strong>; doctests: <strong>0 passed, 0 failed</strong>.</li>
+<li><code>.90</code> exact touched-file <code>rustfmt --edition 2021 --check</code>: passed.</li>
+<li>Local <code>git diff --check</code> for both touched Music files: passed.</li>
+</ul>
+<p>Source SHA-256:</p>
+<pre><code class="language-text">d9a57d04d49997f68dcb9ebc12caf4787b8372c411b0bf6500a40b37edd20308  crates/services/mde-musicd/src/state.rs
+ee4b0835ff5d15418b99f3922161cca686a224f4a9685909c19389cbbd0ca0a3  crates/services/mde-musicd/src/bus_responder.rs
+</code></pre>
+<h2 id="open-acceptance">Open acceptance</h2>
+<p>The pure snapshot regression proves the durable song/position shape, and the<br>
+production serve-loop path is now reachable. A live engine/seat test is still<br>
+required to prove pause timing and target-side resume, and live DLNA/provider,<br>
+mpv/audio, and Dell/seat acceptance remain open. If the state write fails, the<br>
+intent is retained for retry; this evidence does not claim a rollback of the<br>
+already-issued pause.</p>

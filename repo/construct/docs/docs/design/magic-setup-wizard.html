@@ -1,0 +1,125 @@
+<h1 id="magic-setup-wizard-full-lifecycle-tui-setup-epic-2026-06-14">Magic Setup Wizard — full-lifecycle TUI (SETUP epic, 2026-06-14)</h1>
+<blockquote>
+<p><strong>HISTORICAL / SUPERSEDED IN PART (2026-07-19):</strong> the founding flow below has LH1 stand up a <strong>LizardFS</strong> cluster. <strong>LizardFS is removed</strong> — the live substrate is <strong>etcd</strong> (coordination) + <strong>Syncthing</strong> (files); see <a href="substrate-v2.md"><code>substrate-v2.md</code></a>. The wizard's lifecycle intent carries forward; the LizardFS-specific founding steps are historical.</p>
+</blockquote>
+<p>A single verbose ratatui wizard, <code>magic-setup</code>, that takes a freshly-<code>dnf
+install</code>ed Fedora Server 43/44 node from zero to a fully-running mesh member —<br>
+create or join a mesh, pick a role, stand up + keep running <strong>all</strong> services,<br>
+and add/remove peers — narrating every step in real time. Fedora-idiomatic<br>
+(systemd first-run + MOTD, Ansible for steady-state convergence).</p>
+<blockquote>
+<p><strong>Note (post-SUBSTRATE-6):</strong> this wizard design says LH1 founds a <strong>LizardFS<br>
+master</strong> + LH2/3 run <strong>metalogger/QNM-Shared replicas</strong> via <code>setup-qnm-shared</code>.<br>
+<strong>LizardFS is removed.</strong> The substrate is now <strong>etcd</strong> (a quorum across the<br>
+server+lighthouse anchors — replaces master/metalogger) + <strong>Syncthing</strong> (the<br>
+file plane on a plain <code>/mnt/mesh-storage</code> dir — replaces the QNM-Shared mount/<br>
+chunkservers), provisioned by <code>setup-etcd</code> / <code>setup-syncthing</code> instead of<br>
+<code>setup-qnm-shared</code>. Read the LizardFS/QNM-Shared steps below as their etcd+<br>
+Syncthing equivalents.</p>
+</blockquote>
+<h2 id="locks-2026-06-14-survey-operator-directives">Locks (2026-06-14 survey + operator directives)</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>TUI shape</td>
+<td><strong>One <code>magic-setup</code> binary</strong> (grown from the ONBOARD-5 <code>mde-enroll</code> ratatui code). Top menu: Create mesh / Join mesh / Manage peers / Status. <code>mde-enroll</code> becomes the join-only shim that calls into it.</td>
+</tr>
+<tr>
+<td>2</td>
+<td>First-run</td>
+<td><strong>Console first-run unit + MOTD.</strong> <code>magic-setup.service</code> launches the wizard on the console when the node is <strong>unconfigured</strong> (Fedora initial-setup/firstboot pattern), self-disables once a role is pinned; an MOTD/login banner shows <code>sudo magic-setup</code> as the fallback.</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Config method</td>
+<td><strong>Hybrid: imperative verbs bootstrap, Ansible converges.</strong> First bring-up uses the live verbs/scripts (<code>found</code>/<code>join</code>/<code>setup-qnm-shared</code>/<code>systemctl</code> — they need interactive IO + fp pinning). The wizard then emits <code>/etc/mackesd/site.yml</code> and runs it via the platform's <code>ansible_pull</code> for reproducible steady-state convergence + every later change.</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Lighthouses</td>
+<td><strong>Up to 3</strong>. LH1 = founding CA holder + etcd anchor + <code>/enroll</code>. LH2/LH3 = additional public lighthouses for NAT relay/discovery redundancy, etcd quorum, and Syncthing file service. The supported infrastructure envelope is up to 12 nodes (3 lighthouses + 9 peers); the bundle roster lists all live lighthouses.</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Mesh identity</td>
+<td><strong>By lighthouse IP.</strong> Join keys on a lighthouse IP (the v3 token carries <code>mesh:&lt;id&gt;@&lt;ip&gt;:&lt;port&gt;#&lt;bearer&gt;?fp=</code>); a peer may join via <strong>any</strong> of the 1–3 lighthouse IPs. The mesh-id + CA fingerprint disambiguate.</td>
+</tr>
+<tr>
+<td>6</td>
+<td>NAT posture</td>
+<td><strong>All Full + most Headless nodes are behind hostile NAT.</strong> Only lighthouses need public IPs. Peers dial lighthouses <strong>outbound</strong> (<code>/enroll</code> over TLS, then nebula UDP); nebula hole-punches + relays via the lighthouses (<code>am_relay</code>), so 2–3 lighthouses materially raise reachability.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="roles-install-time-superset-chain-5-unchanged">Roles (install-time, superset chain — §5 unchanged)</h2>
+<ul>
+<li><strong>Lighthouse</strong> — public IP, no desktop; nebula lighthouse + relay, <code>/enroll</code><br>
+  endpoint, etcd anchor (was LizardFS master/metalogger), Syncthing file peer (was<br>
+  QNM-Shared replica).</li>
+<li><strong>Workstation (headless capability)</strong> — behind NAT; full mackesd workers, etcd<br>
+  member + Syncthing peer, and no local display when headless.</li>
+<li><strong>Workstation (display capability)</strong> — the same role plus the Construct egui/DRM<br>
+  desktop surfaces.</li>
+</ul>
+<h2 id="wizard-flow-each-screen-verbose-real-time-log-pane">Wizard flow (each screen verbose, real-time log pane)</h2>
+<ol>
+<li><strong>Detect state</strong> — unconfigured (no role pinned) vs configured (show Status).</li>
+<li><strong>Create a new mesh</strong> (founds LH1): pick mesh-id → detect/confirm public IP →<br>
+<code>mackesd found</code> (CA + self-sign + <code>/enroll</code> cert) → <code>setup-etcd --init</code> +<br>
+<code>setup-syncthing</code> (was <code>setup-qnm-shared --master --chunkserver --client</code>) →<br>
+<code>enable --now</code> every service → print the peer + lighthouse join lines → emit +<br>
+   run <code>site.yml</code>. Live log every step.</li>
+<li><strong>Join an existing mesh</strong>: enter a <strong>lighthouse IP</strong> + paste token (or scan) →<br>
+   choose role (Lighthouse adds LH2/3 / Headless / Full) → <code>mackesd join</code><br>
+   (fp-pinned network enroll) → if Lighthouse: <code>setup-etcd --join</code> +<br>
+<code>setup-syncthing</code> (was <code>setup-qnm-shared --chunkserver --client</code>) + register as<br>
+   nebula lighthouse in the roster → <code>enable --now</code> all → converge via Ansible.</li>
+<li><strong>Manage peers</strong> (lighthouse only): list directory; <strong>Add peer</strong> mints a<br>
+   single-use v3 token (shows the <code>magic-setup</code>/<code>mde-enroll</code> join line + a<br>
+   copy-paste block); <strong>Remove peer</strong> runs <code>decommission</code> + cert revoke + ban;<br>
+<strong>Add lighthouse</strong> mints a lighthouse-join token (up to 3).</li>
+<li><strong>Status / services</strong>: leader, node_count, per-service health (mackesd,<br>
+   nebula, etcd, syncthing, mesh-health — was qnm-shared/lizardfs), overlay<br>
+   reachability; restart any; re-run convergence.</li>
+</ol>
+<h2 id="service-set-the-wizard-guarantees-running-boot-durable-onboard-9-manager">Service set the wizard guarantees running + boot-durable (ONBOARD-9 manager)</h2>
+<p><code>nebula</code>, <code>mackesd</code>, <code>mesh-health.timer</code>, <code>etcd</code> (anchors) + <code>syncthing</code> (all) —<br>
+these replace the retired <code>qnm-shared</code>/<code>lizardfs-master</code>/<code>-chunkserver</code>/metalogger<br>
+set at SUBSTRATE-6 — all <code>enable --now</code> + auto-recovery + failure alerts. "Keep<br>
+them running" = the existing manager (Restart + watchdog).</p>
+<h2 id="ansible-platform-standard-hybrid">Ansible (platform standard, hybrid)</h2>
+<p>The wizard generates <code>/etc/mackesd/site.yml</code> (role, mesh-id, lighthouse roster,<br>
+service set, QNM-Shared params) from the bootstrap result and runs it via<br>
+<code>ansible_pull</code> (the existing worker). Bootstrap stays imperative (interactive<br>
+token/fp); <strong>all subsequent config is Ansible-converged</strong>. Ships an<br>
+<code>ansible/</code> role with tasks mirroring the verbs for idempotent re-apply.</p>
+<h2 id="acceptance">Acceptance</h2>
+<ul>
+<li><code>dnf install magic-mesh</code> on a fresh Fedora Server 43/44 → next console login<br>
+  shows the MOTD + the wizard auto-launches (unconfigured); pick Create/Join →<br>
+  fully-running member, no manual <code>systemctl</code>.</li>
+<li>A node behind NAT joins a 1–3-lighthouse mesh by lighthouse IP + token; overlay<br>
+  forms via hole-punch/relay; survives reboot (all services boot-durable).</li>
+<li>Up to 3 lighthouses: founding + 2 added; peers list all 3; losing one keeps the<br>
+  overlay + QNM-Shared (metalogger/replica) up.</li>
+<li>Add/remove peer from the wizard works end-to-end; <code>mackesd peers</code> reflects it.</li>
+<li>Steady-state changes go through the generated Ansible <code>site.yml</code>.</li>
+</ul>
+<h2 id="risks-out-of-scope">Risks / out-of-scope</h2>
+<ul>
+<li>Multi-lighthouse <strong>CA replication</strong> is out (one CA on LH1; LH2/3 are<br>
+  discovery/relay/storage redundancy + can forward enroll to LH1). Full CA HA is<br>
+  a later epic if a lighthouse loss must not block new enrollments.</li>
+<li>(Historical — retired by SUBSTRATE-6) LizardFS shadow-master auto-promotion<br>
+  (metalogger → master on LH1 loss) was manual in v1; with LizardFS removed,<br>
+  coordination HA is now etcd quorum (no master to promote).</li>
+<li>The console first-run unit must never hijack an SSH session (console/tty only).</li>
+</ul>

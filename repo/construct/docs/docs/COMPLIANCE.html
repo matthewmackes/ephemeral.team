@@ -1,0 +1,615 @@
+<h1 id="mcnf-compliance-integrity-sweep">MCNF — Compliance &amp; Integrity Sweep</h1>
+<blockquote>
+<p><strong>HISTORICAL / SUPERSEDED (2026-07-30):</strong> This dated audit ledger is retained<br>
+as evidence, not as current architecture or gate guidance. Current policy and<br>
+gates are defined by <code>AI_GOVERNANCE.md</code> and<br>
+<code>install-helpers/ci-gate.sh policy</code>; the active tracker is<br>
+<code>docs/platform/WORKLIST.md</code>.</p>
+</blockquote>
+<p><strong>Date:</strong> 2026-06-12 · <strong>Scope:</strong> 22 crates · <strong>Rulebook:</strong> <code>AI_GOVERNANCE.md</code> (E11 "MCNF" pivot) · <strong>Lens:</strong> post-hardening integrity — does the code shipped by the AUD-1..21 + EFF drain hold to §7 "marked done = reachable + correct"?</p>
+<p>Verdicts are binary: <strong>FINISH</strong> (make it real / wire it / fix the doc) or <strong>REMOVE</strong> (delete the dead surface). Report-only — nothing was modified by this sweep. Three parallel sub-audits (unreachable+stubs · mockups+conventions · doc-drift+packaging).</p>
+<blockquote>
+<p>Supersedes the 2026-06-11 sweep. <strong>Every headline item from that sweep is resolved:</strong> mesh file transfer is real (FileXfer over the LizardFS volume, AUD-1/7, now share-root-confined per EFF-2), KDC outbound drains (AUD-2), the cosmic-applet + role-chooser GUI are packaged (AUD-4/6), the runtime disclaimer accept gate exists (AUD-5), both missing lint gates run in CI (AUD-21) and pass clean, the §2 private-bus-name and §4 parallel-token violations are gone, and all 2026-06-11 REMOVE items were deleted. This sweep audits the <em>new</em> code those fixes added plus the standing surface.</p>
+</blockquote>
+<h2 id="headline">Headline</h2>
+<p>The platform passes the previous sweep's failure modes cleanly: <strong>zero <code>todo!()</code>/<code>unimplemented!()</code></strong>, all three governance lint gates green (Carbon §4, bus-names §2, mesh-boundary §6), substrate Nebula-clean, crypto at or above the §3 floor (the one RSA-2048 reference is ring's <em>verify-range</em> constant for KDE Connect interop — own keys are 4096), no production-path mockups, and every new EFF module (metrics_exporter, proc, ca/expiry, body-cap guards, from_store) verified reachable from a real entrypoint.</p>
+<p>What remains is <strong>second-order</strong>: one observability seam left half-plumbed by the EFF work itself (the router histogram is observed but never exported), three small dead surfaces, and a cluster of stale doc/packaging claims — including one <strong>release-blocking</strong> packaging defect (an RPM asset pointing at a binary that doesn't exist; <code>cargo generate-rpm</code> would fail at cut time).</p>
+<h2 id="findings">Findings</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Location</th>
+<th>Category</th>
+<th>Evidence</th>
+<th style="text-align: center;">Conf.</th>
+<th style="text-align: center;">Verdict</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>1</strong></td>
+<td><code>mackesd/src/metrics.rs:96</code> (<code>percentile_estimate</code>), <code>workers/mesh_router.rs:411</code> (histogram observed), <code>workers/metrics_exporter.rs</code> (<code>write_textfile(…, &amp;[])</code>)</td>
+<td>Half-plumbed</td>
+<td>The KDC2 router-decision histogram is built + observed per tick in <code>mesh_router</code>, but the EFF-9 exporter always passes an <strong>empty histograms slice</strong> — observed, never exported; <code>percentile_estimate</code> has zero production callers. The SLO instrumentation exists and is silently dropped at the export seam.</td>
+<td style="text-align: center;">High</td>
+<td style="text-align: center;"><strong>FINISH</strong> — share the router histogram (Arc) into <code>MetricsExporterWorker</code>, or <code>#[cfg(test)]</code>-gate the percentile API</td>
+</tr>
+<tr>
+<td><strong>2</strong></td>
+<td><code>mackesd/src/ipc/files.rs:143–199</code> (free fns <code>inbox_reply</code>, <code>outbox_reply</code>, <code>file_ops_reply</code>)</td>
+<td>Unreachable</td>
+<td>The pre-FileXfer "honest empty" free functions are no longer wired anywhere — <code>bin/mackesd.rs</code> always constructs <code>FileXfer</code> and uses its methods; only the free <code>downloads_reply</code> is still wired (line 6156). Dead degraded-path code that can silently drift from the live one.</td>
+<td style="text-align: center;">High</td>
+<td style="text-align: center;"><strong>REMOVE</strong> (the three dead free fns; keep <code>downloads_reply</code>)</td>
+</tr>
+<tr>
+<td><strong>3</strong></td>
+<td><code>crates/shared/mde-theme/src/elevation.rs</code> (<code>Elevation</code> enum + <code>radius()</code>/<code>shadow()</code>)</td>
+<td>Unreachable</td>
+<td>Zero callers outside the module's own tests; no <code>Elevation</code> import anywhere in the workspace.</td>
+<td style="text-align: center;">High</td>
+<td style="text-align: center;"><strong>FINISH</strong> (adopt in panel/dialog chrome) or <strong>REMOVE</strong></td>
+</tr>
+<tr>
+<td><strong>4</strong></td>
+<td><code>crates/shared/mde-theme/src/brand.rs</code> (<code>Brand</code>/<code>BrandSlot</code>/<code>BrandAsset</code>/<code>BrandFormat</code>/<code>BrandSource</code>)</td>
+<td>Unreachable</td>
+<td>Re-exported from <code>lib.rs</code> but no workspace crate instantiates any of it in production.</td>
+<td style="text-align: center;">Med</td>
+<td style="text-align: center;"><strong>FINISH</strong> (wire into app-header/role-chooser logo resolution) or <strong>REMOVE</strong></td>
+</tr>
+<tr>
+<td><strong>5</strong></td>
+<td><code>mackesd/src/events.rs:75</code> (<code>dispatch_alerts</code>, <code>AlertHook</code>)</td>
+<td>Unreachable</td>
+<td>Confirmed still dead — zero non-test callers; no <code>AlertHook</code> constructed anywhere. This is the already-tracked <strong>EFF-25</strong>; the sweep confirms it remains open (EFF-39 routed its <code>eprintln!</code> through tracing, but the dispatch layer itself is unwired).</td>
+<td style="text-align: center;">High</td>
+<td style="text-align: center;"><strong>FINISH or REMOVE</strong> (= EFF-25, no new item)</td>
+</tr>
+<tr>
+<td><strong>6</strong></td>
+<td><code>crates/kdc/mde-kdc-proto/src/crypto.rs:209–224</code> module/struct docs</td>
+<td>Doc drift (§3)</td>
+<td>Prose says "RSA-2048 keypair holder" / "generating fresh RSA-2048 keypairs" — misleading vs §3. Reality: own keygen is pinned 4096 (<code>RSA_MODULUS_BITS = 4096</code> in keygen.rs); <code>RSA_PKCS1_2048_8192_SHA256</code> is ring's <strong>verify range</strong> accepting stock KDE Connect peers ≥2048. Code correct, prose wrong.</td>
+<td style="text-align: center;">High</td>
+<td style="text-align: center;"><strong>FINISH (doc)</strong> — state "verify accepts 2048–8192 for KDE Connect interop; own keys always 4096"</td>
+</tr>
+<tr>
+<td><strong>7</strong></td>
+<td><code>mackesd/Cargo.toml:321</code> (<code>[package.metadata.generate-rpm]</code> asset <code>target/release/mde-mesh-wallpaper</code>)</td>
+<td>Packaging — <strong>release-blocking</strong></td>
+<td>The RPM declares an asset for a binary <strong>no workspace crate builds</strong> (<code>mde-mesh-wallpaper</code> is PD-10's <em>planned</em> layer-shell bin). <code>cargo generate-rpm</code> fails at cut time on the missing file. All other 11 binary assets match real <code>[[bin]]</code> targets.</td>
+<td style="text-align: center;">High</td>
+<td style="text-align: center;"><strong>FINISH</strong> (build the PD-10 bin) or <strong>REMOVE</strong> (drop the asset line until it exists)</td>
+</tr>
+<tr>
+<td><strong>8</strong></td>
+<td><code>packaging/repo/magic-mesh.repo</code> (<code>gpgkey=…/RPM-GPG-KEY-magic-mesh</code>)</td>
+<td>Packaging</td>
+<td>The referenced GPG key file is committed nowhere; <code>gpgcheck=1</code> would fail every install. Already-tracked <strong>EFF-17</strong>; confirmed still open.</td>
+<td style="text-align: center;">High</td>
+<td style="text-align: center;"><strong>FINISH</strong> (= EFF-17, no new item)</td>
+</tr>
+<tr>
+<td><strong>9</strong></td>
+<td><code>.claude/skills/release/SKILL.md:24–29, 53</code></td>
+<td>Doc drift</td>
+<td>Still claims <em>"Packaging is not yet wired… no <code>[package.metadata.generate-rpm]</code> in any Cargo.toml… a real cut is blocked"</em> and "all 20 crates" — both false (metadata exists at <code>mackesd/Cargo.toml:307</code>; 22 members). Already-tracked <strong>EFF-41</strong>; confirmed still open, now with the crate-count error noted.</td>
+<td style="text-align: center;">High</td>
+<td style="text-align: center;"><strong>FINISH</strong> (= EFF-41)</td>
+</tr>
+<tr>
+<td><strong>10</strong></td>
+<td><code>.claude/skills/audit/SKILL.md:70</code></td>
+<td>Doc drift</td>
+<td>"All 20 crates are workspace members" — count is 22 (mde-role-chooser, mde-disclaimer added post-prose).</td>
+<td style="text-align: center;">High</td>
+<td style="text-align: center;"><strong>FINISH (doc)</strong></td>
+</tr>
+<tr>
+<td><strong>11</strong></td>
+<td><code>README.md</code> crate table (platform group)</td>
+<td>Doc drift</td>
+<td>Omits <code>mde-cosmic-applet</code> and <code>mde-role-chooser</code> — both ship real RPM-packaged binaries.</td>
+<td style="text-align: center;">Med</td>
+<td style="text-align: center;"><strong>FINISH (doc)</strong></td>
+</tr>
+</tbody>
+</table>
+<h2 id="counts">Counts</h2>
+<table>
+<thead>
+<tr>
+<th>Category</th>
+<th style="text-align: center;">FINISH</th>
+<th style="text-align: center;">REMOVE-or-FINISH</th>
+<th style="text-align: center;">Already-tracked (confirmed open)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Half-plumbed observability (#1)</td>
+<td style="text-align: center;">1</td>
+<td style="text-align: center;">—</td>
+<td style="text-align: center;">—</td>
+</tr>
+<tr>
+<td>Unreachable (#2–#4)</td>
+<td style="text-align: center;">—</td>
+<td style="text-align: center;">3</td>
+<td style="text-align: center;">#5 = EFF-25</td>
+</tr>
+<tr>
+<td>Packaging (#7)</td>
+<td style="text-align: center;">1</td>
+<td style="text-align: center;">—</td>
+<td style="text-align: center;">#8 = EFF-17</td>
+</tr>
+<tr>
+<td>Doc drift (#6, #10, #11)</td>
+<td style="text-align: center;">3</td>
+<td style="text-align: center;">—</td>
+<td style="text-align: center;">#9 = EFF-41</td>
+</tr>
+<tr>
+<td><strong>New actionable</strong></td>
+<td style="text-align: center;"><strong>5</strong></td>
+<td style="text-align: center;"><strong>3</strong></td>
+<td style="text-align: center;"><strong>3 confirmed-open cross-refs</strong></td>
+</tr>
+</tbody>
+</table>
+<h2 id="cleared-verified-clean-this-sweep">Cleared (verified clean this sweep)</h2>
+<ul>
+<li><strong>All three governance lint gates pass:</strong> <code>lint-carbon-tokens.sh</code>, <code>lint-bus-names.sh</code>, <code>lint-mesh-boundary.sh</code> — clean output verbatim.</li>
+<li><strong>Every new EFF module reachable:</strong> <code>metrics_exporter</code> (spawned in run_serve), <code>proc</code> (8 worker callers), <code>ca/expiry</code> (exporter), <code>body_within_cap</code>/<code>body_too_large_reply</code> (10 responder sites), <code>HealthReport::from_store</code> (3 callers), <code>alert_relay</code> (spawned).</li>
+<li><strong>Zero <code>todo!()</code>/<code>unimplemented!()</code></strong> anywhere; no production mockups (<code>DemoBackend</code>/<code>demo_data</code> strictly test-contained).</li>
+<li><strong>Substrate:</strong> no live Tailscale/Headscale/DERP/Gluster code (comments/heritage analogies only); <code>mesh_services</code> test asserts <code>tailscaled</code> absent.</li>
+<li><strong>Crypto:</strong> Ed25519/AES-256-GCM/ChaCha20-Poly1305/rustls pinned; own RSA pinned 4096; MD5 sightings are protocol-mandated interop (Subsonic token auth, RFC 2617 SIP digest fallback — both sanctioned in §3).</li>
+<li><strong>Carbon:</strong> <code>cargo test -p mde-theme</code> green; all raw-literal sightings are tests, data-model CSS strings (tag colors), or the annotated dynamic album-art path.</li>
+<li><strong>2026-06-11 REMOVE items:</strong> confirmed deleted (tag_predicate/window_rules/workspace_overrides, dead mde-iced-components widgets, MeshShuntWorker struct).</li>
+<li><strong>Packaging assets:</strong> 11 of 12 binaries + every static asset path verified present; DISCLAIMER.md non-empty + embedded via <code>include_str!</code>.</li>
+</ul>
+<h2 id="verdict">Verdict</h2>
+<p>The 2026-06-11 → 2026-06-12 delta is what a §7-disciplined hardening pass should look like: every prior headline gap closed <em>and reachable</em>, no new stubs introduced, and the governance gates that were missing are now both present and passing. The remaining work is small and precisely nameable — <strong>fix the RPM wallpaper asset before any release cut (#7)</strong>, plumb or prune the router-histogram seam (#1), delete three dead surfaces (#2–#4), and clear four doc-drift items (#6, #9–#11). Nothing found this sweep contradicts production-readiness; #7 is the only item that would actually break a release.</p>
+<hr>
+<h2 id="fix-cycle-resolution-2026-06-12-same-day">Fix-cycle resolution (2026-06-12, same day)</h2>
+<p>All 11 rows were resolved the same day and <strong>independently re-verified by a fresh agent pass</strong> (verification table: 20/20 YES):</p>
+<ul>
+<li><strong>#7 (the "release blocker") was a FALSE POSITIVE</strong> — <code>mde-mesh-wallpaper</code> is a real PD-10 bin (<code>mde-workbench/src/bin/</code>), auto-discovered by Cargo without an explicit <code>[[bin]]</code> block; <code>cargo build --bin mde-mesh-wallpaper</code> verified green. The audit skill now carries an auto-discovery safeguard so this class of false positive doesn't recur.</li>
+<li><strong>#1</strong> — worse than reported: production never even attached the histogram (<code>with_metrics</code> had zero bin callers). run_serve now shares one <code>RouterMetrics</code> Arc between <code>MeshRouterWorker</code> and the exporter; mackesd.prom carries the full <code>_bucket</code>/<code>_sum</code>/<code>_count</code> series (tested).</li>
+<li><strong>#2</strong> — dead free fns deleted (<code>downloads_reply</code> kept; tests folded onto the live <code>FileXfer</code> methods).</li>
+<li><strong>#3</strong> — <code>Elevation</code> REMOVED (shell-era Q29/Q30 tiers; <code>shadows</code> stays live via <code>Theme::modal_shadow</code>).</li>
+<li><strong>#4</strong> — <code>brand</code> WIRED: role-chooser renders the wordmark via the Brand loader; the RPM ships the swappable pack to <code>/usr/share/mde/brand/</code>.</li>
+<li><strong>#5 (EFF-25)</strong> — alert layer WIRED: <code>[[alert_hooks]]</code> in mackesd.toml → <code>dispatch_alerts</code> post-commit from the reconcile tick (typo'd kinds drop with a warn; rolled-back events can never alert). Remainder: only <code>Reconcile</code> is emitted today; new emission sites inherit the dispatch automatically.</li>
+<li><strong>#6, #9–#11</strong> — all doc drift fixed (KDC RSA prose now states own-keys-4096/verify-range-2048–8192 everywhere incl. three sites the sweep missed; both skills updated; README platform row complete).</li>
+<li><strong>#8 (EFF-17)</strong> — project Ed25519 signing key generated (private in operator <code>~/.gnupg</code>); public key committed at <code>packaging/repo/RPM-GPG-KEY-magic-mesh</code>; the one RPM ships the <code>.repo</code> + key so one-shot installs get a gpgcheck'd upgrade channel. The <code>magic-mesh-release</code> sub-package concept retired from <code>packaging/README.md</code> + <code>docs/help/install.md</code> (the re-audit's F-3).</li>
+</ul>
+<p>Re-audit residuals F-1/F-2/F-3 (stale RSA-2048 prose in kdc-host, the sub-package install docs) fixed in the same cycle; F-4 (<code>percentile_estimate</code> test-only) accepted as a legitimate analysis API; F-5 cleared as correct interop prose.</p>
+<p><strong>Cycle status: CLEAN.</strong> Gates at close: workspace build green, <code>cargo test --workspace</code> 63/63 suites green, mackesd 1447 serial tests green, all three governance lints clean, zero <code>todo!()</code>/<code>unimplemented!()</code>.</p>
+<hr>
+<h2 id="cycle-3-2026-06-12-same-day-fresh-sweep-resolution">Cycle 3 (2026-06-12, same day) — fresh sweep + resolution</h2>
+<p>A third, deeper sweep (previously-skimmed crates, off-scale metrics, substrate gates, doc command accuracy) found <strong>12 findings; all closed same day</strong> (commit <code>a2b3c5a</code>) and <strong>independently re-verified clean (10/10)</strong>:</p>
+<ul>
+<li><strong>S-2/S-5 (the substantive pair):</strong> the KDC2-1.9 scorer and KDC2-1.12 audit feed — scaffolded since v2.1 with comments promising "follow-up" — are now genuinely in the production path: <code>tick_once</code> → <code>select_paths</code> → <code>scorer::select</code> per peer, and every primary flip appends a hash-chained <code>PathSwitchEvent</code> (kind=<code>lifecycle</code>, so the EFF-25 alert hooks fire on path switches).</li>
+<li><strong>CV-1:</strong> the <code>encryption_kind</code> field stopped being decorative — <code>score()</code> now filters content classes (Clipboard/FileBulk/Notification) below the AES-256-class floor (<code>Policy.min_content_encryption</code>, operator-tunable, typo = hard error); the stale WireGuard-AES-128 default corrected to the Nebula AES-256 reality.</li>
+<li><strong>S-3:</strong> <code>peer_join</code> (PC-3) REMOVED rather than wired — it spawned <code>mde-peer-card</code>, deleted in the E11 pivot; the audit's FINISH verdict would have wired a dead modal.</li>
+<li><strong>S-4:</strong> false positive (mdns_relay's inbound half is implemented; stale module doc fixed).</li>
+<li><strong>EFF-43 closed:</strong> <code>kamailio-mde.service</code> + <code>rtpengine-mde.service</code> shipped disabled with render-config ExecStartPre, in the RPM assets.</li>
+<li>Plus: stale "Phase G stubs" comment, <code>mackesd --help</code> XFCE string, 3 wrong doc command examples, off-scale/density-blind spacing literals.</li>
+</ul>
+<p><strong>Cycle-3 status: CLEAN (verified).</strong> Three consecutive audit cycles have now converged same-day; the remaining open worklist is feature backlog (EFF P2/P3, PEERS epic), not integrity findings.</p>
+<hr>
+<h2 id="cycle-4-2026-06-12-fresh-sweep-resolution">Cycle 4 (2026-06-12) — fresh sweep + resolution</h2>
+<p>Fourth full sweep over the heavily-hardened tree (unreachable/stubs · conventions/mockups · docs/packaging). Docs/packaging pass: <strong>NO FINDINGS</strong> (every cited command/flag/path/metric/asset in the new ADMIN.md/CONTRIBUTING.md/architecture.md verified against the tree). Two findings, both fixed same day:</p>
+<ul>
+<li><strong>AUD4-1 (Unreachable, FINISH):</strong> the VV-4 voice-routing heuristic (<code>voice::best_path</code>/<code>pick_relay</code>/<code>score</code>) was built + tested but had <strong>only test callers</strong> — the VV-2.a writer (<code>voice::materialize</code>) emitted <code>priority: 0</code> for every dispatcher row with an "until VV-4 ships" comment, and <code>Candidate::loss_pct</code> was a permanently-unconsumed field. <strong>Fixed:</strong> added <code>voice::dispatcher_priority</code> (best_path → inverted score → u8 band; non-direct floors to 0) and wired it into <code>build_voice_desired</code> via a per-peer latency-lookup closure that reads the mesh-latency cache (generic JSON parse — the worker type is async-gated, this path isn't). Healthy direct paths now rank high (faster ⇒ higher); unmeasured peers stay neutral; over-budget/unreachable floor to the transit tier. 2 new tests + the doc corrected.</li>
+<li><strong>AUD4-2 (Supply-chain, FINISH):</strong> <code>cargo deny</code> advisories FAILED — <code>swash 0.2.8</code> (transitive via cosmic-text→iced) was yanked. <strong>Fixed:</strong> <code>cargo update -p swash</code> → 0.2.9; advisories green again.</li>
+</ul>
+<p><strong>Cycle-4 status: CLEAN.</strong> Four consecutive same-day audit cycles converged. Gates: mackesd 1450 serial green, three governance lints clean, cargo deny all-ok.</p>
+<hr>
+<h2 id="cycle-5-2026-06-12-verify-convergence">Cycle 5 (2026-06-12) — verify + convergence</h2>
+<p>Verify-and-light-sweep pass. Cycle-4 fixes re-verified PASS (VV-4 dispatcher_priority reachable end-to-end from build_voice_desired; best_path/pick_relay/score now have a non-test caller; swash 0.2.8 gone, cargo deny all-ok). Fresh sweep otherwise CLEAN (zero todo!/unimplemented!, three lints clean, no new dead surface, latency-cache parse panic-safe). It surfaced <strong>two real test-integrity bugs</strong> the per-crate runs had masked, both fixed:</p>
+<ul>
+<li><strong>AUD5-1 (stale insta snapshot):</strong> EFF-24 (<code>e0a337b</code>) added 4 fields to <code>HealthReport</code> but committed only the <code>.snap.new</code> — the accepted <code>library_contracts__health_report_empty.snap</code> was never promoted, so <code>snapshot_health_report_shape</code> failed at workspace scope. Promoted the snapshot (verified the new shape matches <code>HealthReport::empty()</code>).</li>
+<li><strong>AUD5-2 (audit-chain hash flake — latent, security-relevant):</strong> <code>events::append_event</code> (EFF-25) and the original <code>worker::apply_repair_rows</code> computed each row's hash from <code>now_ms()</code> but stored <code>created_at</code> from a <em>separate</em> <code>Utc::now()</code> call. <code>load_audit_rows</code> reparses <code>created_at</code> → epoch-millis to recompute the chain hash, so a sub-millisecond drift between the two clock reads makes <code>audit::verify</code> spuriously report a <code>Break</code> (a false tamper alarm). Both now derive <code>created_at</code> from the single <code>now_ms</code> instant via <code>from_timestamp_millis</code>. Passed in isolation, failed under load — caught only by the workspace-scope run.</li>
+</ul>
+<p><strong>Cycle-5 status: CLEAN — CONVERGED.</strong> Five consecutive same-day audit cycles; the last two found only second-order test-integrity issues, now resolved. Gates: full workspace test green, mackesd 9/9 targets green, three governance lints clean, cargo deny all-ok.</p>
+<hr>
+<h2 id="eff-31-resolved-2026-06-12-coverage-gate-made-hard">EFF-31 resolved (2026-06-12) — coverage gate made hard</h2>
+<p>Operator authorized package installs, unblocking the measurement EFF-31 needed. Installed cargo-llvm-cov 0.8.7 and measured the <strong>library-logic</strong> denominator — the 7 iced/libcosmic GUI crates excluded (render code; correctness rests on mde-theme tokens + the lifted visual gate) and the binary entrypoints (<code>src/bin/*.rs</code>, <code>src/main.rs</code>; ~5.7k integration-level lines in mackesd.rs alone) ignored: <strong>84.84% lines</strong>. Flipped the CI coverage job from advisory (<code>continue-on-error: true</code>) to a <strong>hard <code>--fail-under-lines 80</code></strong> gate over that denominator (~5% margin), mackesd at <code>--test-threads=1</code>. Coverage can no longer silently rot. EFF-18 remains the sole CI-decision item parked for an operator call.</p>
+<hr>
+<h2 id="cycle-6-2026-06-13-fit-for-purpose-sweep">Cycle 6 (2026-06-13) — "fit for purpose" sweep</h2>
+<p>Operator-directed lens: <em>would the product actually work for an arriving operator, end to end?</em> Four parallel passes (unreachable/stubs/mockups · substrate/crypto/secrets locks · doc drift · fit-for-purpose journeys) + the three governance lints (all clean) + green workspace suite.</p>
+<p><strong>Journeys: all six PASS</strong> — install→first-boot (RPM assets map 1:1 to the 12 workspace binaries; DISCLAIMER gate live), enroll (all 5 documented verbs exist with the quoted flags), daily driving (Front Door = Peers, directory responder live), failure honesty (EFF-45 pattern verified in peers/mesh_storage/profiles/home), systemd units, CLI smoke. <strong>No blocking finding for a real operator.</strong></p>
+<h3 id="findings_1">Findings</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Location</th>
+<th>Category</th>
+<th>Evidence</th>
+<th>Confidence</th>
+<th>Verdict</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>AUD6-1</td>
+<td><code>crates/workbench/mde-workbench/src/panels/mesh_join.rs:165–176</code></td>
+<td>Secrets (EFF-21 regression)</td>
+<td><code>run_mackesd_enroll</code> passes the 16-char passcode as <code>--passcode &lt;value&gt;</code> on argv (visible in <code>/proc/&lt;pid&gt;/cmdline</code>); <code>--passcode-stdin</code> exists and is ignored by this caller</td>
+<td>High</td>
+<td>FINISH — pipe via <code>--passcode-stdin</code></td>
+</tr>
+<tr>
+<td>AUD6-2</td>
+<td><code>crates/mesh/mackesd/src/orchestrator.rs</code></td>
+<td>Unreachable</td>
+<td>522-line Send-To state machine; zero production callers workspace-wide (only a "future epic" comment in <code>ipc/files.rs</code>); internal tests only</td>
+<td>High</td>
+<td>REMOVE</td>
+</tr>
+<tr>
+<td>AUD6-3</td>
+<td><code>crates/mesh/mackesd/src/ipc/mod.rs:53</code> + doc table</td>
+<td>Dead constant + stale doc</td>
+<td><code>MACKESD_BUS_NAME = "org.mackes.mackesd"</code> never referenced; module doc table still lists retired <code>org.mackes.*</code> D-Bus services as active (retired to mde-bus, E0.3.5)</td>
+<td>High</td>
+<td>REMOVE constant + FINISH doc</td>
+</tr>
+<tr>
+<td>AUD6-4</td>
+<td><code>crates/mesh/mackesd/src/ipc/notifications.rs</code></td>
+<td>Possibly-dead scaffolding</td>
+<td>zbus <code>#[interface]</code> for FDO Notifications with no <code>serve_at</code> in <code>run_serve</code> — verify wiring; REMOVE if dead</td>
+<td>Medium</td>
+<td>FINISH (verify)</td>
+</tr>
+<tr>
+<td>AUD6-5</td>
+<td><code>crates/services/mde-voice-hud/src/sip.rs:1249</code></td>
+<td>Crypto preference</td>
+<td>SIP digest default falls back to MD5 (RFC-mandated interop §3 exception) — verify negotiation prefers SHA-256 when the registrar offers it</td>
+<td>Medium</td>
+<td>FINISH (verify)</td>
+</tr>
+<tr>
+<td>AUD6-6</td>
+<td><code>packaging/</code> RPM metadata</td>
+<td>Packaging gap</td>
+<td><code>kamailio-mde.service</code>/<code>rtpengine-mde.service</code> ExecStart external binaries not in <code>Recommends</code>; enabling the voice units without them = silent ExecStart failure</td>
+<td>High</td>
+<td>FINISH — add weak <code>Recommends</code></td>
+</tr>
+<tr>
+<td>AUD6-7</td>
+<td><code>crates/mesh/mackesd/src/bin/mackesd.rs</code></td>
+<td>CLI polish</td>
+<td><code>role-workers</code> subcommand renders an empty description in <code>--help</code></td>
+<td>High</td>
+<td>FINISH — add doc comment</td>
+</tr>
+<tr>
+<td>AUD6-8</td>
+<td><code>crates/workbench/mde-workbench/src/panels/compute.rs</code></td>
+<td>Failure honesty</td>
+<td>first-paint "Loading instances…" has no timeout/error arm (panel probes local hypervisors, not mackesd — EFF-45 N/A but a hung probe shows Loading forever)</td>
+<td>Medium</td>
+<td>FINISH — error/timeout arm</td>
+</tr>
+<tr>
+<td>AUD6-9</td>
+<td><code>crates/mesh/mackesd/src/topology/mod.rs:58</code></td>
+<td>Doc drift (substrate)</td>
+<td><code>NebulaLighthouseRelay</code> doc says "Tailscale's relayed-via-DERP transport" — Tailscale copy on a Nebula-native variant</td>
+<td>High</td>
+<td>FINISH — fix doc</td>
+</tr>
+<tr>
+<td>AUD6-10</td>
+<td>README.md (4 spots)</td>
+<td>Doc drift</td>
+<td><code>gtk3-devel</code> prereq (no GTK dep exists); "sshd overlay-bind" (actual worker is additive, public kept — [[ssh-always-public]]); <code>mesh-wallpaper</code> in the crate diagram (bin lives in mde-workbench); "~30 workers" (52 today)</td>
+<td>High</td>
+<td>FINISH — 4 line fixes</td>
+</tr>
+<tr>
+<td>AUD6-11</td>
+<td>Crate headers (5 crates)</td>
+<td>Doc drift (pre-pivot heritage)</td>
+<td><code>mackesd/src/lib.rs</code> ("linked into mackes-panel", <code>PROJECT_WORKLIST.md</code>), <code>mde-workbench</code> lib.rs+Cargo.toml ("GTK3 Python Workbench", "mded", <code>dev.mackes.MDE.Shell.*</code>), <code>mackes-config</code> lib.rs+Cargo.toml ("mackes-panel"), <code>mackes-mesh-types</code> lib.rs ("mackes-panel")</td>
+<td>High</td>
+<td>FINISH — rewrite headers</td>
+</tr>
+<tr>
+<td>AUD6-12</td>
+<td>docs/design (4 files)</td>
+<td>Doc drift (COPR)</td>
+<td>enterprise-readiness.md ("signed COPR", "no unit exists to start any of them at boot" — units ship now), platform-survey-answers.md ("signed COPR" ×2), planes.md ("magic-mesh COPR (W61)"), platform-survey.md Q79 reads as current</td>
+<td>High</td>
+<td>FINISH — GitHub-repo wording + annotate Q79</td>
+</tr>
+<tr>
+<td>AUD6-13</td>
+<td><code>packaging/ENROLLMENT.md</code></td>
+<td>Doc gap</td>
+<td>doesn't state the token embeds the lighthouse address (it does) — operator may hand-carry the IP needlessly</td>
+<td>Medium</td>
+<td>FINISH — one line</td>
+</tr>
+<tr>
+<td>AUD6-14</td>
+<td><code>packaging/kickstart/magic-on-cosmic.ks</code></td>
+<td>Packaging gap</td>
+<td><code>services --enabled=libvirtd</code> but libvirt not a Recommends — bare-Fedora Workstation spin may lack it</td>
+<td>Low</td>
+<td>FINISH — Recommends or drop</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Counts:</strong> 14 findings — 1 REMOVE, 13 FINISH (1 secrets-hygiene regression, 2 packaging, 2 verify-and-close, 8 doc/polish). Zero stubs, zero mockups, zero substrate/crypto/boundary violations, zero dead workers/panels. Lints clean ×3; workspace suite green.</p>
+<p><strong>Cycle-6 status: FIT FOR PURPOSE with a short punch list.</strong> The one security-relevant item is AUD6-1 (passcode on argv — a caller-side regression against the EFF-21 stdin path). Findings lifted into <code>docs/WORKLIST.md</code> as AUD6-*.</p>
+<p><strong>Cycle-6 resolution (2026-06-13, same day):</strong> all 14 findings closed in <code>f539430</code>. Highlights: AUD6-1 (passcode now rides <code>--passcode-stdin</code>, argv pinned secret-free by test) and AUD6-5's verify, which surfaced a REAL interop bug — rsip 0.4 can't parse the RFC 7616 <code>SHA-256</code> token, so an RFC-compliant registrar's challenge broke SIP registration outright; fixed with a manual fallback challenge parser + test. 847 dead lines removed (orchestrator.rs, ipc/notifications.rs, MACKESD_BUS_NAME). Gates: full workspace suite green, three lints clean. <strong>Worklist: zero open items again.</strong></p>
+<hr>
+<h2 id="cycle-7-2026-06-13-post-net-introspect-post-cutover-sweep">Cycle 7 (2026-06-13) — post-NET-INTROSPECT + post-cutover sweep</h2>
+<p>Fresh integrity sweep after the NET-INTROSPECT feature (Nebula debug-SSH relay/direct classification) + the full libcosmic cutover. Inline: 5 governance/iced lints clean, zero stubs, zero raw hex. Three parallel deep passes (unreachable/stubs/mockups · substrate/crypto/secrets locks · doc-drift/packaging).</p>
+<p><strong>NET-INTROSPECT security verdict: CLEAN.</strong> The new Nebula debug-SSH is loopback-only (<code>render_sshd_block</code> hardcodes <code>listen: 127.0.0.1:{port}</code>, test asserts no <code>0.0.0.0</code>), Ed25519 keys 0600 under <code>/etc/nebula</code> (not a replicated path), no secret on argv (<code>-i &lt;path&gt;</code> only), needs no firewall rule (loopback). One zero-cost hardening noted (not a violation): host-key pinning over <code>StrictHostKeyChecking=no</code> — loopback has no MITM surface, so deferred.</p>
+<h3 id="findings_2">Findings</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Location</th>
+<th>Category</th>
+<th>Evidence</th>
+<th>Confidence</th>
+<th>Verdict</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>AUD7-8</td>
+<td><code>crates/mesh/mackesd/Cargo.toml</code> generate-rpm</td>
+<td>Packaging</td>
+<td>NET-INTROSPECT shells <code>ssh-keygen</code>/<code>ssh</code>; <code>openssh-clients</code> not in Requires/Recommends → feature silently no-ops ("overlay") on minimal installs</td>
+<td>High</td>
+<td><strong>FIXED 2026-06-13</strong> — added <code>openssh-clients</code> to weak <code>recommends</code></td>
+</tr>
+<tr>
+<td>AUD7-4</td>
+<td><code>transport_probe.rs:11</code> doc</td>
+<td>Doc drift</td>
+<td>comment said direct/relay "needs the Nebula admin socket (not yet provisioned)" — NET-INTROSPECT provides it now</td>
+<td>High</td>
+<td><strong>FIXED</strong> — points at <code>nebula_admin</code>; NAT-class noted as the remaining gap</td>
+</tr>
+<tr>
+<td>AUD7-5</td>
+<td><code>docs/WORKLIST.md</code> PD-6/PD-7 body prose</td>
+<td>Doc drift</td>
+<td>descriptions still said "pending Nebula admin introspection" / "until the Nebula admin socket is provisioned" (acceptance bullets were already flipped)</td>
+<td>High</td>
+<td><strong>FIXED</strong> — prose refreshed to NET-INTROSPECT</td>
+</tr>
+<tr>
+<td>AUD7-6</td>
+<td><code>AI_GOVERNANCE.md §4</code></td>
+<td>Doc drift</td>
+<td>"iced 0.14 (wgpu) + cosmic-text" — post-cutover it's libcosmic's vendored iced fork (carries a11y)</td>
+<td>High</td>
+<td><strong>FIXED</strong></td>
+</tr>
+<tr>
+<td>AUD7-7</td>
+<td><code>AI_GOVERNANCE.md §3</code></td>
+<td>Doc/security-model</td>
+<td>§3 omitted the new loopback debug-SSH listener mackesd now enables</td>
+<td>Med</td>
+<td><strong>FIXED</strong> — added the listener note (loopback-only, key-auth, graceful degradation)</td>
+</tr>
+<tr>
+<td>AUD7-2</td>
+<td><code>nebula_admin.rs</code></td>
+<td>Over-exposed API</td>
+<td><code>ensure_sshd_keys</code>/<code>render_sshd_block</code>/<code>parse_hostmap</code> were <code>pub</code> but consumed only within the mackesd lib + tests</td>
+<td>Med</td>
+<td><strong>FIXED</strong> — demoted to <code>pub(crate)</code></td>
+</tr>
+<tr>
+<td>AUD7-1</td>
+<td><code>workers/nebula_supervisor.rs:623</code> <code>check_leader</code></td>
+<td>Stub/dead params (PRE-EXISTING)</td>
+<td>private async fn takes <code>_store</code>/<code>_node_id</code> (never read) + comment references a non-existent <code>leader::current_holder</code>; actually just a marker-file check</td>
+<td>High</td>
+<td><strong>OPEN — FINISH</strong> (lifted)</td>
+</tr>
+<tr>
+<td>AUD7-3</td>
+<td><code>crates/services/mde-voice-hud/src/main.rs:1</code> module doc</td>
+<td>Doc drift (PRE-EXISTING)</td>
+<td>claims VOIP-28/29 "scaffold ships idle-state only" + a hardcoded <code>Registered · 127.0.0.1:5060</code> string; both shipped (live registration machine + call handlers)</td>
+<td>High</td>
+<td><strong>OPEN — FINISH</strong> (lifted)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Counts:</strong> 8 findings — 6 fixed same-day (the direct fallout of NET-INTROSPECT/cutover I'd just landed: 1 packaging, 4 doc-drift, 1 API-surface), 2 lifted OPEN (pre-existing, unrelated to this work: a dead-param stub + a stale voice-hud doc). Zero stubs, zero mockups, zero substrate/crypto/secrets violations, zero dead NET-INTROSPECT wiring (all 5 call chains verified reachable). Note: a few benign pre-existing unused-import/attribute warnings in unrelated workers (job_exec/mesh_shunt/mesh_dns/nebula_csr_watcher) — out of scope, candidate for a warnings-cleanup /ship.</p>
+<p><strong>Cycle-7 status: CLEAN — NET-INTROSPECT fit for purpose, debug-SSH security verified.</strong> The 2 open items are pre-existing and lifted to the worklist.</p>
+<h2 id="audit-mesh-workbench-mesh-section-end-to-end-data-2026-06-15-operator-audit">AUDIT-MESH — workbench Mesh-section end-to-end data (2026-06-15, operator /audit)</h2>
+<p>Live audit: each Mesh-nav panel's data source tested against the running mesh<br>
+(host = healthy baseline w/ full mount; .13 = the "no data" node). Per the<br>
+finding→worklist+patch directive, each FINISH has an <code>AUDIT-MESH-*</code> worklist item.</p>
+<table>
+<thead>
+<tr>
+<th>Panel</th>
+<th>Data source</th>
+<th>Live result</th>
+<th>Finding</th>
+<th>Verdict</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Peers</td>
+<td><code>action/mesh/directory</code></td>
+<td>host=4 peers · .13=1 (self only)</td>
+<td><code>/mnt/mesh-storage</code> unmounted on .13 → local 1-record dir</td>
+<td><strong>FINISH</strong> (AUDIT-MESH-1; .13 live-patched)</td>
+</tr>
+<tr>
+<td>Mesh DNS</td>
+<td><code>mackesd dns list</code></td>
+<td>host=4 fqdns · .13=1</td>
+<td>same mount root cause</td>
+<td><strong>FINISH</strong> (AUDIT-MESH-1)</td>
+</tr>
+<tr>
+<td>Mesh Storage</td>
+<td><code>mackesd mesh-fs-status</code></td>
+<td><code>master_reachable:true, peers:[], goal:0</code></td>
+<td>chunkservers/goal/usage not reported</td>
+<td><strong>FINISH</strong> (AUDIT-MESH-3)</td>
+</tr>
+<tr>
+<td>Mesh Control</td>
+<td><code>action/nebula/self-node</code></td>
+<td><code>overlay_ip:"", mesh_id:""</code></td>
+<td>self-node responder leaves overlay_ip/mesh_id blank</td>
+<td><strong>FINISH</strong> (AUDIT-MESH-2)</td>
+</tr>
+<tr>
+<td>Routing</td>
+<td><code>mackesd validate status</code></td>
+<td><code>{run_id:null}</code></td>
+<td>empty until a manual run</td>
+<td><strong>FINISH</strong> (AUDIT-MESH-5)</td>
+</tr>
+<tr>
+<td>Discovered Hosts</td>
+<td><code>mackesd</code> probe (nmap)</td>
+<td>nmap was absent → empty</td>
+<td>nmap not a hard RPM dep</td>
+<td><strong>FINISH</strong> (AUDIT-MESH-6)</td>
+</tr>
+<tr>
+<td>Music</td>
+<td><code>action/music/get-state</code></td>
+<td>empty</td>
+<td>musicd serves no parseable state when idle/unconfigured</td>
+<td><strong>FINISH</strong> (AUDIT-MESH-4)</td>
+</tr>
+<tr>
+<td>Connected Devices</td>
+<td><code>action/connect/devices</code></td>
+<td><code>[]</code></td>
+<td>no paired devices (by-design unless KDC down)</td>
+<td>OK (verify)</td>
+</tr>
+<tr>
+<td>Message Bus</td>
+<td><code>mde-bus</code> (dnd + activity)</td>
+<td><code>dnd ok</code></td>
+<td>works</td>
+<td>OK</td>
+</tr>
+<tr>
+<td>nebula list-peers (mde-files)</td>
+<td><code>action/nebula/list-peers</code></td>
+<td>host=peers · .13 was <code>[]</code></td>
+<td>same mount root cause</td>
+<td><strong>FINISH</strong> (AUDIT-MESH-1)</td>
+</tr>
+<tr>
+<td>Mesh Federation / Registration / Mesh Join / Mesh Pending</td>
+<td><code>mackesd</code>/<code>mde-bus</code> actions</td>
+<td>action surfaces (not data reads)</td>
+<td>n/a</td>
+<td>OK</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Root cause of "many panels return no data":</strong> AUDIT-MESH-1 — the workgroup<br>
+mount (<code>/mnt/mesh-storage</code>) was missing on .13, so every directory/DNS/storage<br>
+read saw a local 1-record dir. Fixed live on .13 (directory now returns 4). The<br>
+durable fix (mount on every node, boot-durable, fail-loud watchdog) + the<br>
+code-level findings (2–6) are worklist items for the next release.</p>
+<hr>
+<h2 id="audit-birthrights-vs-advertised-service-requirements-fit-for-purpose-2026-06-16">AUDIT — Birthrights vs advertised service requirements (fit-for-purpose), 2026-06-16</h2>
+<p><strong>Question:</strong> do the install + first-boot <em>birthrights</em> match what the advertised services actually need to run?<br>
+<strong>Birthrights inventory:</strong> hard <code>Requires:</code> = <code>nebula</code>, <code>nmap</code>, <code>alsa-lib</code>. <code>Recommends:</code> = ansible-core, kamailio, rtpengine, libvirt-*, openssh-clients, firewalld, podman, rsync. First-boot fetches = starship, ntfy (added this session). Enabled units = mackesd, nebula, mesh-health.timer, mesh-status.timer, mesh-shell-setup, mesh-broker-setup, magic-mesh-brand (Workstation). All workspace binaries + Carbon icons + brand assets are bundled.</p>
+<p><strong>Thesis:</strong> dnf-repo deps are birthrights; <strong>out-of-repo deps were silently NOT provisioned</strong>. The pattern repeats across the platform's substrate.</p>
+<table>
+<thead>
+<tr>
+<th>Location</th>
+<th>Category</th>
+<th>Evidence</th>
+<th>Confidence</th>
+<th>Verdict</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>LizardFS substrate (§1 shared-state plane)</td>
+<td>Unprovisioned precondition</td>
+<td>No <code>lizardfs</code> Require; <code>setup-qnm-shared.sh</code> shipped to /usr/libexec but <strong>never auto-invoked</strong> — <code>cmd_found</code>/<code>cmd_join</code> (ONBOARD-4) don't provision it; the QNM-Shared mount + master/chunkserver are manual. Leader election, CSR watcher, directory, Documents, fleet, CA all REQUIRE it mounted but a fresh <code>dnf install</code> + <code>found</code>/<code>join</code> doesn't mount it → silent NO-LEADER/empty-mesh (the ONBOARD-6 failure class). <strong>NOT fit-for-purpose out of the box.</strong> <strong>(RETIRED — SUBSTRATE-6: LizardFS is removed; the substrate is now etcd (coordination, provisioned at enroll) + Syncthing (files). This row is historical — not a live gap.)</strong></td>
+<td>High</td>
+<td>~~FINISH (BIRTHRIGHT-1)~~ → <strong>RETIRED (SUBSTRATE-6)</strong></td>
+</tr>
+<tr>
+<td>ntfy cross-node broker</td>
+<td>Unprovisioned precondition</td>
+<td>Template not shipped (<code>TemplateMissing</code>) + ntfy not installed (<code>NtfyMissing</code>) → broker permanently skipped → per-node-local bus, no mesh-wide notifications.</td>
+<td>High</td>
+<td><strong>FINISH — FIXED this session</strong> (NOTIFY-DIST-1: template shipped + first-boot fetch)</td>
+</tr>
+<tr>
+<td>starship (MESHSHELL prompt)</td>
+<td>Unprovisioned precondition</td>
+<td>Not in Fedora repos; the Carbon prompt is inert without it.</td>
+<td>Med</td>
+<td><strong>FINISH — FIXED this session</strong> (SHELL-2: checksum-verified first-boot fetch)</td>
+</tr>
+<tr>
+<td>lizardfs-admin (Mesh Storage query)</td>
+<td>Unprovisioned precondition</td>
+<td>Not in F44 repos; the Mesh Storage panel can't query the master without it. <strong>(RETIRED — SUBSTRATE-6: there is no LizardFS master to query; the Mesh Storage panel now reads etcd + Syncthing folder health. Historical row.)</strong></td>
+<td>High</td>
+<td>~~FINISH (AUDIT-MESH-12)~~ → <strong>RETIRED (SUBSTRATE-6)</strong></td>
+</tr>
+<tr>
+<td>First-boot fetch model (ntfy/starship/future LizardFS)</td>
+<td>Fit-for-purpose caveat</td>
+<td>The fetch birthrights need <strong>internet at first boot</strong>; an offline/air-gapped install won't provision them, and there's no bundled fallback. <strong>(The "future LizardFS" fetch is RETIRED — SUBSTRATE-6; the substrate deps are now etcd + syncthing. The ntfy/starship caveat still stands.)</strong></td>
+<td>Med</td>
+<td><strong>FINISH</strong> (BIRTHRIGHT-2: decide bundle-vs-fetch for air-gapped)</td>
+</tr>
+<tr>
+<td>Recommends (kamailio/rtpengine/libvirt/ansible-core)</td>
+<td>Weak-dep birthright</td>
+<td><code>Recommends:</code> → dnf pulls by default but <code>--setopt=install_weak_deps=False</code> skips them; voice/VM/fleet degrade if skipped. The daemons degrade gracefully (logged), so acceptable — but the advertised feature is silently absent.</td>
+<td>Low</td>
+<td>OK (documented; graceful degrade)</td>
+</tr>
+<tr>
+<td>alsa-lib</td>
+<td>Birthright</td>
+<td>Now a hard Require (REL-2, this session).</td>
+<td>High</td>
+<td>OK</td>
+</tr>
+<tr>
+<td>nebula, nmap</td>
+<td>Birthright</td>
+<td>Hard Requires, in base repos.</td>
+<td>High</td>
+<td>OK</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Counts:</strong> Unprovisioned-precondition FINISH = 4 (the LizardFS + lizardfs-admin items are <strong>RETIRED by SUBSTRATE-6</strong> — see the rows above, no longer open; 2 fixed this session: ntfy, starship) · Fit-for-purpose caveat = 1 · OK = 3.</p>
+<p><strong>Bottom line — fit for purpose?</strong> Partially (as of this sweep). The in-repo birthrights are correct, and this session closed the ntfy + starship gaps. The "core shared-state substrate is not a birthright" finding was about <strong>LizardFS</strong> — <strong>now moot: LizardFS is REMOVED (SUBSTRATE-6).</strong> The substrate is etcd (coordination, provisioned at enroll) + Syncthing (files), so the LizardFS-provisioning gap no longer exists. The remaining standing item is the air-gapped-fetch caveat (ntfy/starship).</p>

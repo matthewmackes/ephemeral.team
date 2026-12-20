@@ -1,0 +1,34 @@
+<h1 id="wl-func-023-vehicle-publication-clock-triage-2026-08-20">WL-FUNC-023 vehicle publication clock triage — 2026-08-20</h1>
+<h2 id="root-cause">Root cause</h2>
+<p><code>workers::vehicle::tests::gateway_change_and_heartbeat_publication_clocks_are_isolated</code><br>
+was exposing a deterministic comparison bug, not a scheduler race. Each<br>
+<code>build_state_v2</code> fold derives <code>VehicleDomainFreshness.age_ms</code> from the current<br>
+wall clock. <code>VehicleRosterSnapshot::content_eq</code> already ignored sequence and<br>
+publication/observation timestamps, but compared those derived age values. A<br>
+metadata-only refresh could therefore be classified as <code>Changed</code>, producing<br>
+two publications where only gateway B's telemetry change was real. The failure<br>
+was timing-sensitive because the derived ages vary between folds.</p>
+<p>The fix keeps freshness state and reasons in semantic comparison but clears<br>
+the five derived <code>age_ms</code> values before comparing snapshots. This preserves<br>
+the independent source publication and heartbeat clocks without suppressing<br>
+reported telemetry changes.</p>
+<h2 id="farm-verification">Farm verification</h2>
+<p>Admission and execution:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.130 MCNF_BUILD_SLOT=2 \
+  install-helpers/xcp-build.sh cargo test -p mackesd \
+  gateway_change_and_heartbeat_publication_clocks_are_isolated -- --nocapture
+</code></pre>
+<ul>
+<li>Host: XEN-BIGBOY <code>172.20.0.130</code>, slot <code>2</code></li>
+<li>Admission: <code>16,625,232 KiB</code> free; required <code>8,388,608 KiB</code></li>
+<li>Result: <code>1 passed, 0 failed, 0 ignored, 5029 filtered out</code></li>
+<li>Exit: <code>0</code></li>
+<li>Elapsed: <code>538.1s</code></li>
+</ul>
+<p>The farm emitted the pre-existing unused-method warning for<br>
+<code>workers/call_media.rs</code>; that file was not changed.</p>
+<h2 id="capacity">Capacity</h2>
+<p>The focused job was admitted on a non-ENOSPC BigBoy lane. At dispatch,<br>
+<code>.170</code> had only <code>155M</code> free and remained inadmissible for cargo work; other<br>
+lanes were occupied or had less headroom. No capacity failure occurred for<br>
+this verification.</p>

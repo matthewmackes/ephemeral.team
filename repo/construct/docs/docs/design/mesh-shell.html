@@ -1,0 +1,119 @@
+<h1 id="meshshell-bash-mesh-prompt-welcome-greeting-and-cheat-sheet">MESHSHELL — Bash mesh prompt, welcome greeting, and cheat sheet</h1>
+<p>Operator-locked 2026-06-16 (15-question survey). A Carbon-styled bash experience<br>
+on every mesh node: a starship prompt listing online nodes, a per-shell welcome<br>
+greeting with live mesh state, and a <code>mesh-help</code> cheat sheet.</p>
+<h2 id="locked-decisions">Locked decisions</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Topic</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Prompt engine</td>
+<td><strong>starship</strong> (fast, async, themeable; bash <code>eval "$(starship init bash)"</code>).</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Prompt content</td>
+<td><strong>Full online-hostname list</strong> rendered in the prompt (Carbon-colored), via a custom starship module.</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Prompt data</td>
+<td><strong>Cached snapshot</strong> at <code>/run/mde/mesh-status.json</code>, refreshed by a background timer (~30s). Prompt never queries live (no lag).</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Shells</td>
+<td><strong>Bash</strong> only.</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Greeting trigger</td>
+<td><strong>Every new shell</strong> (profile.d).</td>
+</tr>
+<tr>
+<td>6</td>
+<td>Greeting freshness</td>
+<td><strong>Live query, bounded</strong> — kick a live refresh with a hard ~1.5s timeout; fall back to the snapshot so a shell never hangs.</td>
+</tr>
+<tr>
+<td>7</td>
+<td>Health display</td>
+<td><strong>Color-coded per-node list</strong> (hostname + overlay IP + green/yellow/red presence dot) <strong>+ summary line</strong> ("4/4 healthy").</td>
+</tr>
+<tr>
+<td>8</td>
+<td>Services display</td>
+<td><strong>Per-node service matrix</strong> (node × {Bus, etcd, Syncthing, Nebula, DNS, Voice, Music, KDC, Workbench}). (Was a single LizardFS column pre-SUBSTRATE-6; the substrate is now etcd coordination + Syncthing files.)</td>
+</tr>
+<tr>
+<td>9</td>
+<td>Updates display</td>
+<td><strong>Per-node update list</strong> (installed magic-mesh version + "update available" flag).</td>
+</tr>
+<tr>
+<td>10</td>
+<td>Cheat sheet location</td>
+<td>Separate <strong><code>mesh-help</code></strong> command (greeting shows a one-line hint).</td>
+</tr>
+<tr>
+<td>11</td>
+<td>Cheat sheet source</td>
+<td><strong>Auto-generated</strong> from verb <code>--help</code> (mackesd/meshctl/mde-bus) + curated extras.</td>
+</tr>
+<tr>
+<td>12</td>
+<td>Cheat sheet scope</td>
+<td>Enrollment &amp; join · Status &amp; health · Storage (Syncthing / <code>/mnt/mesh-storage</code>) · Services &amp; logs · <strong>Fedora system commands</strong> (dnf/systemctl/journalctl).</td>
+</tr>
+<tr>
+<td>13</td>
+<td>Roles</td>
+<td><strong>All roles</strong> (most useful on the headless lighthouses over SSH).</td>
+</tr>
+<tr>
+<td>14</td>
+<td>Delivery</td>
+<td>Applied <strong>automatically / one-way</strong> (no toggle). Shipped as its own RPM component enabled on all roles (NOT gated behind the Workstation-only BRAND service); styled to match the Carbon branding.</td>
+</tr>
+<tr>
+<td>15</td>
+<td>Style</td>
+<td><strong>Carbon ANSI palette</strong> (Gray + Blue-60 accent) + <strong>Mackes ASCII wordmark</strong> header + Unicode status dots.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="data-plane">Data plane</h2>
+<p>A single snapshot <code>/run/mde/mesh-status.json</code> is the source for both the prompt<br>
+(cached read) and the greeting (snapshot + bounded live refresh). It carries:<br>
+<code>nodes:[{hostname, overlay_ip, presence}]</code>, <code>services:{&lt;node&gt;:{bus,etcd,syncthing,
+nebula,dns,voice,music,kdc,workbench}}</code> (the <code>lizardfs</code> flag was replaced by<br>
+<code>etcd</code>+<code>syncthing</code> at SUBSTRATE-6), <code>versions:{&lt;node&gt;:{installed, latest,
+update}}</code>, <code>generated_ms</code>. Written by a small refresher (a <code>mackesd</code> tick or a<br>
+oneshot+timer) that reads the replicated directory + <code>mackesd healthz</code> + the<br>
+package channel. All roles run the refresher.</p>
+<h2 id="components-worklist-shell-15">Components (→ WORKLIST SHELL-1..5)</h2>
+<ol>
+<li><strong>Snapshot refresher + timer</strong> — writes <code>/run/mde/mesh-status.json</code> (~30s), all roles.</li>
+<li><strong>starship config + prompt module</strong> — <code>/etc/starship.toml</code> custom <code>mesh</code> module reads the snapshot, prints the online-hostname list; profile.d does <code>starship init bash</code>.</li>
+<li><strong>Welcome greeting</strong> — <code>/etc/profile.d/zz-mde-welcome.sh</code>: Carbon ASCII wordmark + color-coded health + service matrix + update list, bounded live refresh.</li>
+<li><strong><code>mesh-help</code></strong> — auto-generated cheat sheet from verb <code>--help</code> + curated Fedora/system commands, grouped by task.</li>
+<li><strong>RPM packaging</strong> — ship 1–4 + the starship binary dependency; enable the timer on all roles in post_install. One-way.</li>
+</ol>
+<h2 id="acceptance-runtime-observable">Acceptance (runtime-observable)</h2>
+<ul>
+<li>Opening a bash shell on any node shows the Carbon greeting (wordmark, node<br>
+  health, service matrix, updates) within ~1.5s, and a starship prompt listing<br>
+  the online hostnames; <code>mesh-help</code> prints the grouped cheat sheet.</li>
+<li>The prompt never lags (snapshot-backed); a down mesh never hangs the shell.</li>
+</ul>
+<h2 id="out-of-scope">Out of scope</h2>
+<ul>
+<li>zsh/fish (bash only). A revert/toggle (one-way).</li>
+</ul>

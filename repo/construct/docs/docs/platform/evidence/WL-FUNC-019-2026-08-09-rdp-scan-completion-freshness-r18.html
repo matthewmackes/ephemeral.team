@@ -1,0 +1,38 @@
+<h1 id="wl-func-019-rdp-scan-completion-freshness-r18">WL-FUNC-019 RDP scan-completion freshness — r18</h1>
+<p>Date: 2026-08-09</p>
+<h2 id="live-diagnosis">Live diagnosis</h2>
+<p>Basement seat 15 routes directly to the Windows laptop at<br>
+<code>172.20.146.54</code>, and a bounded seat-side TCP connection to port 3389<br>
+succeeded. The live probe inventory also contains one host card for that<br>
+address with <code>ms-wbt-server</code> on port 3389.</p>
+<p>The scheduled nmap pass took approximately four minutes. Probe cards were<br>
+stamped before nmap started, so most of the service aggregator's five-minute<br>
+freshness lease elapsed while the scan was still running. The RDP record was<br>
+observed absent from <code>state/services/peer:Basement-Test-Workstation</code>, then<br>
+reappeared after the next inventory write. This explains intermittent loss<br>
+without claiming a network outage.</p>
+<p>The installed <code>magic-mesh-12.1.6-23.x86_64</code> payload has a second, independent<br>
+deployment gap: it projects the live endpoint as a generic inspect-only<br>
+<code>ms-wbt-server</code> service. The current source has the newer approval-gated typed<br>
+Desktop/RDP projection, but that source is not installed on seat 15 yet.</p>
+<h2 id="correction">Correction</h2>
+<p>Probe inventory cards now receive their host/service and <code>last_seen</code> timestamp<br>
+when the complete snapshot becomes available, after the bounded scan and deep<br>
+fallback finish. Slow scans can no longer consume their own freshness lease.</p>
+<h2 id="focused-verification">Focused verification</h2>
+<p>Farm machine 194 (<code>172.20.0.170</code>), slot<br>
+<code>func019-rdp-freshness-r18</code>:</p>
+<pre><code class="language-text">cargo test -p mackesd --lib \
+  probe_nmap::tests::completed_probe_owns_the_snapshot_freshness_timestamp \
+  --locked -- --exact --nocapture
+
+cargo test -p mackesd --lib --features async-services \
+  workers::probe::tests::slow_probe_does_not_add_an_extra_cadence_delay \
+  --locked -- --exact --nocapture
+</code></pre>
+<p>Both exact tests passed: <strong>2 passed, 0 failed</strong> across the two invocations. No<br>
+broad test was requested or used for this boundary.</p>
+<h2 id="remaining-live-boundary">Remaining live boundary</h2>
+<p>Seat 15 still needs a governed package carrying both the typed RDP projection<br>
+and this scan-completion timestamp correction. Authenticated Windows login and<br>
+render proof additionally require operator-supplied Windows credentials.</p>

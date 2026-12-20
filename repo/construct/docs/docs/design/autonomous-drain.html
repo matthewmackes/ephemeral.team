@@ -1,0 +1,123 @@
+<h1 id="drain-engine-keep-the-build-going-until-the-worklist-is-clear">DRAIN-ENGINE — keep the build going until the worklist is clear</h1>
+<p><strong>Problem (operator, 2026-06-24):</strong> <em>"Claude cannot be depended upon to continue to<br>
+act on / build the worklist. Create methods to keep Claude building until the worklist<br>
+is clear."</em></p>
+<p>Diagnosed from the session that prompted it, the stalls were never "hard work" — they<br>
+were <strong>mechanical failures that halted all progress</strong>:</p>
+<ol>
+<li><strong>Disk wedges</strong> — subagents ran <em>local</em> <code>cargo build</code> (often straying into the<br>
+   shared worktree), filling the dev-host disk to 100% <strong>4×</strong>, each wedging the whole<br>
+   session until manual recovery.</li>
+<li><strong>Sequential grinding</strong> — one big thing chased for many turns while the farm sat<br>
+   idle and the queue didn't move.</li>
+<li><strong>Stalling on a blocked/gated item</strong> instead of parking it and continuing.</li>
+<li><strong>Flinching</strong> on slow/fuzzy (GUI/infra) work.</li>
+<li><strong>No durable keep-going machinery</strong> — each turn re-derived the next step; when<br>
+   blocked, the loop <em>waited</em> instead of clearing the blocker.</li>
+</ol>
+<h2 id="locks-operator-survey-2026-06-24">Locks (operator survey, 2026-06-24)</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>L1</td>
+<td>Continuity engine</td>
+<td><strong>Hybrid</strong> — a fleet-side GitOps reconciler drains <code>@farm</code>-tagged worklist tasks mechanically (no AI tokens for routine builds); Claude <strong>supervises</strong>: design, failure-triage, gated/infra work, gap-fill. Realizes the §10 FARM-AUTO direction.</td>
+</tr>
+<tr>
+<td>L2</td>
+<td>Guardrails</td>
+<td><strong>Hard enforcement</strong> — local builds are made <em>impossible</em>; disk pressure auto-heals.</td>
+</tr>
+<tr>
+<td>L3</td>
+<td>Blocked tasks</td>
+<td><strong>Park + keep draining</strong> — a blocker becomes <code>[!]</code> + a surfaced <code>docs/NEEDS-OPERATOR.md</code> line, and the loop immediately moves to the next unblocked unit. It NEVER stalls on one item.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="architecture">Architecture</h2>
+<h3 id="a-hard-guardrails-l2-implemented-this-session">A. Hard guardrails (L2) — <em>implemented this session</em></h3>
+<ul>
+<li><strong><code>install-helpers/cargo-farm-guard.sh</code></strong> — installed AS <code>cargo</code> (ahead of the real<br>
+  toolchain, preserved as <code>cargo-real</code>). <code>build</code>/<code>test</code>/<code>check</code>/<code>clippy</code>/<code>run</code>/… exit<br>
+  97 with "build on the farm"; <code>fmt</code>/<code>metadata</code>/… pass through. Makes the #1 stall<br>
+  (local-build disk wedge) <strong>physically impossible</strong>. <code>xcp-build.sh</code> is unaffected — it<br>
+  runs cargo on the farm over SSH, never through the shim.</li>
+<li><strong><code>install-helpers/disk-watchdog.sh</code></strong> — reclaims dev-host disk when free <code>&lt;</code> threshold<br>
+  (default 8G): drops stray <code>target/</code> dirs + aged task logs + prunes worktree admin.<br>
+<strong>Active-safe</strong>: never removes a possibly-live agent's worktree (that is the<br>
+  coordinator's job <em>after</em> it merges that agent's PR).</li>
+<li><strong><code>install-helpers/install-drain-guardrails.sh {--install|--uninstall}</code></strong> — operator-run<br>
+  (like <code>enable-autonomy.sh</code>): installs the guard + a 5-min <code>disk-watchdog</code> systemd timer.<br>
+  Reversible.</li>
+</ul>
+<h3 id="b-hybrid-engine-l1">B. Hybrid engine (L1)</h3>
+<ul>
+<li><strong>Mechanical half (no AI):</strong> the FARM-AUTO GitOps reconciler — a timer reads the<br>
+  worklist for <code>@farm:{crate,verify}</code> tags on open units, builds the slice on the farm,<br>
+  opens a PR, and flips the task <code>[&gt;]→needs-review</code>. No AI tokens in the build loop<br>
+  (governance §10 / <code>docs/design/build-platform.md</code>). <em>(DRAIN-4 — to build.)</em></li>
+<li><strong>AI supervisor half:</strong> Claude runs the <strong>coordinator pattern</strong> (below) for the work<br>
+  the reconciler can't do mechanically — design, triage of red builds, gated/infra/live<br>
+  work, and keeping the farm saturated when the reconciler is idle.</li>
+</ul>
+<h3 id="c-coordinator-pattern-the-ai-loop-that-doesnt-stall">C. Coordinator pattern (the AI loop that doesn't stall)</h3>
+<p>Every drain tick, in order:<br>
+1. <strong>Pre-flight</strong> <code>disk-watchdog.sh</code> (guarantee headroom before spawning).<br>
+2. <strong>Saturate</strong> — keep <strong>N</strong> farm-building agents in flight (N = free farm slots,<br>
+   spread per §10 caps), each on a disjoint crate, <strong>farm-only builds</strong> (the guard<br>
+   enforces it), each told to operate <strong>only in its own worktree</strong> (DRAIN-7).<br>
+3. <strong>On each agent completion</strong> (notification-driven): merge its PR (gates lifted),<br>
+<strong>reclaim its worktree</strong>, and <strong>immediately relaunch</strong> a fresh agent on the next<br>
+   unit — never batch-wait.<br>
+4. <strong>Park, don't stall</strong> (L3): a unit that hits a live-infra/artifact/gate blocker →<br>
+<code>[!]</code> + a <code>docs/NEEDS-OPERATOR.md</code> entry → continue with the next unit.<br>
+5. <strong>No-flinch:</strong> GUI/infra/gated units are picked on the same footing as backend; the<br>
+   measure is finished epics, not clean success signals.</p>
+<h3 id="d-coordinator-park-worktree-tools-drain-567-implemented-2026-06-25">D. Coordinator + park + worktree tools (DRAIN-5/6/7) — <em>implemented 2026-06-25</em></h3>
+<ul>
+<li><strong><code>install-helpers/drain-coordinator.sh</code></strong> (DRAIN-6) — <code>plan</code>/<code>slots</code>/<code>next</code>/<code>preflight</code>:<br>
+  the per-tick mechanics as one runnable tool over the REAL farm topology<br>
+  (<code>.50</code>/<code>.90</code>/<code>.130</code>/<code>.170</code>, caps 2/2/3/2 = <strong>9 heavy slots</strong> across 4 dom0s; canonical<br>
+  roster <code>install-helpers/farm-topology.sh</code> — the octets are build-VM IPs, not the legacy<br>
+<code>mcnf-build-5x</code> name-octets). The ship skill's<br>
+  "coordinator loop (DRAIN-5/6/7)" section drives it.</li>
+<li><strong><code>install-helpers/park-blocker.sh &lt;ID&gt; "&lt;reason&gt;"</code></strong> (DRAIN-5) — flips a blocked unit<br>
+  to <code>[!]</code>, annotates its worklist line, surfaces it under "Parked by the drain loop" in<br>
+<code>docs/NEEDS-OPERATOR.md</code>, and exits 0 so the loop continues. Park, never stall.</li>
+<li><strong><code>install-helpers/assert-own-worktree.sh</code></strong> (DRAIN-7) — an isolated agent's STEP-0<br>
+  guard; REFUSES the shared/primary checkout so an agent can never edit/reset the<br>
+  coordinator's tree (it wiped an agent's work once, 2026-06-24).</li>
+</ul>
+<h2 id="acceptance-each-runtime-observable">Acceptance (each runtime-observable)</h2>
+<ul>
+<li>A local <code>cargo build</code> on the dev host exits non-zero with the farm redirect (guard live).</li>
+<li>Free disk on <code>/</code> never drops below the watchdog threshold for more than one tick.</li>
+<li>With the loop running, <strong>N agents stay in flight</strong> until the open+unblocked worklist<br>
+  is empty; a completed agent is merged + replaced within one tick (no idle farm while<br>
+  buildable units remain).</li>
+<li>A blocked unit appears in <code>docs/NEEDS-OPERATOR.md</code> and the loop continues — zero<br>
+  whole-loop stalls attributable to one item.</li>
+<li>The reconciler builds an <code>@farm</code>-tagged unit + opens a PR with no AI tokens spent.</li>
+</ul>
+<h2 id="risks">Risks</h2>
+<ul>
+<li>The cargo guard is a system-level change — reversible (<code>--uninstall</code> restores<br>
+<code>cargo-real</code>); <code>rustup</code> self-update could restore <code>cargo</code> (the timer re-asserts).</li>
+<li>Auto-merge under lifted gates can land a bad auto-merge across crates — mitigate with<br>
+  a periodic full-workspace integration gate on the farm (cheap, non-blocking).</li>
+<li>Worktree straying (DRAIN-7) silently lost an agent's work once — the fix makes the<br>
+  shared worktree off-limits to agents.</li>
+</ul>
+<h2 id="out-of-scope">Out of scope</h2>
+<ul>
+<li>Replacing the operator-gated <code>/release</code> (RPM cut/publish stays deliberate).</li>
+<li>Auto-provisioning new paid infra without explicit authorization.</li>
+</ul>

@@ -1,0 +1,37 @@
+<h1 id="wl-arch-010-compute-provision-reply-boundedness-2026-08-06">WL-ARCH-010 compute-provision reply boundedness — 2026-08-06</h1>
+<h2 id="goal">Goal</h2>
+<p>Keep the synchronous certificate/provision reply wait bounded while preserving<br>
+the explicit RPC rule that the oldest reply for a request ULID wins.</p>
+<h2 id="implementation">Implementation</h2>
+<ul>
+<li><code>crates/mesh/mackesd/src/workers/compute_provision.rs</code></li>
+<li><code>await_reply_sync</code> now uses the SQL-enforced <code>Persist::list_since_limit</code><br>
+    page of one row instead of materializing the entire retained reply topic.</li>
+<li>Added a hostile regression with one oldest reply plus 64 newer duplicates;<br>
+    the oldest body remains the result.</li>
+<li><code>read_new_creates</code> now admits at most 64 create requests per worker poll,<br>
+    with a hostile 65-request regression proving cursor advancement.</li>
+</ul>
+<h2 id="farm-verification">Farm verification</h2>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.130 MCNF_BUILD_SLOT=compute-provision-r2 \
+  install-helpers/xcp-build.sh cargo test -p mackesd \
+  compute_provision::tests -- --nocapture
+</code></pre>
+<ul>
+<li>BigBoy focused module: 41 passed, 0 failed.</li>
+<li>The first attempt reached final linking but failed only because BigBoy's<br>
+<code>/home</code> scratch filesystem was full (<code>mold: No space left on device</code>); the<br>
+  exact generated farm slots were removed and the retry passed with 21 GiB<br>
+  available.</li>
+<li>Touched-file rustfmt check reports one unrelated pre-existing import-order<br>
+  diff elsewhere in this large dirty module; the changed hunk is formatted and<br>
+  no whole-file rewrite was applied.</li>
+<li><code>git diff --check</code>: passed locally.</li>
+</ul>
+<h2 id="source-hash">Source hash</h2>
+<pre><code class="language-text">5c4a8cfff24f1ace4c8c300b92f7c8cd347149069c729a8e71770355afa90862  crates/mesh/mackesd/src/workers/compute_provision.rs
+</code></pre>
+<h2 id="remaining-authority-proof">Remaining authority proof</h2>
+<p>This bounds one Execute reply wait; it does not close the broader Workload<br>
+authority epic. Live libvirt/Quadlet recovery, caller migration, Display1/KMS,<br>
+Dell/seat-15 acceptance, and remaining adapter/recovery queues remain open.</p>

@@ -1,0 +1,942 @@
+<h1 id="fit-for-purpose-evaluation-pack-no-security-scope">Fit-for-Purpose Evaluation Pack (No Security Scope)</h1>
+<p>Date: 2026-02-23<br>
+Target: JUCE Guitar Audio Processor Node + AVB/TSN Cluster + API/SSH + Biamp TesiraFORTÉ AVB interoperability<br>
+Repository snapshot: <code>master</code> @ <code>70f767a0</code><br>
+Evidence root: <code>docs/fit-for-purpose-evidence/20260223/</code></p>
+<h2 id="0-mission-and-decision-standard">0) Mission and Decision Standard</h2>
+<h3 id="purpose-statement">Purpose statement</h3>
+<p>Evaluate whether MAP2 is currently fit for purpose as a networked audio processing node that:<br>
+- Runs a JUCE guitar processor<br>
+- Joins AVB/TSN routable clusters predictably<br>
+- Is controllable via API (SSH optional)<br>
+- Can consume/produce AVB streams interoperable with Biamp TesiraFORTÉ AVB</p>
+<h3 id="decision-basis">Decision basis</h3>
+<p>This evaluation is <strong>evidence-first</strong> for the host state on <strong>2026-02-23</strong>. No claim is accepted without command/log/test evidence in the evidence root listed above.</p>
+<h3 id="assumptions-log-explicit">Assumptions log (explicit)</h3>
+<ul>
+<li>ASSUMPTION A1: Use-case is live-performance grade, not lab-only.</li>
+<li>ASSUMPTION A2: Target values are:</li>
+<li><code>X</code> local round-trip latency &lt;= <strong>4.0 ms</strong> at 48 kHz</li>
+<li><code>N</code> xrun-free duration under load &gt;= <strong>8 hours</strong></li>
+<li><code>Y</code> gPTP lock time &lt;= <strong>10 s</strong></li>
+<li><code>Z</code> steady-state offset &lt;= <strong>1.0 us</strong></li>
+<li><code>T</code> cluster discovery &lt;= <strong>10 s</strong>, routing converge &lt;= <strong>5 s</strong></li>
+<li><code>M</code> install-to-ready &lt;= <strong>30 min</strong></li>
+<li><code>K</code> scale check = <strong>4 nodes</strong> minimum</li>
+<li>ASSUMPTION A3: Artifact tolerance during live repatch is &lt;= 1 buffer discontinuity and no audible pop above -40 dBFS.</li>
+</ul>
+<h2 id="1-acceptance-criteria-ac">1) Acceptance Criteria (AC)</h2>
+<ul>
+<li>AC-01 local E2E processing latency &lt;= X ms (48 kHz, configured block)</li>
+<li>AC-02 no underruns/xruns for N hours under mixed load</li>
+<li>AC-03 explicit sample-rate/bit-depth policy and stable runtime behavior</li>
+<li>AC-10 gPTP lock &lt;= Y sec, steady offset &lt;= Z us</li>
+<li>AC-11 SRP reservation state transitions deterministic</li>
+<li>AC-12 stream format/QoS profile correctness</li>
+<li>AC-13 listener/talker control-plane exposure</li>
+<li>AC-20 cluster membership discovery &lt;= T sec</li>
+<li>AC-21 routing converge &lt;= T sec under live changes</li>
+<li>AC-22 split routing with predictable resource accounting</li>
+<li>AC-30 Tesira -&gt; Node subscribe path verified</li>
+<li>AC-31 Node -&gt; Tesira publish path verified (if required)</li>
+<li>AC-32 control-responsibility split (API vs AVDECC/vendor tool) documented</li>
+<li>AC-50 install/upgrade/rollback repeatable</li>
+<li>AC-51 declarative config export/import</li>
+<li>AC-52 health/readiness observability for DSP/gPTP/SRP/stream</li>
+<li>AC-53 fresh install to ready &lt;= M minutes</li>
+</ul>
+<h2 id="2-system-inventory-what-exists">2) System Inventory (What Exists)</h2>
+<table>
+<thead>
+<tr>
+<th>Component</th>
+<th>Current State (2026-02-23)</th>
+<th>Interfaces/Ports</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Host OS / kernel</td>
+<td>Fedora 43 Server, kernel <code>6.18.5-200.fc43</code> PREEMPT_DYNAMIC</td>
+<td>N/A</td>
+<td><code>os-release.txt</code>, <code>uname.txt</code></td>
+</tr>
+<tr>
+<td>AVB NIC</td>
+<td>Intel I217-LM (<code>e1000e</code>) on <code>enp0s25</code></td>
+<td>L2 Ethernet</td>
+<td><code>lspci-k.txt</code>, <code>ethtool-enp0s25.txt</code>, <code>ip-link-brief.txt</code></td>
+</tr>
+<tr>
+<td>JUCE engine build config</td>
+<td>AVB enabled in CMake when deps present; AVDECC enabled in current build config</td>
+<td>Local audio + AVB transport code paths</td>
+<td><code>juce-cmake-avb-options.txt</code>, <code>juce-cmake-avb-grep.txt</code></td>
+</tr>
+<tr>
+<td>AVB runtime readiness</td>
+<td><strong>Disabled</strong> in active config (<code>enabled=false</code>, <code>available=false</code>)</td>
+<td><code>/api/avb/*</code> on 8080</td>
+<td><code>curl-avb-status.json</code></td>
+</tr>
+<tr>
+<td>gPTP/SRP binaries on host</td>
+<td><code>ptp4l</code>, <code>phc2sys</code>, <code>mrpd</code>, <code>msrpd</code> not found in PATH</td>
+<td>N/A</td>
+<td><code>which-avb-binaries.txt</code></td>
+</tr>
+<tr>
+<td>AVB daemons (packaged units)</td>
+<td>Unit files exist in repo, but host has no <code>map2-ptp4l</code>, <code>map2-srpd</code>, <code>map2-avb.target</code> installed</td>
+<td>systemd units</td>
+<td><code>systemd-map2-ptp4l.service.txt</code>, <code>systemctl-map2-ptp4l.txt</code></td>
+</tr>
+<tr>
+<td>Backend control plane</td>
+<td>FastAPI active (<code>map2-backend.service</code>)</td>
+<td>TCP 8080</td>
+<td><code>systemctl-map2-backend.txt</code>, <code>ss-listeners-core.txt</code></td>
+</tr>
+<tr>
+<td>Web control plane</td>
+<td>Vite preview service active</td>
+<td>TCP 3000</td>
+<td><code>systemctl-map2-web-prod.txt</code>, <code>ss-listeners-core.txt</code></td>
+</tr>
+<tr>
+<td>SSH management path</td>
+<td>SSH listener active + <code>/api/ssh/*</code> trust APIs</td>
+<td>TCP 22 + API on 8080</td>
+<td><code>ss-listeners-core.txt</code>, <code>curl-ssh-trust-status.json</code>, <code>routes-ssh-trust.txt</code></td>
+</tr>
+<tr>
+<td>Cluster discovery model</td>
+<td>mDNS/Avahi-based discovery cache + registry service model in code</td>
+<td><code>/api/cluster/*</code></td>
+<td><code>cluster-mdns-discovery-enhanced.txt</code>, <code>routes-cluster-flows.txt</code>, <code>rg-cluster-protocols.txt</code></td>
+</tr>
+<tr>
+<td>Cluster runtime state on host</td>
+<td>Zero discovered/registered nodes currently (<code>count=0</code>)</td>
+<td><code>/api/cluster/status</code>, <code>/api/cluster/nodes</code></td>
+<td><code>curl-cluster-status.json</code>, <code>curl-cluster-nodes.json</code></td>
+</tr>
+<tr>
+<td>Routing model</td>
+<td>AVB router endpoints + flow orchestrator assignment API present</td>
+<td><code>/api/avb/router/*</code>, <code>/api/cluster/flows/*</code></td>
+<td><code>openapi-avb-cluster-audio-endpoints.txt</code>, <code>routes-cluster-flows.txt</code></td>
+</tr>
+<tr>
+<td>Config distribution model</td>
+<td>Git-style config push/pull + API/SSH fallback logic exists</td>
+<td><code>/api/cluster/config/*</code> + SSH/SCP fallback</td>
+<td><code>cluster-config-pusher.txt</code>, <code>cluster-integration-helpers.txt</code>, <code>routes-config-api.txt</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="3-domain-batteries-executed-this-evaluation">3) Domain Batteries Executed (This Evaluation)</h2>
+<h3 id="domain-a-audio-dsp-fitness-local">Domain A - Audio DSP fitness (local)</h3>
+<p>Executed:<br>
+- <code>python3 test_tier_a_locks.py</code> -&gt; lock policy check<br>
+- <code>bash scripts/measure_latency.sh --internal --duration 10 --json</code><br>
+- <code>/api/audio/diagnostics/latency</code>, <code>/api/audio/health/xruns</code>, <code>/api/audio/status</code></p>
+<p>Observed:<br>
+- Lock policy claims <code>audio.buffer_size=64</code>, <code>audio.sample_rate=48000</code> (policy layer)<br>
+- Runtime reports <code>buffer_size=256</code> in <code>/api/audio/status</code> and <code>measured_round_trip_ms=-1.0</code><br>
+- Last latency artifact is <code>status=estimated</code> (not measured loopback)</p>
+<p>Evidence:<br>
+- <code>test-tier-a-locks.txt</code><br>
+- <code>measure-latency-internal.json</code><br>
+- <code>curl-audio-diagnostics-latency.json</code><br>
+- <code>curl-audio-health-xruns.json</code><br>
+- <code>curl-audio-status.json</code><br>
+- <code>systemctl-cat-map2-backend.txt</code></p>
+<h3 id="domain-b-avbtsn-correctness">Domain B - AVB/TSN correctness</h3>
+<p>Executed:<br>
+- <code>curl /api/avb/status</code>, <code>/api/avb/ptp/status</code>, <code>/api/avb/srp/status</code><br>
+- <code>bash scripts/run_avb_hil_qualification.sh --interface enp0s25 --capture-seconds 30 ...</code></p>
+<p>Observed:<br>
+- AVB readiness: disabled/unavailable<br>
+- HIL wrapper classifies Q04/Q05 as <code>BLOCKED</code> due <code>enabled=false available=false</code><br>
+- SRP API exposes daemon state, but runtime daemon not detected (<code>daemon_type=none</code>, <code>running=false</code>)</p>
+<p>Evidence:<br>
+- <code>curl-avb-status.json</code><br>
+- <code>curl-avb-ptp-status.json</code><br>
+- <code>curl-avb-srp-status.json</code><br>
+- <code>hil-wrapper/summary.txt</code><br>
+- <code>hil-wrapper/matrix_update.md</code></p>
+<h3 id="domain-c-cluster-formation-and-routing-semantics">Domain C - Cluster formation and routing semantics</h3>
+<p>Executed:<br>
+- <code>/api/cluster/status</code>, <code>/api/cluster/nodes</code>, <code>/api/cluster/flows/assignments</code><br>
+- static inspection of discovery/routing code</p>
+<p>Observed:<br>
+- APIs exist and are reachable<br>
+- Current host has no cluster peers (<code>total_nodes=0</code>)<br>
+- No measured join/leave/routing convergence timing artifact this run</p>
+<p>Evidence:<br>
+- <code>curl-cluster-status.json</code><br>
+- <code>curl-cluster-nodes.json</code><br>
+- <code>cluster-mdns-discovery-enhanced.txt</code><br>
+- <code>routes-cluster-flows.txt</code></p>
+<h3 id="domain-d-tesira-interoperability">Domain D - Tesira interoperability</h3>
+<p>Executed:<br>
+- Code/docs search for Biamp/Tesira-specific artifacts</p>
+<p>Observed:<br>
+- No Biamp Tesira-specific test evidence, capture artifacts, or runbook in current repo state</p>
+<p>Evidence:<br>
+- <code>rg-biamp-tesira.txt</code></p>
+<h3 id="domain-e-operability-and-maintainability">Domain E - Operability and maintainability</h3>
+<p>Executed:<br>
+- installer/AVB setup help checks<br>
+- runtime service/process checks<br>
+- automated software qualification suites</p>
+<p>Observed:<br>
+- Installer + AVB setup scripts are present<br>
+- Core AVB software test suites pass<br>
+- Config distributor endpoints return 500 for uninitialized distributor on this host</p>
+<p>Evidence:<br>
+- <code>setup-avb-help.txt</code>, <code>install-on-new-host-help.txt</code><br>
+- <code>systemctl-map2-backend.txt</code>, <code>systemctl-map2-web-prod.txt</code><br>
+- <code>pytest-avb-contracts.txt</code><br>
+- <code>npm-test-avb-routing-summary.txt</code><br>
+- <code>cmake-check-avb.txt</code><br>
+- <code>curl-cluster-config-root-with-status.txt</code><br>
+- <code>curl-cluster-config-status-with-status.txt</code></p>
+<h2 id="4-requirements-matrix">4) Requirements Matrix</h2>
+<p>Legend: <code>PASS / FAIL / PARTIAL / UNKNOWN</code></p>
+<table>
+<thead>
+<tr>
+<th>Requirement ID</th>
+<th>Category</th>
+<th>Priority</th>
+<th>Status</th>
+<th>Evidence</th>
+<th>Notes / Remediation Pointer</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>DSP-01</td>
+<td>DSP</td>
+<td>MUST</td>
+<td>PARTIAL</td>
+<td><code>curl-audio-status.json</code>, <code>curl-audio-routing.json</code></td>
+<td>Engine/routing APIs live, but no physical guitar input-&gt;output integrity capture in this run. <code>R-02</code></td>
+</tr>
+<tr>
+<td>DSP-02</td>
+<td>DSP</td>
+<td>MUST</td>
+<td>FAIL</td>
+<td><code>curl-audio-diagnostics-latency.json</code>, <code>measure-latency-internal.json</code></td>
+<td>No measured loopback RTL (<code>measured_round_trip_ms=-1.0</code>), only estimate. <code>R-01</code></td>
+</tr>
+<tr>
+<td>DSP-03</td>
+<td>DSP</td>
+<td>MUST</td>
+<td>PARTIAL</td>
+<td><code>curl-audio-health-xruns.json</code></td>
+<td>Snapshot xrun counter is 0, but no N-hour mixed-load soak evidence. <code>R-02</code></td>
+</tr>
+<tr>
+<td>DSP-04</td>
+<td>DSP</td>
+<td>MUST</td>
+<td>PARTIAL</td>
+<td><code>test-tier-a-locks.txt</code>, <code>curl-audio-status.json</code>, <code>systemctl-cat-map2-backend.txt</code></td>
+<td>Policy says 48k/64; runtime shows buffer drift (128/256 paths). Bit-depth policy not acceptance-verified. <code>R-03</code></td>
+</tr>
+<tr>
+<td>DSP-05</td>
+<td>DSP</td>
+<td>SHOULD</td>
+<td>UNKNOWN</td>
+<td>Missing artifact</td>
+<td>No preset-switch timing/artifact capture for this run.</td>
+</tr>
+<tr>
+<td>DSP-06</td>
+<td>DSP</td>
+<td>SHOULD</td>
+<td>UNKNOWN</td>
+<td>Missing artifact</td>
+<td>No automation stress artifact proving RT thread safety under parameter churn.</td>
+</tr>
+<tr>
+<td>DSP-07</td>
+<td>DSP</td>
+<td>SHOULD</td>
+<td>UNKNOWN</td>
+<td>Missing artifact</td>
+<td>No validated CPU headroom benchmark under expected live chain+network load.</td>
+</tr>
+<tr>
+<td>DSP-08</td>
+<td>DSP</td>
+<td>COULD</td>
+<td>PASS</td>
+<td><code>test-tier-a-locks.txt</code>, <code>systemctl-cat-map2-backend.txt</code></td>
+<td>Scheduling intent and locked settings documented + verifiable.</td>
+</tr>
+<tr>
+<td>TSN-01</td>
+<td>AVB-TSN</td>
+<td>MUST</td>
+<td>FAIL</td>
+<td><code>curl-avb-status.json</code>, <code>curl-avb-ptp-status.json</code>, <code>which-avb-binaries.txt</code></td>
+<td>gPTP lock cannot be achieved in current state (AVB disabled, no ptp4l binary). <code>R-04</code></td>
+</tr>
+<tr>
+<td>TSN-02</td>
+<td>AVB-TSN</td>
+<td>MUST</td>
+<td>FAIL</td>
+<td><code>curl-avb-status.json</code>, <code>hil-wrapper/summary.txt</code></td>
+<td>No steady-state offset measurement possible while AVB unavailable. <code>R-04</code></td>
+</tr>
+<tr>
+<td>TSN-03</td>
+<td>AVB-TSN</td>
+<td>SHOULD</td>
+<td>UNKNOWN</td>
+<td>Missing artifact</td>
+<td>No grandmaster-change test artifact.</td>
+</tr>
+<tr>
+<td>TSN-04</td>
+<td>AVB-TSN</td>
+<td>SHOULD</td>
+<td>PASS</td>
+<td><code>curl-avb-status.json</code>, <code>curl-avb-ptp-status.json</code></td>
+<td>Lock/readiness state is observable through API.</td>
+</tr>
+<tr>
+<td>SRP-01</td>
+<td>AVB-TSN</td>
+<td>MUST</td>
+<td>PARTIAL</td>
+<td><code>pytest-avb-contracts.txt</code>, <code>curl-avb-srp-status.json</code></td>
+<td>Software contracts pass; runtime daemon unavailable (<code>running=false</code>). <code>R-05</code></td>
+</tr>
+<tr>
+<td>SRP-02</td>
+<td>AVB-TSN</td>
+<td>MUST</td>
+<td>PASS</td>
+<td><code>pytest-avb-contracts.txt</code></td>
+<td>Admission/route contract suite includes reservation-gating paths.</td>
+</tr>
+<tr>
+<td>SRP-03</td>
+<td>AVB-TSN</td>
+<td>MUST</td>
+<td>PASS</td>
+<td><code>pytest-avb-contracts.txt</code>, <code>curl-avb-srp-status.json</code></td>
+<td>Deterministic reason/state payloads present.</td>
+</tr>
+<tr>
+<td>SRP-04</td>
+<td>AVB-TSN</td>
+<td>SHOULD</td>
+<td>UNKNOWN</td>
+<td>Missing artifact</td>
+<td>No measured bandwidth-exhaustion behavior on AVB hardware this run.</td>
+</tr>
+<tr>
+<td>SRP-05</td>
+<td>AVB-TSN</td>
+<td>SHOULD</td>
+<td>PASS</td>
+<td><code>curl-avb-srp-status.json</code>, <code>openapi-avb-cluster-audio-endpoints.txt</code></td>
+<td>Reservation/daemon status endpoints exposed.</td>
+</tr>
+<tr>
+<td>AVB-01</td>
+<td>AVB-TSN</td>
+<td>MUST</td>
+<td>FAIL</td>
+<td><code>curl-avb-status.json</code>, <code>hil-wrapper/summary.txt</code></td>
+<td>VLAN/PCP correctness cannot be validated while AVB disabled. <code>R-04</code></td>
+</tr>
+<tr>
+<td>AVB-02</td>
+<td>AVB-TSN</td>
+<td>MUST</td>
+<td>UNKNOWN</td>
+<td>Missing artifact</td>
+<td>No pcap and no 30-min active stream packetization evidence.</td>
+</tr>
+<tr>
+<td>AVB-03</td>
+<td>AVB-TSN</td>
+<td>MUST</td>
+<td>PARTIAL</td>
+<td><code>routes-avb.txt</code>, <code>openapi-avb-cluster-audio-endpoints.txt</code></td>
+<td>Channel/format fields exist, but no external endpoint mapping validation. <code>R-06</code></td>
+</tr>
+<tr>
+<td>AVB-04</td>
+<td>AVB-TSN</td>
+<td>MUST</td>
+<td>PASS</td>
+<td><code>openapi-avb-cluster-audio-endpoints.txt</code>, <code>pytest-avb-contracts.txt</code></td>
+<td>Listener-role APIs and contracts available.</td>
+</tr>
+<tr>
+<td>AVB-05</td>
+<td>AVB-TSN</td>
+<td>SHOULD</td>
+<td>PASS</td>
+<td><code>openapi-avb-cluster-audio-endpoints.txt</code>, <code>pytest-avb-contracts.txt</code></td>
+<td>Talker-role APIs and software contracts available.</td>
+</tr>
+<tr>
+<td>AVB-06</td>
+<td>AVB-TSN</td>
+<td>SHOULD</td>
+<td>PARTIAL</td>
+<td><code>pytest-avb-contracts.txt</code>, <code>npm-test-avb-routing-summary.txt</code></td>
+<td>Mixed-route logic covered in software tests; no hardware mixed-network trial. <code>R-06</code></td>
+</tr>
+<tr>
+<td>AVB-07</td>
+<td>AVB-TSN</td>
+<td>SHOULD</td>
+<td>UNKNOWN</td>
+<td>Missing artifact</td>
+<td>No packet-loss/jitter capture from live AVB traffic.</td>
+</tr>
+<tr>
+<td>CLU-01</td>
+<td>Cluster</td>
+<td>MUST</td>
+<td>FAIL</td>
+<td><code>curl-cluster-status.json</code>, <code>curl-cluster-nodes.json</code></td>
+<td>Current host has zero discovered/online nodes; no join-time proof. <code>R-07</code></td>
+</tr>
+<tr>
+<td>CLU-02</td>
+<td>Cluster</td>
+<td>MUST</td>
+<td>PARTIAL</td>
+<td><code>curl-ssh-keys.json</code>, <code>cluster-mdns-discovery-enhanced.txt</code></td>
+<td>Identity model exists, but no duplicate-ID conflict test artifact in this run. <code>R-07</code></td>
+</tr>
+<tr>
+<td>CLU-03</td>
+<td>Cluster</td>
+<td>MUST</td>
+<td>UNKNOWN</td>
+<td>Missing artifact</td>
+<td>No leave/retract convergence measurement.</td>
+</tr>
+<tr>
+<td>CLU-04</td>
+<td>Cluster</td>
+<td>SHOULD</td>
+<td>PASS</td>
+<td><code>cluster-mdns-discovery-enhanced.txt</code></td>
+<td>Discovery mechanism explicit and observable (mDNS cache model).</td>
+</tr>
+<tr>
+<td>CLU-05</td>
+<td>Cluster</td>
+<td>SHOULD</td>
+<td>UNKNOWN</td>
+<td>Missing artifact</td>
+<td>No K-node scale evidence in this run.</td>
+</tr>
+<tr>
+<td>RTE-01</td>
+<td>Cluster</td>
+<td>MUST</td>
+<td>PARTIAL</td>
+<td><code>routes-cluster-flows.txt</code>, <code>curl-audio-routing.json</code></td>
+<td>Routing APIs exist; no end-to-end cluster route matrix proof on live multi-node deployment. <code>R-08</code></td>
+</tr>
+<tr>
+<td>RTE-02</td>
+<td>Cluster</td>
+<td>MUST</td>
+<td>UNKNOWN</td>
+<td>Missing artifact</td>
+<td>No measured route convergence timing.</td>
+</tr>
+<tr>
+<td>RTE-03</td>
+<td>Cluster</td>
+<td>MUST</td>
+<td>UNKNOWN</td>
+<td>Missing artifact</td>
+<td>No live repatch artifact tolerance capture.</td>
+</tr>
+<tr>
+<td>RTE-04</td>
+<td>Cluster</td>
+<td>SHOULD</td>
+<td>PARTIAL</td>
+<td><code>service-flow-orchestrator.txt</code></td>
+<td>Redundancy/standby model exists; resource-accounting behavior not hardware-validated. <code>R-08</code></td>
+</tr>
+<tr>
+<td>RTE-05</td>
+<td>Cluster</td>
+<td>SHOULD</td>
+<td>UNKNOWN</td>
+<td>Missing artifact</td>
+<td>No competing-controller conflict test evidence.</td>
+</tr>
+<tr>
+<td>RTE-06</td>
+<td>Cluster</td>
+<td>SHOULD</td>
+<td>PASS</td>
+<td><code>openapi-avb-cluster-audio-endpoints.txt</code>, <code>curl-avb-router-stats.json</code></td>
+<td>Route/state observability APIs present.</td>
+</tr>
+<tr>
+<td>BIO-01</td>
+<td>Interop</td>
+<td>MUST</td>
+<td>UNKNOWN</td>
+<td><code>rg-biamp-tesira.txt</code></td>
+<td>Missing Tesira talker-&gt;node subscription evidence.</td>
+</tr>
+<tr>
+<td>BIO-02</td>
+<td>Interop</td>
+<td>MUST</td>
+<td>UNKNOWN</td>
+<td>Missing artifact</td>
+<td>Missing Tesira clock-stability/drift evidence.</td>
+</tr>
+<tr>
+<td>BIO-03</td>
+<td>Interop</td>
+<td>MUST</td>
+<td>UNKNOWN</td>
+<td>Missing artifact</td>
+<td>Missing Tesira channel-map verification artifact.</td>
+</tr>
+<tr>
+<td>BIO-04</td>
+<td>Interop</td>
+<td>SHOULD</td>
+<td>UNKNOWN</td>
+<td>Missing artifact</td>
+<td>Missing node-&gt;Tesira subscription test artifact.</td>
+</tr>
+<tr>
+<td>BIO-05</td>
+<td>Interop</td>
+<td>SHOULD</td>
+<td>UNKNOWN</td>
+<td>Missing artifact</td>
+<td>Missing explicit Tesira runbook/settings matrix.</td>
+</tr>
+<tr>
+<td>API-01</td>
+<td>Operability</td>
+<td>MUST</td>
+<td>PASS</td>
+<td><code>openapi-avb-cluster-audio-endpoints.txt</code>, <code>curl-avb-status.json</code>, <code>curl-cluster-status.json</code>, <code>curl-avb-router-stats.json</code></td>
+<td>API enumerates nodes/streams/routes/sync/reservation states.</td>
+</tr>
+<tr>
+<td>API-02</td>
+<td>Operability</td>
+<td>MUST</td>
+<td>PARTIAL</td>
+<td><code>pytest-avb-contracts.txt</code>, <code>routes-cluster-flows.txt</code></td>
+<td>Software route/apply behavior covered, but not proven against hardware routing convergence SLAs. <code>R-08</code></td>
+</tr>
+<tr>
+<td>API-03</td>
+<td>Operability</td>
+<td>SHOULD</td>
+<td>PARTIAL</td>
+<td><code>routes-config-api.txt</code>, <code>curl-cluster-config-root-with-status.txt</code></td>
+<td>Export/import model exists; runtime distributor uninitialized (500). <code>R-10</code></td>
+</tr>
+<tr>
+<td>API-04</td>
+<td>Operability</td>
+<td>COULD</td>
+<td>PASS</td>
+<td><code>ss-listeners-core.txt</code>, <code>routes-ssh-trust.txt</code>, <code>cluster-integration-helpers.txt</code></td>
+<td>SSH ops path exists and API/SSH hybrid fallback implemented.</td>
+</tr>
+<tr>
+<td>OPS-01</td>
+<td>Operability</td>
+<td>MUST</td>
+<td>UNKNOWN</td>
+<td>Missing artifact</td>
+<td>No fresh-install timed run in this cycle.</td>
+</tr>
+<tr>
+<td>OPS-02</td>
+<td>Operability</td>
+<td>SHOULD</td>
+<td>UNKNOWN</td>
+<td>Missing artifact</td>
+<td>No upgrade-to-ready timed artifact in this cycle.</td>
+</tr>
+<tr>
+<td>OPS-03</td>
+<td>Operability</td>
+<td>SHOULD</td>
+<td>PARTIAL</td>
+<td><code>docs/AVB_QUALIFICATION_MATRIX.md</code>, <code>pytest-avb-contracts.txt</code></td>
+<td>Rollback logic tested at route/SRP level; full host rollback drill not captured here. <code>R-11</code></td>
+</tr>
+<tr>
+<td>OPS-04</td>
+<td>Operability</td>
+<td>MUST</td>
+<td>PASS</td>
+<td><code>curl-api-health.json</code>, <code>curl-avb-status.json</code>, <code>curl-avb-srp-status.json</code>, <code>curl-avb-router-stats.json</code></td>
+<td>Readiness/health APIs expose required state dimensions and failure reasons.</td>
+</tr>
+<tr>
+<td>OPS-05</td>
+<td>Operability</td>
+<td>MUST</td>
+<td>PARTIAL</td>
+<td><code>hil-wrapper/summary.txt</code>, <code>journal-map2-backend-avb-tail.txt</code>, <code>curl-api-health.json</code></td>
+<td>Diagnostic signals exist but not yet tied to complete HIL/interop incident cookbook. <code>R-12</code></td>
+</tr>
+<tr>
+<td>MNT-01</td>
+<td>Maintainability</td>
+<td>SHOULD</td>
+<td>PARTIAL</td>
+<td><code>cmake-check-avb.txt</code>, <code>pytest-avb-contracts.txt</code>, <code>npm-test-avb-routing-summary.txt</code></td>
+<td>Reproducible subset validated on this host; clean-checkout/full pipeline proof still missing. <code>R-13</code></td>
+</tr>
+<tr>
+<td>MNT-02</td>
+<td>Maintainability</td>
+<td>SHOULD</td>
+<td>PASS</td>
+<td><code>app-config-avb-section.txt</code>, <code>config/cluster.conf.template</code>, <code>routes-config-api.txt</code></td>
+<td>Configuration schema/options are explicit and versionable.</td>
+</tr>
+<tr>
+<td>MNT-03</td>
+<td>Maintainability</td>
+<td>SHOULD</td>
+<td>PARTIAL</td>
+<td><code>pytest-avb-contracts.txt</code>, <code>hil-wrapper/summary.txt</code></td>
+<td>Strong software suites exist; no single automated smoke that includes live gPTP+SRP+routing on hardware. <code>R-14</code></td>
+</tr>
+<tr>
+<td>MNT-04</td>
+<td>Maintainability</td>
+<td>MUST</td>
+<td>PASS</td>
+<td><code>docs/RUNBOOK_EVALUATION.md</code>, <code>docs/fit-for-purpose-evidence/20260223/</code></td>
+<td>Evaluation rerun procedure is provided with command list and artifact paths.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="5-risk-register-non-security">5) Risk Register (Non-Security)</h2>
+<table>
+<thead>
+<tr>
+<th>ID</th>
+<th>Title</th>
+<th>Severity</th>
+<th>Likelihood</th>
+<th>Impact</th>
+<th>Trigger</th>
+<th>Mitigation</th>
+<th>Verification Test</th>
+<th>Owner</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>R-01</td>
+<td>Local latency claim not backed by measured loopback</td>
+<td>5</td>
+<td>4</td>
+<td>Cannot certify live-play latency envelope</td>
+<td><code>measured_round_trip_ms &lt; 0</code> or estimate-only output</td>
+<td>Run physical loopback <code>jack_iodelay</code> measurements and store raw captures</td>
+<td><code>scripts/measure_latency.sh --jack --duration 60 --json</code> with real loopback cable</td>
+<td>Audio Runtime</td>
+</tr>
+<tr>
+<td>R-02</td>
+<td>No long-duration DSP/xrun stability proof</td>
+<td>4</td>
+<td>4</td>
+<td>Live dropouts may occur despite green snapshots</td>
+<td>Session &gt; 1h under load</td>
+<td>Execute 8h and 24h stress runs with xrun counters and logs</td>
+<td>8h xrun soak + artifact archive</td>
+<td>Audio QA</td>
+</tr>
+<tr>
+<td>R-03</td>
+<td>Runtime quantum drift from policy target</td>
+<td>4</td>
+<td>3</td>
+<td>Unexpected latency/jitter and operator confusion</td>
+<td>Service override sets 128/256 while policy says 64</td>
+<td>Align systemd overrides, PipeWire metadata, and runtime reports</td>
+<td><code>/api/audio/status</code> + <code>/api/audio/diagnostics/latency</code> show consistent 64/48k</td>
+<td>Platform Ops</td>
+</tr>
+<tr>
+<td>R-04</td>
+<td>AVB baseline not operational (disabled + missing gPTP stack)</td>
+<td>5</td>
+<td>5</td>
+<td>AVB mission goals impossible in current state</td>
+<td><code>/api/avb/status.available=false</code></td>
+<td>Enable AVB config + install/activate <code>linuxptp</code> and SRP daemon + interface marker</td>
+<td>HIL Q04/Q05 exit PASS; <code>/api/avb/status.available=true</code></td>
+<td>AVB Integrations</td>
+</tr>
+<tr>
+<td>R-05</td>
+<td>SRP runtime daemon unavailable despite strict policy</td>
+<td>4</td>
+<td>4</td>
+<td>Connection admission cannot be executed on real network</td>
+<td><code>/api/avb/srp/status.running=false</code></td>
+<td>Install/enable <code>mrpd</code> or <code>msrpd</code> and validate socket path</td>
+<td><code>/api/avb/srp/status</code> shows running daemon + admission round-trip</td>
+<td>AVB Integrations</td>
+</tr>
+<tr>
+<td>R-06</td>
+<td>AVB format/QoS behavior only software-validated</td>
+<td>4</td>
+<td>3</td>
+<td>Interop and QoS behavior may fail on real switches/endpoints</td>
+<td>First hardware interop trial</td>
+<td>Capture VLAN/PCP/packetization and mixed endpoint behavior in pcaps</td>
+<td>pcap validation against AC-12 profile and 30-min stream run</td>
+<td>AVB QA</td>
+</tr>
+<tr>
+<td>R-07</td>
+<td>Cluster readiness not proven in multi-node runtime</td>
+<td>4</td>
+<td>4</td>
+<td>Nodes may not join/leave predictably in field</td>
+<td>Adding 2nd+ node</td>
+<td>Stand up &gt;=2 nodes and capture join/leave timing and route retraction</td>
+<td>scripted join/leave test meeting AC-20/21</td>
+<td>Cluster Team</td>
+</tr>
+<tr>
+<td>R-08</td>
+<td>Routing convergence/artifact limits unproven</td>
+<td>4</td>
+<td>3</td>
+<td>Repatch operations may click/pop or stall</td>
+<td>Live route churn</td>
+<td>Add timed route churn test with audio artifact monitor</td>
+<td>route churn benchmark with convergence &lt;= T and artifact tolerance pass</td>
+<td>Routing Team</td>
+</tr>
+<tr>
+<td>R-09</td>
+<td>Tesira interop gap (no direct evidence)</td>
+<td>5</td>
+<td>3</td>
+<td>Target interop claim cannot be made</td>
+<td>First Tesira integration attempt</td>
+<td>Add Tesira runbook + test tone map + bidirectional stream validation</td>
+<td>Tesira-&gt;Node and Node-&gt;Tesira acceptance scripts + captures</td>
+<td>Interop Team</td>
+</tr>
+<tr>
+<td>R-10</td>
+<td>Config distribution API not initialized on host</td>
+<td>3</td>
+<td>4</td>
+<td>Export/import/remote config sync unavailable at runtime</td>
+<td><code>/api/cluster/config/*</code> returns 500</td>
+<td>Initialize/fix ConfigDistributor startup path</td>
+<td><code>/api/cluster/config/status</code> returns 200 + commit/hash</td>
+<td>Cluster Ops</td>
+</tr>
+<tr>
+<td>R-11</td>
+<td>Install/upgrade/rollback timing not evidenced</td>
+<td>3</td>
+<td>3</td>
+<td>Operational recovery time unknown</td>
+<td>Upgrade incident</td>
+<td>Time-box install/upgrade/rollback drills and publish artifacts</td>
+<td>documented runs meeting M-minute target</td>
+<td>Release Eng</td>
+</tr>
+<tr>
+<td>R-12</td>
+<td>Health surface currently degraded (service dependency errors)</td>
+<td>3</td>
+<td>3</td>
+<td>Operators may miss true audio readiness state</td>
+<td><code>/api/health.status=degraded</code></td>
+<td>Resolve health dependency errors and align readiness gate conditions</td>
+<td><code>/api/health</code> healthy with no dependency_errors</td>
+<td>Platform Ops</td>
+</tr>
+<tr>
+<td>R-13</td>
+<td>Reproducibility validated on active host, not clean checkout</td>
+<td>2</td>
+<td>3</td>
+<td>Hidden env dependencies may break new host setup</td>
+<td>First clean-room rebuild</td>
+<td>Add CI/clean-host rebuild proof for AVB subset</td>
+<td>clean checkout build + tests in fresh environment</td>
+<td>Build/CI</td>
+</tr>
+<tr>
+<td>R-14</td>
+<td>No single integrated AVB hardware smoke gate</td>
+<td>3</td>
+<td>4</td>
+<td>Regressions may pass fragmented suites</td>
+<td>Runtime changes between releases</td>
+<td>Add one command that checks DSP+gPTP+SRP+routing baseline</td>
+<td>integrated smoke script PASS in pre-release</td>
+<td>QA</td>
+</tr>
+</tbody>
+</table>
+<h2 id="6-decision-logic-output">6) Decision Logic Output</h2>
+<p>Decision: <strong>NO-GO</strong> (for the declared AVB/TSN + cluster + Tesira mission)</p>
+<p>Reason:<br>
+- MUST criteria failures exist now (<code>DSP-02</code>, <code>TSN-01</code>, <code>TSN-02</code>, <code>AVB-01</code>, <code>CLU-01</code>).<br>
+- Hardware-gated MUSTs for Tesira interop are still unknown (no evidence package).<br>
+- AVB readiness is disabled in active runtime and HIL gates are blocked.</p>
+<p>Scope clarification:<br>
+- This is a NO-GO for the mission-defined networked AVB/TSN interoperability release target.<br>
+- It is not a statement that software-only API/GUI AVB control-plane implementation work is absent; software suites pass extensively.</p>
+<h2 id="7-remediation-plan-prioritized-testable">7) Remediation Plan (Prioritized, Testable)</h2>
+<table>
+<thead>
+<tr>
+<th>Priority</th>
+<th>Change</th>
+<th>Rationale</th>
+<th>Complexity</th>
+<th>Acceptance Test</th>
+<th>Regression Test</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>P1</td>
+<td>Establish AVB runtime baseline on testbed (enable AVB config + install <code>linuxptp</code> and SRP daemon + bring up <code>map2-avb</code> services)</td>
+<td>Removes hard blocker on gPTP/SRP/stream criteria</td>
+<td>M</td>
+<td><code>/api/avb/status.available=true</code>, <code>/api/avb/ptp/status.available=true</code>, <code>/api/avb/srp/status.running=true</code></td>
+<td>rerun AVB contract + HIL wrapper preflight</td>
+</tr>
+<tr>
+<td>P2</td>
+<td>Fix latency config drift (remove conflicting 128-quantum override, enforce single runtime quantum)</td>
+<td>Needed for deterministic local latency</td>
+<td>S</td>
+<td><code>/api/audio/status.buffer_size==64</code> and diagnostics align</td>
+<td>restart backend + verify no drift across reboot</td>
+</tr>
+<tr>
+<td>P3</td>
+<td>Produce measured local RTL evidence with loopback cable</td>
+<td>Closes critical AC-01 gap</td>
+<td>S</td>
+<td>&gt;= 30 measured samples, p95 &lt;= X ms</td>
+<td>repeat after restart and under background load</td>
+</tr>
+<tr>
+<td>P4</td>
+<td>Execute Q04/Q05 hardware gates with real AVB network</td>
+<td>Required for AC-10/11/12 and cluster AVB claims</td>
+<td>M</td>
+<td>HIL summary rows Q04/Q05 = PASS</td>
+<td><code>scripts/apply_avb_hil_matrix_update.sh</code> updates matrix cleanly</td>
+</tr>
+<tr>
+<td>P5</td>
+<td>Run 8h/24h soak with stream counters + xrun + drift artifacts</td>
+<td>Closes AC-02 and endurance criteria</td>
+<td>M</td>
+<td>0 unrecovered failures, within agreed thresholds</td>
+<td>repeat soak after one config change</td>
+</tr>
+<tr>
+<td>P6</td>
+<td>Run multi-node join/leave/routing convergence benchmark (&gt;= K nodes)</td>
+<td>Closes cluster determinism criteria</td>
+<td>M</td>
+<td>AC-20/21/22 timing bounds met</td>
+<td>repeated churn run over 3 cycles</td>
+</tr>
+<tr>
+<td>P7</td>
+<td>Execute Tesira interop test set (Tesira-&gt;Node and Node-&gt;Tesira) and publish mappings</td>
+<td>Closes AC-30/31/32 target</td>
+<td>M</td>
+<td>signed evidence bundle: stream config, gPTP offset, SRP logs, channel map recordings</td>
+<td>rerun after endpoint format change</td>
+</tr>
+<tr>
+<td>P8</td>
+<td>Initialize/fix ConfigDistributor runtime and verify export/import/rollback APIs</td>
+<td>Closes operability/config management partials</td>
+<td>S</td>
+<td><code>/api/cluster/config/status</code> 200; push/sync/rollback successful</td>
+<td>add API integration tests in CI</td>
+</tr>
+</tbody>
+</table>
+<h2 id="8-reproducibility-kit">8) Reproducibility Kit</h2>
+<h3 id="artifacts-produced-in-this-evaluation">Artifacts produced in this evaluation</h3>
+<ul>
+<li>Evidence folder: <code>docs/fit-for-purpose-evidence/20260223/</code></li>
+<li>Artifact index: <code>docs/fit-for-purpose-evidence/20260223/ARTIFACT_INDEX.txt</code></li>
+<li>HIL wrapper outputs: <code>docs/fit-for-purpose-evidence/20260223/hil-wrapper/</code></li>
+<li>This report: <code>docs/FIT_FOR_PURPOSE_EVALUATION_PACK_2026-02-23.md</code></li>
+<li>Rerun guide: <code>docs/RUNBOOK_EVALUATION.md</code></li>
+</ul>
+<h3 id="single-rerun-command-sequence-software-preflight">Single rerun command sequence (software + preflight)</h3>
+<pre><code class="language-bash">set -euo pipefail
+STAMP=&quot;$(date +%Y%m%d-%H%M%S)&quot;
+ROOT=&quot;docs/fit-for-purpose-evidence/${STAMP}&quot;
+mkdir -p &quot;$ROOT&quot;
+
+uname -a &gt; &quot;$ROOT/uname.txt&quot;
+cat /etc/os-release &gt; &quot;$ROOT/os-release.txt&quot;
+ip -brief link &gt; &quot;$ROOT/ip-link-brief.txt&quot;
+lspci -k &gt; &quot;$ROOT/lspci-k.txt&quot;
+ethtool -i enp0s25 &gt; &quot;$ROOT/ethtool-enp0s25.txt&quot;
+
+pytest tests/test_avb_service_engine_contract.py tests/test_avb_router_map2.py tests/test_avb_routes_srp.py -q &gt; &quot;$ROOT/pytest-avb-contracts.txt&quot;
+pytest tests/test_audio_routing_chain_avb.py tests/test_avb_readiness_routes.py -q &gt; &quot;$ROOT/pytest-avb-routing-readiness.txt&quot;
+pytest tests/test_avb_discovery_service.py tests/test_cluster_flows_api.py -q &gt; &quot;$ROOT/pytest-avb-discovery-cluster-flows.txt&quot;
+
+npm run test:avb-routing -- --runInBand --silent &gt; &quot;$ROOT/npm-test-avb-routing-summary.txt&quot; 2&gt;&amp;1
+cmake --build juce-engine/build --target check-avb -j4 &gt; &quot;$ROOT/cmake-check-avb.txt&quot; 2&gt;&amp;1
+
+curl -sS --noproxy '*' http://localhost:8080/api/avb/status &gt; &quot;$ROOT/curl-avb-status.json&quot;
+curl -sS --noproxy '*' http://localhost:8080/api/avb/ptp/status &gt; &quot;$ROOT/curl-avb-ptp-status.json&quot;
+curl -sS --noproxy '*' http://localhost:8080/api/avb/srp/status &gt; &quot;$ROOT/curl-avb-srp-status.json&quot;
+curl -sS --noproxy '*' http://localhost:8080/api/cluster/status &gt; &quot;$ROOT/curl-cluster-status.json&quot;
+curl -sS --noproxy '*' http://localhost:8080/api/audio/diagnostics/latency &gt; &quot;$ROOT/curl-audio-diagnostics-latency.json&quot;
+
+bash scripts/run_avb_hil_qualification.sh --interface enp0s25 --capture-seconds 30 --output-dir &quot;$ROOT/hil-wrapper&quot; &gt; &quot;$ROOT/run-avb-hil-wrapper.txt&quot; 2&gt;&amp;1 || true
+</code></pre>

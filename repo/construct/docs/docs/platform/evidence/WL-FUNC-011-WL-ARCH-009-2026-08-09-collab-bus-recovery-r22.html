@@ -1,0 +1,53 @@
+<h1 id="wl-func-011-wl-arch-009-collab-bus-startup-recovery-r22">WL-FUNC-011 / WL-ARCH-009 — Collab Bus startup recovery (r22)</h1>
+<p>Date: 2026-08-09</p>
+<p>Base commit: <code>981d2ddef7a3f248c83f74628f453e073e0019c0</code></p>
+<p>Production source: <code>crates/mesh/mackesd/src/workers/collab.rs</code></p>
+<p>Source SHA-256:<br>
+<code>7161a1185cc8c8da026053cfef28316ab8b7d8eb00c0fee7207974c29f99e10e</code></p>
+<h2 id="correction">Correction</h2>
+<p><code>CollabWorker</code> no longer returns permanent success when its Bus root cannot be<br>
+resolved/opened. It resolves an explicit override first, then the shared mde-bus<br>
+default, with documented <code>mde_bus::SYSTEM_BUS_ROOT</code> fallback for service context.<br>
+Startup retries at the poll cadence clamped to 10 ms–2 s, and shutdown interrupts<br>
+every wait.</p>
+<p>Activation now atomically primes every fixed <code>action/collab/&lt;verb&gt;</code> command lane,<br>
+the transient clipboard lane, and every discovered transient alert lane. A Bus<br>
+open, topic-list, or tail-read failure cannot activate a partial cursor set. The<br>
+same worker retries and later activates without a daemon restart. Retained<br>
+transient commands remain forward-only and are not replayed; a fresh authorized<br>
+command after recovery is projected exactly once. Runtime command reads use a<br>
+temporary cursor map and commit cursor movement only after every fixed lane read<br>
+succeeds, so a read failure neither advances a partial command sweep nor applies<br>
+partial command effects.</p>
+<p>Durable signed <code>collab/event/*</code> lanes remain intentionally outside startup cursor<br>
+priming and continue to drain retained Bus history. Replicated actor-log backfill<br>
+also remains active and bounded. No provider, synthetic state, or alternate<br>
+collaboration authority was added.</p>
+<h2 id="focused-farm-proof">Focused farm proof</h2>
+<p>Host: machine 193 (<code>172.20.0.90</code>)</p>
+<p>Slot: <code>collab-bus-recovery-r22</code></p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.90 MCNF_BUILD_SLOT=collab-bus-recovery-r22 \
+install-helpers/xcp-build.sh cargo test -p mackesd --features async-services --lib \
+workers::collab::tests::late_bus_and_cursor_prime_recover_without_replay_or_restart \
+-- --exact --nocapture
+</code></pre>
+<p>Result: <code>1 passed; 0 failed; 4,431 filtered out</code>.</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.90 MCNF_BUILD_SLOT=collab-bus-recovery-r22 \
+install-helpers/xcp-build.sh cargo test -p mackesd --features async-services --lib \
+workers::collab::tests::service_bus_root_falls_back_to_the_shared_system_spool \
+-- --exact --nocapture
+</code></pre>
+<p>Result: <code>1 passed; 0 failed; 4,431 filtered out</code>.</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.90 MCNF_BUILD_SLOT=collab-bus-recovery-r22 \
+install-helpers/xcp-build.sh cargo test -p mackesd --features async-services --lib \
+workers::collab::tests::backfill_logs_streams_retained_actor_log_in_chunks \
+-- --exact --nocapture
+</code></pre>
+<p>Result: <code>1 passed; 0 failed; 4,431 filtered out</code>.</p>
+<pre><code class="language-text">rustfmt --edition 2021 --check crates/mesh/mackesd/src/workers/collab.rs
+</code></pre>
+<p>Result: passed on machine 193 after syncing the exact final source. The scoped<br>
+<code>git diff --check -- crates/mesh/mackesd/src/workers/collab.rs</code> passed in the<br>
+authoritative local checkout; farm rsync slots intentionally contain no <code>.git</code><br>
+metadata. No broad test, package build, installed-seat proof, or unrelated gate<br>
+was run.</p>

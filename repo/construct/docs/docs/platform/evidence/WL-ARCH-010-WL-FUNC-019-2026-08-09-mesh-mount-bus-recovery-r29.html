@@ -1,0 +1,63 @@
+<h1 id="wl-arch-010-wl-func-019-mesh-mount-bus-startup-recovery-r29">WL-ARCH-010 / WL-FUNC-019 — mesh-mount Bus startup recovery (r29)</h1>
+<p>Date: 2026-08-09</p>
+<h2 id="scope">Scope</h2>
+<p>The <code>mesh_mount</code> worker now keeps the same worker invocation alive when its Bus<br>
+root is unresolved, unopenable, or not yet safe to activate. Production root<br>
+resolution preserves an explicit override and otherwise falls back to the<br>
+canonical <code>mde_bus::SYSTEM_BUS_ROOT</code>. Startup retries use shutdown-interruptible<br>
+exponential backoff bounded from 10 ms through 2 s.</p>
+<p>Every <code>action/mesh-mount/&lt;host&gt;</code> input is a transient, privileged lifecycle<br>
+action (<code>mount</code>, <code>escalate</code>, or <code>unmount</code>); this worker has no durable state-fold<br>
+input lane. Activation discovers all existing action topics and reads every tail<br>
+into a candidate map before installing any cursor. Retained destructive effects<br>
+therefore never replay, including after a failed partial activation. A per-host<br>
+topic absent from that successful startup snapshot is forward work and drains its<br>
+first message from <code>list_since(None)</code> before advancing normally.</p>
+<p>Runtime polling also stages all topic reads and cursor advances before executing<br>
+any action. A <code>list_topics</code> or <code>list_since</code> error aborts the sweep without a<br>
+partial cursor commit and defers mount, unmount, idle, probe, and reconnect<br>
+effects instead of treating the unread Bus as empty state.</p>
+<h2 id="focused-farm-proof">Focused farm proof</h2>
+<p>Host: machine194, <code>172.20.0.170</code></p>
+<p>Slot: <code>mesh-mount-bus-r29</code></p>
+<p>The final source was synchronized with explicit routing:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.170 MCNF_BUILD_SLOT=mesh-mount-bus-r29 \
+  ./install-helpers/xcp-build.sh sync
+</code></pre>
+<p>The primary exact test used the same explicit route:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.170 MCNF_BUILD_SLOT=mesh-mount-bus-r29 \
+  ./install-helpers/xcp-build.sh cargo test -q -p mackesd \
+  --features async-services --lib \
+  workers::mesh_mount::tests::late_bus_and_new_host_topics_recover_without_replay_or_restart \
+  -- --exact --nocapture
+</code></pre>
+<p>Result: <code>1 passed; 0 failed; 4,453 filtered out</code>. The same worker survived an<br>
+unresolved root, an open failure, and a fail-closed activation-tail failure. The<br>
+startup-retained mount caused zero backend effects; a forward request on the<br>
+startup host and the first request on a newly appearing host topic each mounted<br>
+exactly once. Shutdown completed without supervisor restart.</p>
+<p>Two exact tests reused the warmed routed slot:</p>
+<pre><code class="language-text">cargo test -q -p mackesd --features async-services --lib \
+  workers::mesh_mount::tests::request_topic_activation_is_atomic_when_a_tail_read_fails \
+  -- --exact --nocapture
+
+cargo test -q -p mackesd --features async-services --lib \
+  workers::mesh_mount::tests::service_bus_root_falls_back_to_the_shared_system_spool \
+  -- --exact --nocapture
+</code></pre>
+<p>Results: each <code>1 passed; 0 failed; 4,455 filtered out</code>. The first proves a<br>
+second-topic tail failure installs no candidate cursor; the second proves the<br>
+system-spool fallback while preserving explicit roots.</p>
+<p>Final single-file farm formatting gate:</p>
+<pre><code class="language-text">rustfmt --edition 2021 --check crates/mesh/mackesd/src/workers/mesh_mount.rs
+</code></pre>
+<p>Result: passed.</p>
+<p>Scoped local integrity gate:</p>
+<pre><code class="language-text">git diff --check -- crates/mesh/mackesd/src/workers/mesh_mount.rs \
+  docs/platform/evidence/WL-ARCH-010-WL-FUNC-019-2026-08-09-mesh-mount-bus-recovery-r29.md
+</code></pre>
+<p>Result: passed.</p>
+<h2 id="artifact-identity">Artifact identity</h2>
+<pre><code class="language-text">868488d05528f71760e8b3507830f4a464da579af4384d57a61cc1ae0bf2e077  crates/mesh/mackesd/src/workers/mesh_mount.rs
+</code></pre>
+<p>No WORKLIST edit or commit was made.</p>

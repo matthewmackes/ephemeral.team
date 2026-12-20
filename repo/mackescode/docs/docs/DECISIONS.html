@@ -1,0 +1,197 @@
+<h1 id="decision-log">Decision Log</h1>
+<p>Append-only log for durable product and architecture decisions. Record changes<br>
+to <code>GOVERNANCE.md</code>, reopened design locks, source-of-truth policy, security<br>
+posture, release gates, or cloud-lifecycle behavior.</p>
+<p>For each entry include:</p>
+<ul>
+<li>date</li>
+<li>symptom or pressure that justified the decision</li>
+<li>superseding decision</li>
+<li>affected files or workflows</li>
+<li>verification or follow-up required</li>
+</ul>
+<p>Do not edit old entries except to fix typos. Supersede them with a newer entry.</p>
+<h2 id="adr-0001-adopt-governance-import-from-magic-mesh-2026-07-09">ADR-0001 - Adopt Governance Import From magic-mesh (2026-07-09)</h2>
+<ul>
+<li><strong>Symptom:</strong> The project had strong feature documentation, release scripts,<br>
+  and security notes, but governance was spread across <code>CLAUDE.md</code>,<br>
+<code>AI-WORK-PROTOCOL.md</code>, <code>MAIN-WORKLIST.md</code>, <code>SECURITY.md</code>, and chat history.<br>
+  The operator requested review of <code>magic-mesh</code> governance, skills, and<br>
+  directives and importing as many as apply.</li>
+<li><strong>Decision:</strong> Add <code>GOVERNANCE.md</code> as the project rulebook and import the<br>
+  portable governance patterns: architectural locks, runtime reachability as the<br>
+  definition of done, operator-needed tracking, ADR-style decision logging,<br>
+  threat modeling, compliance sweeps, and an adapted UI polish skill.</li>
+<li><strong>Scope:</strong> This does not import <code>magic-mesh</code> product locks for Nebula,<br>
+  egui/DRM, Fedora boot images, Rust workspace gates, or build-farm topology.</li>
+<li><strong>Verification:</strong> Documentation links and release checks should treat<br>
+<code>GOVERNANCE.md</code> as the first stop for future AI-assisted work.</li>
+</ul>
+<h2 id="adr-0002-create-is-image-only-tmux-console-belongs-to-code-2026-07-11">ADR-0002 - Create Is Image-Only; TMux Console Belongs To Code (2026-07-11)</h2>
+<ul>
+<li><strong>Symptom:</strong> Operator bug reports on 2026-07-11: "The TMux Console, and<br>
+  session controls listed under Advanced should be moved to Code" and "Create<br>
+  Page is solely for Image Creation" (clarified: retire non-image creation<br>
+  from Create entirely, no relocation; text conversations remain on their own<br>
+  Chat surface).</li>
+<li><strong>Decision:</strong> The TMux/TUI console and its session controls live in the<br>
+  Code experience, not under an Advanced/owner-tools area. Create is solely<br>
+  an image-creation studio.</li>
+<li><strong>Affected:</strong> Implemented first on the V1 console (worktree branch<br>
+<code>worktree-bright-elm-9x73</code>), then re-implemented on the V2 React SPA<br>
+  (INT-160) after ADR-0003. Supersedes requirements-ledger entries describing<br>
+  Create as a conversational/text surface.</li>
+<li><strong>Verification:</strong> Release gate plus rendered browser evidence on both<br>
+  implementations.</li>
+</ul>
+<h2 id="adr-0003-v2-react-console-is-current-v1-console-ui-removed-2026-07-11">ADR-0003 - V2 React Console Is Current; V1 Console UI Removed (2026-07-11)</h2>
+<ul>
+<li><strong>Symptom:</strong> Operator reviewed rendered evidence of the ADR-0002 fixes and<br>
+  said "That looks like V1" then "V1 should be removed. V2 (React) is the<br>
+  current version." The V2 platform (backend/v2 FastAPI + frontend React SPA,<br>
+  port 18182) existed only as uncommitted work in the main checkout; the<br>
+  committed baseline rendered the V1 console.</li>
+<li><strong>Decision:</strong> V2 (React) is the current product surface. The live V2<br>
+  working state was snapshotted non-invasively (branch <code>v2-snapshot</code>) and<br>
+  then committed as the canonical baseline on <code>main</code> (<code>b371b91f</code>) under<br>
+  operator authority over all sessions, with <code>frontend/node_modules</code><br>
+  gitignored. The V1 console UI is removed (INT-161) while preserving the<br>
+  module-level services <code>backend/v2/services/legacy_console.py</code> imports.<br>
+  ADR-0002's directives are re-implemented on V2 (INT-160).</li>
+<li><strong>Affected:</strong> <code>main</code> history, <code>.gitignore</code>, release-gate scope,<br>
+  README/CLAUDE.md/SECURITY.md console descriptions, V1 templates and<br>
+  entrypoint, GOVERNANCE.md interface rules.</li>
+<li><strong>Verification:</strong> Extended release gate (V2 tests, OpenAPI drift, React<br>
+  build, bundle/audit checks, V2 browser smoke) green on <code>main</code>; V2 verified<br>
+  operating without V1.</li>
+</ul>
+<h2 id="adr-0004-platform-review-hardening-registry-integrity-authz-packaging-cost-safety-2026-07-11">ADR-0004 - Platform Review Hardening: registry integrity, authz, packaging, cost safety (2026-07-11)</h2>
+<ul>
+<li><strong>Symptom:</strong> A full architecture/UX review (see<br>
+<code>docs/PLATFORM-REVIEW-2026-07-11.md</code>) found the governance-locked model<br>
+  registry written non-atomically on hot read paths (torn read → silent reset to<br>
+  bundled defaults), cost-bearing and terminal-exposing console surfaces<br>
+  under-authorized on the <code>0.0.0.0</code>-bound console, a Dedicated build that was not<br>
+  idempotent (double build orphans a billing GPU), a proxy image endpoint that<br>
+  bypassed budget + allowlist, request threads that crashed on malformed<br>
+  JSON/upstream, a packaged install that never shipped <code>src/</code>/<code>templates/</code>/<br>
+<code>config/</code>, and a decorative coverage gate (<code>--fail-under 1</code>).</li>
+<li><strong>Decision:</strong> Treat these as governance-lock reinforcements, not features:<br>
+  (1) all <code>config/models.json</code> writes are atomic (temp + fsync + <code>os.replace</code>)<br>
+  and serialized; (2) the WebSocket terminal bridge, cost-bearing routes, and<br>
+  live-terminal-read routes are permission-checked and audit-logged like other<br>
+  sensitive actions; (3) Dedicated <code>build()</code> refuses a second server unless<br>
+<code>rebuild=true</code>, and the background worker reconciles live DigitalOcean state +<br>
+  applies idle/unhealthy policy headlessly (no browser-poll dependency);<br>
+  (4) the release coverage gate stays a real floor with<br>
+<code>MATTS_COVERAGE_FLOOR</code> override while the V2 baseline continues to raise<br>
+  measured coverage;<br>
+  (5) the packaged install ships the full runtime tree and keeps the writable<br>
+  registry under the data dir, not the read-only prefix.</li>
+<li><strong>Scope:</strong> Reinforces existing GOVERNANCE locks (source-of-truth integrity,<br>
+  permission-checked + audit-logged sensitive actions, cost safety, definition of<br>
+  done). No lock was reopened or weakened.</li>
+<li><strong>Affected files:</strong> <code>src/console/services/model_registry.py</code>,<br>
+<code>src/console/services/dedicated.py</code>, <code>src/console/handlers/auth_handler.py</code>,<br>
+<code>image-studio.py</code>, <code>do-anthropic-proxy.py</code>, <code>claude-DO.sh</code>,<br>
+<code>scripts/coverage-report.py</code>, <code>scripts/release-check.sh</code>, <code>install/*</code>,<br>
+<code>SECURITY.md</code>, <code>CHANGELOG.md</code>.</li>
+<li><strong>Verification:</strong> The original Claude worktree passed <code>scripts/release-check.sh</code><br>
+  at 55.53% coverage before porting. The V2-main port must pass the current<br>
+  release gate before push. The packaged-install fix needs a real root install<br>
+  acceptance test — recorded in <code>docs/NEEDS-OPERATOR.md</code>.</li>
+</ul>
+<h2 id="adr-0005-redact-sensitive-operational-metadata-at-registry-write-time-2026-07-13">ADR-0005 - Redact Sensitive Operational Metadata At Registry Write Time (2026-07-13)</h2>
+<ul>
+<li><strong>Symptom:</strong> Platform review P2 (2026-07-11), tracked as INT-170: the model<br>
+  access key audit wrote raw probe error bodies (up to ~1000 chars of upstream<br>
+  HTTP response) into each model's <code>last_error</code>, and Dedicated registration<br>
+  wrote the live <code>inference_id</code> plus public/private endpoint FQDNs into the<br>
+  registry entry (top-level <code>inference_id</code> survived <code>normalize()</code>, and the<br>
+  nested <code>dedicated.server_id</code>/<code>dedicated.endpoint</code> were preserved wholesale<br>
+  into git-tracked <code>config/models.json</code>). GOVERNANCE classifies endpoint FQDNs,<br>
+  inference ids, raw DigitalOcean payloads, and model-access audit results as<br>
+  sensitive operational metadata that must never be committed — in direct<br>
+  tension with <code>config/models.json</code> being the registry source of truth. The<br>
+  review offered (a) defaulting <code>MATTS_MODEL_CONFIG_FILE</code> to a runtime copy<br>
+  seeded from the committed file, or (b) redacting at write time.</li>
+<li><strong>Decision:</strong> Option (b) — redact at write time. The committed registry<br>
+  stores only non-sensitive summaries; full detail stays in runtime state under<br>
+<code>$HOME/.cache/matts-value-set/</code>:</li>
+<li>Probe failures are collapsed to a short error category (<code>http_403_forbidden</code>,<br>
+<code>http_429_rate_limited</code>, <code>timeout</code>, <code>connection_error</code>, <code>http_5xx</code>,<br>
+<code>http_4xx</code>, <code>http_401_unauthorized</code>, <code>invalid_response</code>; always &lt;= 64 chars,<br>
+    derived only from the status/exception) everywhere a probe outcome is<br>
+    persisted or overlaid: model <code>last_error</code>, the access-state file, and drift<br>
+    events. <code>last_error</code> remains a plain string, so registry consumers keep<br>
+    working. Full probe forensics (ts, model id, status, category, truncated raw<br>
+    body, key fingerprint) append to the runtime JSONL<br>
+<code>.../studio/model-access-probes.jsonl</code> (0600), resolved next to the<br>
+    model-access-state file.</li>
+<li>The Dedicated registry entry keeps only non-sensitive routing facts<br>
+    (<code>dedicated.managed/state/region/model_slug/accelerator_slug/scale/hourly_usd</code>);<br>
+<code>endpoint</code>, <code>inference_id</code>, and <code>server_id</code> are dropped. The live<br>
+    identifiers already live solely in the runtime Dedicated config<br>
+    (<code>dedicated-inference.json</code> under the cache dir, <code>MATTS_DEDICATED_CONFIG_FILE</code>),<br>
+    which chat routing and the proxy (<code>_dedicated_route</code>) already read —<br>
+    referenced, not duplicated.</li>
+<li><code>ModelRegistryService.normalize()</code> no longer carries <code>inference_id</code> and<br>
+    scrubs identifier keys from a nested <code>dedicated</code> dict, so a stale committed<br>
+    registry self-heals on its next load/save cycle.</li>
+<li>Option (a) was rejected: forking the registry into a runtime copy leaves<br>
+    the committed seed stale and creates a second source of truth, reopening<br>
+    the source-of-truth lock.</li>
+<li><strong>Affected files:</strong> <code>src/console/services/serverless_catalog.py</code>,<br>
+<code>src/console/services/dedicated.py</code>, <code>src/console/services/model_registry.py</code>,<br>
+<code>tests/test_serverless_catalog_service.py</code>, <code>tests/test_dedicated_service.py</code>.</li>
+<li><strong>Consequences:</strong> The committed <code>config/models.json</code> is identifier-free and<br>
+  raw-body-free by construction, not just by the save-time strip; probe<br>
+  forensics live in the runtime JSONL (bounded-growth policy for runtime JSONLs<br>
+  is INT-171). Operators inspect full probe bodies via<br>
+<code>~/.cache/matts-value-set/studio/model-access-probes.jsonl</code> (path also<br>
+  surfaced in the key-audit payload as <code>probe_log_file</code>).</li>
+<li><strong>Verification:</strong> Unit tests assert the audit writes categorized<br>
+<code>last_error</code> with no raw-body substring anywhere in registry or access/drift<br>
+  state, that full probe detail lands in the runtime JSONL, and that<br>
+<code>register_model</code> entries contain no <code>endpoint</code>/<code>inference_id</code>/<code>server_id</code><br>
+  keys while routing still resolves identifiers from runtime state.</li>
+</ul>
+<h2 id="adr-0006-operational-sqlite-store-is-runtime-source-of-truth-2026-07-14">ADR-0006 - Operational SQLite Store Is Runtime Source Of Truth (2026-07-14)</h2>
+<ul>
+<li><strong>Symptom:</strong> The V2 console had several durable runtime ledgers with related<br>
+  operational meaning but separate persistence paths: trace/audit/usage JSONL,<br>
+  V2 run and research SQLite databases, runtime JSON state files, DigitalOcean<br>
+  health snapshots, and the model registry JSON file. <code>config/models.json</code> also<br>
+  carried source-of-truth duties even though ADR-0005 moved sensitive live<br>
+  access and Dedicated identifiers out of committed config. That left selectors,<br>
+<code>/v1/models</code>, proxy sync, research/run history, analyst state, and rollback<br>
+  tooling with too many persistence boundaries.</li>
+<li><strong>Decision:</strong> Introduce one operational SQLite store<br>
+  (<code>MATTS_OPERATIONAL_DB</code>, default<br>
+<code>~/.cache/matts-value-set/studio/operational.sqlite3</code>) as the runtime source<br>
+  of truth for operational records, runtime JSON mirrors, model registry rows,<br>
+  DigitalOcean snapshots, V2 run/research tables, and AI Performance Analyst<br>
+  runs/findings. <code>config/models.json</code> remains a git-tracked export snapshot for<br>
+  code review, bootstrap, rollback, and proxy compatibility, not the live<br>
+  authority once the SQLite registry has been seeded. JSONL writers remain in<br>
+  place as the rollback/export seam while reads hard-cut to SQLite after<br>
+  backfill.</li>
+<li><strong>Affected:</strong> <code>src/console/services/operational_store.py</code>,<br>
+<code>src/console/store/*</code>, <code>src/console/services/model_registry.py</code>,<br>
+<code>src/console/services/usage.py</code>, V2 run/research stores, release/runtime<br>
+  backup scripts, DigitalOcean health, provider health, <code>/v2/analyst</code>, V2<br>
+  Models UI, and generated OpenAPI artifacts.</li>
+<li><strong>Consequences:</strong> Runtime backup/restore must include <code>operational_db</code>.<br>
+<code>MATTS_V2_RUN_DB</code> and <code>MATTS_V2_RESEARCH_DB</code> default to the operational DB<br>
+  unless explicitly overridden for a legacy/diagnostic split. Corrupt or stale<br>
+<code>config/models.json</code> snapshots are reported as snapshot issues but do not<br>
+  replace a healthy SQLite registry for the same path. Existing proxy consumers<br>
+  continue to read the export snapshot.</li>
+<li><strong>Verification:</strong> Backfill parity tests cover JSONL-to-SQLite trace/usage<br>
+  rows and source-path isolation; registry tests cover ordered DB round trips<br>
+  and export-snapshot fallback behavior; analyst tests cover model selection,<br>
+  unchanged-fingerprint skipping, caps, lifecycle, and API permissions; Digital<br>
+  Ocean tests cover monitoring degradation and metric parsing; release checks<br>
+  must run the operational DB, OpenAPI, React build, bundle/audit, brand-art,<br>
+  and browser-smoke gates.</li>
+</ul>

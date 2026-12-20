@@ -1,0 +1,50 @@
+<h1 id="wl-func-016-vdi-orphan-gate-cleanup-r21">WL-FUNC-016 VDI orphan-gate cleanup — r21</h1>
+<p>Date: 2026-08-09</p>
+<h2 id="production-defect">Production defect</h2>
+<p>The runtime-reachable clipboard permission controller drained transport updates<br>
+with <code>while let Ok(...)</code>. An empty channel and a disconnected channel were<br>
+therefore indistinguishable. If an RDP, VNC, or SPICE worker disappeared after<br>
+approval or during materialization, the receiver remained the active gate with<br>
+no sender able to finish it. Reconnect submissions were refused behind that<br>
+orphan until another context transition or expiry cleaned it up.</p>
+<h2 id="correction">Correction</h2>
+<p><code>ClipboardPermissionController::poll_ingress</code> now detects the ticket channel's<br>
+terminal disconnect, converts any non-terminal transfer to the existing typed<br>
+<code>ClipboardFailure::Transport</code>, retains its replay high-water mark, and releases<br>
+the payload-free gate. This prevents the abandoned rich sequence from being<br>
+materialized twice while permitting a newer reconnect sequence immediately.</p>
+<p>The hostile regression uses an HTML offer with a negotiated UTF-8 fallback. It<br>
+consumes the one-use approval, drops the only transport ticket before completion,<br>
+and proves all three boundaries:</p>
+<ol>
+<li>the orphan becomes a visible transport failure and releases the gate;</li>
+<li>the abandoned sequence is refused on reconnect;</li>
+<li>a newer rich sequence reaches the approval state instead of remaining busy.</li>
+</ol>
+<p>Source artifact:</p>
+<pre><code class="language-text">8d97390dfd55593b3d27de3e7ae4cb34110684ec1bb32b09253a655e02b4e32e  crates/desktop/mde-shell-egui/src/clipboard_permissions.rs
+</code></pre>
+<h2 id="focused-farm-proof">Focused farm proof</h2>
+<p>Host: <code>172.20.0.130</code> (BigBoy)</p>
+<p>Slot: <code>func016-vdi-orphan-cleanup-r21</code></p>
+<p>Command:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.130 \
+MCNF_BUILD_SLOT=func016-vdi-orphan-cleanup-r21 \
+install-helpers/xcp-build.sh cargo test -p mde-shell-egui \
+  clipboard_permissions::tests::rich_vdi_transport_drop_releases_gate_without_replaying_on_reconnect \
+  --features live-vdi --locked -- --exact --nocapture
+</code></pre>
+<p>Result:</p>
+<pre><code class="language-text">running 1 test
+test clipboard_permissions::tests::rich_vdi_transport_drop_releases_gate_without_replaying_on_reconnect ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1547 filtered out
+</code></pre>
+<p><code>git diff --check</code> also passed locally. A package-wide <code>cargo fmt --check</code><br>
+reported existing unrelated formatting drift across the shell; no unrelated<br>
+source was reformatted.</p>
+<h2 id="remaining-acceptance-gap">Remaining acceptance gap</h2>
+<p>This is deterministic transport-controller proof, not installed hardware proof.<br>
+WL-FUNC-016 still needs live guest evidence that all supported MIME kinds cross<br>
+RDP/VNC/SPICE as advertised, that worker loss during a real payload transfer<br>
+surfaces the typed failure, and that five-seat local/mesh/VDI memory and payload<br>
+cleanup remain bounded.</p>

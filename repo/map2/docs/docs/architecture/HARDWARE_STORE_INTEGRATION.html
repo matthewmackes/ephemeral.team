@@ -1,0 +1,408 @@
+<h1 id="hardware-store-integration-design-brief">Hardware Store Integration Design Brief</h1>
+<p><strong>Status:</strong> Locked 2026-04-27<br>
+<strong>Worklist epic:</strong> <code>T2459-G</code><br>
+<strong>Predecessor:</strong> <code>docs/architecture/CONTROLLER_LAYER.md</code> (T2459-A1)<br>
+<strong>Authoritative answers source:</strong> Q1–Q20 protocol, this conversation, 2026-04-27</p>
+<p>This brief locks the design of the Hardware Store GUI as it integrates the<br>
+T2459 controller / mapping / device-pack subsystem. It supersedes the<br>
+hand-coded <code>web/src/app/data/deviceRegistry.ts</code> storefront pattern.</p>
+<hr>
+<h2 id="1-locked-decisions-q1q20">1. Locked decisions (Q1–Q20)</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Rationale anchor</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Q1</td>
+<td><strong>Deprecate hand-coded <code>deviceRegistry.ts</code>.</strong> Storefront becomes profile-registry-driven.</td>
+<td>Single source of truth, T2459-A3</td>
+</tr>
+<tr>
+<td>Q2</td>
+<td><strong>Connected-first storefront.</strong> Connected devices render before catalogue.</td>
+<td>Operator-respect, MAP2 bench model</td>
+</tr>
+<tr>
+<td>Q3</td>
+<td><strong>Detection chain: USB + ALSA seq + ALSA card + PipeWire node graph.</strong> All four unioned to the connection set.</td>
+<td>Coverage of real bench permutations</td>
+</tr>
+<tr>
+<td>Q4</td>
+<td><strong>Unknown-device handling: Learn Wizard + Search modal.</strong> Unrecognised hardware routes to authoring or catalogue search.</td>
+<td>T2459-D4</td>
+</tr>
+<tr>
+<td>Q5</td>
+<td><strong>Mixxx imports: Featured top + hidden tail.</strong> Curated subset surfaces in main flow; full corpus reachable through "Show all imported mappings".</td>
+<td>License attribution + UX scale</td>
+</tr>
+<tr>
+<td>Q6</td>
+<td><strong>4-button card actions:</strong> Open, Pin, Configure, Identify-or-Test.</td>
+<td>Connected-first ergonomics</td>
+</tr>
+<tr>
+<td>Q7</td>
+<td><strong>Catalogue split-pane:</strong> top-half overview/hero, bottom-half scrollable list.</td>
+<td>Information density</td>
+</tr>
+<tr>
+<td>Q8</td>
+<td><strong>Facets: Search + Protocol + Source + Vendor.</strong></td>
+<td>Carbon <code>MultiSelect</code> standard pattern</td>
+</tr>
+<tr>
+<td>Q9</td>
+<td><strong>Empty state on first land</strong> (no devices connected, no pins).</td>
+<td>Carbon <code>EmptyState</code></td>
+</tr>
+<tr>
+<td>Q10</td>
+<td><strong>Detail surface: Hero card + tabbed detail strip.</strong> Tabs: Overview, Audio I/O, Bindings, Diagnostics, License.</td>
+<td>Information-density vs. scannability</td>
+</tr>
+<tr>
+<td>Q11</td>
+<td><strong>Hot-plug: Global toast + nav pulse.</strong></td>
+<td>Operator awareness without disruption</td>
+</tr>
+<tr>
+<td>Q12</td>
+<td><strong>Disconnect: severity-tinted badge → 30s grace → "Recently disconnected" section → 24h auto-age. Pinned devices always remain in "Known to bench".</strong></td>
+<td>State persistence + operator memory</td>
+</tr>
+<tr>
+<td>Q13</td>
+<td><strong>Save-binding: live activate + 8s Undo toast</strong> (Carbon <code>InlineNotification</code>).</td>
+<td>Pin/Unpin + MPX1 A/B precedent, T2459-A6 hot-reload</td>
+</tr>
+<tr>
+<td>Q14</td>
+<td><strong>Two-tier packs:</strong> shipped in <code>device-packs/</code> + user in <code>~/.map2/device-packs-user/</code>. Shipped-pack overrides via <code>.MAP2.yaml</code> sidecars.</td>
+<td><code>app/config.py</code> precedent + <code>_mixx-imports/</code> immutability</td>
+</tr>
+<tr>
+<td>Q15</td>
+<td><strong>Provenance: single source-tag on card + dedicated License tab + Carbon <code>InlineNotification</code> for degraded.</strong></td>
+<td>AGPL/GPL attribution visibility</td>
+</tr>
+<tr>
+<td>Q16</td>
+<td><strong>Learn Wizard route:</strong> <code>/devices/&lt;pack&gt;/&lt;model&gt;/learn</code>. Reachable from card "Configure" + detail "Bindings" tab. "Learning" Tag while session active.</td>
+<td>MPX1 Librarian routing precedent</td>
+</tr>
+<tr>
+<td>Q17</td>
+<td><strong>Loopback measure:</strong> detail-strip "Audio I/O" tab. Carbon <code>ProgressBar</code>, history list from <code>docs/fit-for-purpose-evidence/&lt;YYYYMMDD&gt;/device-loopback/</code>, Compare-to-baseline diff. Hidden when <code>loopback_ports</code> absent.</td>
+<td>T2459-F4 evidence convention + soak skill pattern</td>
+</tr>
+<tr>
+<td>Q18</td>
+<td><strong>Pack Sources admin tab.</strong> "Run sync" invokes <code>scripts/sync_mixxx_imports.py</code> as subprocess; output streams to Carbon <code>CodeSnippet</code>; <code>IMPORT_CHECKSUMS.txt</code> validity surfaced inline. No auto-fetch, no auto-commit.</td>
+<td>Operator-initiated sync per script docstring</td>
+</tr>
+<tr>
+<td>Q19</td>
+<td><strong>Diagnostics: per-card badge + per-device Diagnostics tab + bench-wide <code>/devices/diagnostics</code> route</strong> (Carbon <code>DataTable</code>, severity-tinted, deep-linkable). Aggregates <code>is_degraded</code>, <code>MixxxParseStats.skip_reasons</code>, controller-host crash log.</td>
+<td>No-hidden-state + MPX1 diagnostics-view precedent</td>
+</tr>
+<tr>
+<td>Q20</td>
+<td><strong>REST shape:</strong> <code>GET /devices/packs</code>, <code>/devices/profiles</code>, <code>/devices/profiles/{...}</code>, <code>/devices/connected</code>, <code>/devices/known</code>, <code>/devices/diagnostics</code>, <code>POST /devices/profiles/{...}/bindings</code>, <code>/devices/profiles/{...}/measure-loopback</code>, <code>/devices/sources/sync-mixxx</code>, <code>WS /devices/ws</code>. ETag on profile reads. Structured error envelope <code>{detail, code, source, degraded_files[]}</code>.</td>
+<td>MPX1 routing precedent + cacheability</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="2-page-architecture">2. Page architecture</h2>
+<pre><code>/devices                      Hardware Store root
+├── Connected (Q2/Q3)         Cards, top of page
+├── Recently disconnected     30s–24h window (Q12)
+├── Known to this bench       Pinned + recently-seen (Q14 user-tier + history)
+├── Catalogue (Q7)            Top: hero overview; bottom: scrollable filtered list
+└── Pack Sources tab (Q18)    Admin surface
+        Sync → subprocess invocation, CodeSnippet stream
+
+/devices/&lt;pack&gt;/&lt;model&gt;       Device detail (Q10)
+├── Hero card                 Source tag (Q15), connection status, 4 actions (Q6)
+└── Tabs:
+    ├── Overview              Description, capabilities, port map
+    ├── Audio I/O             Q17 measure + history + baseline diff
+    ├── Bindings              MIDI map editor + &quot;Open Learn Wizard&quot; → Q16
+    ├── Diagnostics           Q19 device-scoped errors
+    └── License               Q15 attribution (AGPL/GPL/user-authored)
+
+/devices/&lt;pack&gt;/&lt;model&gt;/learn       Q16 wizard route
+/devices/diagnostics                Q19 bench-wide aggregate
+</code></pre>
+<hr>
+<h2 id="3-backend-api-contract-q20">3. Backend API contract (Q20)</h2>
+<p>All routes live under <code>app/routes/devices.py</code> (new). Service layer:<br>
+<code>app/services/controllers/profile_registry.py</code> (T2459-A3) for reads,<br>
+<code>app/services/controller_host_service.py</code> (T2459-A6) for live binding writes.</p>
+<h3 id="31-resource-routes">3.1 Resource routes</h3>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Path</th>
+<th>Returns / Body</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>GET</td>
+<td><code>/devices/packs</code></td>
+<td><code>[Pack]</code> — id, vendor, models, source, license, is_degraded, degraded_files</td>
+</tr>
+<tr>
+<td>GET</td>
+<td><code>/devices/profiles</code></td>
+<td><code>[ProfileSummary]</code> — pack_id, model, kind, capabilities</td>
+</tr>
+<tr>
+<td>GET</td>
+<td><code>/devices/profiles/{pack}/{model}/{kind}</code></td>
+<td><code>Profile</code> (full document + provenance) — ETag-cached</td>
+</tr>
+<tr>
+<td>POST</td>
+<td><code>/devices/profiles/{pack}/{model}/{kind}/bindings</code></td>
+<td>Body: <code>{controls, outputs}</code> — atomic write + hot-reload via host IPC; returns <code>{revision, undo_token}</code></td>
+</tr>
+<tr>
+<td>POST</td>
+<td><code>/devices/profiles/{pack}/{model}/{kind}/measure-loopback</code></td>
+<td>Body: <code>{trials, sweep_ms, tail_ms}</code> — returns <code>{result, evidence_path}</code></td>
+</tr>
+<tr>
+<td>GET</td>
+<td><code>/devices/connected</code></td>
+<td><code>[ConnectionRecord]</code> — current bench state from detection chain (Q3)</td>
+</tr>
+<tr>
+<td>GET</td>
+<td><code>/devices/known</code></td>
+<td><code>[ConnectionRecord]</code> — pinned + 24h-window seen</td>
+</tr>
+<tr>
+<td>GET</td>
+<td><code>/devices/diagnostics</code></td>
+<td><code>[DiagnosticEntry]</code> — <code>{severity, source, code, detail, pack_id?, model?, kind?, ts}</code></td>
+</tr>
+<tr>
+<td>POST</td>
+<td><code>/devices/sources/sync-mixxx</code></td>
+<td>Streams subprocess output (<code>text/event-stream</code>); returns final exit code</td>
+</tr>
+<tr>
+<td>WS</td>
+<td><code>/devices/ws</code></td>
+<td>Server-pushed: <code>device.connected</code>, <code>device.disconnected</code>, <code>pack.degraded</code>, <code>host.crash</code>, <code>binding.changed</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="32-error-envelope-every-non-2xx">3.2 Error envelope (every non-2xx)</h3>
+<pre><code class="language-json">{
+  &quot;detail&quot;: &quot;Human-readable message&quot;,
+  &quot;code&quot;: &quot;PROFILE_INVALID | PACK_DEGRADED | HOST_UNAVAILABLE | BINDING_CONFLICT | ...&quot;,
+  &quot;source&quot;: &quot;profile_registry | controller_host | mixxx_xml_reader | detection&quot;,
+  &quot;degraded_files&quot;: [&quot;device-packs/foo/bar.yaml&quot;]
+}
+</code></pre>
+<h3 id="33-etagif-none-match">3.3 ETag/If-None-Match</h3>
+<p>Profile reads cache on <code>(file_mtime_ns, file_sha256)</code> to short-circuit<br>
+unchanged reads from the GUI (SWR <code>revalidateIfStale</code>).</p>
+<hr>
+<h2 id="4-frontend-architecture">4. Frontend architecture</h2>
+<h3 id="41-removed">4.1 Removed</h3>
+<ul>
+<li><code>web/src/app/data/deviceRegistry.ts</code> (Q1)</li>
+<li><code>web/src/app/components/Devices/DevicesStorePage.tsx</code> (replaced)</li>
+<li>Any inline DEVICE_REGISTRY filters across the app</li>
+</ul>
+<h3 id="42-added">4.2 Added</h3>
+<pre><code>web/src/app/components/Devices/
+├── HardwareStorePage.tsx                Q2/Q7 layout shell
+├── sections/
+│   ├── ConnectedSection.tsx             Q2/Q3 connected devices
+│   ├── RecentlyDisconnectedSection.tsx  Q12 30s grace + 24h ageing
+│   ├── KnownToBenchSection.tsx          Q14 pinned + history
+│   └── CatalogueSection.tsx             Q7 split-pane + Q8 facets
+├── DeviceCard.tsx                        Q6 4-button card + Q15 source tag + Q12 severity badge
+├── DeviceDetailRoute.tsx                 /devices/&lt;pack&gt;/&lt;model&gt; shell + Q10 tabs
+├── tabs/
+│   ├── OverviewTab.tsx
+│   ├── AudioIoTab.tsx                   Q17 measure + history + baseline diff
+│   ├── BindingsTab.tsx                  Edit bindings + entry to Q16 wizard
+│   ├── DiagnosticsTab.tsx               Q19 per-device
+│   └── LicenseTab.tsx                   Q15 attribution
+├── PackSourcesAdminTab.tsx              Q18 admin
+├── DiagnosticsAggregatePage.tsx         /devices/diagnostics, Q19
+├── hooks/
+│   ├── useDeviceConnections.ts          WS-driven connection state
+│   ├── useDeviceProfiles.ts             SWR over /devices/profiles
+│   ├── useDeviceDiagnostics.ts          /devices/diagnostics + WS
+│   └── useUndoToast.ts                  Q13 8s Undo pattern
+└── api/devicesApi.ts                    Typed REST client + WS subscription
+</code></pre>
+<p>All components use Carbon Design System primitives (<code>Tile</code>, <code>Tag</code>,<br>
+<code>InlineNotification</code>, <code>MultiSelect</code>, <code>Tabs</code>, <code>DataTable</code>, <code>ProgressBar</code>,<br>
+<code>CodeSnippet</code>). No custom badges, no custom toasts.</p>
+<hr>
+<h2 id="5-detection-chain-q3">5. Detection chain (Q3)</h2>
+<p><code>app/services/controllers/connection_detector.py</code> (new):</p>
+<ol>
+<li><strong>USB enumeration:</strong> read <code>/sys/bus/usb/devices/*/idVendor</code> + <code>idProduct</code>.</li>
+<li><strong>ALSA seq:</strong> <code>aconnect -i -l</code> parsing for MIDI client/port presence.</li>
+<li><strong>ALSA card:</strong> <code>/proc/asound/cards</code> + <code>/proc/asound/card*/id</code> for audio.</li>
+<li><strong>PipeWire node graph:</strong> <code>pw-cli list-objects | grep node.name</code> (or<br>
+<code>pw-dump</code> JSON for structured parse).</li>
+</ol>
+<p>Each profile in <code>device-packs/</code> declares one or more<br>
+<strong>detection fingerprints</strong> (e.g. <code>usb: { vid: 0x0582, pid: 0x004D }</code>,<br>
+<code>alsa_seq_name: "EDIROL UA-1000"</code>). The detector unions all four sources<br>
+and emits a single <code>ConnectionRecord</code> per matched fingerprint.</p>
+<p>WS pushes <code>device.connected</code> / <code>device.disconnected</code> events; the GUI<br>
+hooks consume them.</p>
+<hr>
+<h2 id="6-binding-write-path-q13">6. Binding write path (Q13)</h2>
+<pre><code>GUI Save click
+  ↓
+POST /devices/profiles/{...}/bindings   (REST, atomic)
+  ↓
+ProfileRegistry.write_profile()         (file write under flock)
+  ↓
+ControllerHostService.notify_reload()   (length-prefixed JSON IPC)
+  ↓
+map2-controller-host re-evaluates       (no process restart)
+  ↓
+Response: {revision, undo_token}
+  ↓
+GUI shows Carbon InlineNotification with Undo (8s)
+  ↓
+If Undo clicked within 8s:
+  POST /devices/profiles/{...}/bindings   (with undo_token, atomic restore)
+</code></pre>
+<p>Undo tokens are stored server-side (in-memory, 60s TTL) keyed by revision.</p>
+<hr>
+<h2 id="7-loopback-measurement-q17">7. Loopback measurement (Q17)</h2>
+<pre><code>GUI &quot;Measure&quot; click
+  ↓
+POST /devices/profiles/{...}/measure-loopback
+  ↓
+scripts/measure_loopback_ir.py (T2459-E3) invoked in-process
+  ↓
+Result + evidence persisted to:
+  docs/fit-for-purpose-evidence/&lt;YYYYMMDD&gt;/device-loopback/
+    &lt;pack&gt;-&lt;model&gt;-&lt;HHMMSS&gt;.json
+  ↓
+GUI history list reads back the directory tree
+  ↓
+Compare-to-baseline: pick any prior file as baseline; diff rendered
+</code></pre>
+<p>Hidden when profile lacks <code>loopback_ports</code> (graceful degradation, T2459-A3).</p>
+<hr>
+<h2 id="8-mixxx-pack-sync-q18">8. Mixxx pack sync (Q18)</h2>
+<pre><code>Pack Sources admin tab → &quot;Run sync&quot; button
+  ↓
+POST /devices/sources/sync-mixxx        (text/event-stream)
+  ↓
+subprocess: python3 scripts/sync_mixxx_imports.py &lt;user-supplied path&gt;
+  ↓
+stdout streams to Carbon CodeSnippet
+  ↓
+On exit-0:
+  - device-packs/_mixx-imports/MANIFEST.yaml updated
+  - device-packs/_mixx-imports/IMPORT_CHECKSUMS.txt regenerated
+  - GUI re-renders pack list
+  - User commits via standard `update` shorthand (out-of-band)
+</code></pre>
+<p><code>IMPORT_CHECKSUMS.txt</code> validity is surfaced inline by hashing the corpus<br>
+on tab mount and comparing against the file. Mismatch → Carbon<br>
+<code>InlineNotification</code> ("Imported corpus has been modified — restore from<br>
+upstream or remove the modification").</p>
+<hr>
+<h2 id="9-diagnostics-aggregation-q19">9. Diagnostics aggregation (Q19)</h2>
+<p><code>/devices/diagnostics</code> reads from three structured sources:</p>
+<ol>
+<li><strong><code>ProfileRegistry.diagnostics()</code></strong> — <code>{severity: "warning"|"error",
+   source: "profile_registry", pack_id, file, message}</code> for <code>is_degraded</code><br>
+   packs.</li>
+<li><strong><code>MixxxParseStats.skip_reasons</code></strong> — collected during pack load; one<br>
+   entry per skipped binding.</li>
+<li><strong><code>ControllerHostService.recent_crashes()</code></strong> — <code>{severity: "error",
+   source: "controller_host", pid, exit_code, restart_count, message}</code>.</li>
+</ol>
+<p>GUI renders a Carbon <code>DataTable</code> with severity-tinted Tag column, filter<br>
+by source/severity/pack, and deep-link from card badges into the<br>
+filtered table.</p>
+<hr>
+<h2 id="10-test-coverage-targets">10. Test coverage targets</h2>
+<table>
+<thead>
+<tr>
+<th>Layer</th>
+<th>Test</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>connection_detector.py</code></td>
+<td>Unit tests with fixture data for each detection source; combination tests; hot-plug simulation</td>
+</tr>
+<tr>
+<td><code>routes/devices.py</code></td>
+<td>FastAPI TestClient: every route, error envelope shape, ETag round-trip</td>
+</tr>
+<tr>
+<td><code>controller_host_service.notify_reload()</code></td>
+<td>Mock IPC; assert reload-without-restart</td>
+</tr>
+<tr>
+<td>Undo path</td>
+<td><code>/bindings</code> POST → undo_token → POST with undo_token → original state restored</td>
+</tr>
+<tr>
+<td>Sync subprocess</td>
+<td>Test with a fake Mixxx clone; assert MANIFEST + CHECKSUMS regenerated</td>
+</tr>
+<tr>
+<td>Frontend hooks</td>
+<td><code>useDeviceConnections</code>, <code>useUndoToast</code> — Vitest + RTL</td>
+</tr>
+<tr>
+<td>Frontend pages</td>
+<td><code>HardwareStorePage</code>, <code>DeviceDetailRoute</code>, <code>DiagnosticsAggregatePage</code> — render + interaction</td>
+</tr>
+<tr>
+<td>End-to-end</td>
+<td>Bench HIL run hits at least one connected device, measures loopback, verifies evidence written</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="11-migration-plan">11. Migration plan</h2>
+<p>Phase ordering for <code>T2459-G</code> execution:</p>
+<ol>
+<li><strong>G1 — Backend foundation:</strong> routes, service layer, detection chain, error envelope.</li>
+<li><strong>G2 — WS channel + hot-plug:</strong> <code>WS /devices/ws</code>, broker, GUI subscription hook.</li>
+<li><strong>G3 — Page shell:</strong> <code>HardwareStorePage</code> + sections + Carbon layout (Q2/Q7/Q9/Q12).</li>
+<li><strong>G4 — Device cards:</strong> <code>DeviceCard</code> with Q6/Q11/Q12/Q15 surfaces.</li>
+<li><strong>G5 — Detail route + tabs:</strong> <code>DeviceDetailRoute</code> + Overview/License/Bindings tabs (Q10).</li>
+<li><strong>G6 — Audio I/O tab + measurement:</strong> Q17 full path (button + ProgressBar + history + baseline diff).</li>
+<li><strong>G7 — Bindings tab + Learn Wizard hook-up:</strong> binding editor + Q16 routing + Q13 Undo.</li>
+<li><strong>G8 — Diagnostics:</strong> per-device tab + <code>/devices/diagnostics</code> aggregate (Q19).</li>
+<li><strong>G9 — Pack Sources admin tab:</strong> Q18 subprocess streamer + checksum gate.</li>
+<li><strong>G10 — Catalogue + facets:</strong> filtered list + Q4 Search/Learn entry for unknown devices + Q5 Mixxx tail.</li>
+<li><strong>G11 — Cleanup:</strong> delete <code>deviceRegistry.ts</code> + <code>DevicesStorePage.tsx</code> + dead routes; update <code>web/src/router.tsx</code>; refresh evidence tree.</li>
+<li><strong>G12 — Bench validation:</strong> HIL smoke run + UI walkthrough on real UA-1000 + Hotone Jogg; record evidence.</li>
+</ol>
+<p>Each phase: code → tests → typecheck → build → restart <code>:3000</code> →<br>
+in-browser visual verification → commit → dual-push (per CLAUDE.md DoD).</p>

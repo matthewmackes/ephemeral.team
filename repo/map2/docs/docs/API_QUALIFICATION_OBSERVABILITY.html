@@ -1,0 +1,63 @@
+<h1 id="api-qualification-observability">API Qualification Observability</h1>
+<p>Use this flow for API restart/load qualification runs that need correlated HTTP and WebSocket evidence.</p>
+<h2 id="correlation-contract">Correlation Contract</h2>
+<ul>
+<li>HTTP clients should send <code>X-MAP2-Run-ID: &lt;run_id&gt;</code>.</li>
+<li>WebSocket clients should connect with <code>?run_id=&lt;run_id&gt;&amp;client_label=&lt;label&gt;</code>.</li>
+<li><code>tests/load_test.py</code> now emits both automatically when <code>MAP2_LOAD_RUN_ID</code> is set.</li>
+<li>If <code>MAP2_LOAD_RUN_ID</code> is not set, the load harness generates one and prints it at start/pass output.</li>
+</ul>
+<h2 id="captured-telemetry">Captured Telemetry</h2>
+<p><code>/api/observatory/traffic</code> now records both:</p>
+<ul>
+<li><code>event_type=http</code></li>
+<li>request/response timing</li>
+<li>request ID</li>
+<li>run ID</li>
+<li>request/response snippets</li>
+<li>dependency snapshot for run-tagged requests and server-side failures</li>
+<li><code>event_type=websocket</code></li>
+<li>connect / subscribe / unsubscribe / disconnect lifecycle</li>
+<li>run ID</li>
+<li>client label</li>
+<li>active connection counts</li>
+<li>send-failure / slow-disconnect counters</li>
+</ul>
+<h2 id="querying-evidence">Querying Evidence</h2>
+<p>Examples:</p>
+<pre><code class="language-bash">curl -s &quot;http://localhost:8080/api/observatory/traffic?run_id=&lt;run_id&gt;&quot;
+curl -s &quot;http://localhost:8080/api/observatory/traffic?event_type=websocket&amp;run_id=&lt;run_id&gt;&quot;
+curl -s &quot;http://localhost:8080/api/observatory/traffic/stats?run_id=&lt;run_id&gt;&quot;
+</code></pre>
+<h2 id="recommended-capture-flow">Recommended Capture Flow</h2>
+<ol>
+<li>Choose a run ID, for example <code>export MAP2_LOAD_RUN_ID=t209-restart-$(date -u +%Y%m%dT%H%M%SZ)</code>.</li>
+<li>Start a recording session if you want a bounded export:</li>
+</ol>
+<pre><code class="language-bash">curl -s -X POST http://localhost:8080/api/observatory/traffic/recording/start \
+  -H 'Content-Type: application/json' \
+  -d '{&quot;name&quot;:&quot;T209 qualification&quot;}'
+</code></pre>
+<ol start="3">
+<li>Run the smoke/full qualification with <code>tests/load_test.py</code>.</li>
+<li>Export the filtered evidence:</li>
+</ol>
+<pre><code class="language-bash">curl -s &quot;http://localhost:8080/api/observatory/traffic?run_id=${MAP2_LOAD_RUN_ID}&amp;limit=5000&quot; \
+  &gt; &quot;docs/fit-for-purpose-evidence/${MAP2_LOAD_RUN_ID}-traffic.json&quot;
+curl -s &quot;http://localhost:8080/api/observatory/traffic?event_type=websocket&amp;run_id=${MAP2_LOAD_RUN_ID}&amp;limit=5000&quot; \
+  &gt; &quot;docs/fit-for-purpose-evidence/${MAP2_LOAD_RUN_ID}-websocket.json&quot;
+curl -s &quot;http://localhost:8080/api/observatory/traffic/stats?run_id=${MAP2_LOAD_RUN_ID}&quot; \
+  &gt; &quot;docs/fit-for-purpose-evidence/${MAP2_LOAD_RUN_ID}-stats.json&quot;
+</code></pre>
+<ol start="5">
+<li>Stop the recording session if one was started:</li>
+</ol>
+<pre><code class="language-bash">curl -s -X POST http://localhost:8080/api/observatory/traffic/recording/stop
+</code></pre>
+<h2 id="what-to-look-for">What To Look For</h2>
+<ul>
+<li><code>event_type=http</code> rows with <code>status &gt;= 500</code></li>
+<li>dependency snapshots showing traffic gates not ready</li>
+<li><code>event_type=websocket</code> rows with <code>action=disconnect_error</code> or <code>action=broadcast_timeout_error</code></li>
+<li>mismatch between HTTP error spikes and WebSocket disconnect spikes under the same <code>run_id</code></li>
+</ul>

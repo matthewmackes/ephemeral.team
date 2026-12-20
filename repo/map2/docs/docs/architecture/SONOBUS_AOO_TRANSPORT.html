@@ -1,0 +1,806 @@
+<h1 id="sonobus-aoo-remote-audio-transport-first-class-platform-service-offering">SonoBus / AOO Remote-Audio Transport — first-class platform service offering</h1>
+<p><strong>Status:</strong> T2521 epic OPENED 2026-05-13 after the 5-question decision protocol locked 21 answers (see PROJECT_WORKLIST §T2521). This doc is the T2521-2 deliverable — the AVB-template architecture doc that downstream sub-tasks (T2521-3 → T2521-10) consume.<br>
+<strong>Template:</strong> Lifts the structure from <code>docs/architecture/AVB_SERVICES.md</code> (the T2490/T2496 reference implementation) and customizes for SonoBus/AOO. See <code>FIRST_CLASS_SERVICES.md</code> for the unification pattern.<br>
+<strong>Supersedes:</strong> <code>T2520</code> — the evaluation/lab-prototype epic. Operator confirmed security is not a blocker and requested full AVB-template integration on 2026-05-13. T2520 is preserved as historical review context but does not execute.</p>
+<hr>
+<h2 id="0-t2521-locked-decisions-5-question-protocol-2026-05-13">0. T2521 locked decisions (5-question protocol, 2026-05-13)</h2>
+<p>The protocol locked Q1–Q21. Each decision is the canonical reference for downstream sub-tasks. Continuation controls (Q5, Q11, Q16, Q21) are omitted from this table.</p>
+<table>
+<thead>
+<tr>
+<th>Q</th>
+<th>Decision</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Q1</strong></td>
+<td><strong>B — Direct MAP2-owned AOO daemon from day one.</strong> Do not make full headless SonoBus the long-term runtime. Headless SonoBus may be used only as a short-lived prototype (T2520 closure), not as production.</td>
+</tr>
+<tr>
+<td><strong>Q2</strong></td>
+<td><strong>A — "SonoBus" at <code>/sonobus</code>.</strong> Operator mount and brand surface match SonoBus to operators familiar with the protocol.</td>
+</tr>
+<tr>
+<td><strong>Q3</strong></td>
+<td><strong>A — MAP2 installs/runs its own local AOO/SonoBus connection server by default.</strong> Self-hosted by default; no reliance on third-party rendezvous servers.</td>
+</tr>
+<tr>
+<td><strong>Q4</strong></td>
+<td><strong>C — MAP2-to-MAP2 first; non-MAP2 SonoBus clients visible but degraded/unsupported.</strong> Cluster-aware peer model is canonical; non-MAP2 SonoBus clients tolerated but flagged.</td>
+</tr>
+<tr>
+<td><strong>Q6</strong></td>
+<td><strong>D — Mirror AVB exactly.</strong> Storage layout, authority pattern, and config plane match <code>AvbBindingAuthority</code> semantics. Avoid user-scoped recents/preferences unless AVB has an equivalent.</td>
+</tr>
+<tr>
+<td><strong>Q7</strong></td>
+<td><strong>A — MAP2-to-MAP2 default format: PCM 24-bit / 48 kHz with the lowest practical jitter buffer.</strong> Matches MAP2's 48 kHz / 64-sample audio invariants.</td>
+</tr>
+<tr>
+<td><strong>Q8</strong></td>
+<td><strong>A — Non-MAP2 client default: same PCM 24-bit / 48 kHz profile.</strong> No Opus default for v1; codec slot reserved for future expansion.</td>
+</tr>
+<tr>
+<td><strong>Q9</strong></td>
+<td><strong>A — Optimize for lowest latency and tolerate occasional dropouts.</strong> Posture matches MAP2's "live guitar performance &lt; 5 ms" target.</td>
+</tr>
+<tr>
+<td><strong>Q10</strong></td>
+<td><strong>A — First-class snapshot input/output interfaces and routing-matrix endpoints.</strong> SonoBus endpoints appear wherever AVB and cluster endpoints appear (T2518 interface registry, snapshot picker, routing matrix).</td>
+</tr>
+<tr>
+<td><strong>Q12</strong></td>
+<td><strong>D — No recorder/artifact integration for this transport.</strong> Explicit exclusion of MAP2 Recorder + Audio Artifacts; regression checks must enforce this.</td>
+</tr>
+<tr>
+<td><strong>Q13</strong></td>
+<td><strong>A+ — Exact AVB-style workspace.</strong> <code>/sonobus</code> exposes Connections, Routing, Network, Peers/Devices, Profiles, Diagnostics with every useful service/interface/design option surfaced (not hidden behind "advanced").</td>
+</tr>
+<tr>
+<td><strong>Q14</strong></td>
+<td><strong>C — Full multichannel from day one,</strong> matching SonoBus channel-group behavior.</td>
+</tr>
+<tr>
+<td><strong>Q15</strong></td>
+<td><strong>A+ — Installed and enabled by default,</strong> detected/negotiated/included in network clustering and node negotiation.</td>
+</tr>
+<tr>
+<td><strong>Q17</strong></td>
+<td><strong>A — Cluster/node negotiation mirrors AVB:</strong> mDNS discovery, cluster peer matrix, per-node transport capabilities, authority-backed bindings.</td>
+</tr>
+<tr>
+<td><strong>Q18</strong></td>
+<td><strong>A — Prefer AVB automatically; SonoBus/AOO is fallback.</strong> When both transports can carry the same routing intent, AVB wins; SonoBus takes over only if AVB is unavailable on a path.</td>
+</tr>
+<tr>
+<td><strong>Q19</strong></td>
+<td><strong>B — Same-LAN two-node plus network-loss/jitter emulation.</strong> No WAN-only validation gate for v1.</td>
+</tr>
+<tr>
+<td><strong>Q20</strong></td>
+<td><strong>A — Vendor AOO source into this repo with preserved license notices.</strong> <code>vendor/aoo/</code> carries upstream license + notices; <code>THIRD_PARTY_NOTICES.md</code> is updated atomically with vendor adds.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Licensing posture.</strong> AOO is upstream BSD-3 (<code>https://aoo.iem.at/</code>); SonoBus is GPLv3. MAP2 vendors AOO source directly. SonoBus's GPLv3 binary is referenced (and packaged as the operator-facing brand name on <code>/sonobus</code>), but the <em>runtime</em> in production is the MAP2-owned AOO daemon — not a launched SonoBus headless process — so the GPLv3 boundary stays cleanly outside MAP2's process tree. See §6 (Licensing) and <code>docs/architecture/LICENSE_COMPATIBILITY.md</code>.</p>
+<p><strong>AOO vs SonoBus dispute resolution.</strong> AOO is the underlying P2P audio-over-UDP protocol (BSD-3, IEM-developed). SonoBus is a JUCE-based application that uses AOO. The decision lock (Q1) is <em>direct AOO daemon from day one</em>: MAP2 does not ship a headless SonoBus binary as the runtime. <code>/sonobus</code> is the operator mount/brand name (Q2); the daemon is <code>map2-sonobus-transport</code> (a.k.a. the AOO daemon, owned by MAP2).</p>
+<hr>
+<h2 id="1-the-four-services-framing-position">1. The four-services framing position</h2>
+<p>SonoBus/AOO is not a fifth platform service — it is a <strong>transport</strong> that sits beside AVB inside the AVB Services / Audio I/O bus. The four-services framing (MIDI / AVB / Sampler / Audio Effects) stands. SonoBus is the <strong>fallback remote-audio transport</strong> when AVB is unavailable, and the <strong>primary remote-audio transport</strong> for LAN/WAN paths where AVB is not viable (no Layer-2, no MSRP-capable switch, internet/overlay).</p>
+<p><strong>Today's state</strong> (2026-05-13):<br>
+- <strong>Backend</strong>: no SonoBus/AOO code in tree. T2521-1 (decisions) closed in this same kickoff. T2521-3 → T2521-10 deliver the transport.<br>
+- <strong>Frontend</strong>: no <code>/sonobus</code> route. T2521-6 creates the workspace.<br>
+- <strong>Cross-service consumer relationship</strong>: Audio Effects + Snapshot Editor consume SonoBus the same way they consume AVB (input/output endpoints). The unified <code>AudioInterfaceRegistry</code> (T2518) is the seam.<br>
+- <strong>Transport priority</strong> (per Q18): when a snapshot or routing rule names a node-to-node audio path, the resolver tries AVB first, falls back to SonoBus/AOO. Operator can pin a binding to one transport.</p>
+<hr>
+<h2 id="2-unification-scope">2. Unification scope</h2>
+<p><strong>Canonical authority</strong>: <code>SonoBusBinding</code> table — every operator-visible peer/group/stream binding lives here. Mirrors <code>AvbBinding</code> from T2490 with SonoBus-specific fields. <strong>Single writer rule:</strong> <code>SonoBusBindingAuthority.write()</code> is the only mutation path. The AOO daemon, the cluster reconciler, and the snapshot/routing projections all <em>consume</em> the authority.</p>
+<p><strong>Canonical surface</strong>: <code>/sonobus</code> mount per Q2. Single entry point for peers, groups, sessions, routing, network/PTP-equivalent (NTP/clock), diagnostics. No legacy mount to redirect (greenfield).</p>
+<p><strong>Inventory (T2521 kickoff, 2026-05-13)</strong>:</p>
+<table>
+<thead>
+<tr>
+<th>Surface</th>
+<th>Planned LoC / file count</th>
+<th>Disposition</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>vendor/aoo/</code></td>
+<td>~30–50 KLoC vendored (upstream)</td>
+<td>Source + LICENSE + NOTICE preserved verbatim; build hook in <code>juce-engine/CMakeLists.txt</code> (T2521-4)</td>
+</tr>
+<tr>
+<td><code>app/services/sonobus/</code> (new)</td>
+<td>~2,000 LoC</td>
+<td><code>binding_authority.py</code>, <code>binding_models.py</code>, <code>binding_schemas.py</code>, <code>transport_runtime.py</code>, <code>peer_discovery.py</code>, <code>cluster_reconciler.py</code> (T2521-3, T2521-4)</td>
+</tr>
+<tr>
+<td><code>app/routes/sonobus/</code> (new)</td>
+<td>~1,500 LoC</td>
+<td><code>bindings.py</code>, <code>peers.py</code>, <code>sessions.py</code>, <code>routing.py</code>, <code>network.py</code>, <code>diagnostics.py</code>, <code>common.py</code> (T2521-5)</td>
+</tr>
+<tr>
+<td><code>app/services/devices/sonobus_daemon_supervisor.py</code> (new)</td>
+<td>~400 LoC</td>
+<td>systemd-aware supervisor: lifecycle, restart, health, metrics scrape (T2521-4)</td>
+</tr>
+<tr>
+<td><code>map2-sonobus-transport/</code> (new daemon binary)</td>
+<td>~3,000 LoC C++</td>
+<td>AOO source/sink + JACK/PipeWire client + UDS IPC to <code>app/</code> (T2521-4)</td>
+</tr>
+<tr>
+<td><code>web/src/app/pages/sonobus/</code> (new)</td>
+<td>~3,500 LoC</td>
+<td><code>SonoBusServicesShell.tsx</code>, <code>SonoBusOverviewPage.tsx</code>, <code>SonoBusConnectionsPage.tsx</code>, <code>SonoBusRoutingPage.tsx</code>, <code>SonoBusNetworkPage.tsx</code>, <code>SonoBusPeersPage.tsx</code>, <code>SonoBusProfilesPage.tsx</code>, <code>SonoBusDiagnosticsPage.tsx</code> (T2521-6)</td>
+</tr>
+<tr>
+<td><code>web/src/app/components/SonoBus/</code> (new)</td>
+<td>~2,000 LoC</td>
+<td>Shared cards: peer card, session card, codec/jitter profile editor, latency meter, packet-loss sparkline (T2521-6)</td>
+</tr>
+<tr>
+<td><code>systemd/map2-sonobus-transport.service</code> (new)</td>
+<td>~80 LoC</td>
+<td>Service unit; pinned to non-RT CPUs (0–3); <code>AmbientCapabilities=CAP_NET_BIND_SERVICE</code> if connection server uses &lt;1024; default port range above 10000 (T2521-8)</td>
+</tr>
+<tr>
+<td><code>installer/</code> updates</td>
+<td>~200 LoC</td>
+<td>RPM spec dependency, port allowlist, default-on flag, AOO daemon launch (T2521-8)</td>
+</tr>
+<tr>
+<td>Snapshot/interface picker integration</td>
+<td>~300 LoC</td>
+<td>T2518's <code>AudioInterfaceRegistry</code> gains <code>sonobus:&lt;peer_id&gt;:&lt;group_id&gt;:&lt;stream_id&gt;</code> IDs; snapshot picker shows them (T2521-7)</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="23-sub-task-plan-recapped-from-project_worklist-t2521">2.3 Sub-task plan (recapped from PROJECT_WORKLIST §T2521)</h2>
+<p>10 sub-tasks; <strong>T2521-1 done at kickoff</strong>, T2521-2 is this doc. Estimated total: 22–28 SHIP iters across the autonomous Continue loop.</p>
+<table>
+<thead>
+<tr>
+<th>Sub-task</th>
+<th>Iters</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>T2521-1</strong> Lock decisions</td>
+<td>0 (done)</td>
+<td>5-question protocol Q1–Q21 (kickoff).</td>
+</tr>
+<tr>
+<td><strong>T2521-2</strong> Architecture doc</td>
+<td>1 (this doc)</td>
+<td>AVB-template doc with locked decisions, data model, API surface, GUI regions, installer scope, risk register, validation gates.</td>
+</tr>
+<tr>
+<td><strong>T2521-3</strong> Transport authority + persistence</td>
+<td>2–3</td>
+<td><code>SonoBusBindingAuthority</code>, <code>SonoBusBinding</code> table, migrations, schemas, tests.</td>
+</tr>
+<tr>
+<td><strong>T2521-4</strong> Daemon runtime</td>
+<td>3–4</td>
+<td><code>map2-sonobus-transport</code> C++ daemon + AOO vendor build + supervisor + JACK/PipeWire client + UDS IPC. RT-isolated.</td>
+</tr>
+<tr>
+<td><strong>T2521-5</strong> REST + WS</td>
+<td>2</td>
+<td><code>/api/sonobus/*</code> routes + <code>/api/sonobus/events</code> event stream.</td>
+</tr>
+<tr>
+<td><strong>T2521-6</strong> Carbon workspace</td>
+<td>3–4</td>
+<td><code>/sonobus</code> shell + 7 region pages + shared components.</td>
+</tr>
+<tr>
+<td><strong>T2521-7</strong> Snapshot/routing integration</td>
+<td>2</td>
+<td><code>AudioInterfaceRegistry</code> adds SonoBus IDs; snapshot picker + routing matrix surface them. Explicit Recorder/Artifact exclusion regression tests.</td>
+</tr>
+<tr>
+<td><strong>T2521-8</strong> Installer/RPM/systemd/firewall</td>
+<td>2–3</td>
+<td>RPM spec, service unit, firewall (firewalld zone), env, package manifest, rollback.</td>
+</tr>
+<tr>
+<td><strong>T2521-9</strong> Licensing/notices</td>
+<td>1</td>
+<td>AOO BSD-3 + SonoBus GPLv3 notices; vendor manifest; compliance checklist.</td>
+</tr>
+<tr>
+<td><strong>T2521-10</strong> Validation + soak</td>
+<td>2–3</td>
+<td>LAN two-node + impairment matrix (loss/jitter/reorder); UI smoke; installer smoke; soak evidence under <code>docs/fit-for-purpose-evidence/&lt;date&gt;/t2521-sonobus/</code>.</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="24-the-sonobusbinding-data-model-t2521-3">2.4 The <code>SonoBusBinding</code> data model (T2521-3)</h2>
+<p>The cornerstone of T2521 is a single canonical binding model that owns every operator-visible SonoBus/AOO intent. Mirrors <code>AvbBinding</code> with SonoBus/AOO-specific fields:</p>
+<pre><code class="language-python"># app/services/sonobus/binding_models.py (T2521-3)
+
+@dataclass
+class SonoBusBinding:
+    # Identity (mirrors AvbBinding)
+    binding_id: str             # UUID
+    binding_kind: str           # &quot;peer&quot; | &quot;group&quot; | &quot;stream&quot; | &quot;client_session&quot;
+    enabled: bool
+    scope: str                  # &quot;host&quot; | &quot;node&quot; | &quot;cluster&quot;
+    scope_id: Optional[str]     # node_id when scope=&quot;node&quot;
+    consumer_id: Optional[str]  # snapshot_id / chain_id / device profile when bound
+
+    # Source side (talker) — the local AOO source instance
+    talker_node_id: str
+    talker_source_id: int       # AOO source ID (32-bit)
+    talker_channel_count: int   # 1..N (Q14: multichannel from day one)
+
+    # Sink side (listener) — the remote AOO sink instance
+    listener_node_id: str               # MAP2-to-MAP2 case (Q4)
+    listener_peer_endpoint: str         # &quot;host:port&quot; or &quot;peer_id@server&quot;
+    listener_sink_id: int               # AOO sink ID on the remote
+    listener_capability: str            # &quot;map2&quot; | &quot;sonobus_native&quot; | &quot;aoo_native&quot;
+
+    # Group / session (SonoBus channel-group semantics, Q14)
+    group_id: str               # SonoBus group identifier
+    group_password_hash: Optional[str]  # bcrypt; never stored in plaintext
+    session_label: str          # operator-visible
+
+    # Stream parameters (Q7/Q8/Q9)
+    stream_format: str          # &quot;pcm_s24_48000&quot; (default per Q7/Q8)
+    codec_profile: str          # &quot;pcm&quot; | future: &quot;opus_lowlatency&quot; | &quot;opus_voip&quot;
+    jitter_buffer_ms: int       # default 4 ms (Q9 — lowest practical)
+    resend_policy: str          # &quot;off&quot; | &quot;burst_loss_only&quot; | &quot;full&quot; (Q9 default: burst_loss_only)
+    latency_target_ms: int      # operator-pinned cap (default 8 ms)
+
+    # Network
+    transport_protocol: str     # &quot;udp&quot; | &quot;udp_tls&quot; (future)
+    bind_interface: str         # e.g. &quot;eth0&quot;, &quot;wlan0&quot;, &quot;any&quot;
+    bind_port_local: Optional[int]
+    server_endpoint: str        # MAP2-owned connection server (Q3)
+
+    # Cluster topology (Q17)
+    cluster_role: str           # &quot;primary&quot; | &quot;fallback&quot; | &quot;peer&quot;
+    transport_priority: str     # &quot;avb_preferred&quot; | &quot;sonobus_preferred&quot; | &quot;sonobus_only&quot; (Q18 default: avb_preferred)
+
+    # Provenance
+    created_at: datetime
+    created_by_node: str
+    last_modified_at: datetime
+    last_modified_by_node: str
+    runtime_extra: dict         # transport_metrics, schema_version, migrated_from, etc.
+</code></pre>
+<p><strong>Single writer rule:</strong> <code>SonoBusBindingAuthority.write()</code> is the only mutation path. The daemon supervisor, peer-discovery service, cluster reconciler, and snapshot/routing projections all <em>consume</em> the authority.</p>
+<p><strong>Cluster-aware from day one (Q17):</strong> every binding carries <code>talker_node_id</code> + <code>listener_node_id</code>; REST surface accepts <code>node_id=</code> query for projection scoping (mirrors MIDI/AVB pattern).</p>
+<p><strong>Transport priority semantics (Q18):</strong> the resolver picks AVB first if both AVB and SonoBus can satisfy a binding intent. <code>transport_priority = "avb_preferred"</code> is the default. Operators can pin a binding to <code>"sonobus_preferred"</code> or <code>"sonobus_only"</code> per-row.</p>
+<hr>
+<h2 id="25-migration-strategy">2.5 Migration strategy</h2>
+<h3 id="251-greenfield-no-in-tree-state-to-migrate">2.5.1 Greenfield — no in-tree state to migrate</h3>
+<p>Unlike T2490 (AVB) which migrated 2,630 LoC of router state, T2521 is greenfield: no SonoBus/AOO code exists in tree today. No migration is needed for the canonical authority itself.</p>
+<h3 id="252-snapshotrouting-migration-t2521-7">2.5.2 Snapshot/routing migration (T2521-7)</h3>
+<p>The integration touches three existing surfaces:</p>
+<ol>
+<li><strong>T2518 <code>AudioInterfaceRegistry</code></strong> — gains a <code>sonobus:</code> ID space. Existing PipeWire / AVB / cluster IDs are unchanged. The picker auto-discovers SonoBus interfaces via the authority's <code>list_bindings(binding_kind="stream", enabled=True)</code> projection.</li>
+<li><strong>Snapshot Editor I/O picker</strong> — no schema change; the SonoBus IDs flow through <code>AudioStateDesiredIO.input_interface_id</code> / <code>output_interface_id</code> (T2518) like any other interface ID.</li>
+<li><strong>Routing matrix</strong> — <code>web/src/app/components/AvbRouting/</code> is the AVB-only matrix today. T2521-7 either (a) extends it to multi-transport (preferred), or (b) creates a sibling SonoBus routing region under <code>/sonobus/routing</code>. Q13 (A+ exact AVB workspace) lands on path (b) for v1 — the SonoBus routing region stands on its own at <code>/sonobus/routing</code>. A cross-transport overlay is a post-v1 task.</li>
+</ol>
+<h3 id="253-recorderartifact-exclusion-q12">2.5.3 Recorder/Artifact exclusion (Q12)</h3>
+<p><strong>Hard exclusion.</strong> No SonoBus/AOO endpoints feed the Recorder service. No SonoBus bindings appear under Audio Artifacts. Enforced by:</p>
+<ul>
+<li><code>app/services/recorder/recorder_service.py</code> regression test asserting <code>SonoBusBinding</code> IDs are rejected as recording sources/sinks with a 422.</li>
+<li><code>web/src/app/components/Recorder/RecorderInterfacePicker.tsx</code> filters out <code>sonobus:</code> IDs from the registry.</li>
+<li>A worklist-tracked exclusion doc: <code>docs/architecture/SONOBUS_NO_RECORDER.md</code> (one-page rationale citing Q12).</li>
+</ul>
+<h3 id="254-rollback">2.5.4 Rollback</h3>
+<p>Per the T2454 versioned-migration pattern, the SonoBus binding table is reversible. Disabling SonoBus universally:</p>
+<ol>
+<li><code>systemctl stop map2-sonobus-transport.service</code> — daemon goes away.</li>
+<li><code>UPDATE sonobus_bindings SET enabled=0 WHERE 1=1</code> — authority projection goes empty.</li>
+<li><code>AudioInterfaceRegistry</code> projection drops <code>sonobus:</code> IDs (the projection is cache-driven).</li>
+<li>Snapshots that pointed at SonoBus interfaces fall back to their display-name resolver (T2518 back-compat).</li>
+</ol>
+<p>The rollback migration deletes the binding rows but leaves the daemon + service unit on disk for a re-enable.</p>
+<hr>
+<h2 id="26-risk-register">2.6 Risk register</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Risk</th>
+<th>Mitigation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>AOO upstream API surface changes between point releases</td>
+<td>Wrapper inside <code>map2-sonobus-transport</code> daemon shields the authority. Any AOO upgrade is a separate task with a vendor-bump checklist.</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Daemon crash takes down audio</td>
+<td>Daemon runs as a non-RT user-space process; JUCE engine is unaffected by daemon death. Supervisor restarts with exponential backoff (1 → 30 s, cap 60 s). Routing falls back to AVB per Q18.</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Connection server (MAP2-hosted) is single-point-of-failure</td>
+<td>Connection server is optional once peers have discovered each other (UDP hole-punching cache). mDNS LAN discovery (Q17) gives a server-free path on local networks.</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Multichannel (Q14) inflates packet rate</td>
+<td>Channel-group packing matches SonoBus upstream behavior — multiple channels in one AOO source. Per-binding <code>channel_count</code> cap (default 32, configurable).</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Lowest-jitter target (Q9) causes audible dropouts in real networks</td>
+<td>Per-binding <code>jitter_buffer_ms</code> is operator-tunable; default 4 ms with adaptive ramp on observed loss. Diagnostics page exposes the per-binding adaptive state.</td>
+</tr>
+<tr>
+<td>6</td>
+<td>GPLv3 contamination from SonoBus binary</td>
+<td>The runtime is MAP2-owned AOO (BSD-3), not SonoBus. The SonoBus brand on <code>/sonobus</code> is a UI label, not a linkage. <code>docs/architecture/LICENSE_COMPATIBILITY.md</code> documents the boundary. T2521-9 ships the audit.</td>
+</tr>
+<tr>
+<td>7</td>
+<td>T2518 <code>AudioInterfaceRegistry</code> not yet shipped</td>
+<td>T2521-7 has a soft dependency on T2518; if T2518 is still in progress when T2521-7 starts, T2521-7 implements its own minimal interface registry shim and switches to T2518 once available.</td>
+</tr>
+<tr>
+<td>8</td>
+<td>Cluster matrix endpoint blocks on slow peer</td>
+<td>2 s per-peer timeout (matches T2484/T2490 pattern).</td>
+</tr>
+<tr>
+<td>9</td>
+<td>Firewall blocks the daemon's UDP port range</td>
+<td>T2521-8 installs a firewalld zone fragment opening the default port range (10000–10100). Documented + rollback-able.</td>
+</tr>
+<tr>
+<td>10</td>
+<td>Operator confusion between "SonoBus" brand and "AOO" runtime</td>
+<td>UI shows "SonoBus" everywhere operator-facing (Q2). Backend logs and metrics say <code>map2-sonobus-transport</code>. Architecture doc + <code>/sonobus/diagnostics</code> page have a "What is this?" footer.</td>
+</tr>
+<tr>
+<td>11</td>
+<td>Recorder/Artifact inclusion regression</td>
+<td>T2521-7 ships a recorder-exclusion regression test that runs in CI; the regression fires if any code path passes a <code>sonobus:</code> ID into recorder/artifact entry points.</td>
+</tr>
+<tr>
+<td>12</td>
+<td>Default-on (Q15) causes noise on fresh installs without remote peers</td>
+<td>Default-on means <em>daemon installed and running</em>, not <em>bindings created</em>. With zero bindings, the daemon is idle (no audio threads, no network egress beyond mDNS multicast).</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="3-architectural-diagrams-5-required-views">3. Architectural diagrams (5 required views)</h2>
+<h3 id="31-process-topology">3.1 Process topology</h3>
+<pre><code class="language-mermaid">flowchart LR
+    subgraph host[&quot;Host process — app/ (FastAPI on :8080)&quot;]
+        sonobus_routes[&quot;/api/sonobus/* routes\n(T2521-5)&quot;]
+        sonobus_authority[&quot;SonoBusBindingAuthority\n(T2521-3 — single writer)&quot;]
+        sonobus_projections[&quot;Per-consumer projections\n(snapshot, audio_effects,\nrouting matrix)&quot;]
+        supervisor[&quot;sonobus_daemon_supervisor\n(T2521-4)&quot;]
+    end
+
+    subgraph daemon[&quot;map2-sonobus-transport (new C++ daemon, T2521-4)&quot;]
+        aoo_runtime[&quot;AOO source/sink runtime\n(vendor/aoo/, BSD-3)&quot;]
+        jack_client[&quot;JACK / PipeWire client\n(audio handoff)&quot;]
+        uds_bridge[&quot;UDS IPC bridge\n(commands + status events)&quot;]
+    end
+
+    subgraph juce_engine[&quot;juce-engine (C++ audio)&quot;]
+        audio_callback[&quot;audio callback\n(RT thread,\nconsumes JACK ports)&quot;]
+    end
+
+    subgraph network[&quot;Network (UDP)&quot;]
+        connection_server[&quot;MAP2-hosted connection server\n(Q3, optional once peers known)&quot;]
+        remote_map2[&quot;Remote MAP2 nodes\n(Q4 primary)&quot;]
+        non_map2[&quot;Non-MAP2 SonoBus/AOO clients\n(Q4 degraded)&quot;]
+    end
+
+    sonobus_routes --&gt;|reads/writes| sonobus_authority
+    sonobus_projections --&gt; sonobus_authority
+    sonobus_authority --&gt;|desired state| supervisor
+    supervisor -.-&gt;|UDS commands| uds_bridge
+    uds_bridge --&gt; aoo_runtime
+    uds_bridge -.-&gt;|status events| supervisor
+    aoo_runtime --&gt; jack_client
+    jack_client &lt;--&gt;|JACK ports| audio_callback
+    aoo_runtime &lt;--&gt;|UDP audio + control| connection_server
+    aoo_runtime &lt;--&gt;|UDP P2P| remote_map2
+    aoo_runtime &lt;--&gt;|UDP P2P (degraded)| non_map2
+
+    style sonobus_authority fill:#0f62fe,color:#fff
+    style sonobus_routes fill:#0f62fe,color:#fff
+    style sonobus_projections fill:#a6c8ff
+    style supervisor fill:#198038,color:#fff
+    style aoo_runtime fill:#198038,color:#fff
+</code></pre>
+<h3 id="32-storage-layout">3.2 Storage layout</h3>
+<pre><code class="language-mermaid">flowchart TB
+    subgraph canonical[&quot;CANONICAL (T2521-3)&quot;]
+        sonobus_bindings[(&quot;sonobus_bindings table\nbinding_kind ∈ {peer, group, stream, client_session}&quot;)]
+        sonobus_peer_cache[(&quot;sonobus_peer_cache table\nlast-seen peer reachability, UDP hole-punch state&quot;)]
+    end
+
+    subgraph runtime[&quot;RUNTIME (in-memory, daemon-side)&quot;]
+        aoo_source_inst[&quot;AOO source instances\n(one per talker stream)&quot;]
+        aoo_sink_inst[&quot;AOO sink instances\n(one per listener stream)&quot;]
+        jack_port_map[&quot;JACK port → AOO instance map\n(re-derived on daemon start)&quot;]
+    end
+
+    subgraph projection[&quot;PROJECTIONS (read-only)&quot;]
+        interface_registry[&quot;AudioInterfaceRegistry (T2518)\nadds sonobus:&lt;peer&gt;:&lt;group&gt;:&lt;stream&gt; IDs&quot;]
+        cluster_matrix[&quot;Cluster peer matrix\n(/api/sonobus/cluster/bindings/matrix)&quot;]
+    end
+
+    sonobus_bindings -.-&gt;|desired state| aoo_source_inst
+    sonobus_bindings -.-&gt;|desired state| aoo_sink_inst
+    sonobus_peer_cache -.-&gt;|UDP punch state| aoo_source_inst
+    sonobus_bindings --&gt; interface_registry
+    sonobus_bindings --&gt; cluster_matrix
+    aoo_source_inst --&gt; jack_port_map
+    aoo_sink_inst --&gt; jack_port_map
+
+    style canonical fill:#defbe6
+    style sonobus_bindings fill:#defbe6
+    style sonobus_peer_cache fill:#defbe6
+    style runtime fill:#fff8e1
+    style projection fill:#a6c8ff
+</code></pre>
+<h3 id="33-consumer-surface">3.3 Consumer surface</h3>
+<pre><code class="language-mermaid">flowchart TB
+    sonobus_authority[&quot;SonoBusBindingAuthority\n(SINGLE WRITER, T2521-3)&quot;]
+
+    subgraph apis[&quot;Public API surfaces (T2521-5)&quot;]
+        sonobus_routes[&quot;/api/sonobus/*&quot;]
+        ws_events[&quot;/api/sonobus/events&quot;]
+        cluster_matrix_route[&quot;/api/sonobus/cluster/bindings/matrix&quot;]
+    end
+
+    subgraph projections[&quot;Per-consumer projections (T2521-3)&quot;]
+        snapshot_proj[&quot;snapshot.py\n(snapshot-scoped streams)&quot;]
+        audio_effects_proj[&quot;audio_effects.py\n(chain input/output streams)&quot;]
+        routing_matrix_proj[&quot;routing_matrix.py&quot;]
+    end
+
+    subgraph editor_surfaces[&quot;Editor UI surfaces (T2521-6)&quot;]
+        sonobus_console[&quot;/sonobus canonical workspace\nConnections / Routing / Network /\nPeers / Profiles / Diagnostics&quot;]
+        snapshot_editor[&quot;Snapshot Editor I/O picker\n(T2521-7 integration)&quot;]
+    end
+
+    excluded[&quot;EXCLUDED per Q12:\nRecorder + Audio Artifacts&quot;]
+
+    sonobus_routes --&gt; sonobus_authority
+    ws_events --&gt; sonobus_authority
+    cluster_matrix_route --&gt; sonobus_authority
+    snapshot_proj --&gt; sonobus_authority
+    audio_effects_proj --&gt; sonobus_authority
+    routing_matrix_proj --&gt; sonobus_authority
+
+    sonobus_console --&gt; sonobus_routes
+    snapshot_editor --&gt; snapshot_proj
+
+    style sonobus_authority fill:#0f62fe,color:#fff
+    style sonobus_console fill:#defbe6
+    style excluded fill:#ff8389,color:#fff
+</code></pre>
+<h3 id="34-migration-build-out-narrative">3.4 Migration / build-out narrative</h3>
+<pre><code class="language-mermaid">flowchart LR
+    subgraph today[&quot;TODAY (2026-05-13)&quot;]
+        decisions_locked[&quot;T2521-1\nDecisions Q1–Q21 locked&quot;]
+        no_code[&quot;No SonoBus/AOO code in tree&quot;]
+    end
+
+    subgraph phase_1[&quot;Phase 1 (T2521-2, T2521-3)&quot;]
+        arch_doc[&quot;Architecture doc\n(this doc)&quot;]
+        authority[&quot;SonoBusBindingAuthority\n+ models + schemas&quot;]
+    end
+
+    subgraph phase_2[&quot;Phase 2 (T2521-4, T2521-5)&quot;]
+        daemon[&quot;map2-sonobus-transport\ndaemon + AOO vendor&quot;]
+        routes[&quot;/api/sonobus/* + /api/sonobus/events&quot;]
+    end
+
+    subgraph phase_3[&quot;Phase 3 (T2521-6, T2521-7)&quot;]
+        workspace[&quot;/sonobus Carbon workspace\n7 region pages&quot;]
+        snapshot_integ[&quot;Snapshot picker + routing\nintegration; recorder exclusion&quot;]
+    end
+
+    subgraph phase_4[&quot;Phase 4 (T2521-8, T2521-9, T2521-10)&quot;]
+        installer[&quot;RPM + systemd + firewall\n+ env + rollback&quot;]
+        notices[&quot;AOO BSD-3 + SonoBus GPLv3\nthird-party notices&quot;]
+        soak[&quot;LAN two-node + impairment\nsoak + UI smoke&quot;]
+    end
+
+    decisions_locked --&gt; arch_doc
+    no_code --&gt; authority
+    arch_doc --&gt; authority
+    authority --&gt; daemon
+    authority --&gt; routes
+    daemon --&gt; routes
+    daemon --&gt; workspace
+    routes --&gt; workspace
+    workspace --&gt; snapshot_integ
+    snapshot_integ --&gt; installer
+    installer --&gt; notices
+    notices --&gt; soak
+
+    style today fill:#defbe6
+    style phase_1 fill:#fff8e1
+    style phase_2 fill:#fff8e1
+    style phase_3 fill:#e8e8e8
+    style phase_4 fill:#e8e8e8
+</code></pre>
+<h3 id="35-four-services-framing-position">3.5 Four-services framing position</h3>
+<pre><code class="language-mermaid">flowchart TB
+    subgraph platform[&quot;MAP2 Audio Platform&quot;]
+        midi[&quot;MIDI Services\n(T2482 SHIPPED)&quot;]
+        avb[&quot;AVB Services\n(T2490 + T2496 SHIPPED)\n• la_avdecc backend\n• AvbBindingAuthority&quot;]
+        sampler[&quot;Sampler Services\n(epic queued)&quot;]
+        effects[&quot;Audio Effects Services\n(epic queued)&quot;]
+        sonobus[&quot;SonoBus/AOO Remote-Audio Transport\n(T2521 — this doc)\n• AOO vendor (BSD-3)\n• SonoBusBindingAuthority\n• fallback to AVB per Q18&quot;]
+    end
+
+    template[&quot;FIRST_CLASS_SERVICES.md\n(template established)&quot;]
+
+    avb -.-&gt;|template lifts to| sonobus
+    template -.-&gt;|reused by| sonobus
+
+    avb &lt;--&gt;|transport-priority resolver\n(Q18: AVB preferred)| sonobus
+    effects --&gt;|consumes| sonobus
+    effects --&gt;|consumes| avb
+
+    style midi fill:#defbe6
+    style avb fill:#defbe6
+    style sonobus fill:#fff8e1
+    style sampler fill:#e8e8e8
+    style effects fill:#e8e8e8
+    style template fill:#0f62fe,color:#fff
+</code></pre>
+<hr>
+<h2 id="4-api-surface-t2521-5">4. API surface (T2521-5)</h2>
+<p>All routes mount under <code>/api/sonobus/*</code>. WebSocket events at <code>/api/sonobus/events</code>. OpenAPI tag: <code>SonoBus</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Route</th>
+<th>Method</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>/api/sonobus/status</code></td>
+<td>GET</td>
+<td>Daemon + authority + connection-server health summary. Cluster-projection capable (<code>?node_id=</code>).</td>
+</tr>
+<tr>
+<td><code>/api/sonobus/bindings</code></td>
+<td>GET</td>
+<td>List bindings. Filters: <code>binding_kind</code>, <code>enabled</code>, <code>scope</code>, <code>scope_id</code>, <code>consumer_id</code>.</td>
+</tr>
+<tr>
+<td><code>/api/sonobus/bindings</code></td>
+<td>POST</td>
+<td>Create binding (authority-mediated).</td>
+</tr>
+<tr>
+<td><code>/api/sonobus/bindings/{binding_id}</code></td>
+<td>GET / PATCH / DELETE</td>
+<td>Single binding CRUD.</td>
+</tr>
+<tr>
+<td><code>/api/sonobus/peers</code></td>
+<td>GET</td>
+<td>Discovered peers (mDNS + connection-server). Includes <code>capability</code> (map2 / sonobus_native / aoo_native).</td>
+</tr>
+<tr>
+<td><code>/api/sonobus/peers/{peer_id}/probe</code></td>
+<td>POST</td>
+<td>One-shot reachability + RTT probe.</td>
+</tr>
+<tr>
+<td><code>/api/sonobus/groups</code></td>
+<td>GET / POST</td>
+<td>SonoBus group/session management (Q14).</td>
+</tr>
+<tr>
+<td><code>/api/sonobus/groups/{group_id}</code></td>
+<td>GET / PATCH / DELETE</td>
+<td>Single group CRUD.</td>
+</tr>
+<tr>
+<td><code>/api/sonobus/sessions</code></td>
+<td>GET</td>
+<td>Active sessions (live streams).</td>
+</tr>
+<tr>
+<td><code>/api/sonobus/sessions/{session_id}/disconnect</code></td>
+<td>POST</td>
+<td>Tear down.</td>
+</tr>
+<tr>
+<td><code>/api/sonobus/profiles</code></td>
+<td>GET / POST</td>
+<td>Codec + jitter profile presets.</td>
+</tr>
+<tr>
+<td><code>/api/sonobus/profiles/{profile_id}</code></td>
+<td>GET / PATCH / DELETE</td>
+<td>Single profile CRUD.</td>
+</tr>
+<tr>
+<td><code>/api/sonobus/network</code></td>
+<td>GET</td>
+<td>Bind interfaces, ports, NAT/STUN state, mDNS state.</td>
+</tr>
+<tr>
+<td><code>/api/sonobus/network/connection-server</code></td>
+<td>GET / PATCH</td>
+<td>MAP2-hosted connection-server lifecycle (Q3).</td>
+</tr>
+<tr>
+<td><code>/api/sonobus/diagnostics</code></td>
+<td>GET</td>
+<td>Per-binding metrics: RTT, loss, jitter, resends, observed latency.</td>
+</tr>
+<tr>
+<td><code>/api/sonobus/cluster/bindings/matrix</code></td>
+<td>GET</td>
+<td>Peer-fan-out cluster projection (mirrors AVB matrix, 2 s per-peer timeout).</td>
+</tr>
+<tr>
+<td><code>/api/sonobus/events</code></td>
+<td>WS</td>
+<td>Push events: peer-up/down, session-start/stop, metric snapshots (1 Hz), authority writes.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Error envelope</strong>: standard MAP2 envelope (<code>{ "error": { "code": ..., "message": ..., "details": null } }</code>). New error codes registered in <code>docs/api-contract-standards.md</code> under T2521-5:</p>
+<ul>
+<li><code>sonobus.daemon_unreachable</code></li>
+<li><code>sonobus.peer_capability_unsupported</code></li>
+<li><code>sonobus.binding_conflict</code></li>
+<li><code>sonobus.transport_disabled_for_recorder</code> (Q12 enforcement)</li>
+</ul>
+<hr>
+<h2 id="5-gui-surface-t2521-6">5. GUI surface (T2521-6)</h2>
+<p>Carbon workspace at <code>/sonobus</code>. Region pages mirror AVB Services (Q13 A+).</p>
+<table>
+<thead>
+<tr>
+<th>Region</th>
+<th>Path</th>
+<th>Contents</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Overview</td>
+<td><code>/sonobus</code></td>
+<td>Daemon health card · connection-server card · peer count · active sessions · latency sparkline · AVB-vs-SonoBus transport-priority indicator</td>
+</tr>
+<tr>
+<td>Connections</td>
+<td><code>/sonobus/connections</code></td>
+<td>DataTable of bindings (filter/search), per-row Enable/Disable/Delete, "New connection" wizard</td>
+</tr>
+<tr>
+<td>Routing</td>
+<td><code>/sonobus/routing</code></td>
+<td>Matrix UI (talker × listener) — separate from AVB's matrix; see §2.5.2</td>
+</tr>
+<tr>
+<td>Network</td>
+<td><code>/sonobus/network</code></td>
+<td>Bind interfaces · UDP ports · NAT/STUN state · mDNS state · connection-server config (start/stop/restart)</td>
+</tr>
+<tr>
+<td>Peers</td>
+<td><code>/sonobus/peers</code></td>
+<td>Discovered peers (mDNS + connection-server) · capability tag (map2 / sonobus_native / aoo_native) · probe button · peer-binding drill-down drawer</td>
+</tr>
+<tr>
+<td>Profiles</td>
+<td><code>/sonobus/profiles</code></td>
+<td>Codec + jitter profile presets (PCM default + reserved Opus slots)</td>
+</tr>
+<tr>
+<td>Diagnostics</td>
+<td><code>/sonobus/diagnostics</code></td>
+<td>Per-binding live metrics: RTT, loss %, jitter ms, resends/s, observed latency ms · packet-loss sparkline · adaptive-jitter trace</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Carbon conformance</strong>: every page uses <code>@carbon/react</code> (DataTable, Tile, Tag, InlineLoading, Toggle, Modal, NumberInput, ComboBox). No MUI. No Phosphor.</p>
+<p><strong>Status-Tag tone policy</strong> (matches AVB/MIDI Services):<br>
+- green = "OK" / "Connected" / "Healthy"<br>
+- warm-gray = "Idle" / "Disabled"<br>
+- amber = "Degraded" / "High loss" / "Capability fallback"<br>
+- red = "Failed" / "Daemon down" / "Server unreachable"</p>
+<p><strong>Cluster auto-connect onboarding modal</strong>: lifted from T2486 (<code>AvbServicesOverviewPage</code> cluster modal). First-visit, dismissible, no-coaching.</p>
+<hr>
+<h2 id="6-licensing-t2521-9">6. Licensing (T2521-9)</h2>
+<p><strong>AOO</strong> — BSD-3 (Christof Ressi, IEM). Vendored at <code>vendor/aoo/</code>. Upstream LICENSE preserved verbatim; NOTICE preserved verbatim. Build is part of the JUCE engine's <code>cmake -B build</code> flow with <code>option(USE_SONOBUS "Build SonoBus/AOO transport" ON)</code> (default ON per Q15). Compatible with MAP2's AGPLv3 application surface (BSD-3 is permissive; one-way upgrade to AGPLv3 is allowed).</p>
+<p><strong>SonoBus</strong> — GPLv3 (Jesse Chappell). MAP2 does <strong>not</strong> ship the SonoBus binary in production (Q1 chose the AOO daemon path). The <code>/sonobus</code> operator brand is a UI label and a route mount, not a linkage. If a future task vendors any SonoBus code (the JUCE mapping plugin, the connection-server source), the GPLv3 boundary is documented in <code>docs/architecture/LICENSE_COMPATIBILITY.md</code> and the affected components stay in a process-isolated boundary (separate binary, not linked into the JUCE engine or the FastAPI app).</p>
+<p><strong>Third-party notices update</strong> (T2521-9):<br>
+- <code>THIRD_PARTY_NOTICES.md</code> — new section "AOO (Audio Over OSC) — BSD-3 — vendored at vendor/aoo/" with the full BSD-3 text.<br>
+- <code>docs/architecture/LICENSE_COMPATIBILITY.md</code> — new row for AOO with the compatibility analysis.<br>
+- RPM <code>%license</code> files list updated (T2521-8 cross-link).<br>
+- Compliance checklist evidence in <code>docs/fit-for-purpose-evidence/&lt;date&gt;/t2521-sonobus/licensing/</code>.</p>
+<hr>
+<h2 id="7-validation-gates-t2521-10">7. Validation gates (T2521-10)</h2>
+<p>Per Q19 (same-LAN + impairment matrix). No WAN-only validation for v1.</p>
+<table>
+<thead>
+<tr>
+<th>Gate</th>
+<th>Criterion</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Two-node LAN PCM 24-bit/48 kHz</td>
+<td>&lt; 8 ms one-way at 0 % loss; 0 xruns over 10 min</td>
+</tr>
+<tr>
+<td>Impairment: 0.1 % loss + 2 ms jitter</td>
+<td>&lt; 15 ms one-way (adaptive jitter), &lt; 1 audible dropout / min</td>
+</tr>
+<tr>
+<td>Impairment: 1 % loss + 5 ms jitter</td>
+<td>&lt; 30 ms one-way; documented dropout rate</td>
+</tr>
+<tr>
+<td>Cluster matrix fan-out</td>
+<td>All peers respond &lt; 2 s with timeout enforcement</td>
+</tr>
+<tr>
+<td>Recorder exclusion regression</td>
+<td>All recorder code paths reject <code>sonobus:</code> IDs with 422</td>
+</tr>
+<tr>
+<td>Snapshot picker round-trip</td>
+<td>Save → reload → SonoBus interface ID preserved</td>
+</tr>
+<tr>
+<td>Default-on fresh install</td>
+<td>RPM upgrade enables daemon; idle with 0 bindings (no audio threads, no network egress beyond mDNS)</td>
+</tr>
+<tr>
+<td>UI smoke (all 7 regions)</td>
+<td>Each page renders without console error against a live daemon</td>
+</tr>
+<tr>
+<td>Carbon conformance</td>
+<td>Page-level review against <code>docs/design/CARBON_CONTRIBUTION_REVIEW_CHECKLIST.md</code></td>
+</tr>
+</tbody>
+</table>
+<p>Evidence directory: <code>docs/fit-for-purpose-evidence/&lt;YYYYMMDD&gt;/t2521-sonobus/</code>.</p>
+<hr>
+<h2 id="8-references">8. References</h2>
+<ul>
+<li><code>docs/architecture/AVB_SERVICES.md</code> — T2490/T2496 reference; this doc lifts from it.</li>
+<li><code>docs/architecture/FIRST_CLASS_SERVICES.md</code> — four-services template.</li>
+<li><code>docs/architecture/MIDI_SERVICES.md</code> — T2482 reference implementation (the original template AVB lifted from).</li>
+<li><code>docs/architecture/CONTROLLER_LAYER.md</code> — process-isolation precedent for <code>map2-controller-host</code>; <code>map2-sonobus-transport</code> follows the same crash-isolation pattern.</li>
+<li><code>docs/architecture/LICENSE_COMPATIBILITY.md</code> — AGPLv3 + BSD-3 + GPLv3 compatibility matrix.</li>
+<li><code>docs/api-contract-standards.md</code> — error envelope, operation-ID rules, versioning.</li>
+<li><code>docs/design/CARBON_CONFORMANCE_STANDARD.md</code> — <code>/sonobus</code> workspace conformance.</li>
+<li><code>docs/PROJECT_WORKLIST.md</code> §T2521 — epic entry with sub-task list and locked decisions.</li>
+<li><code>~/.claude/projects/-home-mm-map2-audio/memory/MEMORY.md</code> — user/project memory; T2521 entry to be added.</li>
+<li>AOO upstream: BSD-3 audio-over-OSC protocol, IEM-developed.</li>
+<li>SonoBus upstream: GPLv3, https://sonobus.net/, https://github.com/essej/sonobus.</li>
+</ul>

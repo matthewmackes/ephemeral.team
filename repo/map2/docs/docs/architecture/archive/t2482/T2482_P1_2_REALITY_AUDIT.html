@@ -1,0 +1,197 @@
+<h1 id="t2482-p12-reality-audit-supersedes-iter-39-design-doc-gap-counts">T2482-P1.2 — Reality audit (supersedes iter-39 design-doc gap counts)</h1>
+<p><strong>Date:</strong> 2026-04-30 (iter 61, SHIP loop 7).<br>
+<strong>Supersedes:</strong> <a href="T2482_P1_2_CONTROLLERENGINE_INTEGRATION.md"><code>T2482_P1_2_CONTROLLERENGINE_INTEGRATION.md</code></a> §3.<br>
+<strong>Pattern:</strong> mirrors the iter-41 P1.1 reality audit — the foundation turned out to be more shipped than the design doc claimed.</p>
+<hr>
+<h2 id="whats-already-wired-re-verified-live-2026-04-30">What's already wired (re-verified live, 2026-04-30)</h2>
+<p>The iter-39 design doc's §3 listed 7 integration gaps (A–G). After re-reading <code>juce-engine/Source/ControllerHost/main.cpp</code> (1012 lines, unchanged since iter-39):</p>
+<h3 id="gap-a-request-dispatcher-in-maincpp-mostly-done">Gap A — request dispatcher in <code>main.cpp</code> ✅ MOSTLY DONE</h3>
+<p>The "TODO" comment at <code>main.cpp:59</code> is misleading — it talks about full JSON parsing, not mapping activation. The actual dispatch is already wired for 5 of the 7 IPC envelope types defined in <code>IpcMessages.h</code>:</p>
+<table>
+<thead>
+<tr>
+<th>Envelope</th>
+<th>Status</th>
+<th>Line</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>shutdown</code></td>
+<td>✅ wired</td>
+<td>770</td>
+</tr>
+<tr>
+<td><code>midi_list_ports_request</code></td>
+<td>✅ wired</td>
+<td>780</td>
+</tr>
+<tr>
+<td><code>midi_open_input_request</code></td>
+<td>✅ wired</td>
+<td>791</td>
+</tr>
+<tr>
+<td><code>script_load_request</code></td>
+<td>✅ wired</td>
+<td>853</td>
+</tr>
+<tr>
+<td><code>mapping_activate</code></td>
+<td>✅ wired (calls <code>mapping_engine.loadDescriptor()</code>)</td>
+<td>881–956</td>
+</tr>
+<tr>
+<td><code>mapping_deactivate</code></td>
+<td>❌ not in IPC schema</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>mapping_reload</code></td>
+<td>❌ not in IPC schema</td>
+<td>—</td>
+</tr>
+</tbody>
+</table>
+<p>Real Gap A scope: just the missing 2 envelopes (deactivate + reload). Not "Gap A is unstarted" as iter-39 claimed.</p>
+<h3 id="gap-b-libremidi-mappingengine-end-to-end-partially-wired">Gap B — libremidi → MappingEngine end-to-end ⚠️ PARTIALLY WIRED</h3>
+<p><code>Map2MidiBackend::adapter()</code> exists; <code>LibremidiAdapter</code> is configured to push events into the shm event ring. The <code>Map2MappingEngine</code> has <code>planDispatch()</code> + <code>dispatch()</code>. <strong>What's missing</strong>: the per-event "look up controller_key from libremidi port_id, call planDispatch, dispatch, drain outbound" loop is not in <code>main.cpp</code>. The events flow into the shm ring but no consumer in the host pulls them out and runs them through the mapping engine. JS-side handlers run only when invoked via the existing IPC paths (<code>script_load_request</code>).</p>
+<p>For SHIP loop 7 this is the <strong>biggest remaining gap</strong>. Estimated 2–3 iters of focused C++ work.</p>
+<h3 id="gap-c-outbound-midi-back-loop-partially-wired">Gap C — outbound MIDI back-loop ⚠️ PARTIALLY WIRED</h3>
+<p><code>mapping_engine.drainShortMidi()</code> and <code>drainSysExMidi()</code> are called at <code>main.cpp:608–612</code> (inside the IPC writer loop) — drained outbound bytes get sent BACK to the connected Python client as <code>midi_send_request</code> IPC frames, <strong>not</strong> to a libremidi output port. That's the wrong destination for production: the Python backend is supposed to be a thin client of the host, not the place where outbound MIDI gets routed.</p>
+<p>The real fix: drain into <code>Map2MidiBackend::adapter()</code>'s output port for the matching controller_key. Approximately 1 iter once Gap B is in place.</p>
+<h3 id="gap-d-b5-fixture-round-trip-not-started">Gap D — B5 fixture round-trip ❌ NOT STARTED</h3>
+<p>No <code>tests/test_controller_host_mixxx_b5_golden.py</code> exists. <code>device-packs/_mixx-imports/</code> does have NI Maschine MK1 fixtures imported from Mixxx but no recorded ground-truth ControllerEngine output to compare against.</p>
+<p>This is the integration-proof gate. Two-iter shape: iter to record baseline, iter to write the comparator.</p>
+<h3 id="gap-e-hot-reload-per-controller-isolation-needs-design-verification">Gap E — hot-reload + per-controller isolation ⚠️ NEEDS DESIGN VERIFICATION</h3>
+<p><code>Map2MappingEngine::loadDescriptor</code> overwrites the descriptor for a controller_key and <code>mapping_engine.js()</code> is a single QuickJS context. Loading two descriptors for two controllers can cross-contaminate global state because both controllers' JS evaluates against the same global object. Per the iter-39 design, the recommended fix is IIFE wrapping at descriptor-load time — small change, high impact.</p>
+<h3 id="gap-f-ipc-schema-completeness-not-wired">Gap F — IPC schema completeness ❌ NOT WIRED</h3>
+<p>The 4 missing envelopes from the iter-39 design:<br>
+- <code>MAPPING_DEACTIVATE(controller_key)</code> — Python schema MISSING + C++ struct MISSING<br>
+- <code>MAPPING_RELOAD(controller_key, descriptor)</code> — Python schema MISSING + C++ struct MISSING<br>
+- <code>EVENT_FEEDBACK(controller_key, ...)</code> — Python schema MISSING + C++ struct MISSING<br>
+- <code>CONTROLLER_LIST</code> / <code>CONTROLLER_STATUS</code> — Python schema MISSING + C++ struct MISSING</p>
+<p>Iter 62 (Python schemas) + iter 63 (C++ structs + sync test) covers Gap F.1 and F.2 minus <code>CONTROLLER_LIST</code>/<code>STATUS</code> (queued post-loop-7).</p>
+<h3 id="gap-g-mixxx-xml-reader-retirement-already-decided">Gap G — Mixxx XML reader retirement ✅ ALREADY DECIDED</h3>
+<p>The C++ ControllerHost source contains no XML reader; iter-39's "delete it if it exists" is a no-op. Python owns conversion via <code>device-packs/_mixx-imports/</code> (offline, one-shot). Gap G is closed.</p>
+<hr>
+<h2 id="revised-p12-timeline">Revised P1.2 timeline</h2>
+<table>
+<thead>
+<tr>
+<th>Phase</th>
+<th>iter-39 estimate</th>
+<th>Revised</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Gap A request dispatcher (deactivate + reload)</td>
+<td>3 days</td>
+<td>2 iters (62-63 IPC + 64 wire)</td>
+<td>pending</td>
+</tr>
+<tr>
+<td>Gap B libremidi → MappingEngine</td>
+<td>1 week</td>
+<td>2 iters (post-loop-7)</td>
+<td>DEFERRED</td>
+</tr>
+<tr>
+<td>Gap C outbound back-loop</td>
+<td>3 days</td>
+<td>1 iter (post-loop-7)</td>
+<td>DEFERRED — depends on B</td>
+</tr>
+<tr>
+<td>Gap D B5 golden test</td>
+<td>1 week</td>
+<td>3 iters (65-67)</td>
+<td>pending</td>
+</tr>
+<tr>
+<td>Gap E hot-reload + isolation</td>
+<td>1 week</td>
+<td>1 iter (68)</td>
+<td>pending</td>
+</tr>
+<tr>
+<td>Gap F IPC schema completeness</td>
+<td>(not estimated)</td>
+<td>2 iters (62-63) — same as A</td>
+<td>pending</td>
+</tr>
+<tr>
+<td>Gap G XML reader retirement</td>
+<td>(not estimated)</td>
+<td>DONE</td>
+<td>closed</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Total remaining for full P1.2</strong>: ~7 iters of code work + 1 of latency measurement = 8 iters. Loop 7 ships <strong>iter 62-69 (8 iters)</strong> = the full P1.2 implementation modulo Gaps B+C which are deeper C++ work and ship in loop 8.</p>
+<p>This re-audit cuts the iter-39 "~3 weeks" estimate in half — most of the surface was already done; the gap was the audit's accuracy, not the implementation status.</p>
+<hr>
+<h2 id="loop-7-plan-revised-based-on-this-audit">Loop 7 plan (revised based on this audit)</h2>
+<table>
+<thead>
+<tr>
+<th>Iter</th>
+<th>Goal</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>61</td>
+<td>THIS DOC. Re-audit identifying actually-shipped surface vs iter-39 design doc.</td>
+</tr>
+<tr>
+<td>62</td>
+<td>Gap F.1 — Python IPC envelopes for <code>MAPPING_DEACTIVATE</code>, <code>MAPPING_RELOAD</code>, <code>EVENT_FEEDBACK</code></td>
+</tr>
+<tr>
+<td>63</td>
+<td>Gap F.2 — C++ IPC mirror structs + schema-sync test + <code>IpcMessages.h</code> documentation</td>
+</tr>
+<tr>
+<td>64</td>
+<td>Gap A — wire the 2 new envelopes into <code>main.cpp</code> dispatcher</td>
+</tr>
+<tr>
+<td>65</td>
+<td>B5 fixture prep — pick the canonical Mixxx XML mapping; record baseline ControllerEngine trace</td>
+</tr>
+<tr>
+<td>66</td>
+<td>B5 round-trip skeleton — <code>tests/test_controller_host_mixxx_b5_golden.py</code> shell</td>
+</tr>
+<tr>
+<td>67</td>
+<td>B5 byte-equal — ground truth comparator + iterate on shim gaps until green</td>
+</tr>
+<tr>
+<td>68</td>
+<td>Gap E — IIFE descriptor-load wrap + per-controller isolation tests</td>
+</tr>
+<tr>
+<td>69</td>
+<td>Audio-thread engine-side latency measurement (deferred Gap C from iter 50)</td>
+</tr>
+<tr>
+<td>70</td>
+<td>SHIP loop 7 roll-up + Phase 3 readiness gate v4</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Deferred to SHIP loop 8</strong> (the deepest C++ surface): Gap B (libremidi → MappingEngine end-to-end loop in <code>main.cpp</code>) + Gap C (outbound back-loop to libremidi instead of IPC frame). Both depend on the iter-69 latency measurement informing how the loop should be shaped.</p>
+<hr>
+<h2 id="cross-references">Cross-references</h2>
+<ul>
+<li>iter-39 design doc: <a href="T2482_P1_2_CONTROLLERENGINE_INTEGRATION.md"><code>T2482_P1_2_CONTROLLERENGINE_INTEGRATION.md</code></a>. The audit version above the line in §1 there should now read "supersedes — see T2482_P1_2_REALITY_AUDIT.md for current state."</li>
+<li>iter-41 P1.1 audit: <a href="T2482_P1_1_REALITY_AUDIT.md"><code>T2482_P1_1_REALITY_AUDIT.md</code></a>. Same shape — the iter-50/iter-60 SHIP loops then implemented from the realistic baseline.</li>
+<li><code>juce-engine/Source/ControllerHost/main.cpp</code> lines 770/780/791/853/881 — already-wired IPC dispatch.</li>
+<li><code>juce-engine/Source/ControllerHost/MappingEngine/Map2MappingEngine.{h,cpp}</code> — engine surface already complete.</li>
+<li><code>app/schemas/controller_host.py</code> — Python IPC schemas; iter 62 adds the 3 missing envelopes.</li>
+<li><code>juce-engine/Source/ControllerHost/IpcMessages.h</code> — C++ struct mirrors; iter 63 adds the 3 missing structs + sync test.</li>
+</ul>

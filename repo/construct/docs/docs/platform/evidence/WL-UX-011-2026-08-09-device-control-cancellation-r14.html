@@ -1,0 +1,38 @@
+<h1 id="wl-ux-011-fail-closed-pending-device-control-cancellation">WL-UX-011 — fail-closed pending device-control cancellation</h1>
+<p>Date: 2026-08-09</p>
+<h2 id="implemented">Implemented</h2>
+<ul>
+<li>The Device Manager retains the exact dispatched request, renders a pending-operation banner, and offers <strong>Cancel pending</strong>.</li>
+<li>While that exact request is retained, a second device mutation is refused and no second queue record is written, so dispatch cannot replace the identity being polled or cancelled.</li>
+<li>Cancellation is a typed, exact-body-authorized envelope with a unique cancellation id and the original request id, operation, device identity, provider host, provider generation, and requesting seat.</li>
+<li>Cancellation ids and host/request path components are bounded and character-allowlisted; cancellation has no command or free-form execution-path field.</li>
+<li>The provider authorizes the cancellation before atomically renaming and removing the exact queued request. That rename is the cancellation linearization point: once the ordinary executor has claimed an operation, cancellation returns <code>NotPending</code> under the cancellation id and cannot report the original operation as cancelled.</li>
+<li>Terminal results carry a typed <code>Succeeded</code>, <code>Failed</code>, <code>Cancelled</code>, or <code>NotPending</code> outcome. Every cancellation attempt is appended to the existing hash-chain admin-action audit plane.</li>
+<li>Rejected or late cancellation results use the cancellation id, preventing an unsigned or stale cancellation marker from replacing the authoritative execution result for the original request.</li>
+<li>Pending UI state retains the cancellation request id independently. It polls both ids: <code>Cancelled</code> under the original id terminates the operation, while <code>NotPending</code>/<code>Failed</code> under the cancellation id surfaces a warning, clears only the cancellation-in-flight display, and continues waiting for the original terminal result.</li>
+<li>All newly public cancellation-envelope fields and terminal-outcome variants have API documentation; the initial <code>missing_docs</code> warnings for this API were corrected.</li>
+</ul>
+<h2 id="focused-bigboy-verification">Focused BigBoy verification</h2>
+<p>Host: <code>172.20.0.130</code> (BigBoy)</p>
+<p>Slot: <code>ux011-device-cancel-r1</code></p>
+<ul>
+<li><code>cargo test -p mackes-mesh-types device_control::tests::cancellation_claim_is_exact_and_only_succeeds_while_pending -- --exact --nocapture</code></li>
+<li>PASS: 1 passed, 0 failed, 492 filtered out.</li>
+<li><code>cargo test -p mackesd --lib --features async-services workers::device_control::tests::signed_exact_cancellation_claims_only_a_still_pending_request_and_is_audited -- --exact --nocapture</code></li>
+<li>PASS: 1 passed, 0 failed, 4384 filtered out.</li>
+<li><code>cargo test -p mde-shell-egui device_manager::tests::dispatch_to_a_fresh_host_writes_the_request_to_the_targets_replicated_dir -- --exact --nocapture</code></li>
+<li>PASS: 1 passed, 0 failed, 1499 filtered out.</li>
+<li><code>cargo test -p mde-shell-egui device_manager::tests::pending_control_cancel_is_signed_and_bound_to_the_exact_dispatched_request -- --exact --nocapture</code></li>
+<li>PASS: 1 passed, 0 failed, 1500 filtered out.</li>
+<li><code>cargo test -p mde-shell-egui device_manager::tests::a_second_device_mutation_cannot_replace_the_retained_pending_identity -- --exact --nocapture</code></li>
+<li>PASS: 1 passed, 0 failed, 1502 filtered out.</li>
+<li><code>cargo test -p mde-shell-egui device_manager::tests::cancellation_refusal_clears_only_its_id_then_original_result_terminates_pending -- --exact --nocapture</code></li>
+<li>PASS: 1 passed, 0 failed, 1502 filtered out.</li>
+<li>Focused total recorded here: 6 tests passed, 0 failed across six exact invocations.</li>
+<li>Changed Rust files were formatted individually with farm-host <code>rustfmt --edition 2021</code>.</li>
+</ul>
+<h2 id="remaining-boundary">Remaining boundary</h2>
+<ul>
+<li>Cancellation is intentionally pending-only. Once the provider has claimed an operation for execution, there is no safe generic rollback for sysfs writes or fixed hardware commands; the UI waits for and reports the original typed terminal result.</li>
+<li>No broad suite was run. Existing unrelated workspace warnings remain outside this lane; no new <code>missing_docs</code> warning remains on the cancellation API.</li>
+</ul>

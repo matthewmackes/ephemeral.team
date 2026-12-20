@@ -1,0 +1,276 @@
+<h1 id="meloaudio-midi-commander-firmware-reference">MeloAudio MIDI Commander — Firmware Reference</h1>
+<p><strong>Subtask:</strong> T2459-H3-CFG (Commander Configurator)<br>
+<strong>Last updated:</strong> 2026-05-07</p>
+<p>This document is the canonical operator reference for which firmware can run on a MeloAudio MIDI Commander, how to switch between them, and how to recover from a bad flash.</p>
+<hr>
+<h2 id="tldr">TL;DR</h2>
+<table>
+<thead>
+<tr>
+<th>Firmware</th>
+<th>Source</th>
+<th>CC mappings</th>
+<th>MAP2 path</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Stock</strong></td>
+<td>MeloAudio (factory)</td>
+<td>Hardcoded per-mode; switch modes via boot-time button combos</td>
+<td>Run the <strong>Discovery Wizard</strong> in MAP2 to capture per-installation CCs</td>
+</tr>
+<tr>
+<td><strong>Custom (harvie256)</strong></td>
+<td><a href="https://github.com/harvie256/midi-commander-custom">github.com/harvie256/midi-commander-custom</a> (MIT)</td>
+<td>Fully configurable via SysEx</td>
+<td>Run <strong>Install Custom Firmware</strong> then <strong>Push MAP2 Canonical Config</strong></td>
+</tr>
+</tbody>
+</table>
+<p>MAP2 supports both. The Discovery Wizard is recommended for operators who don't want to flash anything; the custom firmware path is for operators who want bit-identical setups across MAP2 benches.</p>
+<hr>
+<h2 id="stock-firmware">Stock firmware</h2>
+<h3 id="what-it-is">What it is</h3>
+<p>The factory firmware that ships on every MeloAudio MIDI Commander. Identifies itself over USB as:</p>
+<pre><code>idVendor       0x2EEE  MeloAudio
+idProduct      0x0301
+iManufacturer  MeloAudio
+iProduct       TSMIDI2.0
+</code></pre>
+<h3 id="mode-switching">Mode switching</h3>
+<p>Stock firmware has multiple <strong>modes</strong>, each with its own CC/PC mapping. The operator switches modes by <strong>holding specific footswitch combinations while powering the device on</strong> (USB hot-plug counts as power-on).</p>
+<p>Per the <a href="https://medias.audiofanzine.com/files/ts-midi-manual-482144.pdf">MeloAudio user manual (PDF)</a>, the modes include:</p>
+<table>
+<thead>
+<tr>
+<th>Mode</th>
+<th>Boot combo</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Standard / Generic</td>
+<td>(default — no combo held)</td>
+<td>Generic CC/PC layout</td>
+</tr>
+<tr>
+<td>Axe-Fx II</td>
+<td>varies — see manual</td>
+<td>Fractal Axe-Fx II preset/scene/IA layout</td>
+</tr>
+<tr>
+<td>Axe-Fx III</td>
+<td>varies — see manual</td>
+<td>Fractal Axe-Fx III preset/scene/IA layout</td>
+</tr>
+<tr>
+<td>Helix</td>
+<td>varies — see manual</td>
+<td>Line 6 Helix preset/snapshot layout</td>
+</tr>
+<tr>
+<td>GT-1000</td>
+<td>varies — see manual</td>
+<td>Boss GT-1000 layout</td>
+</tr>
+</tbody>
+</table>
+<p>Each mode emits a different set of CC numbers. <strong>CCs are not user-configurable</strong> — the operator can't change CC 24 → CC 80 in stock firmware.</p>
+<p>This is why MAP2 ships the <strong>Discovery Wizard</strong>: rather than guessing which mode the operator is in (or insisting they switch to a "MAP2 canonical" mode that doesn't exist), MAP2 prompts the operator to press each control once, captures whatever CC the device emits, and saves the binding as a per-installation override.</p>
+<h3 id="cc-drift-example">CC drift example</h3>
+<p>The 2026-05-07 HIL bench session captured the following on one operator's device, which was apparently in Axe-Fx III mode:</p>
+<table>
+<thead>
+<tr>
+<th>Control</th>
+<th>CC# emitted</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Top switch 1</td>
+<td>CC 24</td>
+</tr>
+<tr>
+<td>Top switch 2</td>
+<td>CC 25</td>
+</tr>
+<tr>
+<td>Top switch 3</td>
+<td>CC 22</td>
+</tr>
+<tr>
+<td>Top switch 4</td>
+<td>CC 26</td>
+</tr>
+<tr>
+<td>Bottom A-D</td>
+<td>PC 0-3</td>
+</tr>
+<tr>
+<td>Expression pedal 1</td>
+<td>CC 4</td>
+</tr>
+<tr>
+<td>Expression pedal 2</td>
+<td>CC 7</td>
+</tr>
+</tbody>
+</table>
+<p>A different operator in Helix mode would emit a different set. MAP2's <code>device-packs/meloaudio/profiles/midi-commander.midi.yaml</code> documents the design-intent CC mapping (CC 80/81/82/14 + CC 7/1) but operators on stock firmware override that with whatever their device actually emits.</p>
+<hr>
+<h2 id="custom-firmware-harvie256">Custom firmware (harvie256)</h2>
+<h3 id="what-it-is_1">What it is</h3>
+<p><a href="https://github.com/harvie256/midi-commander-custom">harvie256/midi-commander-custom</a> is an MIT-licensed open-source firmware that replaces the stock firmware on the same STM32 MCU. Once installed, the device:</p>
+<ul>
+<li>Identifies itself with an <code>iProduct</code> string containing <strong>STM</strong> (e.g., "STM32 Customisable Midi Foot Controller")</li>
+<li>Reuses the MeloAudio USB vendor/product IDs (no need to re-register a different USB ID)</li>
+<li>Accepts a <strong>SysEx configuration protocol</strong> for runtime config push:</li>
+<li>Manufacturer ID: <code>0x7D</code> (non-commercial / educational reserved by the MMA)</li>
+<li><code>ERASE_FLASH = 52</code>, <code>WRITE_FLASH = 54</code>, <code>RESET = 60</code></li>
+<li>Operator pushes a CSV-encoded config; MAP2 packs it into 16-byte SysEx chunks; device writes to flash; reboots</li>
+<li>Supports up to <strong>10 MIDI commands per button per bank</strong>, multiple banks, full CC/PC/Note/Pitch-Bend with toggle/momentary/timed modes</li>
+</ul>
+<h3 id="install-path">Install path</h3>
+<p>The MAP2 Configurator UI orchestrates:</p>
+<ol>
+<li><strong>Operator clicks "Install Custom Firmware"</strong> in the MeloAudio Commander page (under MIDI Services)</li>
+<li><strong>MAP2 prompts the operator to enter DFU mode</strong><br>
+   * Hold the footswitch combo specified by the harvie256 README at power-on<br>
+   * The device's USB ID switches to <code>0483:DF11</code> (STM32 ROM bootloader)<br>
+   * MAP2's detection module surfaces <code>firmware_kind=dfu_bootloader</code></li>
+<li><strong>MAP2 invokes <code>dfu-util</code></strong> with the bundled <code>harvie256-vN.M.dfu</code> binary at <code>device-packs/meloaudio/firmware/</code></li>
+<li><strong>Operator power-cycles the device</strong> (unplug + replug USB) to exit DFU mode</li>
+<li><strong>MAP2 detects <code>firmware_kind=custom</code></strong> and the "Push MAP2 Canonical Config" button becomes available</li>
+<li><strong>Operator clicks Push Canonical Config</strong> → MAP2 SysEx-pushes the canonical profile → device emits CCs MAP2 expects bit-identically across operators</li>
+</ol>
+<h3 id="risks-disclaimers">Risks / disclaimers</h3>
+<ul>
+<li><strong>Voids warranty.</strong> MeloAudio's warranty doesn't cover devices flashed with third-party firmware.</li>
+<li><strong>Bricking risk is low but non-zero.</strong> The STM32 ROM bootloader is hardware (mask ROM) — even a botched flash can be recovered via DFU. But a lost / damaged DFU button combo could leave the device in a bad state. Document the recovery path before starting.</li>
+<li><strong>Re-flashing back to stock is non-trivial.</strong> See "Restore to stock firmware" below.</li>
+</ul>
+<h3 id="license-attribution">License + attribution</h3>
+<p>harvie256's firmware is MIT-licensed. MAP2 ships:</p>
+<ul>
+<li>The <code>.dfu</code> binary at <code>device-packs/meloaudio/firmware/harvie256-vN.M.dfu</code> (TBD in Phase 4)</li>
+<li>The MIT LICENSE at <code>device-packs/meloaudio/firmware/LICENSE-harvie256.md</code> (TBD in Phase 4)</li>
+<li>This documentation linking back to the upstream project</li>
+</ul>
+<p>The Python <code>cmdBinaryPacker</code> and <code>settingsBinaryPacker</code> modules from harvie256's repo are <strong>ported</strong> into MAP2 (Phase 3) under <code>app/services/devices/meloaudio/sysex_packer.py</code> with header attribution preserving the MIT license. The port is necessary because MAP2's controller-host architecture expects the SysEx writer to live in-process, not as an external Python script.</p>
+<hr>
+<h2 id="restore-to-stock-firmware">Restore to stock firmware</h2>
+<p><strong>MeloAudio does not publish stock firmware binaries.</strong> The harvie256 README includes a partial backup of stock firmware in <code>backup/</code>, but its completeness for full restoration is operator-verifiable only.</p>
+<h3 id="recommended-path">Recommended path</h3>
+<ol>
+<li><strong>Contact MeloAudio support</strong> at <a href="https://meloaudio.com/community/champ/forums">https://meloaudio.com/community/champ/forums</a> and request the stock firmware <code>.dfu</code> for your device's serial number.<br>
+   - Provide the device's iSerial (visible via <code>lsusb -v -d 2eee:0301 | grep iSerial</code>).<br>
+   - State the firmware version (<code>bcdDevice</code> field) you'd like to restore to (default: latest production version).</li>
+<li><strong>Once you receive the <code>.dfu</code> from MeloAudio</strong>, enter DFU mode (same boot combo as for the harvie256 flash) and run:</li>
+</ol>
+<p><code>bash
+   dfu-util -a 0 -s 0x08000000:leave -D &lt;stock-firmware&gt;.dfu</code></p>
+<ol start="3">
+<li><strong>Power-cycle</strong> the device. It should re-enumerate as <code>iProduct="TSMIDI2.0"</code> (stock identifier).</li>
+<li><strong>Verify</strong> with <code>lsusb -v -d 2eee:0301</code> — the iProduct field should show <code>TSMIDI2.0</code>.</li>
+</ol>
+<h3 id="alternative-community-archived-backups">Alternative: community-archived backups</h3>
+<p>The harvie256 repository's <code>backup/</code> folder may contain a stock firmware dump (operator-uploaded). Use at your own risk — community dumps may be from older firmware versions or non-standard regional variants. Always prefer a vendor-supplied <code>.dfu</code> when possible.</p>
+<h3 id="what-map2-does-on-restore-to-stock">What MAP2 does on restore-to-stock</h3>
+<ol>
+<li>The detection module starts surfacing <code>firmware_kind=stock</code> again.</li>
+<li>The Configurator UI hides the "Push MAP2 Canonical Config" button (no longer applicable).</li>
+<li>The Discovery Wizard is re-enabled — operator can re-run discovery to capture the stock firmware's actual CCs.</li>
+<li>Any previously-saved per-installation override at <code>~/.map2/devices/meloaudio-commander-discovered.yaml</code> is preserved; the operator can keep using it OR delete it to let the device-pack defaults apply.</li>
+</ol>
+<h3 id="whats-not-in-scope">What's NOT in scope</h3>
+<ul>
+<li>MAP2 does not bundle stock firmware (license — MeloAudio's binary isn't public-redistributable)</li>
+<li>MAP2 does not auto-detect stock firmware corruption</li>
+<li>One-click restore is not possible without a vendor-supplied <code>.dfu</code></li>
+</ul>
+<hr>
+<h2 id="discovery-wizard-stock-firmware-path">Discovery Wizard (stock firmware path)</h2>
+<h3 id="how-it-works">How it works</h3>
+<p>The Discovery Wizard subscribes directly to the kernel ALSA sequencer client for the Commander (typically client 32:0; sub-port name <code>TSMIDI2.0 MIDI 1</code>). For each step in a 12-control prompt sequence (top 1-4, bottom A-D, expression 1-2, bank up/down), the wizard:</p>
+<ol>
+<li>Prompts the operator: "Press top switch 1 now."</li>
+<li>Captures the next non-trivial MIDI message that arrives.</li>
+<li>Records the binding <code>CommanderControl.TOP_1 → (status=0xB0, midino=24, channel=1)</code> in memory.</li>
+<li>Advances to the next prompt.</li>
+<li>After all 12 prompts (or operator-skipped prompts), saves the captured bindings to <code>~/.map2/devices/meloaudio-commander-discovered.yaml</code>.</li>
+</ol>
+<h3 id="why-it-subscribes-directly-to-alsa-seq-not-via-libremidi">Why it subscribes directly to ALSA seq (not via libremidi)</h3>
+<p>PipeWire 1.4.10's UMP-MIDI2 ALSA seq clients (clients 142 + 143) don't auto-bridge legacy <code>[type=kernel]</code> MIDI 1.0 clients to JACK MIDI ports. The platform's normal MIDI flow goes USB → ALSA seq → PipeWire JACK MIDI bridge → libremidi → controller-host, but the bridge step doesn't fire for MIDI 1.0 kernel clients. Direct ALSA-seq subscription bypasses this gap.</p>
+<p>This is filed as a separate platform issue (T2459-H7-PW-UMP) under the parent T2459-H epic. When that issue is resolved, the discovery wizard could move to libremidi for consistency, but the direct-ALSA path is a perfectly serviceable production path in the meantime.</p>
+<h3 id="override-file-format">Override file format</h3>
+<p>The override is YAML at <code>~/.map2/devices/meloaudio-commander-discovered.yaml</code>. Example:</p>
+<pre><code class="language-yaml">schema_version: 1
+device: meloaudio_midi_commander
+captured_at_utc: &quot;2026-05-07T15:00:00+00:00&quot;
+device_serial: &quot;000000000000011&quot;
+notes: &quot;Stock firmware, Axe-Fx III mode&quot;
+bindings:
+  top_1:
+    status: &quot;0xB0&quot;
+    midino: 24
+    channel: 1
+    raw_value: 127
+  top_2:
+    status: &quot;0xB0&quot;
+    midino: 25
+    channel: 1
+    raw_value: 127
+  top_3:
+    status: &quot;0xB0&quot;
+    midino: 22
+    channel: 1
+    raw_value: 127
+  top_4:
+    status: &quot;0xB0&quot;
+    midino: 26
+    channel: 1
+    raw_value: 127
+  bottom_a:
+    status: &quot;0xC0&quot;
+    midino: 0
+    channel: 1
+  bottom_b:
+    status: &quot;0xC0&quot;
+    midino: 1
+    channel: 1
+  bottom_c:
+    status: &quot;0xC0&quot;
+    midino: 2
+    channel: 1
+  bottom_d:
+    status: &quot;0xC0&quot;
+    midino: 3
+    channel: 1
+  expression_1:
+    status: &quot;0xB0&quot;
+    midino: 4
+    channel: 1
+    raw_value: 13
+  expression_2:
+    status: &quot;0xB0&quot;
+    midino: 7
+    channel: 1
+    raw_value: 68
+</code></pre>
+<p>The format is human-readable so operators can hand-edit it if a single binding changes (e.g., they re-mapped one footswitch using stock firmware's mode-switch combos).</p>
+<h3 id="when-the-override-is-used">When the override is used</h3>
+<p>At runtime, MAP2 loads the device-pack profile (<code>device-packs/meloaudio/profiles/midi-commander.midi.yaml</code>) AND the override (if present). The override's <code>bindings</code> table shadows the device-pack's <code>controls</code> table on a per-control basis — only the controls that have an override entry are remapped; controls without an override entry use the device-pack default.</p>
+<p>This means an operator can override JUST top switch 1 without disturbing the rest of the profile, and an operator who hasn't run the wizard at all sees the device-pack defaults (which match the design-intent / canonical mapping that the harvie256 firmware path produces).</p>
+<hr>
+<h2 id="see-also">See also</h2>
+<ul>
+<li><code>docs/midi/MELOAUDIO_COMMANDER_CONFIGURATOR.md</code> — UI architecture (TBD in Phase 5)</li>
+<li><code>docs/architecture/MIDI_BACKEND.md</code> — overall T2459-H controller-host architecture</li>
+<li><code>device-packs/meloaudio/profiles/midi-commander.midi.yaml</code> — canonical profile</li>
+<li><code>device-packs/meloaudio/scripts/commander.js</code> — JS dispatch script</li>
+<li><code>app/services/devices/meloaudio/commander_detection.py</code> — Phase 1 detection module</li>
+<li><code>app/services/devices/meloaudio/commander_discovery.py</code> — Phase 2 wizard orchestrator</li>
+</ul>

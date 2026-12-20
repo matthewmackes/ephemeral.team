@@ -1,0 +1,189 @@
+<h1 id="historical-superseded-112-branch-reconciliation">HISTORICAL / SUPERSEDED — 11.2 branch reconciliation</h1>
+<p>This document records a completed pre-Construct branch reconciliation. It is<br>
+not an active worklist or architecture source; XCP lifecycle, LizardFS, and the<br>
+three-role model referenced below are retired.</p>
+<h1 id="reconciliation-working-spec-master-farm-autoscale-plan-1120">Reconciliation working spec (master → farm-autoscale-plan, → 11.2.0)</h1>
+<blockquote>
+<p>Auto-generated 2026-06-29 by the divergence-mapping workflow (8 subsystem agents + synthesis).<br>
+This is the execution spec for unifying the two divergent lines. See POSTMORTEM-line-divergence.md for WHY.</p>
+</blockquote>
+<h1 id="mcnf-branch-reconciliation-plan-originmaster-originfarm-autoscale-plan">MCNF Branch Reconciliation Plan — origin/master → origin/farm-autoscale-plan</h1>
+<h2 id="1-recommended-strategy-base-on-canonical-port-extras-not-a-bidirectional-merge">1. RECOMMENDED STRATEGY: base-on-canonical + port-extras (NOT a bidirectional merge)</h2>
+<p>Take <code>origin/farm-autoscale-plan</code> (11.1.0, fleet-proven at 11.0.14) as the trunk wholesale, then cherry-port a small, explicit set of master-unique features. Do <strong>not</strong> attempt a 3-way / bidirectional merge.</p>
+<p>Why this is strictly lower-risk:<br>
+- <strong>Master is a pre-SUBSTRATE-V2 fork.</strong> It still carries the dead LizardFS plane in 7 of 8 subsystems. A line-merge would silently resurrect LizardFS (the retired FUSE wedged-mount failure class) onto the live fleet.<br>
+- <strong>A naive "take master" on three files is actively dangerous and silent:</strong> <code>mackes-mesh-types/src/ddns.rs</code> (deletes the leak-proof DNS reconcile core + kill-switch sentinel), <code>mackesd/src/ca/sign.rs</code> (reverts the live-caught MULTI-LH-IP-ALLOC collision fix), <code>packaging/repo/RPM-GPG-KEY-magic-mesh</code> (reverts the RSA-4096 subkey → breaks Fedora 43 signing).<br>
+- <strong>The big diffs don't merge cleanly anyway:</strong> <code>bin/mackesd.rs</code> (~2163-line diff), <code>datacenter.rs</code> (3432 vs 2422), <code>home.rs</code>/Front Door launcher fork. These must be taken as canonical-whole, not line-merged.<br>
+- Master's genuine new value is narrow and well-localized — it ports far more safely as deliberate grafts than as merge resolutions.</p>
+<hr>
+<h2 id="2-the-port-list-master-unique-work-worth-bringing-onto-canonical">2. THE PORT LIST (master-unique work worth bringing onto canonical)</h2>
+<h3 id="a-clean-ports-additive-lowno-conflict">A. Clean ports (additive, low/no conflict)</h3>
+<table>
+<thead>
+<tr>
+<th>Feature</th>
+<th>Files</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>XPA-7 clone self-enroll (cloud-init join seed)</td>
+<td><code>mackes-xcp/src/lib.rs</code> (build_join_seed / mackesd_join_argv)</td>
+<td>Pure, additive</td>
+</tr>
+<tr>
+<td>DDNS published-state model</td>
+<td><code>mackes-mesh-types/src/ddns.rs</code> (PublishedRecord/DdnsPublished/load_published)</td>
+<td>Confirmed non-colliding; grafts on top of canonical decision engine</td>
+</tr>
+<tr>
+<td>VPN-GW-6 published exit state</td>
+<td><code>mackes-mesh-types/src/vpn.rs</code> (TunnelExit/VpnExitState/exit_state_*)</td>
+<td>Take ONLY this block — leave out master's RouteScope/EgressRoute</td>
+</tr>
+<tr>
+<td>Tofu prod-arm gate + run-log</td>
+<td><code>ipc/dc_common.rs</code> (new), <code>ipc/tofu.rs</code> (tofu-arm, tofu-runlog)</td>
+<td>tofu.rs ACTION_VERBS 4→6; additive</td>
+</tr>
+<tr>
+<td>ipc DDNS list-records + sync-now</td>
+<td><code>ipc/ddns.rs</code></td>
+<td>Keep ALONGSIDE canonical's record-status, don't replace it</td>
+</tr>
+<tr>
+<td>vm-bulk + vm-resume</td>
+<td><code>ipc/datacenter.rs</code></td>
+<td>Re-pin onto canonical dispatcher</td>
+</tr>
+<tr>
+<td>MEDIA-9 ingest helper</td>
+<td><code>install-helpers/mcnf-music-ingest.sh</code></td>
+<td>Reuses canonical's setup-media-navidrome creds; clean</td>
+</tr>
+<tr>
+<td>DATACENTER-22 GPU passthrough</td>
+<td><code>install-helpers/setup-workstation-passthrough.sh</code></td>
+<td>Additive; flag hardware-unverified</td>
+</tr>
+<tr>
+<td>ABOUT-OSS page + 7 logos</td>
+<td><code>mde-workbench/src/panels/about.rs</code>, <code>assets/oss/*.svg</code></td>
+<td>Self-contained</td>
+</tr>
+<tr>
+<td>NotifyCenter autostart</td>
+<td><code>packaging/autostart/org.magicmesh.NotifyCenter.desktop</code></td>
+<td>Verify <code>mde-notify-center</code> binary name matches canonical first</td>
+</tr>
+<tr>
+<td>DRAIN-7 governance paragraph</td>
+<td><code>AI_GOVERNANCE.md</code></td>
+<td>Documents a guard canonical already ships in code</td>
+</tr>
+<tr>
+<td>MEDIA-9 doc section</td>
+<td><code>docs/design/media-lighthouse.md</code></td>
+<td>Append; gate on the ingest helper landing</td>
+</tr>
+</tbody>
+</table>
+<h3 id="b-ports-requiring-conflict-resolution-re-expression">B. Ports requiring conflict resolution / re-expression</h3>
+<table>
+<thead>
+<tr>
+<th>Feature</th>
+<th>Files</th>
+<th>Resolution required</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>XPA-4 clone VIF-MAC reset</td>
+<td><code>mackes-xcp/src/lib.rs</code> (reset_vif_macs, mac_for_clone, VifInfo)</td>
+<td>Adds a <code>Hypervisor::reset_vif_macs</code> <strong>trait method</strong> → every impl + mock must implement it. Also reconcile rename <code>argv_set_memory</code>→<code>argv_memory_set</code> touching <code>workers/xcp_provision.rs</code></td>
+</tr>
+<tr>
+<td>L1043 bus consumer-cursor retention safety</td>
+<td><code>mde-bus/migrations/0001_init.sql</code> (consumer_cursors), <code>mde-bus/src/retention.rs</code>, <code>correlate.rs</code></td>
+<td>Additive migration on top of canonical's LARGER retention.rs; reconcile alongside correlate.rs/publisher.rs divergence</td>
+</tr>
+<tr>
+<td>KeyedListReveal motion primitive</td>
+<td><code>mde-theme/src/animation.rs</code> + per-panel wiring</td>
+<td>Port the struct cleanly; <strong>per-panel wiring needs per-panel review</strong> (panels heavily diverged/ahead on canonical). KEEP canonical's <code>mde-theme/src/hue.rs</code> (master deleted it)</td>
+</tr>
+<tr>
+<td>DATACENTER-23 dr-ca-backup + dr-rebirth</td>
+<td><code>ipc/host_ops.rs</code> verbs + <code>dc_rbac</code> gating</td>
+<td>Port the panel-reachable verbs but <strong>re-point them at canonical's DR v2 scripts</strong> (<code>dr-ca-bundle.sh</code>/<code>dr-reconstitute.sh</code>), NOT master's redundant scripts (see DROP). Cross-subsystem</td>
+</tr>
+<tr>
+<td>DRAIN-4 <code>--readiness</code> preflight</td>
+<td><code>install-helpers/farm-reconciler.sh</code></td>
+<td>Graft the subcommand onto canonical's body; adapt to the XAPI :443 + etcd-durable gate — do NOT bring master's reverted XO-websocket apply_gate</td>
+</tr>
+<tr>
+<td>XEN-194 4th build pool</td>
+<td><code>infra/tofu/xen-xapi/providers.tf</code> (x194 alias), <code>infra/tofu/main.tf</code> (dom0 entry), <code>infra/ansible/inventory.ini</code></td>
+<td>Provider alias + dom0 entry + inventory port verbatim. <strong>Re-express the VM as a <code>local.dom0</code> entry in the 225-line for_each model — do NOT cherry-pick master's <code>build-vms.tf</code></strong> (see hotspots)</td>
+</tr>
+<tr>
+<td>DDNS-EGRESS-5 worker improvements</td>
+<td><code>workers/ddns.rs</code></td>
+<td>Base on canonical; graft sync-nudge + stdin-token + on_down-sentinel only (reconcile TunnelReport vs VpnExitState source model first)</td>
+</tr>
+</tbody>
+</table>
+<h3 id="c-needs_review-operator-decision-before-porting">C. NEEDS_REVIEW — operator decision before porting</h3>
+<ul>
+<li><strong>Two-role RBAC + tamper-evident audit</strong> (<code>ipc/dc_rbac.rs</code>, 682 lines): canonical deliberately rescoped DATACENTER-7 to a <code>confirm:true</code> single-operator flat-trust model. Only port if multi-principal access is actually wanted. <strong>Lift the audit-deny-record half regardless</strong> of the role decision.</li>
+<li><strong>dc_power live wake-progress driver</strong>: port the progress-driving logic but re-pin onto canonical verb names (<code>wake-eta</code>/<code>ipmi-power</code>, not <code>power-eta</code>/<code>power-ipmi</code> — the GUI is pinned to canonical names).</li>
+<li><strong>HA-5 ha_monitor quorum-status publish</strong>: port the concept onto the SUBSTRATE-V2 etcd plane; dedupe leader-change against canonical's <code>etcd_watch</code>. Do NOT import the poll-based worker wholesale.</li>
+<li><strong>dc_network / dc_storage responder verbs</strong> (net-create, pif-config, ipdns; sr-list/sr-destroy/iso-list): decide <strong>per-verb</strong> — these overlap canonical's host-net/gateway-dhcp and storage_ops; keep canonical's vdi-create + scheduler-worker.</li>
+<li><strong>DATACENTER-11 xe VM lifecycle argv</strong> (<code>mackes-xcp</code>): overlaps canonical's parallel virsh+rsync <code>compute_migrate</code> worker. <strong>Pick the canonical hypervisor migration mechanism first</strong> (fleet is XCP-ng → xe may be the better fit, but it's a shipped-worker overlap).</li>
+<li><strong>xcp_provision XPA-4/7/XCP-6</strong>: confirm the worker is still the live spawn path (DEVOPS-AUTOMATION-REBUILD may now provision via tofu/reconciler). MAC-reset + capacity-advert are safe regardless.</li>
+<li><strong>L656 Action Center read/cleared persistence</strong> (<code>mde-notify/src/lib.rs</code>): confirm canonical truly lacks it before grafting (shared notifications.rs persistence is already identical).</li>
+<li><strong>motion-language.md / motion-system.md / §4 rewrite</strong>: coupled to master's <code>lint-motion-tokens.sh</code> + mde-theme module split. Only adopt if master's motion lint/code wins; otherwise keep canonical's motion-guide.md + lint-motion.sh.</li>
+<li><strong>BUILD-ENVIRONMENT.md 4th node + BIGBOY resize</strong>: splice host-table rows onto canonical's §10/3-VM base <strong>after</strong> operator confirms live hardware; fix master's intro/table contradiction.</li>
+</ul>
+<h3 id="port-list-correction-cross-subsystem-inconsistency-caught">⚠️ Port-list correction (cross-subsystem inconsistency caught)</h3>
+<p>The infra report recommends porting <code>automation/testbed/test-lighthouse-mount.sh</code> "verbatim" — <strong>reject that as-written.</strong> That test founds QNM-Shared and asserts <code>/mnt/mesh-storage</code> is a <strong>live writable FUSE mount</strong>, which does not exist on the canonical Syncthing plane. Master's own <code>unwedge-lizardfs.sh</code> concedes the failure mode "goes away entirely" under etcd+Syncthing. Either drop it or rewrite it for the plain-dir Syncthing plane — do not add a FUSE-mount assertion to the canonical testbed.</p>
+<hr>
+<h2 id="3-drop-list-master-work-redundant-with-fleet-proven-canonical-do-not-re-merge">3. DROP LIST (master work redundant with fleet-proven canonical — do not re-merge)</h2>
+<p><strong>LizardFS / SUBSTRATE-V2 regressions (drop everything):</strong><br>
+- <code>workers/meshfs_worker.rs</code> (2321 lines) + all LH-JOIN-QNM-1 stray-write guards (<code>validation_suite.rs</code>, <code>netdata_aggregator.rs</code>, <code>hardware_probe.rs</code>, <code>nebula_ca_backup.rs</code> meshfs_snapshot stitch, <code>ssh_pubkey_gossip.rs</code>)<br>
+- <code>mackesd/src/meshfs/</code> (mod/snapshot/headroom) + <code>lib.rs pub mod meshfs</code>; the <code>meshfs_snapshot</code> field / schema_version 3 in <code>ca/backup.rs</code>; QNM-Shared LizardFS provisioning in <code>bin/mackesd.rs</code><br>
+- <code>install-helpers/{mesh-install-lizardfs,vendor-lizardfs-rpms,unwedge-lizardfs,setup-qnm-shared,qnm-mount}.sh</code><br>
+- All master LizardFS/QNM-Shared/allow_other doc+unit regressions: <code>AI_GOVERNANCE.md</code>, <code>docs/architecture.md</code>, <code>COMPLIANCE.md</code>, <code>xcp-ng-integration.md</code>, <code>mackesd.service</code>, <code>etcd.service</code>, <code>tmpfiles/magic-mesh.conf</code></p>
+<p><strong>Parallel re-implementations (keep canonical):</strong><br>
+- ipc CONNECT-9 DdnsOp decoupling (<code>connect.rs</code>) → keep direct-config path<br>
+- ipc dc_provision testmesh-spin/teardown → keep canonical testbed-up/down/list (async, n≤12, with list)<br>
+- <code>workers/media_navidrome.rs</code> → keep canonical's 3 granular workers (navidrome_supervisor + media_registry + music_autoconfig)<br>
+- <code>workers/vpn_health.rs</code> → keep canonical <code>ipc/vpn_health.rs</code><br>
+- mesh-types VPN-GW-4 routing in <code>vpn.rs</code> (RouteScope/EgressRoute) → keep <code>vpn_egress.rs</code>; drop <code>role_is_lighthouse()</code><br>
+- GUI: <code>home.rs</code> Workbench Overview (3289 LOC), <code>mde-apps-applet.rs</code> (2701 LOC), <code>services_map.rs</code> (SVC-VIEW → keep all_services.rs), <code>Role::LighthouseMedia</code> enum (keep capability-tag), master's subset datacenter.rs<br>
+- infra DR scripts <code>dr-ca-backup.sh</code>/<code>dr-rebirth.sh</code> + master's <code>dr-backup.sh</code> hunk → keep DR v2 (<code>dr-ca-bundle.sh</code>/<code>dr-reconstitute.sh</code>)<br>
+- <code>install-helpers/check-worktree-isolation.sh</code> → keep canonical <code>assert-own-worktree.sh</code></p>
+<p><strong>Never accept:</strong> master's <code>RPM-GPG-KEY-magic-mesh</code> (older short key), master's reverted farm-reconcile units, master's applet <code>.desktop</code>, master's <code>mackes-mesh-types/src/peers.rs</code>/<code>lighthouse.rs</code> (drop the media wire field + revive dead-plane docs + delete roster_with_self).</p>
+<hr>
+<h2 id="4-high-risk-hotspots-where-merging-can-silently-regress-fleet-code">4. HIGH-RISK HOTSPOTS (where merging can silently regress fleet code)</h2>
+<ol>
+<li><strong><code>mackes-mesh-types/src/ddns.rs</code></strong> — THE TRAP. Blind "take master" deletes the DNS-leak safety core (plan_action/SourceState/SENTINEL_ADDR/kill-switch coupling) + CONNECT-9 self-naming. Resolution = <strong>union</strong>: keep ALL canonical logic, graft only master's PublishedRecord/DdnsPublished.</li>
+<li><strong><code>mackesd/src/ca/sign.rs</code></strong> — keep <code>allocate_overlay_ip_excluding</code> + <code>extra_taken</code>; taking master's plain signature reintroduces the live-caught lighthouse IP collision. Cascades to <code>ca/epoch.rs</code>.</li>
+<li><strong><code>bin/mackesd.rs</code></strong> (~2163-line diff) — apply canonical wholesale. A line-merge risks losing CA-key delivery gating, lighthouse add/retire, etcd-join, secret CLIs.</li>
+<li><strong><code>infra/tofu/xen-xapi/build-vms.tf</code></strong> — the <code>moved{}</code> blocks are load-bearing (CONTRADICTION-2 in-file warning). A wrong resource address reads as destroy+recreate and <strong>destroys the 3 live adopted build VMs</strong>. Re-express XEN-194 onto the for_each model with <code>tofu state mv</code> discipline; never cherry-pick master's 51-line hardcoded shape.</li>
+<li><strong><code>packaging/repo/RPM-GPG-KEY-magic-mesh</code></strong> — signing-key conflict; master's key breaks Fedora 43 RPM verification. Hard-pin canonical.</li>
+<li><strong><code>ipc/datacenter.rs</code> / <code>host_ops.rs</code> / <code>dc_power.rs</code></strong> — both-partial, different verb names + different module decomposition (master split storage/network into dc_*; canonical folds them). Base canonical, graft master's verbs onto canonical's dispatcher + verb names.</li>
+<li><strong><code>storage_ops.rs</code> (canonical) vs <code>dc_storage.rs</code> (master)</strong> — neither is a superset; reconcile verb-by-verb (canonical has vdi-create; master has sr-list/destroy/iso-list).</li>
+<li><strong><code>mde-bus/src/retention.rs</code> + <code>correlate.rs</code> + <code>publisher.rs</code></strong> — all three diverged; the L1043 port is schema-touching and spans all three.</li>
+<li><strong><code>mackes-xcp</code> Hypervisor trait</strong> — adding <code>reset_vif_macs</code> forces every impl + mock to implement; build won't compile until all are updated.</li>
+<li><strong>GUI launcher fork</strong> — Front Door (canonical, sole launcher) vs home-overview + apps-applet (master). Not a textual merge; keep Front Door, optionally fold master's capability-list content into it.</li>
+<li><strong><code>install-helpers/farm-reconciler.sh</code></strong> — divergence centered on apply_gate (etcd/XAPI vs reverted XO); keep canonical body, graft <code>--readiness</code> only.</li>
+</ol>
+<hr>
+<h2 id="5-effort-risk-version">5. EFFORT, RISK, VERSION</h2>
+<p><strong>Effort:</strong> Moderate. The <em>decision</em> is clean (canonical base), and ~85% of files are "keep canonical, drop master" (zero merge work). Real work = ~12 clean ports (hours) + ~7 conflict-resolution ports + ~9 operator-gated NEEDS_REVIEW items. Estimate <strong>1–1.5 weeks</strong> of focused integration if most NEEDS_REVIEW items are green-lit; ~3–4 days for the clean-ports-only minimum (XPA-4/7, types, ABOUT-OSS, MEDIA-9, passthrough, tofu prod-arm, dr-verb re-point, XEN-194, L1043). Re-run full build/test/lint per subsystem; <code>cargo clean -p</code> the changed workspace crates on the integration slot (stale-rlib hazard).</p>
+<p><strong>Risk:</strong> <strong>MEDIUM</strong> if executed as canonical-base + targeted grafts. <strong>HIGH</strong> if anyone attempts an auto/3-way merge — dominant failure modes are all silent: LizardFS resurrection, IP-collision regression, DDNS leak-core deletion, signing-key break, and the build-vms.tf live-VM destroy.</p>
+<p><strong>Version bump:</strong> Canonical is <strong>11.1.0</strong>. The net-new master capabilities being added (XPA-4/7 MAC-reset + self-enroll, L1043 retention safety, tofu prod-arm gate, DATACENTER-23 dr-rebirth verbs, MEDIA-9 ingest, GPU passthrough, ABOUT-OSS, KeyedListReveal) are a feature increment, not a breaking change. <strong>Recommend 11.2.0</strong> for the reconciled trunk.</p>

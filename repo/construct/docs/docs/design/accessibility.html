@@ -1,0 +1,175 @@
+<h1 id="accessibility-the-accesskit-seam-a11y-01-and-the-screen-reader-epic-a11y-02">Accessibility — the AccessKit seam (a11y-01) and the screen-reader epic (a11y-02)</h1>
+<p><strong>Status:</strong> a11y-01 LANDED (the enabling slice — this doc's first half is as-built).<br>
+a11y-02 SCOPED, not built (this doc's second half).<br>
+<strong>Scope of this doc:</strong> the runtime AccessKit plumbing that a11y-01 shipped, and the<br>
+architecture + sequencing of the a11y-02 in-process screen reader that plugs into it.</p>
+<h2 id="background-why-the-tree-was-empty-at-runtime">Background — why the tree was empty at runtime</h2>
+<p>Every E12 shell surface is richly AccessKit-annotated: live regions (<code>Role::Status</code> /<br>
+<code>Role::Alert</code> with <code>Live::Polite</code> / <code>Live::Assertive</code>), roles, and labels are set on the<br>
+egui widgets throughout <code>mde-shell-egui</code>. But egui only <em>generates</em> the AccessKit tree<br>
+after <code>ctx.enable_accesskit()</code> has been called, and only <em>emits</em> it as<br>
+<code>full_output.platform_output.accesskit_update</code> on the frames the tree is rebuilt.</p>
+<p>The bug (<strong>a11y-01</strong>): the only calls to <code>enable_accesskit()</code> in the whole tree were<br>
+inside <code>#[cfg(test)]</code> modules (25 of them, all in shell test code). The two production<br>
+runners never called it and never drained the update:</p>
+<ul>
+<li><code>mde_egui::run_drm</code> — the bare-DRM/KMS present loop (no compositor, no winit) — owns a<br>
+  plain <code>egui::Context</code> and threw <code>full_output.platform_output.accesskit_update</code> away<br>
+  every frame.</li>
+<li><code>mde_egui::run_client</code> — the windowed eframe fallback — relied on eframe's adapter but<br>
+  the crate doc claimed accessibility was "deferred… not wired here".</li>
+</ul>
+<p>So on the shipped seat the product exported <strong>zero</strong> accessibility tree at runtime. The<br>
+annotation work was real but dead outside tests.</p>
+<h2 id="a11y-01-the-enabling-slice-as-built">a11y-01 — the enabling slice (as-built)</h2>
+<h3 id="the-consumer-seam-mde_eguia11y">The consumer seam — <code>mde_egui::a11y</code></h3>
+<pre><code>pub trait AccessKitSink {
+    fn ingest(&amp;mut self, update: egui::accesskit::TreeUpdate);
+    fn wants_refresh(&amp;mut self) -&gt; bool { false }   // default: never drives a render
+}
+
+pub struct LatestTree { /* holds the most-recent TreeUpdate + a one-shot refresh flag */ }
+impl AccessKitSink for LatestTree { … }
+
+pub struct A11yBridge { /* enabled flag + Box&lt;dyn AccessKitSink&gt; */ }
+</code></pre>
+<p><code>A11yBridge</code> is the loop-facing façade. It compiles two ways:</p>
+<ul>
+<li><strong><code>--features accesskit</code> on</strong> (the shell always sets it): the real bridge — <code>enable()</code><br>
+  turns egui tree generation on, <code>drain(&amp;mut full_output)</code> takes<br>
+<code>platform_output.accesskit_update</code> and hands it to the sink, <code>wants_render()</code> surfaces<br>
+  the sink's refresh request.</li>
+<li><strong>feature off</strong> (a plain <code>mde-egui --features drm</code> build): a zero-cost no-op struct with<br>
+  the same method surface, so <code>run_drm</code>'s body carries no <code>#[cfg]</code>.</li>
+</ul>
+<h3 id="enablement-gated-default-off-production-reachable">Enablement — gated, default OFF, production-reachable</h3>
+<p><code>run_drm</code> builds the bridge from the environment and enables it once at startup:</p>
+<pre><code>let mut a11y = crate::a11y::A11yBridge::from_env();   // MDE_A11Y=1 → enabled, else OFF
+a11y.enable(&amp;egui_ctx);
+</code></pre>
+<p><code>MDE_A11Y</code> mirrors the <code>MDE_DRM_ESC_QUIT</code> env idiom already in the same loop. Default<br>
+(unset) is OFF — zero cost for seats that don't need it — but it is reachable in<br>
+production, not test-only. (a11y-02 adds a live hotkey toggle; see below.)</p>
+<h3 id="keeping-the-event-driven-loop-accessibility-fresh">Keeping the event-driven loop accessibility-fresh</h3>
+<p>perf-1 rewrote <code>run_drm</code> to be event-driven: it blocks in <code>poll(2)</code> and only renders when<br>
+<code>wake::should_render(first_frame, has_input, force_render, repaint_due)</code> says so. A tree<br>
+that is only rebuilt on render would go stale while the loop idles. a11y-01 folds the<br>
+consumer's refresh request into <code>force_render</code>, mirroring the seat-side rotation /<br>
+formfactor / host-key wakes:</p>
+<pre><code>if a11y.wants_render() { force_render = true; }   // just before the should_render gate
+…
+let mut full_output = egui_ctx.run(raw_input, |ctx| { ui(ctx); /* cursor */ });
+a11y.drain(&amp;mut full_output);                      // hand the tree to the sink
+</code></pre>
+<p>So an AT client connecting (or the reader asking for a re-scan) via <code>wants_refresh()</code><br>
+wakes a render, the fresh tree flows through <code>drain</code>, and the loop returns to idle — the<br>
+tree stays live without spinning.</p>
+<h3 id="the-windowed-fallback-run_client">The windowed fallback (<code>run_client</code>)</h3>
+<p>No code change was needed: when the <code>accesskit</code> feature is on, eframe initialises an<br>
+<code>accesskit_winit</code> adapter on the window and <em>lazily</em> calls <code>enable_accesskit()</code> the moment<br>
+an assistive-technology client requests the tree (<code>InitialTreeRequested</code>), routes<br>
+<code>ActionRequested</code> back to egui, and <code>disable_accesskit()</code> on <code>AccessibilityDeactivated</code>.<br>
+The tree stays empty and zero-cost until a screen reader connects. The runner doc was<br>
+corrected to state this; the feature flag (<code>eframe/accesskit</code>) already existed.</p>
+<h3 id="proof-its-live-headless-self-tests">Proof it's live (headless self-tests)</h3>
+<ul>
+<li><code>mde-egui</code> (<code>a11y.rs</code>, <code>--features accesskit</code>): the seam unit tests — <code>LatestTree</code><br>
+  retains the latest tree and the refresh flag is one-shot; an <code>A11yBridge</code> built like<br>
+<code>run_drm</code>'s drains a real rendered frame's non-trivial tree through a pluggable sink<br>
+  and the refresh wake is one-shot; a <code>from_env</code> bridge with <code>MDE_A11Y</code> unset is inert<br>
+  (generates no tree).</li>
+<li><code>mde-shell-egui</code> (<code>main.rs</code>): <code>a11y01_production_accesskit_stream_is_live_through_the_run_drm_seam</code><br>
+  drives the <strong>same</strong> <code>A11yBridge</code> (enable + drain) against the <strong>real</strong> shell fixture and<br>
+  asserts the drained <code>TreeUpdate</code> has a resolvable root and a non-trivial node set — the<br>
+  "it's actually reachable now" proof.</li>
+</ul>
+<h3 id="what-still-needs-a-live-at-client">What still needs a live AT client</h3>
+<p>The headless tests prove the <em>enablement + update stream</em>. Two things can only be<br>
+confirmed against a live assistive-technology client on a real seat, and are deferred:</p>
+<ol>
+<li>The windowed fallback's eframe AT-SPI adapter actually handshaking with a running<br>
+   Orca / AT-SPI bus (the lazy <code>InitialTreeRequested</code> path).</li>
+<li>A screen reader <em>announcing</em> the tree (that is a11y-02's whole job).</li>
+</ol>
+<h2 id="a11y-02-the-in-process-screen-reader-tts-scoped-not-built">a11y-02 — the in-process screen reader + TTS (SCOPED, not built)</h2>
+<h3 id="goal">Goal</h3>
+<p>An airgap-friendly, in-process screen reader for the bare-DRM seat: no external AT-SPI<br>
+bus, no cloud TTS. It consumes the AccessKit tree a11y-01 already streams and speaks the<br>
+focus / live-region changes through a local, offline TTS engine.</p>
+<h3 id="architecture">Architecture</h3>
+<pre><code> run_drm present loop
+      │  full_output.platform_output.accesskit_update  (a11y-01, already flowing)
+      ▼
+ A11yBridge.drain ──► AccessKitSink  ◄── a11y-02 implements this seam
+                          │
+                          ▼
+                 accesskit_consumer::Tree            (apply each TreeUpdate)
+                          │  diff focus + live-region nodes vs. the previous tree
+                          ▼
+                    Announcement queue                (text + politeness: polite/assertive)
+                          │
+                          ▼
+                 Local TTS engine (piper | espeak-ng) ──► mde-seat audio sink (the mixer)
+</code></pre>
+<ul>
+<li><strong>The sink:</strong> a11y-02 provides a <code>ScreenReader</code> type implementing<br>
+<code>mde_egui::a11y::AccessKitSink</code>. <code>ingest()</code> feeds each <code>TreeUpdate</code> into an<br>
+<code>accesskit_consumer::Tree</code> (the crate is AccessKit's own read-side; it applies updates<br>
+  and gives a walkable, queryable tree). This is the entire integration point with<br>
+  a11y-01 — <strong>no change to <code>run_drm</code>'s loop</strong> beyond swapping the default <code>LatestTree</code><br>
+  sink for the <code>ScreenReader</code> (via <code>A11yBridge::with_sink</code>, which already exists).</li>
+<li><strong>What to announce:</strong> diff the new tree against the retained previous one:</li>
+<li><strong>Focus move</strong> → announce the newly focused node's accessible name + role (+ value<br>
+    for editable/selected controls).</li>
+<li><strong>Live regions</strong> → <code>Role::Status</code> / <code>Role::Alert</code> nodes whose text changed, honouring<br>
+<code>Live::Polite</code> (queue behind current speech) vs <code>Live::Assertive</code> (interrupt). The<br>
+    shell already annotates these (NOTIF-11/13), so notifications/alerts speak for free.</li>
+<li>Coalesce rapid changes; drop stale polite items when a newer assertive one arrives.</li>
+<li><strong><code>wants_refresh()</code>:</strong> the <code>ScreenReader</code> returns <code>true</code> when it needs a fresh tree it<br>
+  doesn't yet have (e.g. just toggled on, or a coarse re-scan) so a11y-01's loop renders<br>
+  one — the wake seam is already wired.</li>
+<li><strong>TTS engine:</strong> an offline, airgap-safe engine — <strong>piper</strong> (neural, better voice, ships<br>
+  a self-contained ONNX voice model) preferred, <strong>espeak-ng</strong> (tiny, formant, always<br>
+  available) as the guaranteed fallback. Gate the live engine behind a cargo feature the<br>
+  same way <code>media-mpv</code> / <code>live-vdi</code> gate their native stacks; the default build degrades<br>
+  to no audio (honest §7). Audio routes through <code>mde-seat</code>'s mixer (the one hardware-audio<br>
+  library, lock 1) — the reader does not open its own PCM device.</li>
+<li><strong>Crate shape:</strong> a new <code>mde-a11y-reader</code> desktop-shell-tier lib (<code>ScreenReader</code> +<br>
+  announcement model + a <code>Tts</code> trait with piper/espeak backends). The shell owns it and<br>
+  hands it to <code>run_drm</code> as the sink. The tree-diff → announcement logic is pure and<br>
+  unit-tested headlessly (feed synthetic <code>TreeUpdate</code>s, assert the announcement queue);<br>
+  only the TTS backend is hardware/model-gated.</li>
+</ul>
+<h3 id="the-hotkey-toggle">The hotkey toggle</h3>
+<p>Add a <code>ScreenReader</code> action to the fixed compiled-in hotkey table<br>
+(<code>crates/desktop/mde-seat/src/hotkeys.rs</code>) — a new <code>HotkeyAction::ScreenReaderToggle</code><br>
+with a <code>label()</code> ("Toggle screen reader") and a chord (proposed <code>Super+r</code>; verify no<br>
+collision with the existing <code>HOTKEYS</code> entries — the table has a uniqueness self-test).<br>
+The table is a compile-time constant by design (lock 9: auditable, no persistence, no<br>
+untyped verbs), so this is one typed row. The shell's hotkey dispatcher flips the reader<br>
+on/off and, on enable, calls <code>enable_accesskit()</code> on the live context + persists a seat<br>
+accessibility setting so it survives a restart (the persisted setting also seeds<br>
+<code>A11yBridge::from_env</code>, letting a seat boot with the reader already on). First<br>
+announcement on toggle-on: "Screen reader on".</p>
+<h3 id="sequencing">Sequencing</h3>
+<ol>
+<li><strong>a11y-02a</strong> — <code>mde-a11y-reader</code> crate: the <code>accesskit_consumer</code> tree-diff →<br>
+   announcement model + the <code>Tts</code> trait, with a headless no-audio backend. Pure, unit-<br>
+   tested. Implements <code>mde_egui::a11y::AccessKitSink</code>.</li>
+<li><strong>a11y-02b</strong> — the espeak-ng backend (always-available fallback) behind a feature; wire<br>
+   audio through <code>mde-seat</code>'s mixer.</li>
+<li><strong>a11y-02c</strong> — the piper neural backend + bundled voice model (airgap: model ships in<br>
+   the RPM assets; verify with <code>rpm -qlp</code>).</li>
+<li><strong>a11y-02d</strong> — the <code>HotkeyAction::ScreenReaderToggle</code> row + shell dispatch + persisted<br>
+   seat setting + <code>A11yBridge::with_sink(ScreenReader)</code> wired into <code>run_drm</code>'s call site.</li>
+<li><strong>a11y-02e</strong> — live-verify on a real seat with a running screen-reader session<br>
+   (announce focus + a live alert); this is the deferred live-AT-client step a11y-01<br>
+   flagged.</li>
+</ol>
+<h3 id="explicit-non-goals-for-a11y-02">Explicit non-goals for a11y-02</h3>
+<ul>
+<li>No external AT-SPI/Orca bridge (airgap; the reader is in-process). The eframe windowed<br>
+  fallback keeps its own AT-SPI adapter for dev hosts, but the shipped bare-DRM reader<br>
+  does not depend on an AT-SPI bus.</li>
+<li>No braille display, no magnifier — separate later epics if scoped.</li>
+</ul>

@@ -1,0 +1,606 @@
+<h1 id="avb-juce-plan-3-implementation-plan">AVB-JUCE Plan 3 Implementation Plan</h1>
+<p>Date: 2026-02-19<br>
+Owner: MAP2 platform team (C++ engine + Python backend + AVB ops)</p>
+<h2 id="1-purpose">1. Purpose</h2>
+<p>Implement Plan 3 (custom JUCE AVB backend) as a production-grade, low-latency, fully configurable AVB path where AVB interfaces are first-class JUCE input and output devices.</p>
+<p>This plan is written so another AI (or engineer) can continue execution phase-by-phase without re-discovery.</p>
+<h2 id="2-scope-and-targets">2. Scope and Targets</h2>
+<p>In scope:<br>
+- Complete AVB stream lifecycle in C++ engine (create/start/stop/delete/stats/reset).<br>
+- Expose lifecycle and telemetry through Python bindings and existing FastAPI routes.<br>
+- Make AVB endpoints discoverable/selectable in JUCE device management with deterministic behavior.<br>
+- Integrate existing platform features: SRP admission/release, PTP monitor, TSN qdisc, mDNS discovery, AVDECC entity model, router/matrix APIs, cluster metadata.<br>
+- Meet real-time safety and production observability requirements.</p>
+<p>Out of scope:<br>
+- Non-AVB OS backends as primary path (this is Plan 3, not virtual soundcard bridge).<br>
+- Replacing the existing web routing UI architecture.</p>
+<p>Performance targets:<br>
+- End-to-end AVB Class A path remains within AVB budget with stable playout and no sustained xruns under nominal load.<br>
+- Local engine callback path has zero heap allocations and zero locks in real-time callbacks.<br>
+- Stream setup latency (API create/start to first stable frames) under 1s at 48kHz/256.<br>
+- 8 concurrent streams stable for 24h soak with no crash, deadlock, or unbounded drift.</p>
+<h2 id="3-current-baseline-what-already-exists">3. Current Baseline (What Already Exists)</h2>
+<p>Existing assets to reuse, not rewrite:<br>
+- C++ AVB transport primitives:<br>
+  - <code>juce-engine/Source/AvbStream.h</code><br>
+  - <code>juce-engine/Source/AvbStream.cpp</code><br>
+  - <code>juce-engine/Source/AvbAudioIODeviceType.h</code><br>
+  - <code>juce-engine/Source/AvbAudioIODeviceType.cpp</code><br>
+  - <code>juce-engine/Source/AvbAudioIODevice.h</code><br>
+  - <code>juce-engine/Source/AvbAudioIODevice.cpp</code><br>
+- JUCE registration hook:<br>
+  - <code>juce-engine/Source/JuceAudioIO.cpp</code> registers <code>AvbAudioIODeviceType</code> under <code>HAS_AVB</code>.<br>
+- Build flag and deps:<br>
+  - <code>juce-engine/CMakeLists.txt</code> (<code>USE_AVB</code>, <code>HAS_AVB</code>, libavtp, libcap).<br>
+- Platform AVB control plane:<br>
+  - <code>app/services/avb/avb_service.py</code><br>
+  - <code>app/services/avb/avb_router.py</code><br>
+  - <code>app/routes/avb.py</code><br>
+  - <code>app/services/avb/srp_admission.py</code><br>
+  - <code>app/services/avb/avb_discovery.py</code><br>
+  - <code>app/services/avb/ptp_monitor.py</code><br>
+  - <code>app/services/avb/tsn_qdisc.py</code><br>
+- Config schema:<br>
+  - <code>app/config.py</code> (<code>avb.*</code>, <code>avb.srp.*</code>).<br>
+- Existing tests:<br>
+  - <code>tests/test_avb_service_engine_contract.py</code><br>
+  - <code>tests/test_avb_service_stats.py</code><br>
+  - <code>tests/test_avb_stream_validation.py</code><br>
+  - <code>tests/test_avb_routes_srp.py</code><br>
+  - <code>tests/test_avb_integration.py</code><br>
+  - <code>tests/test_avb_rt_safety.py</code></p>
+<p>Baseline gaps to close:<br>
+- Python bindings expose AVB mostly as module-level placeholders, while backend expects engine instance lifecycle methods.<br>
+- <code>AvbAudioIODeviceType</code> uses env vars directly and has placeholder mDNS discovery behavior.<br>
+- <code>AvbStream</code> has partial libavtp placeholder behavior and incomplete sequence/timestamp validation.<br>
+- No persistent engine-side AVB stream registry that backend can control by stream ID.</p>
+<h2 id="4-target-architecture">4. Target Architecture</h2>
+<p>Data plane (real-time):<br>
+1. <code>AvbStreamManager</code> (new) owns active <code>AvbAudioIODevice</code> and/or <code>AvbStream</code> objects keyed by stream ID.<br>
+2. <code>AvbAudioIODevice</code> runs callback/network threads with lock-free ring buffers only.<br>
+3. <code>AvbStream</code> performs AVTP packetization/depacketization with strict timestamp and sequence handling.<br>
+4. Clock source uses PTP aligned time (CLOCK_TAI or equivalent) for transmit timestamps and receive alignment.</p>
+<p>Control plane:<br>
+1. FastAPI calls <code>AvbService</code>.<br>
+2. <code>AvbService</code> calls concrete engine methods via pybind on the engine instance.<br>
+3. Engine stream manager performs lifecycle ops and returns structured status/stats.<br>
+4. Router/SRP/AVDECC remains authoritative for admission, topology, and route orchestration.</p>
+<p>Config plane:<br>
+1. <code>app/config.py</code> is source of truth.<br>
+2. <code>AvbAudioIODeviceType</code> and stream manager receive resolved config through explicit engine API, not direct ad-hoc env reads.<br>
+3. Environment variables remain override inputs but should resolve through config service before runtime device creation.</p>
+<h2 id="5-multi-phase-plan">5. Multi-Phase Plan</h2>
+<h3 id="phase-0-contract-freeze-and-instrumented-baseline">Phase 0 - Contract Freeze and Instrumented Baseline</h3>
+<p>Status: in_progress (engine + pybind lifecycle scaffolding landed on 2026-02-19)</p>
+<p>Objectives:<br>
+- Freeze cross-layer API contracts before implementation churn.<br>
+- Capture baseline metrics for regression comparison.</p>
+<p>Work:<br>
+1. Define engine lifecycle API contract in <code>docs/</code> and implement no-op signatures in C++ and pybind:<br>
+   - <code>is_avb_available</code> / <code>isAvbAvailable</code><br>
+   - <code>create_avb_stream</code><br>
+   - <code>start_avb_stream</code><br>
+   - <code>stop_avb_stream</code><br>
+   - <code>delete_avb_stream</code><br>
+   - <code>get_avb_stream_stats</code><br>
+   - <code>reset_avb_stream_stats</code><br>
+   - <code>list_avb_streams</code><br>
+   - <code>get_avb_device_names</code><br>
+2. Add lightweight telemetry counters around stream lifecycle and callback overruns.<br>
+3. Snapshot current test results for AVB suites.</p>
+<p>Deliverables:<br>
+- API contract section checked into this plan and mirrored in pybind docs.<br>
+- Baseline metrics JSON artifact in <code>build-notes/</code> or <code>docs/</code>.</p>
+<p>Exit criteria:<br>
+- Backend no longer depends on missing method names.<br>
+- Baseline test and latency numbers archived.</p>
+<p>Continuation checkpoint:<br>
+- Commit message prefix: <code>avb-plan3-phase0:</code>.</p>
+<h3 id="phase-1-engine-avb-stream-manager-core-lifecycle">Phase 1 - Engine AVB Stream Manager (Core Lifecycle)</h3>
+<p>Status: in_progress (real device-backed lifecycle wiring landed on 2026-02-19)</p>
+<p>Objectives:<br>
+- Introduce a single authoritative engine-side stream manager.</p>
+<p>Work:<br>
+1. Add <code>AvbStreamManager</code> in JUCE engine source:<br>
+   - New files: <code>juce-engine/Source/AvbStreamManager.h</code>, <code>juce-engine/Source/AvbStreamManager.cpp</code>.<br>
+2. Responsibilities:<br>
+   - Validate configs.<br>
+   - Create/open/start/stop/delete stream objects by stream ID.<br>
+   - Hold stream state machine (<code>stopped</code>, <code>starting</code>, <code>running</code>, <code>stopping</code>, <code>error</code>).<br>
+   - Provide snapshot stats and reset support.<br>
+3. Wire manager into <code>Map2AudioEngine</code>:<br>
+   - Add member accessor APIs in <code>juce-engine/Source/Map2AudioEngine.h</code> and implementation in <code>juce-engine/Source/Map2AudioEngine.cpp</code>.<br>
+4. Ensure thread-safe non-RT lock discipline:<br>
+   - Mutex allowed for lifecycle maps.<br>
+   - No lock acquisition on audio callback path.</p>
+<p>Deliverables:<br>
+- Functional lifecycle API at C++ level for stream ID operations.</p>
+<p>Exit criteria:<br>
+- Local unit/integration harness can create/start/stop/delete multiple streams by ID without process restart.</p>
+<p>Continuation checkpoint:<br>
+- Add state transition table to this doc with implemented transitions marked.</p>
+<p>Progress update (2026-02-19):<br>
+- <code>Map2AudioEngine</code> AVB lifecycle methods now create and own real <code>AvbAudioIODevice</code> instances per stream ID.<br>
+- <code>createAvbStream</code> now:<br>
+  - Validates interface availability via <code>getAvbInterfaceInfo</code>.<br>
+  - Normalizes and validates stream config.<br>
+  - Derives deterministic numeric stream IDs.<br>
+  - Opens real AVB devices with talker/listener channel masks.<br>
+- <code>startAvbStream</code> / <code>stopAvbStream</code> / <code>deleteAvbStream</code> now control real device state, not synthetic flags.<br>
+- <code>getAvbStreamStats</code> and <code>resetAvbStreamStats</code> now use underlying <code>AvbStream</code> counters via <code>AvbAudioIODevice</code>.<br>
+- <code>Map2AudioEngine::shutdown</code> now explicitly stops/closes all managed AVB streams before clearing registry.<br>
+- <code>AvbAudioIODevice</code> now exposes:<br>
+  - <code>getAvbStreamStatsSnapshot()</code><br>
+  - <code>resetAvbStreamStats()</code><br>
+- Stream config plumbing now honors runtime:<br>
+  - <code>presentation_offset_us</code><br>
+  - <code>priority</code></p>
+<p>Validation run (2026-02-19):<br>
+- Build:<br>
+  - <code>cmake --build juce-engine/build --target map2_audio_engine -j4</code><br>
+- Python tests:<br>
+  - <code>pytest tests/test_avb_service_engine_contract.py tests/test_avb_service_stats.py tests/test_avb_stream_validation.py tests/test_avb_routes_srp.py -q</code><br>
+  - Result: <code>61 passed</code><br>
+- Pybind smoke:<br>
+  - <code>PYTHONPATH=juce-engine/build python3 -c 'import map2_audio_engine; print(hasattr(map2_audio_engine.AudioEngine(), \"create_avb_stream\"))'</code></p>
+<h3 id="phase-2-pybind-and-backend-contract-completion">Phase 2 - Pybind and Backend Contract Completion</h3>
+<p>Status: in_progress (backend lifecycle contract tightened on 2026-02-20)</p>
+<p>Objectives:<br>
+- Remove placeholder AVB behavior and make backend use real engine methods.</p>
+<p>Work:<br>
+1. Update <code>juce-engine/Source/PythonBindings.cpp</code>:<br>
+   - Expose engine instance methods (not only module-level placeholders) for all lifecycle/stats calls.<br>
+   - Keep naming parity for both snake_case and camelCase where needed for compatibility.<br>
+2. Update <code>app/services/avb/avb_service.py</code>:<br>
+   - Prefer a strict method set once available, reduce fallback guessing logic after migration window.<br>
+   - Preserve structured error codes for API compatibility.<br>
+3. Keep <code>app/routes/avb.py</code> response contracts stable.<br>
+4. Update engine-contract tests:<br>
+   - <code>tests/test_avb_service_engine_contract.py</code> should migrate from "method missing" expectations to "method exists and works" expectations.</p>
+<p>Deliverables:<br>
+- End-to-end create/start/stop/delete/stats API path functioning via existing REST endpoints.</p>
+<p>Exit criteria:<br>
+- <code>/api/avb/streams*</code> lifecycle paths succeed with real engine execution when AVB is enabled.</p>
+<p>Continuation checkpoint:<br>
+- Capture <code>curl</code> sequence transcript for stream lifecycle in <code>build-notes/</code>.</p>
+<p>Progress update (2026-02-20):<br>
+- <code>AvbService</code> now uses a stricter lifecycle method set aligned with engine contract:<br>
+  - create: <code>create_avb_stream</code> / <code>createAvbStream</code><br>
+  - start: <code>start_avb_stream</code> / <code>startAvbStream</code><br>
+  - stop: <code>stop_avb_stream</code> / <code>stopAvbStream</code><br>
+  - delete: <code>delete_avb_stream</code> / <code>deleteAvbStream</code><br>
+- Removed legacy add/remove stream fallback method probing from create/delete paths.<br>
+- Added explicit engine readiness error (<code>ENGINE_NOT_READY</code>) when lifecycle calls are attempted with no bound engine.<br>
+- Improved lifecycle state/error handling:<br>
+  - Clear stale <code>stream.error</code> on successful start/stop.<br>
+  - Mark stream <code>ERROR</code> and capture details on stop exceptions.<br>
+  - Prevent delete from proceeding when an implicit stop fails.<br>
+- Contract tests migrated from method-missing-only checks to real lifecycle success/error coverage in:<br>
+  - <code>tests/test_avb_service_engine_contract.py</code></p>
+<p>Validation run (2026-02-20):<br>
+- <code>pytest tests/test_avb_service_engine_contract.py tests/test_avb_service_stats.py tests/test_avb_stream_validation.py tests/test_avb_routes_srp.py -q</code><br>
+- Result: <code>61 passed</code></p>
+<h3 id="phase-3-avbaudioiodevicetype-and-device-enumeration-hardening">Phase 3 - AvbAudioIODeviceType and Device Enumeration Hardening</h3>
+<p>Status: in_progress (local device identity/config hardening landed on 2026-02-20)</p>
+<p>Objectives:<br>
+- Make AVB devices robust JUCE citizens with accurate discovery and config.</p>
+<p>Work:<br>
+1. Refactor <code>juce-engine/Source/AvbAudioIODeviceType.cpp</code>:<br>
+   - Replace direct env-only config assumptions with resolved runtime config from engine/config service.<br>
+   - Implement real mDNS/cluster discovery integration (or consume backend-provided endpoint cache) instead of empty placeholder.<br>
+2. Add stable device identity mapping:<br>
+   - Device IDs must map predictably to entity_id + unique_id + direction.<br>
+3. Ensure separate input/output behavior is explicit and compatible with JUCE expectations.<br>
+4. Add handling for interface-down and PTP-unsynced states as non-crash degraded availability.</p>
+<p>Deliverables:<br>
+- Reliable <code>scanForDevices()</code> output for local and discovered AVB endpoints.</p>
+<p>Exit criteria:<br>
+- JUCE device list reflects expected AVB talkers/listeners with correct metadata.</p>
+<p>Continuation checkpoint:<br>
+- Save discovery test matrix (local-only, multi-node, AVDECC-present) in <code>docs/</code>.</p>
+<p>Progress update (2026-02-20):<br>
+- <code>AvbAudioIODeviceType</code> runtime availability checks now align with engine-side checks:<br>
+  - <code>MAP2_AVB_ENABLED</code> truthy parsing or <code>/etc/map2/avb-enabled</code><br>
+  - configured interface existence in <code>/sys/class/net/&lt;iface&gt;</code><br>
+  - <code>ptp4l</code> readiness via <code>/run/ptp4l.pid</code><br>
+- <code>scanForDevices()</code> now refreshes availability on every scan and derives stable local names:<br>
+  - <code>AVB Talker [&lt;interface&gt;]</code><br>
+  - <code>AVB Listener [&lt;interface&gt;]</code><br>
+- <code>createDevice()</code> now:<br>
+  - refreshes availability at call time<br>
+  - validates local device selections (with legacy name compatibility)<br>
+  - uses direction-scoped stream IDs<br>
+  - propagates stream runtime config (<code>presentation_offset_us</code>, <code>priority</code>) into <code>AvbAudioIODevice</code><br>
+- Local config resolution now robustly parses:<br>
+  - <code>MAP2_AVB_INTERFACE</code><br>
+  - optional <code>MAP2_AVB_STREAM_ID</code> (fallback deterministic hash from interface)<br>
+  - optional <code>MAP2_AVB_DEST_MAC</code> (fallback <code>91:e0:f0:00:0e:80</code>)<br>
+  - optional <code>MAP2_AVB_PRESENTATION_OFFSET_US</code> (clamped)<br>
+  - optional <code>MAP2_AVB_PRIORITY</code> (clamped 0-7)</p>
+<p>Validation run (2026-02-20):<br>
+- Build: <code>cmake --build juce-engine/build --target map2_audio_engine -j4</code><br>
+- Python tests:<br>
+  - <code>pytest tests/test_avb_service_engine_contract.py tests/test_avb_service_stats.py tests/test_avb_stream_validation.py tests/test_avb_routes_srp.py -q</code><br>
+  - Result: <code>61 passed</code></p>
+<h3 id="phase-4-avtp-fidelity-and-ptp-time-discipline">Phase 4 - AVTP Fidelity and PTP Time Discipline</h3>
+<p>Status: in_progress (transport timing/error-path improvements landed on 2026-02-20)</p>
+<p>Objectives:<br>
+- Upgrade transport correctness to production quality.</p>
+<p>Work:<br>
+1. Complete real libavtp use in <code>juce-engine/Source/AvbStream.cpp</code>:<br>
+   - Replace placeholder allocation and comments with full PDU encode/decode paths.<br>
+2. Implement strict sequence validation and timestamp validity tracking.<br>
+3. Improve receive loop behavior:<br>
+   - Bounded blocking/timeout policy.<br>
+   - Distinguish no-data from hard errors.<br>
+4. Use PTP-synchronized clock source in <code>AvbAudioIODevice::getPtpTimestamp()</code>.<br>
+5. Validate format conversion path for 16/24/32-bit with endian correctness and clipping policy.</p>
+<p>Deliverables:<br>
+- Deterministic packetization/depacketization with credible stats and fault counters.</p>
+<p>Exit criteria:<br>
+- Packet loss, sequence error, and timestamp error counters correlate with induced fault tests.</p>
+<p>Continuation checkpoint:<br>
+- Add pcap verification notes and test scripts location.</p>
+<p>Progress update (2026-02-20):<br>
+- <code>AvbAudioIODevice::getPtpTimestamp()</code> now prefers <code>clock_gettime(CLOCK_TAI)</code> with system-clock fallback.<br>
+- <code>AvbStream</code> non-blocking socket behavior now distinguishes transient conditions from hard errors:<br>
+  - <code>sendFrame()</code>: returns <code>1</code> on <code>EAGAIN/EWOULDBLOCK</code> backpressure.<br>
+  - <code>receiveFrame()</code>: returns <code>1</code> when no frame is available yet.<br>
+- Updated API comments in <code>AvbStream.h</code> to document the new return-code semantics.<br>
+- Listener network loop already includes bounded sleep on non-data paths to avoid busy-spin.</p>
+<p>Validation run (2026-02-20):<br>
+- Build: <code>cmake --build juce-engine/build --target map2_audio_engine -j4</code><br>
+- Python tests:<br>
+  - <code>pytest tests/test_avb_service_engine_contract.py tests/test_avb_service_stats.py tests/test_avb_stream_validation.py tests/test_avb_routes_srp.py -q</code><br>
+  - Result: <code>61 passed</code></p>
+<h3 id="phase-5-deep-integration-with-existing-avb-platform-features">Phase 5 - Deep Integration With Existing AVB Platform Features</h3>
+<p>Status: in_progress (discovery cache sync wiring landed on 2026-02-20)</p>
+<p>Objectives:<br>
+- Use current platform AVB features to the fullest (SRP, TSN, discovery, AVDECC, router).</p>
+<p>Work:<br>
+1. SRP integration:<br>
+   - Keep <code>app/services/avb/srp_admission.py</code> as admission authority.<br>
+   - Bind reservation metadata to stream lifecycle in <code>app/services/avb/avb_service.py</code> and route flows in <code>app/services/avb/avb_router.py</code>.<br>
+2. TSN integration:<br>
+   - Confirm queue/priority config from <code>app/services/avb/tsn_qdisc.py</code> maps to stream priority and interface state checks.<br>
+3. PTP integration:<br>
+   - Surface sync/offset details from <code>app/services/avb/ptp_monitor.py</code> into stream health reporting.<br>
+4. Discovery integration:<br>
+   - Align <code>AvbAudioIODeviceType</code> device lists with <code>app/services/avb/avb_discovery.py</code> and router endpoint caches.<br>
+5. AVDECC integration:<br>
+   - Keep ACMP control flow in router/routes and ensure engine stream creation paths work for both MAP2 and AVDECC-managed routes.</p>
+<p>Deliverables:<br>
+- Unified behavior between JUCE device layer and existing AVB router/control APIs.</p>
+<p>Exit criteria:<br>
+- <code>POST /api/avb/router/connect</code> and <code>/disconnect</code> reliably provision/deprovision real streams with accurate SRP handling and warnings.</p>
+<p>Continuation checkpoint:<br>
+- Add cross-service sequence diagram artifact in <code>docs/</code>.</p>
+<p>Progress update (2026-02-20):<br>
+- Router discovery cache now syncs discovered endpoints into the engine AVB cache:<br>
+  - <code>app/services/avb/avb_router.py</code> adds:<br>
+    - <code>_build_engine_discovered_devices_payload()</code><br>
+    - <code>_sync_engine_discovered_devices()</code><br>
+  - Discovery and cleanup loops call sync after endpoint updates.<br>
+  - <code>stop()</code> now clears endpoints/connections and pushes an empty discovered-device payload.<br>
+- Engine AVB discovered-device cache API is now available in C++ and pybind:<br>
+  - <code>Map2AudioEngine</code> adds:<br>
+    - <code>setAvbDiscoveredDevices(...)</code><br>
+    - <code>getAvbDiscoveredDevices()</code><br>
+    - <code>clearAvbDiscoveredDevices()</code><br>
+  - <code>getAvbDeviceNames()</code> now merges local AVB names with discovered endpoint names.<br>
+  - Python bindings now expose snake_case and camelCase aliases for these APIs.<br>
+- Router integration tests expanded in <code>tests/test_avb_router_map2.py</code>:<br>
+  - payload normalization/sorting<br>
+  - engine setter snake_case priority and camelCase fallback<br>
+  - router stop() clearing and empty-cache sync behavior<br>
+- Stream management APIs now include transport health context:<br>
+  - <code>GET /api/avb/streams</code> and <code>GET /api/avb/streams/{id}</code> enrich each stream with:<br>
+    - PTP status snapshot (<code>available</code>, <code>state</code>, <code>offset_ns</code>, <code>mean_path_delay_ns</code>)<br>
+    - TSN/qdisc snapshot (<code>mqprio</code>, <code>cbs</code>, <code>etf</code>, <code>vlan</code>, interface)<br>
+    - computed readiness + issue list (<code>PTP_UNAVAILABLE</code>, <code>TSN_UNAVAILABLE</code>, <code>TSN_INTERFACE_MISMATCH</code>, <code>STREAM_ERROR</code>)<br>
+- Route tests expanded in <code>tests/test_avb_service_stats.py</code> to validate healthy and degraded stream-health payloads.<br>
+- AVB device inventory endpoint added:<br>
+  - <code>GET /api/avb/devices</code> now returns:<br>
+    - JUCE-selectable AVB device names<br>
+    - engine discovered-endpoint cache entries<br>
+    - counts and AVB availability status<br>
+  - <code>AvbService</code> adds normalized accessors:<br>
+    - <code>get_device_names()</code><br>
+    - <code>get_discovered_devices()</code><br>
+  - Tests expanded in <code>tests/test_avb_service_stats.py</code> to validate normalization and route payload.<br>
+- AVB routing web UI now consumes new backend inventory/health signals:<br>
+  - <code>web/src/app/components/AvbRouting/hooks/useAvbApi.ts</code> adds:<br>
+    - <code>useAvbDevices()</code> (<code>GET /api/avb/devices</code>)<br>
+    - <code>useAvbStreams()</code> (<code>GET /api/avb/streams</code>)<br>
+  - <code>web/src/app/components/AvbRouting/components/Inspector/InspectorPanel.tsx</code> now shows:<br>
+    - per-endpoint engine cache sync status (<code>Synced</code> / <code>Not Indexed</code>)<br>
+    - cached format metadata from discovered-device cache<br>
+    - global cache drift counts (<code>missing</code>, <code>orphaned</code>)<br>
+    - transport readiness counters (<code>Transport Ready Streams</code>, <code>Streams With Issues</code>)<br>
+  - AVB routing types extended in:<br>
+    - <code>web/src/app/components/AvbRouting/types/endpoint.ts</code><br>
+    - <code>web/src/app/components/AvbRouting/types/index.ts</code><br>
+  - Inspector tests expanded in:<br>
+    - <code>web/src/app/components/AvbRouting/components/Inspector/InspectorPanel.nodeContext.test.tsx</code><br>
+  - TopBar status strip now surfaces AVB readiness telemetry:<br>
+    - <code>Engine: &lt;device_count&gt;/&lt;discovered_count&gt;</code><br>
+    - <code>Cache Drift: &lt;missing&gt;|&lt;orphaned&gt;</code><br>
+    - <code>Transport: &lt;ready&gt;/&lt;total&gt;</code><br>
+    - <code>Issues: &lt;count&gt;</code><br>
+    - implemented in <code>web/src/app/components/AvbRouting/components/TopBar/TopBar.tsx</code><br>
+  - TopBar integration tests expanded for AVB telemetry chips:<br>
+    - <code>web/src/app/components/AvbRouting/components/TopBar/TopBar.integration.test.tsx</code><br>
+  - TopBar endpoint filters now include an issues-only operator mode:<br>
+    - <code>Issues only</code> filter toggle wired through reducer/state and endpoint query logic<br>
+    - issue classification currently includes endpoint availability and degraded/offline node health<br>
+    - status-strip quick filter chip added:<br>
+      - <code>Endpoint Issues: &lt;count&gt;</code> toggles <code>issuesOnly</code> on/off directly from TopBar<br>
+    - shared issue-classification utility introduced to keep TopBar counters and <code>useFilteredEndpoints()</code> semantics aligned<br>
+      - <code>web/src/app/components/AvbRouting/utils/endpointIssues.ts</code><br>
+    - implemented in:<br>
+      - <code>web/src/app/components/AvbRouting/components/TopBar/TopBar.tsx</code><br>
+      - <code>web/src/app/components/AvbRouting/context/RoutingContext.tsx</code><br>
+      - <code>web/src/app/components/AvbRouting/types/state.ts</code><br>
+    - tests expanded in:<br>
+      - <code>web/src/app/components/AvbRouting/components/TopBar/TopBar.filters.test.tsx</code><br>
+      - <code>web/src/app/components/AvbRouting/components/TopBar/TopBar.integration.test.tsx</code><br>
+      - <code>web/src/app/components/AvbRouting/context/RoutingContext.integration.test.tsx</code><br>
+  - RoutingContext endpoint sync now preserves backend node ownership and performs address-based fallback:<br>
+    - <code>node_id</code> is preserved from API payload when provided<br>
+    - when missing, <code>node_address</code> is resolved against node API/address inventory before local fallback<br>
+    - implemented in:<br>
+      - <code>web/src/app/components/AvbRouting/context/RoutingContext.tsx</code><br>
+    - coverage expanded in:<br>
+      - <code>web/src/app/components/AvbRouting/context/RoutingContext.integration.test.tsx</code><br>
+  - NodeTree now surfaces per-node AVB health rollups from endpoint + engine cache state:<br>
+    - <code>Sync &lt;synced&gt;/&lt;total&gt;</code> per node<br>
+    - <code>Issues &lt;count&gt;</code> with breakdown tooltip (<code>missing cache</code>, <code>endpoint unavailable</code>, <code>cache unavailable</code>)<br>
+    - status badge now includes AVB issue context<br>
+    - implemented in <code>web/src/app/components/AvbRouting/components/NodeTree/NodeTree.tsx</code><br>
+  - NodeTree/NodeSelector/RoutingContext tests updated for new AVB cache hook wiring:<br>
+    - <code>web/src/app/components/AvbRouting/components/NodeTree/NodeTree.badges.test.tsx</code><br>
+    - <code>web/src/app/components/AvbRouting/components/TopBar/NodeSelector.badges.test.tsx</code><br>
+    - <code>web/src/app/components/AvbRouting/context/RoutingContext.integration.test.tsx</code></p>
+<p>Validation run (2026-02-20):<br>
+- Build:<br>
+  - <code>cmake --build juce-engine/build --target map2_audio_engine -j4</code><br>
+- Python tests:<br>
+  - <code>pytest tests/test_avb_service_engine_contract.py tests/test_avb_service_stats.py tests/test_avb_stream_validation.py tests/test_avb_routes_srp.py tests/test_avb_router_map2.py tests/test_avb_router_factory.py -q</code><br>
+  - Result: <code>85 passed</code><br>
+- AVB routing frontend tests:<br>
+  - <code>npm run test:avb-routing</code><br>
+  - Result: <code>18 suites passed</code>, <code>224 tests passed</code></p>
+<h3 id="phase-6-configuration-and-operations-experience">Phase 6 - Configuration and Operations Experience</h3>
+<p>Status: in_progress</p>
+<p>Objectives:<br>
+- Expose full AVB runtime configurability without sacrificing RT safety.</p>
+<p>Work:<br>
+1. Finalize supported runtime controls:<br>
+   - Stream channels/sample-rate/buffer/presentation offset/priority.<br>
+   - Interface selection and failover policy.<br>
+2. Ensure config source consistency:<br>
+   - <code>app/config.py</code> remains canonical.<br>
+   - Environment overrides mapped cleanly and logged.<br>
+3. Add diagnostics endpoints or fields (if missing):<br>
+   - Effective stream config.<br>
+   - PTP lock state.<br>
+   - TSN qdisc state.<br>
+   - SRP reservation state.<br>
+4. Update docs:<br>
+   - <code>docs/avb-setup.md</code> with precise Plan 3 runtime behavior and troubleshooting.</p>
+<p>Progress update (2026-02-20):<br>
+- Runtime control parsing tightened on stream create:<br>
+  - validates positive integer controls (<code>channels</code>, <code>sample_rate</code>, <code>buffer_size</code>, <code>presentation_offset_us</code>)<br>
+  - validates <code>priority</code> range (<code>0..7</code>)<br>
+  - resolves <code>interface</code> from request with canonical fallback to <code>avb.interface</code><br>
+  - implemented in:<br>
+    - <code>app/routes/avb.py</code><br>
+  - test coverage expanded in:<br>
+    - <code>tests/test_avb_stream_validation.py</code><br>
+- Stream diagnostics model expanded and exposed:<br>
+  - <code>/api/avb/streams</code> and <code>/api/avb/streams/{stream_id}</code> now include <code>diagnostics</code> with:<br>
+    - <code>effective_config</code><br>
+    - <code>ptp_lock</code><br>
+    - <code>tsn_qdisc</code><br>
+    - <code>srp</code> binding state<br>
+  - new dedicated endpoint:<br>
+    - <code>GET /api/avb/streams/{stream_id}/diagnostics</code><br>
+  - implemented in:<br>
+    - <code>app/routes/avb.py</code><br>
+  - test coverage expanded in:<br>
+    - <code>tests/test_avb_service_stats.py</code><br>
+- Operator setup docs updated for current stream-create contract and diagnostics API:<br>
+  - <code>docs/avb-setup.md</code> now uses <code>interface</code> + <code>dest_mac</code><br>
+  - adds diagnostics probe example for <code>/api/avb/streams/{stream_id}/diagnostics</code><br>
+- Config schema now defines failover knobs consumed by diagnostics/runtime resolution:<br>
+  - <code>avb.failover_policy</code> (env: <code>MAP2_AVB_FAILOVER_POLICY</code>)<br>
+  - <code>avb.failover_interfaces</code> (env: <code>MAP2_AVB_FAILOVER_INTERFACES</code>)<br>
+  - implemented in:<br>
+    - <code>app/config.py</code><br>
+  - docs updated in:<br>
+    - <code>docs/avb-setup.md</code><br>
+- AVB routing Inspector now surfaces stream-diagnostics counters from backend diagnostics payload:<br>
+  - <code>Diagnostics Coverage</code><br>
+  - <code>PTP Locked Streams</code><br>
+  - <code>TSN Fully Configured Streams</code><br>
+  - <code>SRP Bound Streams</code><br>
+  - <code>Failover Candidate Streams</code><br>
+  - <code>Failover Policies</code> (aggregate) and <code>Failover Interfaces</code> (top candidates)<br>
+  - implemented in:<br>
+    - <code>web/src/app/components/AvbRouting/components/Inspector/InspectorPanel.tsx</code><br>
+    - <code>web/src/app/components/AvbRouting/types/endpoint.ts</code><br>
+    - <code>web/src/app/components/AvbRouting/types/index.ts</code><br>
+  - test coverage expanded in:<br>
+    - <code>web/src/app/components/AvbRouting/components/Inspector/InspectorPanel.nodeContext.test.tsx</code><br>
+- AVB routing TopBar status strip now surfaces stream-diagnostics rollups:<br>
+  - <code>Diag: &lt;diagnostics&gt;/&lt;total_streams&gt;</code><br>
+  - <code>PTP Lock: &lt;locked&gt;/&lt;total_streams&gt;</code><br>
+  - <code>SRP: &lt;bound&gt;/&lt;total_streams&gt;</code><br>
+  - implemented in:<br>
+    - <code>web/src/app/components/AvbRouting/components/TopBar/TopBar.tsx</code><br>
+  - test coverage expanded in:<br>
+    - <code>web/src/app/components/AvbRouting/components/TopBar/TopBar.integration.test.tsx</code><br>
+- Stream create contract now accepts and validates per-stream failover controls:<br>
+  - <code>failover_policy</code> (<code>none</code>, <code>prefer_primary</code>, <code>round_robin</code>, <code>manual</code>)<br>
+  - <code>failover_interfaces</code> (list, CSV, or JSON-array string)<br>
+  - resolved stream interface is injected as the first failover candidate when missing<br>
+  - implemented in:<br>
+    - <code>app/routes/avb.py</code><br>
+    - <code>app/services/avb/avb_service.py</code><br>
+  - test coverage expanded in:<br>
+    - <code>tests/test_avb_stream_validation.py</code><br>
+    - <code>tests/test_avb_service_stats.py</code><br>
+- Added operator/runtime compatibility matrix API:<br>
+  - <code>GET /api/avb/config/compatibility</code><br>
+  - <code>GET /api/avb/status</code> now includes <code>compatibility</code> summary<br>
+  - includes active profile and matrix rows for:<br>
+    - <code>default</code><br>
+    - <code>strict_srp</code><br>
+    - <code>avdecc_enabled</code><br>
+    - <code>strict_srp_avdecc</code><br>
+  - implemented in:<br>
+    - <code>app/routes/avb.py</code><br>
+  - test coverage expanded in:<br>
+    - <code>tests/test_avb_service_stats.py</code><br>
+- Operator docs now include configuration compatibility matrix and runtime probe call:<br>
+  - implemented in:<br>
+    - <code>docs/avb-setup.md</code><br>
+- Software-only qualification snapshot recorded:<br>
+  - <code>docs/AVB_PLAN3_QUALIFICATION_2026-02-20.md</code><br>
+- Strict SRP admission coverage broadened:<br>
+  - allowed with reservation returns admission in response<br>
+  - allowed without reservation fails closed<br>
+  - connect exception triggers SRP rollback release<br>
+  - implemented in:<br>
+    - <code>tests/test_avb_routes_srp.py</code><br>
+- Build/runbook captured for full stack:<br>
+  - <code>docs/BUILD_AVB_FULL.md</code><br>
+- SRP admissions API pagination (limit + offset) now covered:<br>
+  - <code>app/services/avb/srp_log_store.py</code><br>
+  - <code>app/routes/avb.py</code><br>
+  - tests:<br>
+    - <code>tests/test_avb_routes_srp.py</code><br>
+    - <code>tests/test_avb_srp_log_store.py</code><br>
+- AVB C++ harness scaffolded (opt-in Catch2):<br>
+  - <code>juce-engine/tests/AvbStreamManagerTests.cpp</code><br>
+  - <code>juce-engine/CMakeLists.txt</code> adds <code>BUILD_AVB_TESTS</code> to pull Catch2 and build <code>avb_tests</code><br>
+  - Current coverage: stats snapshot/reset, latency min/max reset, counter accumulation semantics</p>
+<p>Validation run (2026-02-20):<br>
+- <code>pytest tests/test_avb_service_engine_contract.py tests/test_avb_service_stats.py tests/test_avb_stream_validation.py tests/test_avb_routes_srp.py tests/test_avb_router_map2.py tests/test_avb_router_factory.py -q</code><br>
+- Result: <code>94 passed</code><br>
+- <code>npm run test:avb-routing</code><br>
+- Result: <code>18 suites passed</code>, <code>224 tests passed</code></p>
+<p>Deliverables:<br>
+- Operator-visible, auditable AVB config and health model.</p>
+<p>Exit criteria:<br>
+- Users can configure AVB stream behavior and verify effective runtime state from API.</p>
+<p>Continuation checkpoint:<br>
+- Begin Phase 7 C++ AVB stream-manager harness work (state transitions + AVTP telemetry counters).</p>
+<h3 id="phase-7-test-expansion-and-performance-qualification">Phase 7 - Test Expansion and Performance Qualification</h3>
+<p>Status: in_progress (Python lifecycle churn/recovery + SRP rollback failure modes landed on 2026-02-20)</p>
+<p>Objectives:<br>
+- Qualify Plan 3 for production with strong regression protection.</p>
+<p>Work:<br>
+1. Expand Python tests:<br>
+   - Update AVB service engine contract tests to real lifecycle success path.<br>
+   - Add router + SRP rollback tests for new failure modes.<br>
+2. Add C++ focused tests/harness:<br>
+   - Stream manager state transitions.<br>
+   - AVTP conversion correctness.<br>
+   - Sequence/timestamp error accounting.<br>
+3. Hardware-in-the-loop test runs:<br>
+   - <code>tests/test_avb_integration.py</code><br>
+   - <code>tests/test_avb_rt_safety.py</code><br>
+4. Add stress scenarios:<br>
+   - Rapid create/delete churn.<br>
+   - Network interruption and recovery.<br>
+   - Multi-stream mixed talker/listener workloads.</p>
+<p>Progress update (2026-02-20):<br>
+- Expanded AVB service lifecycle contract tests with churn/recovery coverage:<br>
+  - rapid create/start/stop/delete churn loop keeps registry consistent<br>
+  - start failure followed by retry validates error-state recovery semantics<br>
+  - mixed talker/listener churn with stats reset coverage<br>
+  - implemented in:<br>
+    - <code>tests/test_avb_service_engine_contract.py</code><br>
+- Expanded router + SRP rollback failure-mode tests:<br>
+  - connect rollback when SRP release returns unsuccessful payload<br>
+  - reject-path SRP release unsuccessful payload handling<br>
+  - multi-connection connect/disconnect ensures router state cleanup<br>
+  - implemented in:<br>
+    - <code>tests/test_avb_router_map2.py</code></p>
+<p>Deliverables:<br>
+- Repeatable qualification report with pass/fail against targets.</p>
+<p>Exit criteria:<br>
+- AVB test suites pass in CI where possible and in hardware lab for gated release.</p>
+<p>Continuation checkpoint:<br>
+- Store latest qualification report in <code>docs/AVB_PLAN3_QUALIFICATION_&lt;date&gt;.md</code>.</p>
+<h3 id="phase-8-rollout-guardrails-and-backout">Phase 8 - Rollout, Guardrails, and Backout</h3>
+<p>Status: pending</p>
+<p>Objectives:<br>
+- Deploy safely with reversible controls.</p>
+<p>Work:<br>
+1. Feature flag strategy:<br>
+   - Keep compile-time <code>USE_AVB</code> and runtime <code>avb.enabled</code> controls.<br>
+   - Optional staged enablement by node role.<br>
+2. Guardrails:<br>
+   - Startup validation for interface, CAP_NET_RAW, ptp4l availability, and SRP daemon health.<br>
+3. Backout:<br>
+   - Clear operational path to disable AVB while preserving baseline audio service.<br>
+4. Release checklist and handoff notes.</p>
+<p>Deliverables:<br>
+- Production rollout runbook and backout playbook.</p>
+<p>Exit criteria:<br>
+- Can enable/disable Plan 3 path without code rollback and without orphaning resources.</p>
+<p>Continuation checkpoint:<br>
+- Final release candidate tag notes reference this phase completion.</p>
+<h2 id="6-api-contract-phase-0-freeze">6. API Contract (Phase 0 Freeze)</h2>
+<p>Engine instance methods required by backend:</p>
+<ol>
+<li><code>is_avb_available() -&gt; bool</code></li>
+<li><code>create_avb_stream(config: dict) -&gt; bool | dict</code></li>
+<li><code>start_avb_stream(stream_id: str) -&gt; bool | dict</code></li>
+<li><code>stop_avb_stream(stream_id: str) -&gt; bool | dict</code></li>
+<li><code>delete_avb_stream(stream_id: str) -&gt; bool | dict</code></li>
+<li><code>get_avb_stream_stats(stream_id: str) -&gt; dict</code></li>
+<li><code>reset_avb_stream_stats(stream_id: str) -&gt; bool</code></li>
+<li><code>get_avb_device_names() -&gt; list[str]</code></li>
+<li><code>get_avb_device_count() -&gt; int</code></li>
+<li><code>get_avb_interface_info(interface_name: str) -&gt; dict</code></li>
+</ol>
+<p>Compatibility note:<br>
+- Keep temporary aliases (<code>camelCase</code>) until backend migration is complete.</p>
+<h2 id="7-risk-register">7. Risk Register</h2>
+<ol>
+<li>
+<p>Risk: Real-time regressions from lock contention.<br>
+Mitigation: Keep mutexes outside callback and network hot loops; add instrumentation.</p>
+</li>
+<li>
+<p>Risk: AVTP behavior mismatch with third-party endpoints.<br>
+Mitigation: Validate with AVDECC devices and packet captures; add interoperability tests.</p>
+</li>
+<li>
+<p>Risk: SRP reservation leaks on failure paths.<br>
+Mitigation: Preserve existing rollback/release safeguards and expand failure tests.</p>
+</li>
+<li>
+<p>Risk: Config drift between env vars and runtime config.<br>
+Mitigation: Single config resolution path and explicit effective-config logging.</p>
+</li>
+<li>
+<p>Risk: Device enumeration instability in multi-node environments.<br>
+Mitigation: Stable endpoint identity scheme and cache invalidation rules.</p>
+</li>
+</ol>
+<h2 id="8-execution-notes-for-next-ai">8. Execution Notes for Next AI</h2>
+<p>When resuming, do this first:<br>
+1. Read this file and mark current phase status.<br>
+2. Run AVB-focused tests to establish baseline:<br>
+   - <code>pytest tests/test_avb_service_engine_contract.py tests/test_avb_service_stats.py tests/test_avb_stream_validation.py -q</code><br>
+3. Inspect current bindings in <code>juce-engine/Source/PythonBindings.cpp</code> around AVB methods.<br>
+4. Confirm active gaps against Phase 0 contract section.<br>
+5. Implement only one phase at a time and update this doc before moving on.</p>
+<p>Commit hygiene:<br>
+- Use one commit per phase milestone.<br>
+- Prefix commits with <code>avb-plan3-phase&lt;N&gt;:</code>.<br>
+- Include executed test commands in commit body or matching <code>build-notes/</code> file.</p>

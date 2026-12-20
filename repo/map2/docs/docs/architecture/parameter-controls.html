@@ -1,0 +1,154 @@
+<h1 id="parameter-controls-architecture">Parameter Controls Architecture</h1>
+<p>Updated: 2026-03-26 16:17 EDT<br>
+Status: Planning-only architecture; no implementation in this pass</p>
+<h2 id="architectural-direction">Architectural Direction</h2>
+<p>Refactor around the existing <code>NumericInput</code> foundation instead of replacing everything from scratch, but do not preserve its current API unchanged.</p>
+<p>The implementation should produce one shared interaction/runtime layer that can be skinned as a knob, slider, or numeric-entry field.</p>
+<h2 id="current-state-to-replace">Current State To Replace</h2>
+<ul>
+<li><code>NumericInput</code> already owns much of the keyboard, formatting, and reset behavior.</li>
+<li><code>NumberInput</code> and <code>ParameterKnob</code> are thin wrappers over that primitive.</li>
+<li><code>ParameterSlider</code> is not a real slider.</li>
+<li><code>MPX1Knob</code> is a separate interaction model with canvas rendering and no keyboard support.</li>
+<li>Raw range/number controls still bypass the shared stack in <code>DrumsPage</code> and Tesira.</li>
+</ul>
+<h2 id="required-components">Required Components</h2>
+<ul>
+<li><code>ParameterControl</code></li>
+<li>Orchestrator that receives a normalized <code>ParameterDefinition</code>.</li>
+<li>Chooses the visual variant or renders the requested variant explicitly.</li>
+<li><code>ParameterKnob</code></li>
+<li>Shared knob skin over the common interaction hook.</li>
+<li><code>ParameterSlider</code></li>
+<li>Real slider implementation over the common interaction hook.</li>
+<li>Replaces the current alias-only export.</li>
+<li><code>ParameterNumericInput</code></li>
+<li>Direct-entry field over the same interaction hook.</li>
+<li><code>ParameterValueDisplay</code></li>
+<li>Shared formatted readout component.</li>
+</ul>
+<h2 id="required-utilities">Required Utilities</h2>
+<ul>
+<li><code>normalize(value, definition)</code></li>
+<li>Convert from value domain to normalized <code>0..1</code>.</li>
+<li><code>denormalize(position, definition)</code></li>
+<li>Convert back from normalized space to value domain.</li>
+<li><code>linearScale</code></li>
+<li><code>logScale</code></li>
+<li><code>skewScale</code></li>
+<li><code>clampValue</code></li>
+<li><code>snapValue</code></li>
+<li><code>formatValue</code></li>
+<li><code>parseValue</code></li>
+<li><code>dispatchLiveChange</code></li>
+<li><code>dispatchCommit</code></li>
+</ul>
+<h2 id="shared-hook">Shared Hook</h2>
+<ul>
+<li><code>useParameterControlState(definition, externalValue)</code></li>
+<li>Holds <code>liveValueRef</code>.</li>
+<li>Tracks whether the user is currently interacting.</li>
+<li>Exposes pointer, wheel, keyboard, focus, and text-entry handlers.</li>
+<li>Emits:<ul>
+<li><code>setLiveValue(nextValue)</code></li>
+<li><code>commitValue(nextValue)</code></li>
+<li><code>revertDraft()</code></li>
+</ul>
+</li>
+<li>Keeps <code>committedValue</code> synchronized from props/store when not interacting.</li>
+</ul>
+<h2 id="data-contract">Data Contract</h2>
+<pre><code class="language-ts">type ParameterDefinition = {
+  id: string
+  label: string
+  value: number
+  defaultValue: number
+  min: number
+  max: number
+  step: number
+  fineStep: number
+  largeStep: number
+  units: string
+  scale: 'linear' | 'log' | 'skew'
+  precision: number
+  format: (v:number)=&gt;string
+  parse: (s:string)=&gt;number
+  onLiveChange: (v:number)=&gt;void
+  onCommit: (v:number)=&gt;void
+}
+</code></pre>
+<h2 id="recommended-extensions">Recommended Extensions</h2>
+<p>The required type above is the minimum. The implementation should also support a small extension layer:</p>
+<ul>
+<li><code>variant?: 'auto' | 'knob' | 'slider' | 'numeric'</code></li>
+<li><code>classification?: 'CONTINUOUS_LINEAR' | 'CONTINUOUS_LOG' | 'CONTINUOUS_SKEWED' | 'STEPPED_NUMERIC' | 'CALIBRATION'</code></li>
+<li><code>disabled?: boolean</code></li>
+<li><code>ariaDescription?: string</code></li>
+<li><code>commitStrategy?: 'pointer-up' | 'blur' | 'idle' | 'explicit'</code></li>
+</ul>
+<h2 id="runtime-flow">Runtime Flow</h2>
+<ol>
+<li>Parent supplies <code>ParameterDefinition</code> and current committed value.</li>
+<li><code>ParameterControl</code> derives a shared interaction model from the definition.</li>
+<li>Visual variant renders from normalized position plus formatted display.</li>
+<li>Pointer/keyboard/text entry drives <code>liveValueRef</code>.</li>
+<li><code>onLiveChange</code> goes to the real-time-safe adapter.</li>
+<li><code>onCommit</code> goes to persistence / undo / broader state updates.</li>
+</ol>
+<h2 id="adapter-strategy">Adapter Strategy</h2>
+<p>The shared control layer should not know how each backend talks to the engine. It should only emit live and commit events.</p>
+<p>Recommended adapter pattern:</p>
+<ul>
+<li>Plugin cards</li>
+<li><code>onLiveChange</code> -&gt; existing real-time hook setter</li>
+<li><code>onCommit</code> -&gt; optional undo / snapshot / persist path</li>
+<li>JUCE Grid</li>
+<li>preserve the existing <code>onParameterChange</code> / <code>onParameterChangeEnd</code> split</li>
+<li>MPX1 / IntelFX</li>
+<li>map to their runtime <code>setParam</code> calls</li>
+<li>add commit hooks only where non-real-time side effects exist</li>
+<li>Tesira draft/apply surfaces</li>
+<li>use <code>ParameterNumericInput</code> with <code>commitStrategy: 'explicit'</code> or a paired apply button wrapper</li>
+</ul>
+<h2 id="migration-strategy">Migration Strategy</h2>
+<ul>
+<li>Phase 1</li>
+<li>Keep <code>NumberInput</code> and <code>ParameterKnob</code> as compatibility wrappers.</li>
+<li>Reimplement them on top of the new shared runtime.</li>
+<li>Replace <code>ParameterSlider</code> with a real slider.</li>
+<li>Phase 2</li>
+<li>Replace raw <code>input[type=range|number]</code> parameter controls.</li>
+<li>Fold <code>MPX1Knob</code> into the shared interaction model with a skin-only wrapper if the MPX-1 canvas look must stay.</li>
+<li>Phase 3</li>
+<li>Remove old one-off behavior and direct consumers of the legacy wrapper props.</li>
+</ul>
+<h2 id="architectural-risks">Architectural Risks</h2>
+<ul>
+<li>Runtime-driven registries do not always provide enough metadata yet.</li>
+<li><code>step</code>, <code>scale</code>, <code>defaultValue</code>, <code>precision</code>, <code>fineStep</code>, and commit policy may need normalization before migration.</li>
+<li>The current shared primitive already has users across legacy and new app surfaces.</li>
+<li>A hard cut-over would be risky.</li>
+<li>Some engineering surfaces are intentionally deferred-apply.</li>
+<li>They still belong in the shared component system, but not with the same commit timing as live DSP controls.</li>
+</ul>
+<h2 id="recommended-file-layout">Recommended File Layout</h2>
+<ul>
+<li><code>web/src/app/components/ParameterControl/ParameterControl.tsx</code></li>
+<li><code>web/src/app/components/ParameterControl/ParameterKnob.tsx</code></li>
+<li><code>web/src/app/components/ParameterControl/ParameterSlider.tsx</code></li>
+<li><code>web/src/app/components/ParameterControl/ParameterNumericInput.tsx</code></li>
+<li><code>web/src/app/components/ParameterControl/ParameterValueDisplay.tsx</code></li>
+<li><code>web/src/app/components/ParameterControl/useParameterControlState.ts</code></li>
+<li><code>web/src/app/components/ParameterControl/scale.ts</code></li>
+<li><code>web/src/app/components/ParameterControl/format.ts</code></li>
+<li><code>web/src/app/components/ParameterControl/snap.ts</code></li>
+<li><code>web/src/app/components/ParameterControl/dispatch.ts</code></li>
+</ul>
+<h2 id="testing-expectations">Testing Expectations</h2>
+<ul>
+<li>Unit-test scaling and snapping utilities.</li>
+<li>Unit-test keyboard and reset behavior.</li>
+<li>Unit-test live vs commit sequencing.</li>
+<li>Add focused regression tests for each pilot migration surface.</li>
+<li>Verify that log controls actually use log motion instead of only log formatting.</li>
+</ul>

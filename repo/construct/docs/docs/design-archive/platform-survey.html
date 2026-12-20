@@ -1,0 +1,593 @@
+<blockquote>
+<p><strong>HISTORICAL / SUPERSEDED (2026-07-22):</strong> interface-paradigm design retired by the PLATFORM-INTERFACES standard (Apple-HIG-principled Construct + Car); see <a href="../design/platform-interfaces.md">docs/design/platform-interfaces.md</a>. Archived; do not implement from this document.</p>
+</blockquote>
+<h1 id="mcnf-platform-build-out-survey-100-questions">MCNF — Platform Build-Out Survey (100 questions)</h1>
+<blockquote>
+<p><strong>Note (post-SUBSTRATE-6):</strong> this survey was authored 2026-06-09, when the mesh<br>
+substrate was <strong>LizardFS</strong>. LizardFS has since been <strong>removed</strong> — coordination<br>
+(leader election, peer directory, health) runs on <strong>etcd</strong> and shared files sync<br>
+over <strong>Syncthing</strong> on a plain <code>/mnt/mesh-storage</code> dir. Several questions/options<br>
+below (notably Q3, Q8, Q11–Q13, Q32, Q38, Q67) reason about a "LizardFS master",<br>
+"LizardFS replication", "the FUSE mount", or a "LizardFS topology snapshot";<br>
+read those as today's etcd+Syncthing substrate. The survey is kept verbatim as<br>
+the historical decision record (<code>/mnt/mesh-storage</code> itself is kept — now a plain<br>
+Syncthing dir).</p>
+</blockquote>
+<p><strong>Purpose.</strong> The worklist holds <em>findings</em> ("this is incomplete"), not <em>specs</em> ("build exactly<br>
+this"). This survey turns the open platform decisions — the under-specified worklist items (B1<br>
+Mesh SSH, C1 Phase-G control plane, E1 Nebula test harness, H3/H4 wire-vs-remove, H6 Radio, H8<br>
+KDC seam) plus the broader direction the repo hasn't pinned — into a set of concrete, mutually-<br>
+exclusive choices. Each question locks <strong>one</strong> decision that becomes one or more worklist tasks.</p>
+<p><strong>How to answer.</strong> Reply with the question number and your letter, e.g. <code>Q3: A, Q4: C</code>. Skips are<br>
+fine (mark <code>defer</code>). Where a question offers a "defer / keep stub" option, that's a legitimate<br>
+lock too — it just means the finding stays open with an explicit owner.</p>
+<p><strong>What happens next.</strong> Once answered, each lock is written into <code>docs/design/&lt;epic&gt;.md</code> and lifted<br>
+into <code>docs/WORKLIST.md</code> as user-story tasks (per <code>plan</code>). Authority order when locks conflict:<br>
+Memory &gt; <code>AI_GOVERNANCE.md</code> &gt; design docs &gt; worklist body (newest wins).</p>
+<p><strong>Grounding.</strong> Every question was authored against the actual repo state (cited files are real).<br>
+Notable realities the survey surfaced: there is <strong>no CI</strong>, <strong>no RPM/packaging</strong>, and <strong>no<br>
+cosmic-applet</strong> yet; <code>mde-theme</code> ships 2 themes though §4 names 3 (Gray 10/90/100); three<br>
+incompatible fleet-revision schemes coexist; notifications have two competing paths (mackesd's FDO<br>
+host vs Cosmic); and several "Carbon" a11y/animation levers are plumbed but unread at runtime.</p>
+<p>Sections: <strong>§1</strong> Mesh substrate &amp; fleet control plane (Q1–18) · <strong>§2</strong> Security, KDC &amp; crypto<br>
+(Q19–34) · <strong>§3</strong> Carbon GUIs &amp; components (Q35–52) · <strong>§4</strong> Mesh SSH, remote access &amp; services<br>
+(Q53–70) · <strong>§5</strong> Deployment, roles &amp; packaging (Q71–86) · <strong>§6</strong> Testing/CI, observability &amp;<br>
+lifecycle (Q87–100).</p>
+<hr>
+<h2 id="1-mesh-substrate-fleet-control-plane-phase-g-worklist-c1">§1 — Mesh Substrate &amp; Fleet Control Plane (Phase-G, worklist C1)</h2>
+<h3 id="q1-which-revision-id-scheme-does-phase-g-standardise-on-for-the-fleet-desired-state">Q1. Which revision-id scheme does Phase G standardise on for the fleet desired-state?</h3>
+<p><em>Three live, mutually-incompatible schemes exist: <code>magic-fleet::Revision</code> (monotonic <code>u64 version</code> + author tiebreak, YAML-gossiped), <code>mackesd/src/revisions.rs</code> (<code>r-YYYY-MM-DD-NNNN</code> full-payload snapshots), and <code>mackesd/src/fleet.rs</code> <code>record_push</code> (SQLite rowid into <code>desired_config</code>). Phase G's Bus verbs (<code>fleet.rs:59</code>) must elect ONE.</em><br>
+- A) Adopt <code>magic-fleet::Revision</code>'s monotonic <code>u64 version</code> as the canonical id; retire the rowid + date-string schemes to derived display fields<br>
+- B) Adopt the <code>r-YYYY-MM-DD-NNNN</code> string id (operator-readable date inline) as canonical; map it onto the <code>version</code> field for gossip ordering<br>
+- C) Adopt the <code>desired_config</code> SQL rowid as the source of truth; the <code>u64 version</code> and date-string are projections the writer stamps<br>
+- D) Content-address each revision by a hash of its serialized baseline; <code>version</code>/date/rowid all become non-authoritative metadata</p>
+<h3 id="q2-what-is-the-on-wire-revision-payload-format-that-gossips-peer-to-peer">Q2. What is the on-wire revision payload format that gossips peer-to-peer?</h3>
+<p><em><code>magic-fleet::Revision::to_yaml</code> already serializes a full <code>BaselineSpec</code> to YAML for gossip, but <code>mackesd</code>'s <code>desired_config.spec_json</code> stores JSON and <code>revisions.rs</code> stores <code>payload_json</code>. The transport format must be pinned once.</em><br>
+- A) YAML (matches <code>magic-fleet</code>'s <code>to_yaml</code>/<code>from_yaml</code> and the operator-authored baseline files)<br>
+- B) Canonical JSON (matches <code>desired_config.spec_json</code> + <code>revisions.payload_json</code>, and <code>mde-bus</code> is JSON-native)<br>
+- C) A signed envelope (Ed25519 over canonical-JSON body per §3) — format is JSON but the unit of gossip is the signature-wrapped blob</p>
+<h3 id="q3-how-does-a-revision-actually-move-between-peers-what-is-the-gossiprelay-transport">Q3. How does a revision actually move between peers — what is the gossip/relay transport?</h3>
+<p><em><code>magic-fleet elect</code> reads candidate revisions off the local disk; nothing routes them over Nebula today. §1 says "revisions gossip peer-to-peer (hop-relay via a lighthouse)". The transport is unbuilt.</em><br>
+- A) A <code>mackesd</code> gossip worker that periodically POSTs its newest revision to every known Nebula peer IP, hop-relaying through the lighthouse when a peer is unreachable directly<br>
+- B) Lighthouse-anchored pull: peers poll the lighthouse(s) for the newest revision; the lighthouse is a relay/cache, not an authority<br>
+- C) Write revisions into LizardFS mesh storage and let LizardFS replication carry them; <code>mackesd</code> watches the shared path<br>
+- D) Defer the transport; ship Phase G with leader-mirrored <code>desired_config</code> over the existing shared-filesystem path and gossip later</p>
+<h3 id="q4-when-two-peers-author-concurrent-revisions-how-is-the-conflict-resolved">Q4. When two peers author concurrent revisions, how is the conflict resolved?</h3>
+<p><em><code>magic-fleet::Revision::supersedes</code> defines a total order (version, then <code>at</code>, then <code>author</code>), so two authors at the same <code>version</code> silently resolve by lexical author — the lower-author's edits vanish with no signal.</em><br>
+- A) Keep last-writer-wins by the existing total order (version → at → author); silent loss is acceptable for a config plane<br>
+- B) Detect the collision (same parent version, two children) and surface it as a <code>ManualReview</code> drift row in the Pending Changes inbox, blocking auto-apply until an operator picks<br>
+- C) Three-way field-level merge of the two <code>BaselineSpec</code>s; only truly-overlapping keys escalate to manual review<br>
+- D) Require revisions to carry a parent-version pointer and reject any revision whose parent isn't the current winner — authors must rebase</p>
+<h3 id="q5-does-any-node-can-author-coexist-with-the-leader-lockfile-or-does-the-leader-gate-writes">Q5. Does "any node can author" coexist with the leader lockfile, or does the leader gate writes?</h3>
+<p><em><code>leader.rs</code> elects one writer to <code>desired_config</code> via a 60s-lease lockfile, but §0/§1 say any node can author fleet state.</em><br>
+- A) Authoring is leaderless (any node mints a revision and gossips it); the leader lock only guards the local SQLite mirror write, not the right to author<br>
+- B) Only the leader may mint new revisions; followers propose to the leader, which serializes them — keeps the lockfile authoritative<br>
+- C) Drop the leader lock for the fleet plane entirely; the deterministic newest-wins election replaces leader election for desired-state<br>
+- D) Leader mints by default, but any node can <code>--force</code>-author (epoch bump, like <code>force_take</code>) when partitioned from the leader</p>
+<h3 id="q6-what-are-the-rollback-semantics-for-the-rollback-bus-verb">Q6. What are the rollback semantics for the <code>rollback</code> Bus verb?</h3>
+<p><em><code>revisions.rs</code> stores full payloads precisely so "rollback is always a copy operation, never a replay." But rolling back on one node while peers hold a newer gossiped revision will just lose the election next tick.</em><br>
+- A) Rollback mints a NEW revision whose payload copies the target's, with a <code>version</code> higher than current — so it wins the election and propagates fleet-wide<br>
+- B) Rollback is node-local: it pins this node to an older revision and adds the newer one to its <code>LocalExceptions</code>, leaving the fleet untouched<br>
+- C) Rollback tombstones every revision newer than the target across the fleet (a gossiped "retract" record); the target becomes the live winner again<br>
+- D) Defer rollback as a Phase-G+1 verb; ship push/list/diff first and keep rollback stubbed</p>
+<h3 id="q7-how-does-diff-revisions-compute-its-diff-given-nested-baseline-structure">Q7. How does <code>diff-revisions</code> compute its diff given nested baseline structure?</h3>
+<p><em><code>revisions.rs::diff</code> walks only top-level JSON keys and stringifies values, so a one-package change inside <code>packages: [...]</code> shows as the whole <code>packages</code> array changing.</em><br>
+- A) Keep the flat top-level diff; the GUI renders the changed domain array verbatim (cheap, already built)<br>
+- B) Diff per-resource within each <code>BaselineSpec</code> domain (package-by-name, service-by-name, file-by-path) so a single-resource edit shows as one row<br>
+- C) Structural recursive JSON diff (path-keyed down to leaves), domain-agnostic</p>
+<h3 id="q8-where-does-the-authoritative-revision-history-live">Q8. Where does the authoritative revision history live?</h3>
+<p><em><code>record_push</code> writes <code>desired_config</code> + per-peer <code>fleet_settings_apply_log</code> rows in each node's local SQLite. With leaderless authoring, every node's DB could diverge.</em><br>
+- A) Each node's local SQLite is authoritative for what THAT node applied; the gossiped revision set is the shared truth, reconstructed on demand<br>
+- B) The leader's SQLite is the canonical log; followers mirror it (matches today's leader-writer model)<br>
+- C) An append-only revision log in LizardFS mesh storage is canonical; SQLite is a local cache/index of it<br>
+- D) Revisions are content-addressed and self-certifying (Ed25519-signed); "history" is just the set every node can independently verify — no single authoritative store</p>
+<h3 id="q9-how-does-magic-fleet-reconcile-a-fleet-baseline-against-node-local-settings-the-desired_config-plane-also-manages">Q9. How does <code>magic-fleet</code> reconcile a fleet baseline against node-local settings the <code>desired_config</code> plane also manages?</h3>
+<p><em>Two desired-state surfaces exist: <code>magic-fleet</code>'s OS <code>BaselineSpec</code> and <code>mackesd</code>'s <code>desired_config</code> settings revisions (<code>theme.accent</code> etc. via <code>plan_push</code>) — separate stores, separate apply paths.</em><br>
+- A) Keep them fully separate: <code>magic-fleet</code> owns OS state, <code>desired_config</code> owns app/settings state; a revision references both but they apply independently<br>
+- B) Fold settings into <code>BaselineSpec</code> as a new domain so one revision = one playbook = one apply path<br>
+- C) Make <code>desired_config</code> the envelope: a revision carries a <code>BaselineSpec</code> blob that <code>mackesd</code> hands to <code>magic-fleet</code>, unifying on the Bus verbs</p>
+<h3 id="q10-how-is-magic-fleets-apply-actually-podman-isolated-as-governance-1-requires">Q10. How is <code>magic-fleet</code>'s apply actually Podman-isolated, as governance §1 requires?</h3>
+<p><em>§1 says the Automation Mesh is "Podman-isolated", but <code>magic-fleet::apply</code> lays a private-data-dir under <code>std::env::temp_dir()</code> and shells <code>ansible-runner</code> directly on the host with <code>become: true</code> — no container.</em><br>
+- A) Run <code>ansible-runner</code> inside a Podman container (<code>--process-isolation</code>), bind-mounting only the data-dir and the host paths the baseline touches<br>
+- B) Keep host-local apply (Ansible needs root host access anyway); "Podman-isolated" describes the daemon, and this lock is reinterpreted<br>
+- C) Two-tier: render + dry-run in Podman for validation, then apply on the host after the dry-run passes<br>
+- D) Defer isolation; ship host-local apply now and containerise in a follow-up task</p>
+<h3 id="q11-which-node-owns-the-lizardfs-master-and-how-is-that-role-assigned">Q11. Which node owns the LizardFS master, and how is that role assigned?</h3>
+<p><em><code>meshfs/snapshot.rs</code> records <code>CS-LIST</code> + a floating VIP (<code>10.42.0.1</code>) and <code>mackesd</code> "owns the mount" (§1), but nothing assigns the LizardFS master/metadata-server role across the fleet.</em><br>
+- A) The mackesd leader (per <code>leader.rs</code>) co-locates the LizardFS master; master follows leadership, anchored at the VIP<br>
+- B) The master is pinned to Lighthouse-role nodes (per the §5 role hierarchy), independent of the mackesd leader lease<br>
+- C) A fleet revision declares the master assignment explicitly (operator-authored); no implicit coupling to leader or role</p>
+<h3 id="q12-what-replication-goal-does-mesh-storage-default-to-and-who-sets-it">Q12. What replication goal does mesh-storage default to, and who sets it?</h3>
+<p><em><code>snapshot.rs</code> reads <code>goal</code> via <code>mfsgetgoal</code> and the restore worker re-sets it, but no code establishes the live default goal at bootstrap; headroom assumes 1.5× overhead.</em><br>
+- A) Goal 2 (one replica) fleet-wide as the default; operators raise it per-directory via a fleet revision<br>
+- B) Goal scales with fleet size (e.g. min(3, chunkserver count)); <code>mackesd</code> recomputes on membership change<br>
+- C) Goal is a desired-state field in the fleet revision (operator-declared), with goal 2 as the seed; no automatic scaling</p>
+<h3 id="q13-which-xdg-directories-does-the-mesh-storage-mount-actually-own-at-apply-time">Q13. Which XDG directories does the mesh-storage mount actually own at apply time?</h3>
+<p><em><code>headroom.rs::default_xdg_dirs</code> lists Documents/Pictures/Music/Videos/Downloads as the five the FUSE mount owns once MESHFS-3.3 lands; §1 says "<code>~/Local/</code> is never mesh-mounted." The wiring is unbuilt.</em><br>
+- A) Mount exactly those five XDG dirs onto LizardFS, bind-redirecting each to a per-user subtree; <code>~/Local/</code> stays local<br>
+- B) Mount one mesh root (<code>/mnt/mesh-storage</code>) and symlink the five XDG dirs into it; simpler, but symlinks leak the mount path<br>
+- C) Make the owned-dir set a fleet-revision field (operator picks which XDG dirs replicate per node); the five are the default</p>
+<h3 id="q14-how-does-a-node-signal-apply-success-back-so-the-lifecycle-fsm-can-advance-to-verified">Q14. How does a node signal apply success back so the lifecycle FSM can advance to Verified?</h3>
+<p><em><code>reconcile/mod.rs</code> defines <code>Deploying → Applied → Verified</code> and <code>magic-fleet</code> produces an <code>ApplyReport</code>/<code>AuditRecord</code> JSONL locally, but there's no path back from the node's apply result to the authoring side.</em><br>
+- A) Each node gossips an apply-ack (revision id + <code>DriftStatus</code>) back; the author advances to Verified when a quorum/all-targeted peers ack<br>
+- B) The leader polls each peer's <code>fleet_settings_apply_log</code>/audit JSONL via the Bus and aggregates; Verified is the leader's call<br>
+- C) Fire-and-forget: a revision is Applied once gossiped; "Verified" is dropped from the fleet FSM since there's no central observer</p>
+<h3 id="q15-what-is-the-event-topic-emitter-for-revision-apply-signals-on-the-bus">Q15. What is the event topic + emitter for revision-apply signals on the Bus?</h3>
+<p><em><code>ipc/fleet.rs</code> notes the old <code>revision_applied</code> D-Bus signal retired and "Phase G adds <code>event/fleet/signals</code> + a worker emitter + the Workbench subscription." The shape and trigger are unspecified.</em><br>
+- A) <code>event/fleet/signals</code> carrying <code>{revision_id, peer, status}</code>, emitted by the reconcile worker on every lifecycle transition<br>
+- B) Per-verb topics (<code>event/fleet/applied</code>, <code>event/fleet/rolled-back</code>) so subscribers filter cheaply without parsing a status field<br>
+- C) Reuse the drift-watch audit JSONL as the event source — a tailer worker republishes new audit lines onto one <code>event/fleet/audit</code> topic</p>
+<h3 id="q16-what-does-list-revisions-return-and-scoped-to-what">Q16. What does <code>list-revisions</code> return, and scoped to what?</h3>
+<p><em>Today <code>home.rs probe_fleet_revision</code> calls <code>list-revisions</code> and gets the stub "No revisions pushed yet." With leaderless gossip, a node may hold revisions it authored, applied, and merely heard about.</em><br>
+- A) Return only revisions this node has applied (its <code>desired_config</code>/audit history) — local truth, fast<br>
+- B) Return the full gossiped set this node currently holds (applied + pending + superseded), tagged with which is the elected winner<br>
+- C) Return the elected-winner revision plus a count of held candidates; full list is a separate verb</p>
+<h3 id="q17-how-are-gossiped-revisions-authenticated-so-a-peer-cant-inject-a-forged-desired-state">Q17. How are gossiped revisions authenticated so a peer can't inject a forged desired-state?</h3>
+<p><em>§3 pins Ed25519 node identity, and Nebula authenticates the transport, but <code>magic-fleet::Revision</code> carries a plaintext <code>author</code> string with no signature.</em><br>
+- A) Rely on Nebula's transport auth alone (only enrolled peers can gossip); the <code>author</code> field is advisory, not a security boundary<br>
+- B) Ed25519-sign each revision with the author's node key; peers verify against the enrolled cert before electing it (author becomes load-bearing)<br>
+- C) Sign + add an authoring-authority policy (a revision is only valid if its author is in a fleet-authorised author set), gossiped as part of desired-state</p>
+<h3 id="q18-how-does-a-newly-joined-or-long-partitioned-node-converge-full-state-or-catch-up">Q18. How does a newly-joined or long-partitioned node converge — full state or catch-up?</h3>
+<p><em><code>elect_revision</code> picks the newest from whatever set a node holds, and <code>revisions.rs</code> stores full payloads (no deltas), so a cold node that hears only the latest revision applies complete desired-state but has no history for <code>diff</code>/<code>rollback</code>.</em><br>
+- A) Cold nodes apply the single newest revision (full payload) immediately; history back-fills lazily over gossip — fast convergence, late diff/rollback<br>
+- B) A joining node pulls the full revision log from a lighthouse/peer before applying, so diff/rollback work from the first tick<br>
+- C) Snapshot + tail: pull the current winner as a snapshot plus the last N revisions for history; older history stays remote</p>
+<hr>
+<h2 id="2-security-kdc-enrollment-crypto">§2 — Security, KDC, Enrollment &amp; Crypto</h2>
+<h3 id="q19-what-lifecycle-should-nebula-peer-certs-have-between-epoch-rotations">Q19. What lifecycle should Nebula peer certs have between epoch rotations?</h3>
+<p><em><code>ca/sign.rs</code> mints peer certs with a <code>cert_lifetime_days</code> default of <code>365</code>; <code>epoch::bump_epoch</code> re-signs the whole roster on rotation, but nothing auto-renews a cert mid-epoch as it nears expiry.</em><br>
+- A) Add a renewal worker that re-signs any peer cert within N days of <code>expires_at</code> under the current epoch (no rotation needed)<br>
+- B) Tie cert lifetime to epoch only — make certs effectively non-expiring (100-year) and rely on rotation/revocation for turnover<br>
+- C) Shorten the default to a 90-day lifetime and force a roster-wide <code>bump_epoch</code> as the sole renewal mechanism<br>
+- D) Defer — 365-day certs + manual <code>mackesd ca rotate</code> is acceptable until a peer actually expires in the field</p>
+<h3 id="q20-who-is-allowed-to-trigger-a-mackesd-ca-rotate-ca-epoch-bump-on-a-no-fixed-center-mesh">Q20. Who is allowed to trigger a <code>mackesd ca rotate</code> (CA epoch bump) on a no-fixed-center mesh?</h3>
+<p><em><code>epoch::bump_epoch</code> is called from <code>leader.rs</code> on leader-election win OR the <code>mackesd ca rotate</code> CLI. With no fixed center, two nodes could both believe they lead.</em><br>
+- A) Only the current lockfile-leader (§1) may rotate; the CLI on a non-leader refuses and points at the leader<br>
+- B) Any node may rotate locally; the highest-epoch CA wins deterministically and gossips out (mirrors the revision-election model)<br>
+- C) Rotation requires an explicit operator passphrase/confirmation regardless of leader status (never automatic on promotion)<br>
+- D) Defer — keep leader-on-promotion + CLI as-is until multi-author rotation conflicts are observed</p>
+<h3 id="q21-how-should-the-csr-auto-signer-gate-new-node-enrollment">Q21. How should the CSR auto-signer gate new node enrollment?</h3>
+<p><em><code>nebula_csr_watcher</code> polls <code>pending-enroll.json</code> every 30s and calls <code>sign_pending_csr</code> automatically; the only gate is the shared 16-char passcode plus the ban list.</em><br>
+- A) Keep auto-sign on valid passcode (trust-on-first-use): the passcode is the single "on the mesh" gate per the open-mesh directive<br>
+- B) Require explicit operator approval per CSR — the watcher only surfaces pending requests; a human runs <code>mackesd ca approve &lt;node-id&gt;</code><br>
+- C) Hybrid: auto-sign known hardware-fingerprints (re-enroll), but hold first-time fingerprints for explicit approval<br>
+- D) Defer — passcode + ban-list gate stands until a hostile-enrollment incident</p>
+<h3 id="q22-what-is-the-max-key-complexity-target-3-calls-for-for-the-enrollment-passcode">Q22. What is the "max key complexity" target §3 calls for, for the enrollment passcode?</h3>
+<p><em><code>enrollment.rs</code> hands peers a 16-char URL-safe passcode validated only by <code>looks_valid</code>; §3 mandates "Enrollment uses max key complexity," but length/charset isn't pinned by a config test.</em><br>
+- A) Pin a config test: ≥16 chars from the full URL-safe alphabet (~95 bits), asserted the way <code>RSA_MODULUS_BITS</code> is<br>
+- B) Raise to a 256-bit (43-char) base64url passcode and pin that as the floor<br>
+- C) Replace the human-typed passcode with a QR/file-delivered 256-bit token (no manual typing, max entropy)<br>
+- D) Defer — 16 URL-safe chars is "max enough"; leave <code>looks_valid</code> as the only check</p>
+<h3 id="q23-the-kdc-device-identity-is-now-rsa-4096-but-3-also-pins-ed25519-should-the-kdc-identity-stay-rsa">Q23. The KDC device identity is now RSA-4096, but §3 also pins Ed25519. Should the KDC identity stay RSA?</h3>
+<p><em><code>keygen.rs</code> notes RSA-4096 is "the strongest RSA the KDE-Connect-compatible protocol interops with"; the mesh node identity is already Ed25519. Two identity systems, two algorithms.</em><br>
+- A) Keep RSA-4096 for the KDC host — stock KDE-Connect interop requires RSA; the divergence is intentional and locked<br>
+- B) Add an Ed25519 KDC identity path for MDE-to-MDE peers, falling back to RSA-4096 only for stock-client interop<br>
+- C) Migrate the whole KDC identity to Ed25519 and drop stock KDE-Connect interop entirely<br>
+- D) Defer — document the RSA/Ed25519 split as a known, accepted §3 carve-out</p>
+<h3 id="q24-how-should-first-pair-trust-be-established-in-the-kdc-pinning-model">Q24. How should first-pair trust be established in the KDC pinning model?</h3>
+<p><em><code>tls.rs FirstPairVerifier::verify_server_cert</code> returns OK for any cert; the SHA-256 fingerprint is recorded post-handshake — trust-on-first-use with no out-of-band check.</em><br>
+- A) Keep TOFU — matches upstream KDE Connect; the operator visually confirms the device in the pairing surface<br>
+- B) Require the operator to confirm the fingerprint out-of-band (compare a short hash on both devices) before recording the pin<br>
+- C) Add a pairing PIN/passcode exchanged during first-pair, bound into the recorded record alongside the fingerprint<br>
+- D) Defer — first-pair accept-any stays until a LAN MITM scenario is demonstrated</p>
+<h3 id="q25-how-should-first-pair-pinning-actually-happen-given-the-inbound-listener-refuses-unpinned-devices">Q25. How should first-pair pinning actually happen, given the inbound listener refuses unpinned devices?</h3>
+<p><em><code>lan.rs handle_inbound</code> rejects when <code>pinned.is_empty()</code>, deferring first-pair to "the pairing flow, not this listener" — but no module currently records the fingerprint into the empty pin.</em><br>
+- A) Build an explicit outbound first-pair flow (operator-initiated) that completes the handshake via <code>FirstPairVerifier</code> and writes the fingerprint into <code>DeviceRecord</code><br>
+- B) Let the inbound listener record-and-pin on first contact for a paired-but-unpinned device (TOFU on the inbound path)<br>
+- C) Pin out-of-band at pair time: capture the peer's advertised cert fingerprint from its UDP/mDNS announce before any TLS<br>
+- D) Defer — leave the unpinned-refusal seam until the pairing surface lands</p>
+<h3 id="q26-the-kdc2-4-mesh-shunt-seam-syntheticannounceinject_synthetic-worklist-h8-is-unconsumed-what-do-we-do-with-it">Q26. The KDC2-4 mesh-shunt seam (<code>SyntheticAnnounce</code>/<code>inject_synthetic</code>, worklist H8) is unconsumed. What do we do with it?</h3>
+<p><em><code>discovery.rs</code> ships <code>SyntheticAnnounce</code> + <code>inject_synthetic</code> with full tests, but no worker calls it; H8 says "land the KDC2-4 worker that consumes it, or drop the pub seam."</em><br>
+- A) Build the KDC2-4.3 mesh-shunt worker that relays neighbors' <code>phones.json</code> into <code>inject_synthetic</code> (off-LAN phones reachable mesh-wide)<br>
+- B) Drop the <code>SyntheticAnnounce</code>/<code>inject_synthetic</code> pub surface now (§7 dead-code) and re-add when KDC2-4 is scheduled<br>
+- C) Keep the data model but gate it behind a feature flag so it's not "dead" but also not shipped<br>
+- D) Defer — leave the soft seam as-is (H8 is marked soft)</p>
+<h3 id="q27-how-should-the-receiver-of-a-syntheticannounce-decide-whether-to-trust-the-relayer">Q27. How should the receiver of a <code>SyntheticAnnounce</code> decide whether to trust the relayer?</h3>
+<p><em><code>SyntheticAnnounce.relayed_by</code> carries the relayer id, but <code>inject_synthetic</code> does no trust check; the comment claims "the trust model (cert fingerprint pinning) is the same either way."</em><br>
+- A) Accept any relayer — fingerprint pinning at connect time is the real gate, so a hostile relay can at worst surface an unreachable peer<br>
+- B) Only accept synthetic announces relayed by a node that is itself a paired/CA-signed mesh peer<br>
+- C) Require the relayer to sign the <code>SyntheticAnnounce</code> (wire up the "signature placeholder") and verify before injection<br>
+- D) Defer — decide relayer trust when the mesh-shunt worker (H8) is built</p>
+<h3 id="q28-how-should-ca-revocation-propagate-across-the-no-fixed-center-mesh">Q28. How should CA revocation propagate across the no-fixed-center mesh?</h3>
+<p><em><code>revoke::revoke_peer</code> marks the DB row, writes the node-id to the local ban list (relying on filesystem replication), and fires a best-effort <code>ca/revoke/&lt;node-id&gt;</code> Bus event. No active mesh-wide push.</em><br>
+- A) Keep ban-list-via-filesystem-replication as the durable channel + best-effort Bus event for fast local convergence (current design)<br>
+- B) Gossip a signed revocation record peer-to-peer (like fleet revisions) so every node converges without depending on shared-storage replication<br>
+- C) Make revocation effective only at the next CA epoch rotation (revoked nodes simply aren't re-signed)<br>
+- D) Defer — current three-step revoke is adequate until a propagation gap is observed</p>
+<h3 id="q29-where-should-the-authoritative-ban-list-live">Q29. Where should the authoritative ban list live?</h3>
+<p><em><code>ca::ban_list</code> writes a per-node ban file under QNM-Shared keyed by <code>self_node_id</code>; each peer has its own list and relies on replication to converge — no single mesh-wide list.</em><br>
+- A) Keep per-node ban files + filesystem replication (no central authority, matches §0)<br>
+- B) Fold the ban list into the gossiped fleet revision so it's versioned and elected like other mesh state<br>
+- C) Store bans in each node's SQLite and reconcile via the mesh, dropping the shared-file dependency<br>
+- D) Defer — per-node ban files stand</p>
+<h3 id="q30-should-the-nebula-ca-key-be-encrypted-at-rest">Q30. Should the Nebula CA key be encrypted at rest?</h3>
+<p><em><code>ca/seal.rs</code> enforces mode-0600 + owner-uid only; the bytes are unencrypted PEM on disk. The encrypted form (XChaCha20-Poly1305) exists only in the off-cluster backup.</em><br>
+- A) Keep filesystem-permission sealing — 0600 + owner-uid is the bar; full-disk encryption is the operator's job<br>
+- B) Encrypt the CA key at rest with an operator passphrase (reuse the backup's Argon2id + XChaCha20-Poly1305), unsealed into memory on daemon start<br>
+- C) Move the CA key into an OS keyring / TPM-backed store and keep only a handle on disk<br>
+- D) Defer — mode-0600 sealing is sufficient for now</p>
+<h3 id="q31-how-should-ca-backup-be-enabled-given-it-silently-no-ops-without-mde_backup_passphrase">Q31. How should CA backup be enabled, given it silently no-ops without <code>MDE_BACKUP_PASSPHRASE</code>?</h3>
+<p><em><code>nebula_ca_backup.rs</code> logs once then no-ops when the env var is unset, so a lighthouse with no passphrase silently never backs up its CA — a single-point-of-loss risk.</em><br>
+- A) Keep opt-in-via-env — backups require an operator-chosen passphrase; no passphrase is a deliberate choice<br>
+- B) Make backup mandatory on lighthouse role: refuse to fully start (or loudly warn every tick) until a passphrase is configured<br>
+- C) Auto-generate a passphrase sealed into the mesh secrets store so backup is always on without operator action<br>
+- D) Defer — silent no-op stands; document the requirement in the runbook</p>
+<h3 id="q32-is-co-mingling-ca-keys-with-mesh-state-snapshots-in-one-backup-bundle-the-right-scope">Q32. Is co-mingling CA keys with mesh-state snapshots in one backup bundle the right scope?</h3>
+<p><em><code>state-backup.enc</code> (schema v3) folds the CA payload + an optional LizardFS topology snapshot into one XChaCha20-Poly1305 bundle.</em><br>
+- A) Keep one combined bundle — single passphrase, single restore step, atomic<br>
+- B) Split CA-key backup (high-sensitivity) from mesh-state snapshot (operational) into separate files with separate passphrases<br>
+- C) Keep one file but encrypt the CA-key section under a second, stronger passphrase layer (defense-in-depth within the bundle)<br>
+- D) Defer — combined v3 bundle stands</p>
+<h3 id="q33-which-symmetric-cipher-should-the-kdc-session-layer-use">Q33. Which symmetric cipher should the KDC session layer use?</h3>
+<p><em><code>mde-kdc-proto/crypto.rs</code> seals session packets with AES-256-GCM (ring) + a caller-owned monotonic nonce; §3 pins both AES-256-GCM and ChaCha20-Poly1305 as acceptable.</em><br>
+- A) Keep AES-256-GCM with the caller-supplied monotonic nonce (current; matches stock-client expectations)<br>
+- B) Switch the KDC session to ChaCha20-Poly1305 for nonce-misuse margin and a single AEAD shared with the rest of the fabric<br>
+- C) Negotiate per-session (AES-GCM with stock clients, ChaCha20-Poly1305 between MDE peers)<br>
+- D) Defer — AES-256-GCM session encryption stands</p>
+<h3 id="q34-should-kdc-session-keys-stay-in-memory-only">Q34. Should KDC session keys stay in-memory only?</h3>
+<p><em><code>pairing.rs</code> delegates session keys to an in-memory <code>RingKeyStore</code> (zeroized on drop); a daemon restart drops all live sessions, forcing re-handshake.</em><br>
+- A) Keep in-memory-only session keys (re-handshake on restart) — minimizes key-at-rest exposure<br>
+- B) Persist session keys encrypted-at-rest so links survive a daemon restart without a full re-pair<br>
+- C) Add a PQ-ready persisted store behind the <code>KeyStore</code> trait seam while keeping default in-memory<br>
+- D) Defer — ephemeral in-memory session keys stand</p>
+<hr>
+<h2 id="3-carbon-guis-ux-component-library-worklist-h3-h4">§3 — Carbon GUIs, UX &amp; Component Library (worklist H3, H4)</h2>
+<h3 id="q35-where-does-the-missing-gray-90-middle-theme-tier-go">Q35. Where does the missing <strong>Gray 90</strong> middle theme tier go?</h3>
+<p><em>§4 names three switchable grays (10/90/100), but <code>mde-theme</code>'s <code>Theme</code> enum only has <code>Dark</code>/<code>Light</code> and <code>Palette</code> ships only <code>dark()</code> (Gray 100) + <code>light()</code> (Gray 10); the workbench hardcodes <code>Palette::dark()</code>.</em><br>
+- A) Add a third <code>Theme::Gray90</code> variant + <code>Palette::gray_90()</code> — make the enum the canonical 3-theme set the lock describes<br>
+- B) Keep two enum variants but add Gray 90 as a density/contrast modifier on the dark palette, not a first-class theme<br>
+- C) Treat Gray 90 as dark-mode's <code>surface</code> layer only (as now) and amend §4 to ship just Gray 10 + Gray 100</p>
+<h3 id="q36-how-should-theme-selection-actually-take-effect-at-runtime">Q36. How should theme selection actually take effect at runtime?</h3>
+<p><em>The workbench and mde-files <code>theme()</code> both hardcode the dark palette — neither reads a persisted theme preference.</em><br>
+- A) Thread the resolved <code>Tokens</code>/<code>Palette</code> through <code>App</code> state so a theme change repaints live (no restart)<br>
+- B) Read the persisted theme once at boot and require an app relaunch to change it<br>
+- C) Defer theme entirely to Cosmic's system dark/light setting and drop in-app theme state</p>
+<h3 id="q37-what-replaces-the-drifted-themes-panel-still-offering-retired-presets-via-gsettings">Q37. What replaces the drifted Themes panel (still offering retired presets via gsettings)?</h3>
+<p><em><code>panels/themes.rs</code> offers <code>chromeos-classic-dark</code>, <code>ableton-12-dark</code> and applies via a <code>gsettings</code> shell-out — both retired under strictly-Carbon §4.</em><br>
+- A) Rewrite the panel to offer exactly Gray 10/90/100, writing to the <code>mde-theme</code> preference store (no gsettings, no presets)<br>
+- B) Keep the gsettings bridge but collapse options to the three Carbon grays so Cosmic stays source of truth<br>
+- C) Delete the Themes panel and route theme choice to Cosmic Appearance settings</p>
+<h3 id="q38-what-happens-to-mde-cards-dead-migration-module-h3">Q38. What happens to <code>mde-card</code>'s dead <code>migration</code> module (H3)?</h3>
+<p><em><code>migration</code> (<code>migrate</code>/<code>MigrationError</code>/<code>SCHEMA_VERSION</code>, re-exported) has zero refs; <code>MIGRATIONS</code> is empty and <code>migrate()</code> is a pass-through, while <code>Card</code>/<code>probe</code> ARE used live in <code>mackesd/probe_nmap.rs</code>.</em><br>
+- A) Remove the <code>migration</code> module + <code>SCHEMA_VERSION</code>; keep a plain <code>schema_version</code> field and lean on the <code>metadata</code> bucket for drift<br>
+- B) Wire <code>migrate()</code> into the LizardFS card-load path in <code>mackesd</code> so every card read upgrades on ingest (justifies keeping it)<br>
+- C) Keep the module but make it crate-private (drop the <code>pub use</code>) until a v2 schema lands</p>
+<h3 id="q39-what-is-the-fate-of-mde-cards-dead-render_moderendermode-h3">Q39. What is the fate of <code>mde-card</code>'s dead <code>render_mode::RenderMode</code> (H3)?</h3>
+<p><em>The 6 render modes describe Portal-era surfaces (Dock breadcrumb, lock widget) that don't exist in the Cosmic build; the live renderer is <code>object_card</code> using <code>CardSize</code>, not <code>RenderMode</code>.</em><br>
+- A) Delete <code>RenderMode</code> outright — <code>object_card</code> + <code>CardSize</code> cover the live render needs<br>
+- B) Wire <code>RenderMode</code> into <code>object_card</code> as the layout selector (replacing <code>CardSize</code>), rendering at least ListRow + Hero in a real surface<br>
+- C) Keep only the modes a Cosmic surface needs (CascadeCard, ListRow); delete the four Portal-only variants</p>
+<h3 id="q40-what-replaces-mde-cards-dead-templatespec-h3-which-models-a-retired-sway-workspace-launch">Q40. What replaces <code>mde-card</code>'s dead <code>TemplateSpec</code> (H3), which models a retired sway workspace-launch?</h3>
+<p><em><code>TemplateSpec</code> + <code>CardKind::Template</code> serialize <code>workspace: i32</code> + <code>apps</code> straight into <code>sway exec</code> calls that A1/A2 just deleted.</em><br>
+- A) Delete <code>TemplateSpec</code> + <code>CardKind::Template</code> — workspace templates were a sway feature the pivot retired<br>
+- B) Re-target <code>TemplateSpec</code> to a Cosmic workspace/launch mechanism and wire a real "Save as template" surface<br>
+- C) Keep <code>CardKind::Template</code> as an opaque saved-app-set (drop the sway <code>workspace</code> field) for a future launcher</p>
+<h3 id="q41-where-does-the-h4-motion-module-belong-under-carbon-4">Q41. Where does the H4 <code>motion</code> module belong under Carbon §4?</h3>
+<p><em><code>fade_in_alpha</code>/<code>slide_in_offset</code>/<code>theme_crossfade</code>/<code>SelectionSlider</code>/<code>shimmer_alpha</code> are consumed only by tests + the one <code>context_menu_surface</code>; §4 lists "motion" as a token but no live surface drives these.</em><br>
+- A) Remove the unused public motion helpers; keep only what <code>context_menu_surface</code> needs, inlined<br>
+- B) Wire a real motion surface (list-item stagger / selection slide in mde-files or the music hub) on a frame subscription, justifying the API<br>
+- C) Keep the module behind a <code>motion</code> cargo feature, off by default until a surface drives it</p>
+<h3 id="q42-do-loading-skeletons-skeleton_shimmer-h4-belong-anywhere">Q42. Do loading skeletons (<code>skeleton_shimmer</code>, H4) belong anywhere?</h3>
+<p><em>Every panel has a load-in-flight gap (e.g. workbench <code>on_panel_navigated</code> async loads) but none shows a shimmer skeleton.</em><br>
+- A) Remove <code>skeleton_shimmer</code> — the existing empty-state + in-flight text covers loading<br>
+- B) Wire skeletons into the highest-latency surfaces (mde-files dir load, music library load), driving <code>shimmer_alpha</code> on a tick<br>
+- C) Replace it with a single static Carbon "loading" placeholder (no animation) and delete the shimmer math</p>
+<h3 id="q43-who-renders-transient-notifications-the-dead-toast_chip-mackesds-fdo-host-or-cosmic">Q43. Who renders transient notifications — the dead <code>toast_chip</code>, mackesd's FDO host, or Cosmic?</h3>
+<p><em>Two competing paths: the dead in-app <code>toast_chip</code> (H4) and mackesd's FDO <code>org.freedesktop.Notifications</code> server; §5 says notifications go "via Cosmic."</em><br>
+- A) Delete <code>toast_chip</code> — notifications render through Cosmic's daemon; mackesd only forwards to FDO/Cosmic<br>
+- B) Keep <code>toast_chip</code> for <em>in-app</em> ephemeral feedback (op-complete, copy-done) only, wired into mde-files' operation drawer<br>
+- C) Make <code>toast_chip</code> the canonical renderer and have the mackesd FDO host draw it (MCNF owns its toasts)</p>
+<h3 id="q44-what-is-elevation_containers-h4-role">Q44. What is <code>elevation_container</code>'s (H4) role?</h3>
+<p><em>The tiered shadow/radius surface (Inline/PopoverMenu/Floating/Modal) is dead; live surfaces (<code>object_card</code>, panel chrome) hand-roll shadows inline.</em><br>
+- A) Remove it; inline per-surface styling is sufficient<br>
+- B) Adopt it as the mandatory elevation primitive — refactor <code>object_card</code>, popovers, modals to call it (single-sources Carbon elevation)<br>
+- C) Keep it only for the modal/popover tier; delete the Inline/Floating variants</p>
+<h3 id="q45-does-the-icon_fill_morph-h4-animation-survive">Q45. Does the <code>icon_fill_morph</code> (H4) animation survive?</h3>
+<p><em>The outline→filled Material-Symbols cross-fade is dead; the live card path already does a static outline/filled swap via <code>IconState</code> on selection.</em><br>
+- A) Delete it — the static <code>IconState</code> swap is Carbon-correct (Carbon icons don't animate fill)<br>
+- B) Wire it into nav/selection icons (workbench sidebar, music hub) on a frame tick so selection animates<br>
+- C) Keep only its non-animated <code>NeverFill</code>/<code>AlwaysFill</code> branches, removing the <code>OnActive</code> cross-fade</p>
+<h3 id="q46-how-do-we-build-the-5-cosmic-applet-buscosmic-bridge">Q46. How do we build the §5 cosmic-applet (Bus→Cosmic bridge)?</h3>
+<p><em>No applet crate exists and nothing depends on <code>libcosmic</code> (only <code>mde-files</code> is forked from cosmic-files); the nearest surface is the workbench "Panel Apps" <code>panel.toml</code> editor — a retired-MDE-panel vestige.</em><br>
+- A) Create a new <code>mde-cosmic-applet</code> crate using <code>libcosmic</code>'s applet API, subscribing to <code>mde-bus</code> and rendering status in the Cosmic panel<br>
+- B) Ship the bridge as a plain Cosmic-panel <code>.desktop</code>/status-icon driven by mackesd over FDO, no <code>libcosmic</code> dependency<br>
+- C) Defer the applet — surface mesh status only inside the Workbench window for now</p>
+<h3 id="q47-what-is-the-cosmic-applets-scope">Q47. What is the cosmic-applet's scope?</h3>
+<p><em>The Workbench is the full control surface; the applet is glue per §6 ("glue, not reimplementation").</em><br>
+- A) Status-only: a single health pip (mesh up/leader/peers) + click-through that opens the Workbench at the relevant panel<br>
+- B) Status + quick actions: pip plus join/leave, DnD toggle, active-transfer count, with deep links into Workbench<br>
+- C) Mini control surface: applet hosts peer list + notifications inline, duplicating Workbench panels in the popover</p>
+<h3 id="q48-how-is-accessibility-reconciled-with-the-strictly-carbon-lock">Q48. How is accessibility reconciled with the strictly-Carbon lock?</h3>
+<p><em><code>accessibility.rs</code> swaps Carbon Blue 60 for a non-Carbon ColorBrewer green (<code>#4daf4a</code>) under colorblind mode — a raw non-Carbon hex.</em><br>
+- A) Drop <code>colorblind_safe</code>'s non-Carbon accent; keep only Carbon-native a11y levers (high-contrast Gray 100 + 2px borders + reduce-motion)<br>
+- B) Re-pick the colorblind accent from the Carbon ramp (e.g. a Carbon Purple/Teal step) so a11y stays inside §4<br>
+- C) Defer to Cosmic's system accessibility settings and remove <code>mde-theme</code>'s <code>A11y</code> overrides</p>
+<h3 id="q49-how-is-reduced-motion-actually-honored">Q49. How is reduced-motion actually honored?</h3>
+<p><em><code>A11y::reduce_motion</code> exists but nothing reads it; the motion helpers take a <code>reduce</code> arg no live caller passes.</em><br>
+- A) Wire reduce-motion from the persisted/Cosmic a11y preference into every motion call site once motion is used<br>
+- B) Source it from Cosmic's reduced-motion setting via the applet/FDO and thread it into the GUIs<br>
+- C) Drop runtime reduced-motion plumbing until a real animated surface ships (paired with removing the <code>motion</code> module)</p>
+<h3 id="q50-what-happens-to-density-compactcomfortablespacious">Q50. What happens to <code>Density</code> (Compact/Comfortable/Spacious)?</h3>
+<p><em><code>Density</code> scales spacing tokens, but the workbench <code>view()</code> hardcodes <code>Comfortable</code> and offers no live switch (the themes panel writes <code>theme.density</code>, never read).</em><br>
+- A) Thread <code>Density</code> through <code>App</code> state + a Settings control so spacing re-resolves live across panels<br>
+- B) Read density once at boot and apply app-wide, requiring relaunch to change<br>
+- C) Drop user-facing density — ship one Comfortable density and remove the Compact/Spacious variants</p>
+<h3 id="q51-which-surfaces-are-cosmic-native-vs-in-app-iced-in-the-v1-cutover">Q51. Which surfaces are Cosmic-native vs in-app iced in the v1 cutover?</h3>
+<p><em>Workbench + mde-files are iced apps Cosmic decorates; notifications + applet are the contested boundary.</em><br>
+- A) Iced for Workbench + mde-files only; notifications + applet are Cosmic-native (Cosmic daemon + libcosmic applet)<br>
+- B) MCNF draws its own everywhere — keep the in-app FDO notification path + an iced status surface, minimizing Cosmic coupling<br>
+- C) Maximize Cosmic-native: also reskin mde-files' chrome to libcosmic and host the panel via Cosmic</p>
+<h3 id="q52-how-are-paletterss-two-hex-sources-reconciled-with-the-new-carbon-ramp">Q52. How are <code>palette.rs</code>'s two hex sources reconciled with the new <code>carbon</code> ramp?</h3>
+<p><em><code>palette.rs</code> re-types Carbon hex (<code>0x16,…</code>) that also live as named steps in <code>carbon.rs</code> — two sources, pinned by separate tests.</em><br>
+- A) Refactor <code>Palette::dark()/light()</code> to reference <code>carbon::GRAY_*</code>/<code>BLUE_60</code> so <code>carbon.rs</code> is the sole hex source<br>
+- B) Leave palette literals as-is (call-site stability) and rely on pinning tests to keep both in sync<br>
+- C) Invert it — derive the <code>carbon</code> ramp from the palette, making <code>palette.rs</code> the source and <code>carbon.rs</code> a view</p>
+<hr>
+<h2 id="4-mesh-ssh-remote-access-services-worklist-b1-h6">§4 — Mesh SSH, Remote Access &amp; Services (worklist B1, H6)</h2>
+<h3 id="q53-what-product-is-mesh-ssh-the-core-definition-of-the-unbuilt-mesh_ssh-panel-b1">Q53. What product <em>is</em> "Mesh SSH" — the core definition of the unbuilt <code>mesh_ssh</code> panel (B1)?</h3>
+<p><em>The nav entry exists under Network but lands on the "not ready" catch-all; <code>remmina_sync.rs</code> already emits per-peer <code>.remmina</code> SSH profiles and <code>remote_desktop.rs</code> shells <code>remmina</code> for RDP/VNC.</em><br>
+- A) A per-peer SSH status board + launcher: live peer list with port-22 reachability, click → terminal SSH'd to that peer (the SSH analogue of Remote Desktop)<br>
+- B) A known-hosts + mesh-key manager: surface/rotate <code>~/.ssh/mackes_mesh_ed25519</code>, distribute pubkeys to peers' <code>authorized_keys</code>, manage <code>known_hosts</code> trust<br>
+- C) An in-app embedded terminal/console to peers (PTY rendered inside the Workbench)<br>
+- D) An <code>sshd_overlay_bind</code> config surface: read/edit this peer's sshd overlay drop-in + reachability, not a connect tool</p>
+<h3 id="q54-if-mesh-ssh-is-the-per-peer-launcher-how-should-it-open-the-session">Q54. If Mesh SSH is the per-peer launcher, how should it open the session?</h3>
+<p><em><code>remote_desktop.rs</code> shells <code>remmina -c rdp://…</code>; there is no in-app PTY anywhere in the workspace.</em><br>
+- A) Shell out to the system default terminal (<code>cosmic-term</code>/<code>foot</code>) running <code>ssh &lt;peer&gt;</code> — pure launcher, zero new TTY code<br>
+- B) Launch the matching <code>.remmina</code> SSH profile that <code>remmina_sync</code> already maintains<br>
+- C) Embed a real PTY widget inside the Workbench (no external app)</p>
+<h3 id="q55-should-mesh-ssh-be-its-own-panel-or-fold-into-remote-desktop">Q55. Should Mesh SSH be its own panel, or fold into Remote Desktop?</h3>
+<p><em><code>remote_desktop.rs</code> already owns the per-peer RDP/VNC launch surface and reads the same roster.</em><br>
+- A) Keep a separate <code>mesh_ssh</code> panel scoped to SSH only<br>
+- B) Merge SSH into <code>remote_desktop</code> as a third protocol (one "Remote Access" panel for SSH+RDP+VNC); drop the <code>mesh_ssh</code> nav entry<br>
+- C) Drop <code>mesh_ssh</code> entirely and rely on <code>remmina_sync</code>'s auto-generated <code>.remmina</code> SSH entries</p>
+<h3 id="q56-where-should-the-mesh-ssh-surface-live-in-the-sidebar">Q56. Where should the Mesh SSH surface live in the sidebar?</h3>
+<p><em>The entry sits in <code>Network</code> (hidden from the sidebar per E4.15, deep-link reachable only); <code>remote_desktop</code> is also under Network.</em><br>
+- A) Keep it under Network alongside the other <code>mesh_*</code> panels and Remote Desktop<br>
+- B) Promote it to Devices next to "Connected Devices" / Remote Desktop<br>
+- C) Surface it under Fleet as an ops action (SSH into fleet nodes)</p>
+<h3 id="q57-how-should-an-ssh-connect-target-resolve-a-peers-address">Q57. How should an SSH connect target resolve a peer's address?</h3>
+<p><em><code>remmina_sync.rs</code> targets the bare <code>hostname</code> (mesh DNS) and notes a future hostname → Nebula overlay-IP mapping via the lighthouse roster.</em><br>
+- A) Peer hostname via mesh DNS (today's behavior) — simplest, already works<br>
+- B) The peer's Nebula overlay IP from the lighthouse roster (matches where <code>sshd_overlay_bind</code> binds)<br>
+- C) Operator chooses per-connect (hostname or overlay IP), overlay IP default</p>
+<h3 id="q58-should-the-ssh-surface-expose-any-access-control-given-sshd_overlay_bind-has-none">Q58. Should the SSH surface expose any access control, given <code>sshd_overlay_bind</code> has none?</h3>
+<p><em><code>render_dropin_body</code> writes <code>ListenAddress &lt;overlay&gt;</code> with an explicit "no per-service ACLs here" comment (open-mesh).</em><br>
+- A) No ACL surface — honor flat-trust; the panel is status/launch only<br>
+- B) Add a per-peer allow/deny layer (writes <code>AllowUsers</code>/<code>Match</code>), breaking flat-trust deliberately<br>
+- C) Expose overlay-only vs all-interfaces as the single sshd toggle, no per-peer ACLs</p>
+<h3 id="q59-should-the-panel-show-this-peers-own-sshd-state-am-i-reachable-over-ssh">Q59. Should the panel show this peer's own sshd state (am I reachable over SSH)?</h3>
+<p><em>The worker publishes <code>TickOutcome</code> (NoOverlayYet/Idle/Wrote) and the overlay IP is at <code>/var/lib/mackesd/nebula/overlay-ip</code>, but nothing surfaces it.</em><br>
+- A) Show a "this peer's sshd" status row (overlay IP bound, last-written, reload result) over the Bus<br>
+- B) Show only remote peers; local sshd state belongs in Mesh Services / health<br>
+- C) Show both — a local "you are reachable at <overlay>:22" header above the launch list</p>
+<h3 id="q60-how-should-ssh-key-trust-be-established-between-mesh-peers">Q60. How should SSH key trust be established between mesh peers?</h3>
+<p><em><code>remmina_sync</code> hardcodes <code>~/.ssh/mackes_mesh_ed25519</code> pubkey auth; nothing distributes that pubkey to peers' <code>authorized_keys</code>.</em><br>
+- A) A <code>mackesd</code> worker that gossips each peer's mesh pubkey into every peer's <code>authorized_keys</code> (auto-trust within the enrolled mesh)<br>
+- B) Manual — the panel shows your pubkey + copy button; operator distributes it<br>
+- C) Lean on Nebula's transport trust only — TOFU host keys since the overlay is already mutually authenticated</p>
+<h3 id="q61-how-does-mesh-ssh-compose-with-remmina_syncs-2233895900-probing">Q61. How does Mesh SSH compose with <code>remmina_sync</code>'s :22/:3389/:5900 probing?</h3>
+<p><em>The worker is the only producer of per-peer SSH entries today, keyed off live TCP probes every 60s.</em><br>
+- A) Mesh SSH reuses <code>remmina_sync</code>'s probe results — no second prober<br>
+- B) Mesh SSH runs its own lightweight :22 probe, decoupled from the RDP/VNC sync<br>
+- C) Retire <code>remmina_sync</code>'s SSH protocol (RDP/VNC only) and make Mesh SSH the sole SSH path</p>
+<h3 id="q62-what-is-the-minimum-shippable-scope-for-b1s-first-slice">Q62. What is the minimum shippable scope for B1's first slice?</h3>
+<p><em>B1 must be runtime-reachable and observably work per §7 so it stops landing on "not ready".</em><br>
+- A) Read-only status: per-peer :22 reachability list + this peer's overlay bind state — no connect action yet<br>
+- B) Status + launcher: the reachability list with a working "Open terminal to peer" button<br>
+- C) Full: status + launcher + key/known-hosts management in one landing</p>
+<h3 id="q63-what-happens-to-the-mde-music-radio-card-h6">Q63. What happens to the mde-music Radio card (H6)?</h3>
+<p><em><code>HubCard::Radio</code> renders but <code>verb_for(Radio)</code> returns <code>None</code>, there's no <code>list-radio</code> verb in <code>BROWSE_VERBS</code>, and <code>airsonic.rs</code> has no <code>getInternetRadioStations</code> method.</em><br>
+- A) Add an Airsonic <code>getInternetRadioStations</code> client method + <code>list-radio</code> verb + <code>verb_for(Radio)</code> mapping; the card lists internet radio<br>
+- B) Repurpose the card to surface something already backed (e.g. Now Playing/queue), keeping a 7-card hub<br>
+- C) Drop <code>HubCard::Radio</code> and ship a 6-card hub</p>
+<h3 id="q64-if-list-radio-is-added-what-does-clicking-a-station-do">Q64. If <code>list-radio</code> is added, what does clicking a station do?</h3>
+<p><em>The play flow streams Airsonic song ids through the AIR-5 engine; radio stations are stream URLs, not song ids.</em><br>
+- A) Enqueue the station's stream URL as a pseudo-track and play it through the existing engine<br>
+- B) Hand the URL to an external player (mpv/browser) — radio is out-of-band from the queue<br>
+- C) List-only for the first slice (playback deferred)</p>
+<h3 id="q65-what-is-the-voicesip-huds-platform-status-under-cosmic">Q65. What is the voice/SIP HUD's platform status under Cosmic?</h3>
+<p><em><code>mde-voice-hud</code> ships a working dialer + real PJSIP REGISTER/INVITE/BYE, but the headless <code>--agent</code> autostart doc still references labwc.</em><br>
+- A) Keep + promote: voice is a first-class mesh service — wire the Cosmic autostart for <code>--agent</code> and surface presence in the Workbench<br>
+- B) Keep as-is (functional) but fix only the stale labwc docs; no new investment<br>
+- C) Defer/feature-gate the voice HUD (build it but don't autostart) until a SIP server bench exists</p>
+<h3 id="q66-how-should-live-sip-registrationpresence-flow-on-the-mesh">Q66. How should live SIP registration/presence flow on the mesh?</h3>
+<p><em>VOIP-28 bridges a SIP agent thread to the UI; presence is currently per-host, and the HUD publishes <code>state/voice/status</code> to the Bus.</em><br>
+- A) Bus-native presence: every peer's voice agent publishes <code>state/voice/status</code>; the HUD subscribes to build the mesh roster's presence<br>
+- B) SIP-server presence (PJSIP SUBSCRIBE/NOTIFY) — presence is the registrar's job, not the Bus<br>
+- C) Hybrid: registration via SIP, peer-to-peer presence via the Bus state topics</p>
+<h3 id="q67-which-remote-access-surface-is-canonical-for-reach-another-machines-files">Q67. Which remote-access surface is canonical for "reach another machine's files"?</h3>
+<p><em>mde-files browses peer folders (<code>View::Peer</code>), LizardFS mesh-home, SMB shares (GVfs), and KDC devices (<code>cloud:</code> backend).</em><br>
+- A) Mesh peers (over the Nebula overlay) is canonical; SMB + KDC are legacy/edge bridges<br>
+- B) Keep all three co-equal (mesh, SMB, KDC) — different networks need different bridges<br>
+- C) Drop the SMB/Network bridge (retire <code>smbclient</code>/GVfs) and keep mesh + KDC only</p>
+<h3 id="q68-what-is-the-kde-connect-integrations-product-scope-going-forward">Q68. What is the KDE-Connect integration's product scope going forward?</h3>
+<p><em><code>crates/kdc/</code> ships telephony/sms/share/run_command/notification plugins; <code>discovery.rs</code> carries the <code>SyntheticAnnounce</code>/H8 seam awaiting KDC2-4.</em><br>
+- A) Full phone hub: land the KDC2-4 mesh-shunt worker so paired phones ride the Nebula overlay; keep all plugins<br>
+- B) File-transfer only: keep <code>share</code>, drop/park telephony/sms/run_command as out-of-scope<br>
+- C) Park KDC: drop the <code>SyntheticAnnounce</code> seam (H8) and freeze KDC at local-LAN scope</p>
+<h3 id="q69-should-phone-side-actions-smstelephonyrun_command-be-exposed-in-the-workbench">Q69. Should phone-side actions (SMS/telephony/run_command) be exposed in the Workbench?</h3>
+<p><em>The plugins exist in <code>mde-kdc-proto</code>; the standalone "KDE Connect" Workbench panel was retired (KDC2-5.8) in favor of <code>mde-peer-card</code> phone sections.</em><br>
+- A) Peer-card only — keep the retired-panel decision; phone actions live on the device card<br>
+- B) Add a dedicated Workbench phone panel (SMS/call/run-command) back under Devices<br>
+- C) Notifications + share only in the GUI; SMS/telephony/run_command stay protocol-level</p>
+<h3 id="q70-what-is-the-unifying-services-deployment-role-policy-5-lighthouse-server-workstation">Q70. What is the unifying "Services" deployment-role policy (§5: Lighthouse ⊂ Server ⊂ Workstation)?</h3>
+<p><em>mde-music, mde-voice-hud, mde-files, KDC, and sshd_overlay_bind run on different node classes.</em><br>
+- A) Workstation-only for all user-facing services (music/voice/files/KDC); Servers/Lighthouses run sshd_overlay_bind + plumbing only<br>
+- B) Per-service role tags — each service declares its minimum role and the role table gates them individually<br>
+- C) All services on all roles, degrading gracefully when hardware/config is absent (no role gating)</p>
+<hr>
+<h2 id="5-deployment-roles-packaging">§5 — Deployment, Roles &amp; Packaging</h2>
+<h3 id="q71-which-rpm-build-tooling-produces-the-single-mcnf-package">Q71. Which RPM build tooling produces the single MCNF package?</h3>
+<p><em>No <code>.spec</code> and no <code>[package.metadata.generate-rpm]</code> exist anywhere; §5 calls for "one RPM" but nothing builds it.</em><br>
+- A) <code>cargo-generate-rpm</code> reading <code>[package.metadata.generate-rpm]</code> on a top-level packaging crate (pure-cargo, no spec)<br>
+- B) A hand-written <code>.spec</code> driven by <code>rpmbuild</code>/<code>mock</code>, invoking <code>cargo build --release --workspace</code> in <code>%build</code><br>
+- C) <code>cargo-rpm</code> (cargo subcommand scaffolding its own template + spec)<br>
+- D) <code>cargo-deb</code>-style metadata fed through a thin <code>rpkg</code>/tito wrapper</p>
+<h3 id="q72-how-are-the-workspaces-8-binaries-split-across-rpm-packages">Q72. How are the workspace's 8 binaries split across RPM packages?</h3>
+<p><em>The workspace builds <code>mackesd</code>, <code>mde-bus</code>, <code>magic-fleet</code>, <code>mde-workbench</code>, <code>mde-files</code>, <code>mde-music</code>, <code>mde-musicd</code>, <code>mde-voice-hud</code>; §5 says "one RPM + install-time role chooser."</em><br>
+- A) One monolithic <code>magic-mesh</code> RPM carrying every binary; the role chooser only decides which units enable<br>
+- B) A base <code>magic-mesh</code> RPM + role subpackages (<code>-server</code>, <code>-workstation</code>) pulling tier-specific bins<br>
+- C) Per-binary subpackages with a <code>magic-mesh</code> metapackage the chooser fills in via weak deps</p>
+<h3 id="q73-where-does-the-install-time-role-chooser-actually-run">Q73. Where does the install-time role chooser actually run?</h3>
+<p><em><code>mde-role</code> writes <code>/var/lib/mde/role.toml</code> "chosen once at install time", but no chooser binary, kickstart, or unit exists.</em><br>
+- A) A kickstart <code>%post</code> scriptlet that prompts/parses and calls the pin logic<br>
+- B) A systemd first-boot oneshot (<code>ConditionPathExists=!/var/lib/mde/role.toml</code>) running a TUI<br>
+- C) A standalone TUI binary launched from the live ISO before reboot<br>
+- D) A Cosmic first-run GUI app (iced/Carbon) that pins the role on first desktop login</p>
+<h3 id="q74-what-surfaces-the-role-pin-to-the-operator-at-chooser-time">Q74. What surfaces the role pin to the operator at chooser time?</h3>
+<p><em><code>mde-role::pin_at</code> is library-only with no CLI front-end.</em><br>
+- A) A new <code>mde-role</code> binary subcommand (<code>mde-role pin &lt;role&gt;</code> / <code>choose</code>) wrapping the lib<br>
+- B) A <code>mackesd role pin &lt;role&gt;</code> subcommand (extend the daemon CLI that already has <code>role-workers</code>)<br>
+- C) A dedicated <code>magic-mesh-setup</code> binary added to the workspace<br>
+- D) The chooser writes <code>role.toml</code> directly and never shells through a Rust entrypoint</p>
+<h3 id="q75-how-are-the-role-gated-mackesd-workers-actually-started-per-role">Q75. How are the role-gated <code>mackesd</code> workers actually started per role?</h3>
+<p><em><code>worker_role.rs</code> gates the workers in-process by reading <code>role.toml</code>, but there are zero systemd units in the repo.</em><br>
+- A) A single <code>mackesd.service</code>; the daemon self-gates all workers via <code>resolve_rank()</code> (no per-role units)<br>
+- B) Per-tier systemd target (<code>-lighthouse.target</code> ⊂ <code>-server.target</code> ⊂ <code>-workstation.target</code>) wanted-by the pinned role<br>
+- C) Templated units (<code>mackes-worker@.service</code>) enabled/disabled by the chooser from <code>workers_for_rank()</code></p>
+<h3 id="q76-which-binariesunits-does-each-role-install-vs-merely-leave-inactive">Q76. Which binaries/units does each role install vs merely leave inactive?</h3>
+<p><em>The role is a strict superset; the bins exist but nothing decides whether a Lighthouse even has <code>mde-workbench</code> on disk.</em><br>
+- A) All bins ship on every role; the role only enables/disables units (smallest packaging, largest disk on a Lighthouse)<br>
+- B) Role subpackages: Lighthouse gets <code>mackesd</code>+<code>mde-bus</code>+<code>magic-fleet</code>; Server adds meshfs; Workstation adds the Cosmic surfaces<br>
+- C) Base bins always; the desktop surfaces are <code>Recommends:</code> weak deps the chooser materializes only for Workstation</p>
+<h3 id="q77-how-does-a-role-upgrade-reach-the-boxs-installed-package-set">Q77. How does a role upgrade reach the box's installed package set?</h3>
+<p><em><code>pin_at</code> enforces upgrade-only at the <code>role.toml</code> level but nothing pulls the newly-unlocked bins/units after an upgrade.</em><br>
+- A) <code>dnf install magic-mesh-&lt;higher-role&gt;</code> (subpackage), then re-run the chooser to re-pin and enable new units<br>
+- B) A <code>mackesd role upgrade &lt;role&gt;</code> verb that re-pins and triggers the unit enable in one step<br>
+- C) Upgrade is unit-only: all bins are already present, so re-pinning + a daemon reload is the whole upgrade</p>
+<h3 id="q78-how-is-the-upgrade-only-refuse-downgrade-invariant-enforced-at-the-packaging-layer">Q78. How is the upgrade-only / refuse-downgrade invariant enforced at the packaging layer?</h3>
+<p><em>The Rust <code>pin_at</code> refuses a downgrade, but a <code>%post</code> scriptlet could still attempt a lower role.</em><br>
+- A) The chooser always routes writes through <code>mde_role::pin</code>, inheriting the lib-level refusal (single enforcement point)<br>
+- B) The RPM scriptlet reads the current <code>role.toml</code> rank itself and aborts the transaction on a lower request<br>
+- C) Both: scriptlet pre-check for a clean error, plus <code>pin</code> as the authoritative refusal</p>
+<h3 id="q79-how-is-the-signed-copr-repositorys-package-signing-keyed">Q79. How is the signed COPR repository's package signing keyed?</h3>
+<p><em>(Superseded 2026-06-10: distribution moved to a GitHub-hosted dnf repo — Releases asset + gh-pages createrepo tree, signed with the project GPG key. The COPR options below are historical.)</em><br>
+<em>§5 requires "a signed COPR"; the repo has no GPG handling, <code>.repo</code> file, or COPR config.</em><br>
+- A) COPR's built-in per-project GPG signing; ship the pubkey + a <code>magic-mesh-release.rpm</code> carrying the <code>.repo</code> + key<br>
+- B) Self-managed detached GPG signing of every RPM before upload, with the pubkey pinned in the repo<br>
+- C) Sigstore/<code>rpm-sequoia</code> keyless signing tied to the GitHub release identity</p>
+<h3 id="q80-how-does-the-magic-on-cosmic-iso-get-built">Q80. How does the "Magic-on-Cosmic ISO" get built?</h3>
+<p><em>§5 calls for the ISO; no kickstart, lorax template, or image-builder config exists.</em><br>
+- A) A Fedora-Cosmic kickstart (<code>.ks</code>) installing the COPR + <code>magic-mesh</code>, built with <code>livemedia-creator</code><br>
+- B) A custom <code>lorax</code>/pungi template producing a respun Cosmic spin<br>
+- C) <code>osbuild</code>/image-builder blueprint pinning the COPR repo<br>
+- D) A bespoke script layering the RPM onto an upstream Fedora-Cosmic ISO</p>
+<h3 id="q81-when-does-the-iso-run-the-role-chooser-relative-to-os-install">Q81. When does the ISO run the role chooser relative to OS install?</h3>
+<p><em>The boundary between Anaconda install and first boot is unspecified.</em><br>
+- A) Inline during Anaconda via kickstart <code>%post</code> (role decided before first reboot)<br>
+- B) Deferred to a systemd first-boot oneshot after reboot (fresh box boots unpinned, then prompts)<br>
+- C) On first Cosmic login via the GUI chooser (desktop-first; headless roles use a TUI fallback)</p>
+<h3 id="q82-how-does-the-disclaimermd-pre-flight-gate-bind-to-the-buildinstall">Q82. How does the DISCLAIMER.md pre-flight gate bind to the build/install?</h3>
+<p><em><code>mde-disclaimer</code> documents an "E8 RPM pre-flight gate" (DISCLAIMER.md non-empty before build), but nothing enforces it; <code>/release</code> references it too.</em><br>
+- A) Build-time gate only: the RPM build fails (release script + <code>build.rs</code>) if <code>is_present()</code> is false — no runtime prompt<br>
+- B) Install-time accept gate: a <code>%pretrans</code>/chooser screen shows <code>mde_disclaimer::TEXT</code> and requires acceptance before pinning the role<br>
+- C) Both: build refuses to package without the text, and the chooser shows it as a mandatory pre-flight screen</p>
+<h3 id="q83-where-does-nebula-enrollment-happen-in-the-install-flow">Q83. Where does Nebula enrollment happen in the install flow?</h3>
+<p><em><code>nebula_enroll.rs</code> implements <code>mesh:&lt;id&gt;@&lt;ip&gt;:&lt;port&gt;#&lt;bearer&gt;</code> via <code>mackesd enroll --token</code>, but nothing ties enrollment to install.</em><br>
+- A) Defer to post-install: the box boots unenrolled; the operator runs <code>mackesd enroll --token</code> later<br>
+- B) The chooser prompts for a join token at install and shells <code>mackesd enroll --token</code> as the final step<br>
+- C) A first-boot enrollment unit watches for a token dropped via kickstart/cloud-init and enrolls headlessly</p>
+<h3 id="q84-how-is-a-lighthouse-ca-root-bootstrapped-vs-a-joining-peer-at-install">Q84. How is a Lighthouse (CA root) bootstrapped vs a joining peer at install?</h3>
+<p><em>Enrollment is asymmetric (peers CSR, lighthouse signs), but the chooser has no notion of "first node" vs "joining node."</em><br>
+- A) The Lighthouse role install runs CA init automatically; Server/Workstation always expect a join token<br>
+- B) A separate "initialize new mesh" vs "join existing mesh" prompt, orthogonal to the role choice<br>
+- C) Always join-by-token; a brand-new mesh is bootstrapped manually post-install via <code>mackesd ca</code></p>
+<h3 id="q85-where-does-the-packaging-metadata-physically-live-in-the-tree">Q85. Where does the packaging metadata physically live in the tree?</h3>
+<p><em>Only <code>install-helpers/lint-mesh-boundary.sh</code> exists; there is no <code>packaging/</code>, <code>dist/</code>, or <code>units/</code> dir.</em><br>
+- A) A new top-level <code>packaging/</code> dir (spec/metadata, units, <code>.ks</code>, <code>.repo</code>) — non-crate, tracked separately<br>
+- B) Co-located per crate (each ships its own units + <code>[package.metadata]</code>), assembled at build time<br>
+- C) A dedicated <code>magic-mesh-packaging</code> workspace crate owning the metadata + generated artifacts</p>
+<h3 id="q86-how-does-the-rpm-map-roles-to-the-systemd-units-it-enables-at-install">Q86. How does the RPM map roles to the systemd units it enables at install?</h3>
+<p><em><code>workers_for_rank()</code> is the authoritative role→worker mapping in Rust; <code>%post</code> <code>systemctl enable</code> lists would duplicate it and risk drift.</em><br>
+- A) The chooser asks <code>mackesd</code>/<code>mde-role</code> for the unit list (<code>workers_for_rank</code>) and enables exactly those — single source of truth<br>
+- B) Static per-role <code>.preset</code> files shipped in the RPM, hand-maintained alongside the worker table<br>
+- C) One <code>mackesd.service</code> enabled unconditionally; the daemon self-gates, so the RPM enables nothing role-specific</p>
+<hr>
+<h2 id="6-testingci-observability-lifecycle-worklist-e1">§6 — Testing/CI, Observability &amp; Lifecycle (worklist E1)</h2>
+<h3 id="q87-what-should-the-nebula-integration-harness-exercise-and-against-what-e1">Q87. What should the Nebula integration harness exercise, and against what (E1)?</h3>
+<p><em><code>tests/integration_testcontainers.rs</code> spins real <code>headscale</code> + <code>tailscale</code> containers (the §1-retired substrate); E1 says retarget to Nebula or delete.</em><br>
+- A) Stand up a real <code>nebula-lighthouse</code> + 2 <code>nebula</code> peer containers (testcontainers) and assert overlay reachability + cert handshake end-to-end<br>
+- B) Run the real <code>mackesd</code> binary against a lightweight mock lighthouse (Rust fixture serving gossip/relay) — no real Nebula process<br>
+- C) Keep only binary-level CLI/store/leader assertions (enroll, migrate, reconcile, leader-lock); drop overlay-transport testing<br>
+- D) Delete the Tailscale tests outright — no container integration tests; rely on unit/in-process tests only</p>
+<h3 id="q88-how-should-the-nebula-container-fixture-be-defined-if-we-keep-container-tests">Q88. How should the Nebula container fixture be defined, if we keep container tests?</h3>
+<p><em>Today the harness uses the <code>testcontainers</code> crate behind a <code>docker-tests</code> feature.</em><br>
+- A) Stay on the <code>testcontainers</code> Rust crate (programmatic <code>GenericImage</code>), just swap to Nebula images<br>
+- B) Move to a checked-in <code>compose.yaml</code> (podman-compose) the test shells out to, so operators can run the same topology by hand<br>
+- C) Define the fixture as a Nix flake/NixOS test for hermetic reproducibility<br>
+- D) Build the Nebula overlay in-process from the existing Rust CA crate (no containers) — a pure-Rust loopback overlay</p>
+<h3 id="q89-should-container-dependent-integration-tests-run-in-ci-at-all">Q89. Should container-dependent integration tests run in CI at all?</h3>
+<p><em>Every test calls <code>skip_if_no_docker!()</code> and reports </em><em>passed</em><em> when no daemon is reachable — a silent skip that masks breakage.</em><br>
+- A) Run them on a daemon-equipped runner and treat a daemon-absent skip as a hard failure (no silent pass)<br>
+- B) Keep container tests developer-local only, never in CI; CI runs the Docker-free suite exclusively<br>
+- C) Run them in CI as a non-gating, allowed-to-fail informational job<br>
+- D) Run them only on a nightly/scheduled CI job, not per-PR</p>
+<h3 id="q90-which-ci-providerrunner-should-mcnf-standardize-on">Q90. Which CI provider/runner should MCNF standardize on?</h3>
+<p><em>There is no <code>.github/workflows</code> or any CI config in the repo today.</em><br>
+- A) GitHub Actions on GitHub-hosted runners<br>
+- B) GitHub Actions on a self-hosted Fedora-Cosmic runner (matches the target substrate + podman + a display for <code>/preview</code>)<br>
+- C) GitLab CI / Forgejo Actions on self-hosted infrastructure (off GitHub)<br>
+- D) A local-first <code>just ci</code> / <code>cargo-make</code> script the COPR build invokes — no hosted CI service</p>
+<h3 id="q91-how-do-we-integration-test-the-no-fixed-center-gossip-reconcile-loops">Q91. How do we integration-test the no-fixed-center gossip + reconcile loops?</h3>
+<p><em>The loops are file-driven over QNM-Shared (newest-pointer / leader-lock); unit tests drive <code>tick_once</code> against a tempdir today.</em><br>
+- A) A multi-process harness: spawn N real <code>mackesd</code> binaries sharing one tempdir QNM root and assert convergence (newest wins, one leader)<br>
+- B) A single-process simulated fleet: instantiate N worker structs against one temp root and step their ticks with an injected clock<br>
+- C) A property/model-based test over the pure decision fns (<code>latest_aggregator</code>, <code>barrier_should_fire</code>, …) — no process orchestration<br>
+- D) Keep it at the current per-worker <code>tick_once</code> unit level; add no cross-worker convergence test</p>
+<h3 id="q92-what-is-the-visual-regression-testing-policy-for-the-carbon-guis">Q92. What is the visual-regression testing policy for the Carbon GUIs?</h3>
+<p><em><code>/preview</code> launches the real binary to eyeball Gray 10/90/100; §7 requires visual changes confirmed against the Carbon reference; D1 deferred a preview pass (headless env).</em><br>
+- A) Golden-image snapshot tests in CI (render to PNG on a headless wgpu/Xvfb runner, diff against baselines, fail on pixel delta)<br>
+- B) A scripted <code>/preview</code> capture posting screenshots as CI artifacts for human review — no automated pixel gate<br>
+- C) Token-level assertion tests only (widgets resolve to <code>mde-theme</code> Carbon tokens) — no rendered-pixel testing<br>
+- D) Manual <code>/preview</code> on the operator's workstation before release, no CI involvement</p>
+<h3 id="q93-what-coveragegating-policy-should-the-ci-quality-bar-enforce">Q93. What coverage/gating policy should the CI quality bar enforce?</h3>
+<p><em>§7 already demands build clean, tests green, clippy + fmt clean; there's no coverage tooling today.</em><br>
+- A) Hard line-coverage floor (<code>cargo-llvm-cov</code> ≥ 80%) that fails the build below threshold<br>
+- B) Coverage measured + reported (tracked over time, PR comment) but never a merge gate<br>
+- C) No coverage metric; gate on green tests + clippy <code>-D warnings</code> + fmt + the existing lint gates (boundary, Carbon-token, Nebula-substrate)<br>
+- D) Gate on a mutation-testing score (cargo-mutants) for the pure decision fns instead of line coverage</p>
+<h3 id="q94-what-loggingtracing-backend-should-mackesd-workers-emit-to-as-the-default">Q94. What logging/tracing backend should <code>mackesd</code> workers emit to as the default?</h3>
+<p><em>Workers use <code>tracing</code> with structured fields and fail-soft levels; there's no stated sink/format lock.</em><br>
+- A) <code>tracing-subscriber</code> to stdout/journald as structured JSON, harvested by journald<br>
+- B) Human-readable <code>tracing</code> to journald only; structured fields via <code>journalctl -o json</code> on demand<br>
+- C) Ship spans to an OpenTelemetry/OTLP collector on the aggregator peer (distributed tracing)<br>
+- D) Mesh-replicate a per-peer structured log file into QNM-Shared so any peer can read any peer's recent trace</p>
+<h3 id="q95-how-should-fleet-wide-healthmetrics-be-aggregated-under-no-fixed-center">Q95. How should fleet-wide health/metrics be aggregated under no-fixed-center?</h3>
+<p><em><code>netdata_aggregator</code> leader-elects one peer and rewrites every peer's Netdata <code>[stream]</code> to point at it; fail-soft to local-only.</em><br>
+- A) Keep the single leader-elected Netdata aggregator (current) — one parent, children stream, falls back to local<br>
+- B) Full mesh: every peer scrapes every peer (no aggregator role), the Workbench unions all endpoints<br>
+- C) Replace Netdata streaming with pull-based Prometheus + per-peer exporter, federated at query time<br>
+- D) No central aggregation — each peer is local-only; the operator opens whichever peer they're investigating</p>
+<h3 id="q96-how-should-an-operator-observe-whole-fleet-state-with-no-fixed-center-to-query">Q96. How should an operator observe whole-fleet state with no fixed center to query?</h3>
+<p><em>Peer health is reconciled from QNM-Shared heartbeats into <code>nodes.health</code> and surfaced via <code>NebulaSignal::PeerStateChanged</code>; no single "fleet status" endpoint.</em><br>
+- A) The Workbench Overview is canonical — any peer's <code>mackesd</code> projects the full roster from its local SQLite mirror<br>
+- B) A <code>mackesd fleet status</code> CLI any peer can run, printing the union (heartbeats + versions + leader) for headless boxes<br>
+- C) A dedicated Mesh Health GUI panel aggregating Netdata + alerts + reachability<br>
+- D) Lean on Netdata's own dashboard as the fleet view; <code>mackesd</code> owns only per-peer reachability signals</p>
+<h3 id="q97-how-should-the-fleet-upgrade-flow-be-observed-and-gated-while-it-runs">Q97. How should the fleet upgrade flow be observed and gated while it runs?</h3>
+<p><em><code>upgrade_intent_watcher</code> drives <code>dnf upgrade</code> → quorum/grace barrier → <code>mde-install</code> autonomously, +4h grace; progress lives only in the intent JSON's ack maps.</em><br>
+- A) Surface live upgrade progress in the Workbench (per-peer ready/failed/complete + barrier countdown) — observe-only, no manual gate<br>
+- B) Add an operator hold/approve gate: the barrier won't fire until an operator confirms, even after quorum+grace<br>
+- C) Emit each upgrade-state transition as a desktop alert (reuse <code>alert_relay</code>) so operators are pushed progress<br>
+- D) Keep it fully autonomous and silent (current); operators inspect <code>journalctl</code> / the intent JSON only on a stall</p>
+<h3 id="q98-what-is-the-backup-scope-and-cadence-for-nebula_ca_backup">Q98. What is the backup scope and cadence for <code>nebula_ca_backup</code>?</h3>
+<p><em>It seals the Nebula CA + a LizardFS topology snapshot into <code>state-backup.enc</code> per peer in QNM-Shared every 24h, passphrase-gated, lighthouse-only.</em><br>
+- A) Keep current scope (CA + topology snapshot), 24h, lighthouse-only, opt-in via passphrase<br>
+- B) Expand to full mackesd state (SQLite + desired-config revisions + CA + topology) so a peer reconstitutes from one bundle<br>
+- C) Make it event-driven (re-seal on every CA mint / topology change) instead of a 24h tick<br>
+- D) Narrow to CA-only and track the LizardFS snapshot as a separate, independently-restorable artifact</p>
+<h3 id="q99-where-should-sealed-backups-live-so-the-fleet-can-restore-after-losing-the-lighthouse">Q99. Where should sealed backups live so the fleet can restore after losing the lighthouse?</h3>
+<p><em>Backups are written to <code>QNM-Shared/&lt;self&gt;/mackesd/state-backup.enc</code> — onto the same LizardFS storage whose topology they snapshot.</em><br>
+- A) Keep them in QNM-Shared and rely on LizardFS replication — every peer holds a copy, any can restore<br>
+- B) Additionally push each sealed bundle to off-mesh operator-held storage (USB/object store)<br>
+- C) Have every peer seal+publish its own bundle (not just the lighthouse) so the freshest CA backup is never single-homed<br>
+- D) Keep QNM-Shared primary but add a periodic operator-runbook export (<code>mackesd ca export</code>) as the durable copy</p>
+<h3 id="q100-how-should-alert-urgency-map-to-cosmic-notifications-and-what-is-the-delivery-contract">Q100. How should alert urgency map to Cosmic notifications, and what is the delivery contract?</h3>
+<p><em><code>alert_relay</code> polls <code>~/.local/share/mde/alerts/*.json</code> every 2s and shells <code>notify-send --urgency</code>; best-effort, silently degrades when headless.</em><br>
+- A) Keep <code>notify-send</code> + the three-level urgency map, best-effort, headless-tolerant (current)<br>
+- B) Deliver via the <code>mde-bus</code> → cosmic-applet path (FDO host) instead of <code>notify-send</code>, so it works without <code>notify-send</code> on PATH<br>
+- C) Add a guaranteed-delivery tier for <code>critical</code>: persist + re-fire until acknowledged; keep best-effort for warn/info<br>
+- D) Route alerts fleet-wide — any peer's critical alert notifies every operator desktop, not just the host that fired it</p>
+<hr>
+<p><em>100 questions · authored 2026-06-09 · grounded against the live repo. Answer with <code>Q#: &lt;letter&gt;</code>;<br>
+each lock becomes a <code>docs/design/&lt;epic&gt;.md</code> entry and a <code>docs/WORKLIST.md</code> user-story task.</em></p>

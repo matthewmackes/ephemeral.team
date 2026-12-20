@@ -1,0 +1,179 @@
+<h1 id="avb-8021as-vs-non-avb-signal-flow-comparison">AVB / 802.1AS vs Non-AVB Signal Flow Comparison</h1>
+<h2 id="purpose">Purpose</h2>
+<p>This document gives a codebase-grounded template for drawing two-node signal flows:<br>
+1. With AVB + IEEE 802.1AS (gPTP)<br>
+2. Without AVB + IEEE 802.1AS</p>
+<p>It also clarifies whether these are the only possibilities and provides checkpointed steps for interruption-safe diagram work.</p>
+<h2 id="verified-from-current-codebase">Verified From Current Codebase</h2>
+<ul>
+<li>AVB is optional and disabled by default.</li>
+<li><code>app/config.py</code> (<code>avb.enabled</code>, default <code>False</code>)</li>
+<li><code>docs/avb-setup.md</code> ("optional", "disabled by default")</li>
+<li>AVB availability is runtime-gated by config + interface + <code>ptp4l</code>.</li>
+<li><code>app/services/avb/__init__.py</code> (<code>is_avb_available</code>)</li>
+<li>AVB status endpoints are always mounted and degrade gracefully when unavailable.</li>
+<li><code>app/main.py</code>, <code>app/routes/avb.py</code></li>
+<li>Non-AVB cluster behavior is control-plane deployment, not deterministic inter-node audio transport.</li>
+<li><code>app/services/flow_orchestrator.py</code> (HTTP deploy to <code>/api/chains/deploy</code>)</li>
+<li><code>app/routes/chains.py</code> (<code>/deploy</code> currently accepts/echoes request)</li>
+</ul>
+<h2 id="are-there-only-two-possibilities">Are There Only Two Possibilities?</h2>
+<h3 id="answer">Answer</h3>
+<p>For the <strong>inter-node audio data path</strong>, yes: there are two practical modes.<br>
+1. AVB/802.1AS data path active (deterministic, synchronized transport)<br>
+2. No AVB/802.1AS data path (local audio per node, control traffic only between nodes)</p>
+<p>For the <strong>overall system state</strong>, no. There are multiple readiness states:<br>
+- AVB compiled out (<code>USE_AVB=OFF</code>)<br>
+- AVB compiled in but runtime disabled (<code>avb.enabled=false</code>)<br>
+- AVB enabled but unavailable (NIC/deps missing)<br>
+- AVB enabled with partial readiness (PTP or TSN not healthy)<br>
+- AVB enabled and operational</p>
+<h2 id="how-to-draw-detailed-signal-flow">How To Draw Detailed Signal Flow</h2>
+<p>Use a 3x3 layout:<br>
+- Vertical lanes: <code>Node A | Network | Node B</code><br>
+- Horizontal planes: <code>Clock/Sync | Audio Data | Control</code><br>
+- Arrow styles:<br>
+  - Solid thick: active audio data<br>
+  - Solid medium: active clock/sync<br>
+  - Dashed: control/management traffic<br>
+  - Dotted: planned or placeholder implementation</p>
+<p>Label each hop with:<br>
+- Interface/protocol<br>
+- Typical timing target<br>
+- Failure signal (what endpoint/metric detects breakage)</p>
+<h2 id="comparison-table">Comparison Table</h2>
+<table>
+<thead>
+<tr>
+<th>Dimension</th>
+<th>AVB + 802.1AS</th>
+<th>Without AVB + 802.1AS</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Inter-node audio transport</td>
+<td>Layer-2 AVTP stream path</td>
+<td>No deterministic inter-node audio path</td>
+</tr>
+<tr>
+<td>Time sync</td>
+<td>gPTP/802.1AS</td>
+<td>No shared PTP clock domain</td>
+</tr>
+<tr>
+<td>Determinism</td>
+<td>Bounded latency/jitter target</td>
+<td>Best-effort only</td>
+</tr>
+<tr>
+<td>Traffic shaping</td>
+<td>TSN qdisc (mqprio/CBS/ETF)</td>
+<td>Standard networking</td>
+</tr>
+<tr>
+<td>Node relationship</td>
+<td>Talker/listener endpoints</td>
+<td>Independent local engines</td>
+</tr>
+<tr>
+<td>Cluster traffic</td>
+<td>Control + AVB status/discovery</td>
+<td>Control only (deploy/health/API)</td>
+</tr>
+<tr>
+<td>Failure mode</td>
+<td>Falls back to unavailable/error states</td>
+<td>Continues local processing only</td>
+</tr>
+<tr>
+<td>Observability</td>
+<td><code>/api/avb/*</code> + stream stats</td>
+<td><code>/api/audio-path/*</code> + cluster deploy status</td>
+</tr>
+</tbody>
+</table>
+<h2 id="draw-ready-mermaid-with-avb-8021as">Draw-Ready Mermaid: With AVB + 802.1AS</h2>
+<pre><code class="language-mermaid">flowchart LR
+  subgraph A[Node A]
+    ACLK[ptp4l + phc2sys]
+    AIN[ALSA/PipeWire Input]
+    AENG[JUCE Engine]
+    ATALK[AvbAudioIODevice Talker]
+    ASTR[AvbStream sendFrame]
+  end
+
+  subgraph N[Network]
+    GPTP[gPTP 802.1AS Domain]
+    TSN[TSN qdisc + VLAN]
+    AVTP[IEEE 1722 AVTP Frames]
+  end
+
+  subgraph B[Node B]
+    BCLK[ptp4l + phc2sys]
+    BLIS[AvbAudioIODevice Listener]
+    BSTR[AvbStream receiveFrame]
+    BENG[JUCE Engine]
+    BOUT[PipeWire/ALSA Output]
+  end
+
+  ACLK --- GPTP --- BCLK
+  AIN --&gt; AENG --&gt; ATALK --&gt; ASTR --&gt; TSN --&gt; AVTP --&gt; BSTR --&gt; BLIS --&gt; BENG --&gt; BOUT
+</code></pre>
+<h2 id="draw-ready-mermaid-without-avb-8021as">Draw-Ready Mermaid: Without AVB + 802.1AS</h2>
+<pre><code class="language-mermaid">flowchart LR
+  subgraph A[Node A]
+    AIN[ALSA/PipeWire Input]
+    AENG[JUCE Engine]
+    AOUT[Local Output]
+  end
+
+  subgraph N[Network]
+    CTRL[HTTP/WebSocket Control Plane]
+  end
+
+  subgraph B[Node B]
+    BIN[ALSA/PipeWire Input]
+    BENG[JUCE Engine]
+    BOUT[Local Output]
+  end
+
+  AIN --&gt; AENG --&gt; AOUT
+  BIN --&gt; BENG --&gt; BOUT
+
+  AENG -. deploy/status/health .-&gt; CTRL
+  CTRL -. deploy/status/health .-&gt; BENG
+</code></pre>
+<h2 id="implementation-reality-notes-use-dotted-blocks-in-diagram">Implementation Reality Notes (Use Dotted Blocks In Diagram)</h2>
+<ul>
+<li>AVB router API references <code>get_avb_router</code>, and factory wiring is implemented with graceful fallback and late binding.</li>
+<li>Cluster flow deployment enforces active/standby response semantics, reports degraded standby failures, uses activation-before-commit standby promotion, and replenishes standby assignments toward pre-failover redundancy level; broader standby rebalancing is still partial.</li>
+<li>AVB stream lifecycle/stat hooks are implemented in Python service/routes, with fail-fast signaling when engine stream hooks are missing; C++ AVB dataplane internals remain partial.</li>
+</ul>
+<p>Mark these as "planned/in-progress" to avoid presenting partial code as fully operational.</p>
+<h2 id="checkpoints-interruption-safe">Checkpoints (Interruption Safe)</h2>
+<ol>
+<li>Checkpoint A: Confirm mode matrix<br>
+   - Verify <code>USE_AVB</code>, <code>avb.enabled</code>, <code>is_avb_available</code>, PTP status, TSN status.</li>
+<li>Checkpoint B: Draw baseline boxes<br>
+   - Node A, Network, Node B with three planes.</li>
+<li>Checkpoint C: Draw AVB path<br>
+   - Add clock sync path, AVTP path, TSN shaping labels.</li>
+<li>Checkpoint D: Draw non-AVB path<br>
+   - Keep local audio only; add control-plane-only inter-node arrows.</li>
+<li>Checkpoint E: Add observability and failure labels<br>
+   - Annotate API endpoints and expected unavailable/degraded indicators.</li>
+<li>Checkpoint F: Add implementation-status overlays<br>
+   - Dotted blocks for placeholder/incomplete sections.</li>
+</ol>
+<h2 id="suggested-annotation-pack">Suggested Annotation Pack</h2>
+<ul>
+<li>Latency labels:</li>
+<li>AVB: "target &lt;2 ms end-to-end"</li>
+<li>Non-AVB inter-node: "best effort, non-deterministic"</li>
+<li>Health labels:</li>
+<li><code>available=false</code> on AVB endpoints when unavailable</li>
+<li>audio-path health via <code>/api/audio-path/local</code></li>
+<li>Config labels:</li>
+<li><code>MAP2_AVB_ENABLED</code>, <code>MAP2_AVB_INTERFACE</code></li>
+</ul>

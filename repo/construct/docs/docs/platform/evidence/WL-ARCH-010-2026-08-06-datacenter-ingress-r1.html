@@ -1,0 +1,41 @@
+<h1 id="wl-arch-010-datacenter-execute-ingress-bounds-2026-08-06">WL-ARCH-010 — Datacenter Execute ingress bounds (2026-08-06)</h1>
+<p>Status: implementation slice complete; the parent epic remains <code>Remaining</code><br>
+because live provider, Workload, Display1/KMS, Dell, and seat acceptance proofs<br>
+are still open.</p>
+<h2 id="invariant">Invariant</h2>
+<p>The Datacenter Bus responder remains the sole authority for the registered<br>
+<code>action/dc/*</code> VM, storage, genesis, and lighthouse verbs. Each verb now admits<br>
+at most 64 retained action messages per responder tick. The limit is enforced<br>
+by the shared SQL query before message bodies are decoded, and the existing<br>
+exclusive ULID cursor preserves oldest-first progress without skipping or<br>
+materializing an unbounded backlog.</p>
+<h2 id="implementation">Implementation</h2>
+<p><code>crates/mesh/mackesd/src/ipc/datacenter.rs</code> adds the public<br>
+<code>MAX_MESSAGES_PER_POLL</code> contract and routes every Datacenter action topic<br>
+through <code>Persist::list_since_limit</code>. No second responder, alternate Bus, or<br>
+caller-side authority was introduced.</p>
+<h2 id="hostile-regression">Hostile regression</h2>
+<p><code>datacenter_action_recovery_reads_a_bounded_page_and_advances_cursor</code> seeds<br>
+65 authorized <code>genesis-plan</code> requests, proves the first poll admits exactly 64<br>
+and replies to those requests, proves the 65th request has no reply yet, then<br>
+proves the next poll advances the cursor and replies to the final request.</p>
+<h2 id="farm-verification">Farm verification</h2>
+<ul>
+<li>BigBoy (<code>172.20.0.130</code>): <code>cargo test -p mackesd --features
+  async-services ipc::datacenter::tests -- --nocapture</code> — <strong>80 passed, 0<br>
+  failed</strong>.</li>
+<li>BigBoy focused regression: <strong>1 passed, 0 failed</strong>.</li>
+<li>BigBoy direct touched-file check: <code>rustfmt --edition 2021 --check
+  crates/mesh/mackesd/src/ipc/datacenter.rs</code> — passed.</li>
+<li>Local <code>git diff --check</code> — passed.</li>
+<li>Package-wide <code>cargo fmt -p mackesd -- --check</code> remains mixed because the<br>
+  large dirty module contains unrelated pre-existing formatter drift; no<br>
+  whole-file rewrite was applied. The changed Datacenter hunk is clean.</li>
+</ul>
+<p>Source SHA-256:</p>
+<pre><code class="language-text">a51017676cf3d56b1356544e81f6d6c05651804590cdfb8eecc3ecc8f03ab5c4  crates/mesh/mackesd/src/ipc/datacenter.rs
+</code></pre>
+<h2 id="remaining-acceptance">Remaining acceptance</h2>
+<p>Live libvirt/XAPI/Quadlet execution and recovery, Workload caller migration,<br>
+Display1/KMS scanout, Dell/seat-15 acceptance, and full RPM promotion remain<br>
+unproven. This fixture-backed farm result does not claim live provider success.</p>

@@ -1,0 +1,290 @@
+<h1 id="recon-3-new-lighthouses-up-retire-the-old-2-move-eagle-onto-the-new-set">Recon: "3 new Lighthouses up, retire the old 2, move Eagle onto the new set"</h1>
+<blockquote>
+<p><strong>HISTORICAL / SUPERSEDED (2026-07-19):</strong> a point-in-time DigitalOcean-lighthouse migration recon. The DO lighthouses it plans against have since been deleted (superseded by the 2-LH <code>magic-mesh</code> fleet rebuild), and the substrate has moved off <strong>LizardFS</strong> to <strong>etcd</strong> + <strong>Syncthing</strong> (<a href="../design/substrate-v2.md"><code>../design/substrate-v2.md</code></a>). Retained as a historical migration record.</p>
+<p><strong>Status:</strong> RECON ONLY — captured 2026-06-26 from a 5-agent sweep (920s) so a<br>
+context clear does not force a re-run. No execution has happened. Read this<br>
+before touching lighthouses/Eagle, then live-reconcile §0 before acting.</p>
+<p>Companion memory: <code>lighthouse-eagle-migration-recon</code> (load-bearing facts + pointer here).<br>
+Related: <code>docs/ops/do-lighthouses.md</code>, <code>docs/design/zones.md</code>, <code>infra/tofu/zone1-do/</code>,<br>
+memory <code>lighthouse-access-durable</code>, <code>live-verify-deploys</code>.</p>
+</blockquote>
+<hr>
+<h2 id="0-live-verified-ground-truth-2026-06-26-operator-approved-ssh-reconcile">0. LIVE-VERIFIED ground truth (2026-06-26, operator-approved SSH reconcile)</h2>
+<p>The §0 "disagreement" below was resolved by SSHing both anchors + <code>doctl</code> (context<br>
+<code>mackes</code>). <strong>Reality, confirmed:</strong></p>
+<ul>
+<li><strong>Exactly ONE true Nebula lighthouse:</strong> <code>lh1</code> = host <code>lh-4533-1782213858</code>, overlay<br>
+<code>10.42.0.1</code> / public <code>167.71.247.150</code>, <strong>DO droplet <code>579695013</code></strong>, tag <code>magic-lighthouse</code>,<br>
+<code>am_lighthouse: true</code>. Bundle roster lists ONLY itself. mesh_id <code>4533</code>, CIDR<br>
+<code>10.42.0.0/16</code>, epoch 0. CA lives here.</li>
+<li><strong><code>mcnf-lh2</code> is NOT a lighthouse</strong> — overlay <code>10.42.0.3</code> / <code>68.183.55.253</code>, <strong>droplet<br>
+<code>579847089</code></strong>, tag <code>mcnf-lighthouse</code>, but <code>am_lighthouse: false</code>; only dials <code>10.42.0.1</code>.<br>
+  A peer named like a lighthouse.</li>
+<li><strong>Eagle</strong> = <code>UNIT-EAGLE</code>, overlay <strong><code>10.42.0.2</code></strong> (confirmed; NOT <code>.4</code>), LAN<br>
+<code>172.20.146.13</code> — peer + etcd member. ⚠ Both <code>id_ed25519</code> and <code>mackes_mesh_ed25519</code><br>
+  are <strong>rejected</strong> on Eagle SSH — need the right key from the operator.</li>
+<li><strong>etcd quorum = 3 healthy members:</strong> lh1 <code>10.42.0.1</code>, Eagle <code>10.42.0.2</code>, mcnf-lh2<br>
+<code>10.42.0.3</code> (consistent from both anchors).</li>
+<li><strong>DO droplets (<code>doctl --context mackes</code>):</strong> <code>579695013</code> lh-4533… / <code>579847089</code><br>
+  mcnf-lh2 / <code>440041476</code> <code>ASTERISK-1-MACKES</code> (VoIP — <strong>do NOT touch</strong>). The 2 to delete =<br>
+  the first two.</li>
+<li><strong>Tofu <code>zone1-do</code> is FULLY STALE</strong> — its <code>lighthouse-01</code> (id <code>579112110</code> / <code>174.138.68.216</code>)<br>
+  no longer exists in DO. <strong>"Delete the old 2" = <code>doctl compute droplet delete</code>, NOT<br>
+<code>tofu destroy</code>.</strong></li>
+<li><strong>Multi-true-lighthouse has never worked here</strong> — every distributed bundle carries only<br>
+<code>10.42.0.1</code> (confirms the <code>nebula_csr_watcher</code> single-<code>10.42.0.1</code> hardcode). Ending at<br>
+<strong>3 <em>true</em> lighthouses</strong> (all <code>am_lighthouse:true</code>, all dialed) is partly a CODE task.</li>
+</ul>
+<p>The original recon §0–§5 below is retained for the file/command map; treat the IP/role<br>
+claims through the lens of this verified block.</p>
+<hr>
+<h2 id="0b-the-now-resolved-disagreement-kept-for-context">0b. The (now-resolved) disagreement — kept for context</h2>
+<p>Two sources disagreed about what lighthouses are live, and resolving this decided<br>
+whether "delete the old 2" is <code>tofu destroy</code> or <code>doctl droplet delete</code>:</p>
+<table>
+<thead>
+<tr>
+<th>Source</th>
+<th>Says the lighthouses are…</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>WORKLIST live-state</strong> (<code>docs/WORKLIST.md:909-921</code>, 2026-06-23/24) — treat as <strong>ground truth</strong></td>
+<td><strong>lh1</strong> <code>167.71.247.150</code> / overlay <code>10.42.0.1</code> (founding anchor); <strong>lh2</strong> <code>mcnf-lh2</code> <code>68.183.55.253</code> / overlay <code>10.42.0.3</code>. Plus <strong>Eagle</strong> <code>10.42.0.2</code> = the 3-member etcd quorum.</td>
+</tr>
+<tr>
+<td><strong>Tofu <code>zone1-do</code></strong> (<code>infra/tofu/zone1-do/main.tf</code>) — <strong>DRIFTED</strong></td>
+<td>one managed droplet <code>lighthouse-01</code> <code>174.138.68.216</code> / overlay <code>10.132.0.3</code> (nyc3, droplet id <code>579112110</code>). DNS records <code>lighthouse-02</code> <code>45.55.33.179</code> and <code>lighthouse-03</code> <code>138.197.32.202</code> are explicitly <strong>STALE — no droplets</strong>.</td>
+</tr>
+</tbody>
+</table>
+<p>The live anchors (<code>167.71.x</code>, <code>68.183.x</code>) are <strong>not in Tofu state at all</strong> — they<br>
+were almost certainly stood up imperatively (<code>install-helpers/do-lighthouse-up.sh</code>)<br>
+or hand-rolled, outside Tofu. The local <code>zone1-do/terraform.tfstate</code> is <strong>0 bytes</strong>;<br>
+real state lives in the remote backend (<code>backend.tf</code> → <code>http://172.20.145.192:8390/state/zone1-do</code>).</p>
+<p><strong>Phase 0 (do before any change):</strong> SSH the live anchors and Eagle, capture truth:<br>
+- <code>root@167.71.247.150</code>, <code>root@68.183.55.253</code> (via <code>id_ed25519</code> — see memory <code>lighthouse-access-durable</code>)<br>
+- Eagle <code>172.20.146.13</code> (overlay <code>10.42.0.2</code>)<br>
+- On each: <code>/etc/nebula/config.yaml</code> (the live <code>static_host_map</code> + <code>lighthouse.hosts</code>),<br>
+  the live <code>roster_from_directory</code> output, the <strong>etcd member list</strong>, and whether each<br>
+  droplet exists in the DO account / Tofu state (<code>doctl compute droplet list</code>).</p>
+<hr>
+<h2 id="1-current-state">1. Current state</h2>
+<p><strong>Live anchors (authoritative):</strong><br>
+- <strong>lh1</strong> — public <code>167.71.247.150</code>, overlay <code>10.42.0.1</code> (founding anchor; mints the CA)<br>
+- <strong>lh2</strong> — <code>mcnf-lh2</code>, public <code>68.183.55.253</code>, overlay <code>10.42.0.3</code> (joined role=lighthouse)<br>
+- <strong>Eagle</strong> — <code>UNIT-EAGLE</code> / ".13", LAN <code>172.20.146.13</code>, overlay <code>10.42.0.2</code>. <strong>NOT a<br>
+  lighthouse</strong> — a peer + <strong>1-of-3 etcd quorum member</strong> (<code>install-helpers/phase-b-retire-lizardfs.sh:51</code>).</p>
+<p><strong>What "Eagle" is</strong> (<code>docs/design/zones.md:12-19</code>): the operator-review <strong>production<br>
+LAN workstation</strong>, the middle stage of the release pipeline <strong>Build (Xen) → Eagle →<br>
+DO (lighthouse roll)</strong>. F44 box behind NAT. (Beware two decoys: <code>digitalocean_ssh_key.eagle</code><br>
+id <code>57026397</code> in <code>main.tf:8,26-30</code>, and the "eagle" promotion-<em>stage</em> label in<br>
+<code>dc_promote.rs</code> — neither is the node.) Older 4-node mesh had Eagle at <code>10.42.0.4</code>;<br>
+current SUBSTRATE-V2 fleet has it at <code>10.42.0.2</code> — <strong>confirm live before acting</strong>.</p>
+<p><strong>How the lighthouse set is controlled — there is NO <code>count</code>/<code>for_each</code>/list:</strong><br>
+- Lighthouses are <strong>individually hand-written <code>digitalocean_droplet</code> resources</strong> in<br>
+<code>infra/tofu/zone1-do/main.tf</code>. You grow the set by <strong>adding resource blocks</strong>, not<br>
+  bumping a number. (The <code>count</code>/<code>for_each</code>/<code>var.shape</code>/<code>var.small_count</code> machinery in<br>
+<code>infra/tofu/main.tf</code> is the <strong>Xen build-farm autoscaler</strong> — a different fleet.)<br>
+- Shared <strong>shape</strong> knobs (not count) — <code>infra/tofu/zone1-do/variables.tf</code>:<br>
+<code>lighthouse_size</code> (<code>s-2vcpu-2gb</code>), <code>lighthouse_image</code> (<code>fedora-43-x64</code>),<br>
+<code>region</code> (<code>nyc3</code>), <code>domain</code> (<code>matthewmackes.com</code>).<br>
+- <strong>Two grow paths:</strong><br>
+  1. <strong>Manual</strong> — uncomment the <code>digitalocean_droplet.lighthouse_04</code> template at<br>
+<code>main.tf:110-117</code> (README says rename to <code>-02</code>), <code>tofu apply</code>.<br>
+  2. <strong>Programmatic (DATACENTER-19)</strong> — <code>action/dc/lighthouse-create</code> RPC<br>
+     (<code>crates/mesh/mackesd/src/ipc/datacenter.rs</code>, <code>lighthouse_create_resource</code>)<br>
+     appends a droplet block to the GENERATED <code>infra/tofu/zone1-do/dc-lighthouses.tf</code><br>
+     (<strong>not on disk yet — DC-19 has never run to completion live</strong>). Idempotent;<br>
+     duplicate name rejected. Tags <code>magic-lighthouse</code>, registers<br>
+<code>digitalocean_ssh_key.mackes_mesh_claude.id</code>.<br>
+- Third path: imperative <code>install-helpers/do-lighthouse-up.sh</code> + <code>do-lighthouse-cloudinit.sh</code><br>
+  founds a <strong>throwaway isolated mesh</strong> via doctl, <strong>outside Tofu state</strong>.</p>
+<p><strong>How Eagle points at lighthouses — NO repo file to edit:</strong><br>
+- Eagle is a <strong>peer</strong>: it dials lighthouses; they don't dial it.<br>
+- Its <code>/etc/nebula/config.yaml</code> is rendered <strong>at runtime on the node</strong> by <code>mackesd</code>'s<br>
+<code>nebula_supervisor</code> (<code>crates/mesh/mackesd/src/workers/nebula_supervisor.rs</code>,<br>
+<code>render_config_yaml_inner</code> ~432-532; written by <code>materialize_config</code> ~316-369),<br>
+  which emits <code>static_host_map</code> (<code>"&lt;overlay_ip&gt;": ["&lt;public ip:4242&gt;"]</code>) and<br>
+<code>lighthouse.hosts</code> (overlay-IP list) <strong>from <code>bundle.lighthouses</code></strong>.<br>
+- The roster comes from the live replicated peer directory via<br>
+<code>mackes_mesh_types::lighthouse::roster_from_directory</code><br>
+  (<code>crates/mesh/mackes-mesh-types/src/lighthouse.rs</code> ~203-256) — <strong>every<br>
+<code>role==lighthouse</code> record carrying BOTH <code>overlay_ip</code> AND <code>external_addr</code></strong>. So Eagle<br>
+  learns ALL lighthouses; losing one leaves the rest dialable. (<code>MESH-2</code> guard: always<br>
+  uses the public <code>external_addr</code>, never a local interface IP.)<br>
+- <strong>The cutover is an operational act on the node, not a git commit.</strong></p>
+<p><strong>Nebula config is NOT ansible/Jinja-templated</strong> — it is rendered in-process by<br>
+<code>mackesd</code>. The only YAML "template" is <code>site.yml</code> (<code>crates/mesh/mackesd/src/site_yml.rs</code><br>
++ <code>ansible/roles/mackes/</code>), the <strong>systemd-service convergence playbook</strong>, which carries<br>
+an <code>mde_lighthouses</code> fact but does <strong>not</strong> generate <code>static_host_map</code>.</p>
+<p><strong>CA / cert flow</strong> (bringing up a new lighthouse): all ops shell out to <code>nebula-cert</code><br>
+via <code>NebulaCertBackend</code>/<code>SubprocessBackend</code> (<code>crates/mesh/mackesd/src/ca/mod.rs</code>). CA at<br>
+<code>/var/lib/mackesd/nebula-ca/ca.{key,crt}</code>. <code>mackesd found</code> / <code>mackesd mesh-init</code><br>
+(<code>mesh_init.rs</code>, <code>bin/mackesd.rs</code> <code>cmd_found</code> ~8362): pin role → <code>mint_ca</code> (idempotent)<br>
+→ self-sign host cert (<code>ca/sign.rs</code>, overlay IP from <code>10.42.0.0/16</code> /17) → write own<br>
+<code>NebulaBundle</code> listing itself as <code>lighthouses[0]</code> with <code>external_addr</code> = <code>&lt;public-ip&gt;:4242</code><br>
+→ mint join bearer. Joining peers' CSRs are auto-signed by the lighthouse-side<br>
+<code>nebula_csr_watcher</code> worker or the HTTPS <code>/enroll</code> listener. Cap <code>MAX_PEER_CAP=12</code>.</p>
+<hr>
+<h2 id="2-the-change-in-a-safe-order-never-orphan-eagle">2. The change, in a safe order (never orphan Eagle)</h2>
+<p><strong>Governing rule:</strong> stand up + enroll all 3 new lighthouses, confirm Eagle re-pointed<br>
+and quorum holds, <strong>THEN</strong> retire the old 2. Never drop below <code>HA_MIN_LIGHTHOUSES=2</code><br>
+(<code>lighthouse.rs:196</code>) reachable, and never break the 3-member etcd quorum mid-flight.</p>
+<p><strong>Phase 0 — Reconcile reality (BLOCKING).</strong> See §0.</p>
+<p><strong>Phase A — Stand up 3 new lighthouses (additive, reversible):</strong><br>
+1. Pick 3 regions (Open Q3). Use DC-19 region picker (<code>action/dc/do-regions</code> →<br>
+<code>recommend_spread_region</code>) or set directly.<br>
+2. Create 3 <code>digitalocean_droplet</code> blocks (DC-19 RPC → <code>dc-lighthouses.tf</code>, or by hand<br>
+   in <code>main.tf</code>) + 3 matching <code>digitalocean_record.lighthouse_NN</code> A records.<br>
+3. <strong>Operator-gated</strong> <code>tofu apply</code> of <code>zone1-do</code> (outward-facing DO spend).<br>
+4. Bootstrap each: <code>mackesd found --role lighthouse</code> on the first new one (or join the<br>
+   existing mesh as role=lighthouse on the others); set <code>external-addr</code> to<br>
+<code>&lt;public-ip&gt;:4242</code> (<code>lighthouse_addr.rs</code> → <code>/etc/mackesd/external-addr</code>). Each MUST<br>
+   publish a <code>role==lighthouse</code> directory record with <strong>both</strong> <code>overlay_ip</code> +<br>
+<code>external_addr</code> or <code>roster_from_directory</code> won't advertise it.<br>
+5. <strong>Verify the new 3 are in the live roster AND overlay-reachable before touching<br>
+   anything else.</strong> You now have 5 lighthouses (old 2 + new 3) — over-provisioned but safe.</p>
+<p><strong>Phase B — Cut Eagle over:</strong><br>
+1. Eagle picks up the new lighthouses automatically once they're in the replicated<br>
+   directory (its <code>nebula_supervisor</code> watches the bundle mtime, re-renders). Confirm<br>
+   re-render → <code>systemctl reload nebula.service</code> on Eagle.<br>
+2. Verify Eagle's new <code>/etc/nebula/config.yaml</code> <code>static_host_map</code> + <code>lighthouse.hosts</code><br>
+   list the 3 new overlay IPs and that overlay handshakes succeed.<br>
+3. <strong>Re-seat etcd quorum</strong> onto the new lighthouses without ever losing quorum<br>
+   (add new members → confirm health → remove old). This touches the production<br>
+   coordination plane.</p>
+<p><strong>Phase C — Retire the old 2 (destructive, LAST):</strong><br>
+1. Only after Eagle confirmed dialing the new set + quorum healthy on the new members.<br>
+2. <code>mackesd leave yes</code> on each old lighthouse (<code>crates/mesh/mackesd/src/leave.rs</code>):<br>
+   evicts its own cert fingerprint into the replicated <code>ca/blocklist</code>, removes roster<br>
+   files, wipes <code>/etc/nebula</code> + <code>role.toml</code>. (Irreversible re-add without re-enroll.)<br>
+3. Remove its directory record so it drops from <code>roster_from_directory</code>; confirm Eagle<br>
+   re-renders WITHOUT the old entries.<br>
+4. Delete droplets: <strong>Tofu-managed</strong> → remove blocks + operator-gated <code>tofu destroy</code><br>
+   (⚠ whole-workspace only, see §3); <strong>imperative</strong> → <code>doctl compute droplet delete</code>.<br>
+   Prune the stale/old DNS A records in <code>main.tf</code> deliberately.</p>
+<hr>
+<h2 id="3-precise-files-commands-per-step">3. Precise files / commands per step</h2>
+<table>
+<thead>
+<tr>
+<th>Step</th>
+<th>Edit / Run</th>
+<th>Path</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Reconcile</td>
+<td>SSH + read live config + etcd member list</td>
+<td><code>root@167.71.247.150</code>, <code>root@68.183.55.253</code>, <code>172.20.146.13</code>; <code>/etc/nebula/config.yaml</code></td>
+</tr>
+<tr>
+<td>New droplet shape</td>
+<td>(no edit — defaults fine)</td>
+<td><code>infra/tofu/zone1-do/variables.tf</code></td>
+</tr>
+<tr>
+<td>New droplets (manual)</td>
+<td>add 3 <code>digitalocean_droplet.lighthouse_NN</code> (model on <code>main.tf:79-90</code> / template <code>:110-117</code>) + 3 <code>digitalocean_record.lighthouse_NN</code></td>
+<td><code>infra/tofu/zone1-do/main.tf</code></td>
+</tr>
+<tr>
+<td>New droplets (DC-19)</td>
+<td><code>action/dc/do-regions</code> then <code>action/dc/lighthouse-create</code> (Workbench Network tab → <code>new_lighthouse_view</code> ~<code>panels/datacenter.rs:5631</code>) → writes blocks</td>
+<td><code>crates/mesh/mackesd/src/ipc/datacenter.rs</code>; generated <code>infra/tofu/zone1-do/dc-lighthouses.tf</code></td>
+</tr>
+<tr>
+<td>Apply (GATED)</td>
+<td><code>action/dc/tofu-apply {workspace:"zone1-do", confirm:true}</code> — also needs prod-arm</td>
+<td><code>crates/mesh/mackesd/src/ipc/tofu.rs:74-91</code>; gate <code>panels/datacenter.rs:672 prod_arm_allows</code> + <code>dc-prod-arm.json</code></td>
+</tr>
+<tr>
+<td>Bootstrap new LHs</td>
+<td><code>mackesd found --role lighthouse</code> / join role=lighthouse; set external-addr <code>&lt;ip&gt;:4242</code></td>
+<td><code>bin/mackesd.rs</code> <code>cmd_found</code> ~8362; <code>lighthouse_addr.rs</code></td>
+</tr>
+<tr>
+<td>Eagle re-render</td>
+<td>confirm <code>nebula_supervisor</code> re-render + <code>systemctl reload nebula.service</code> on Eagle</td>
+<td><code>workers/nebula_supervisor.rs</code> (<code>materialize_config</code>/<code>render_config_yaml_inner</code>)</td>
+</tr>
+<tr>
+<td>Retire old LHs</td>
+<td><code>mackesd leave yes</code> on each old lighthouse</td>
+<td><code>crates/mesh/mackesd/src/leave.rs</code></td>
+</tr>
+<tr>
+<td>Destroy droplets (GATED)</td>
+<td><code>action/dc/tofu-destroy {workspace:"zone1-do",confirm:true}</code> (whole-workspace) OR <code>doctl compute droplet delete</code></td>
+<td><code>tofu.rs</code>; <code>docs/ops/do-lighthouses.md</code></td>
+</tr>
+<tr>
+<td>Prune DNS</td>
+<td>delete stale <code>lighthouse_02</code>/<code>_03</code> + old A records</td>
+<td><code>infra/tofu/zone1-do/main.tf:44-56</code></td>
+</tr>
+<tr>
+<td>Docs reflect</td>
+<td>update host table</td>
+<td><code>docs/design/zones.md</code></td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="4-risks-operator-gates">4. Risks &amp; operator gates</h2>
+<p><strong>Destructive / outward-facing (real money + irreversible):</strong><br>
+- <code>tofu apply</code>/<code>tofu destroy</code> create/delete real DO droplets ($$, DO API).<br>
+- ⚠ <strong><code>tofu-destroy</code> on <code>zone1-do</code> is whole-workspace only — no per-resource targeting</strong><br>
+  (<code>tofu.rs</code>). A blind destroy would also tear down <code>digitalocean_droplet.asterisk</code><br>
+  (the VoIP box) and ALL DNS. <strong>Do NOT run a blind workspace destroy</strong> — surgically<br>
+  delete just the old lighthouses (<code>doctl</code>), or <code>tofu state rm</code> + targeted handling.<br>
+- <code>mackesd leave yes</code> blocklists the node's own cert fingerprint mesh-wide.</p>
+<p><strong>Operator gates (all must hold — none auto-fire):</strong><br>
+1. <code>tofu-apply</code>/<code>tofu-destroy</code> refuse unless <code>confirm:true</code> (<code>ipc/tofu.rs:87 is_confirmed</code>,<br>
+   fails closed). Workspace allow-list = <code>xen-xapi | zone1-do | edgeos</code> only.<br>
+2. A <code>zone1-do</code> mutating op is ALSO refused unless the <strong>prod-arm master switch</strong> is<br>
+   armed (<code>panels/datacenter.rs:672 prod_arm_allows</code>; persisted<br>
+<code>$XDG_CONFIG_HOME/mde/dc-prod-arm.json</code>; missing/corrupt reads as disarmed).<br>
+3. DC-19 <code>lighthouse-create</code> ONLY writes HCL — live apply + <code>mackesd found</code> + DNS add<br>
+   are carried, NOT auto-chained.<br>
+4. Datacenter tiles are navigate-only; destructive ops never fire from a tile click.</p>
+<p><strong>What could orphan Eagle / wedge the mesh:</strong><br>
+- Deleting old lighthouses BEFORE the new ones are in <code>roster_from_directory</code> and Eagle<br>
+  has re-rendered → Eagle has no reachable lighthouse, falls off the overlay.<br>
+- Below <code>HA_MIN_LIGHTHOUSES=2</code> reachable → HA-degraded; below 1 → mesh down.<br>
+- Breaking etcd quorum (Eagle is 1-of-3 with old lh1+lh2) → coordination plane wedges.<br>
+- <strong>INCIDENT-WEDGE precedent:</strong> destroying old DO lighthouses once wedged the fleet by<br>
+  removing the LizardFS master; recovery was <code>unwedge-lizardfs.sh</code>. Keep it handy.<br>
+- <code>roster_from_directory</code> only advertises lighthouses with BOTH <code>overlay_ip</code> AND<br>
+<code>external_addr</code> — a half-bootstrapped new LH (missing <code>external-addr</code>) is silently<br>
+  skipped, leaving Eagle short. Verify each new record is complete before retiring old.<br>
+- Architectural caveat: <code>do-lighthouses.md</code> framed multi-lighthouse-per-mesh as<br>
+  "out-of-scope roster work" yet the live mesh already runs 2; and<br>
+<code>nebula_csr_watcher.rs:198-206</code> hardcodes a NEW peer's first bundle to a single<br>
+<code>10.42.0.1</code> lighthouse — peers learn the full set only via the directory-roster<br>
+  reconcile, not at first enroll. Confirm the multi-LH join path before adding 3 more.</p>
+<p><strong>Live-verify after EVERY phase</strong> — green unit tests do NOT prove the overlay<br>
+re-pointed (memory <code>live-verify-deploys</code>). SSH the node, check the rendered<br>
+<code>/etc/nebula/config.yaml</code>, the live handshake, and etcd membership.</p>
+<hr>
+<h2 id="5-open-questions-answer-before-execution">5. Open questions (answer before execution)</h2>
+<ol>
+<li><strong>(BLOCKING) Reconcile the IP disagreement</strong> — see §0. Which lighthouses are real<br>
+   right now, and are they Tofu-managed or imperative? Decides <code>tofu destroy</code> vs <code>doctl delete</code>.</li>
+<li><strong>Which 2 are "the existing 2" to delete?</strong> The live lh1+lh2 (<code>167.71</code>/<code>68.183</code>), or<br>
+   the Tofu-recorded <code>lighthouse-01</code> + a stale DNS record? Not the same set.</li>
+<li><strong>Regions for the 3 new lighthouses?</strong> Default is all-<code>nyc3</code> (no geo spread =<br>
+   correlated-failure risk). Want a geo spread (e.g. nyc3 / sfo3 / fra1)?</li>
+<li><strong>Final count = 3?</strong> Request implies net 3 (2→5→3). Confirm — keep none of the old 2?</li>
+<li><strong>Naming?</strong> Template is <code>lighthouse_04</code>; README says rename to <code>-02</code>; DNS already<br>
+   advertises stale <code>-02</code>/<code>-03</code>. What names for the 3 new ones?</li>
+<li><strong>Revoke old certs/IPs?</strong> Blocklist retired LH certs (<code>mackesd leave yes</code>)? Prune the<br>
+   stale DNS records (<code>45.55.33.179</code>, <code>138.197.32.202</code>) + old A records, or leave them?</li>
+<li><strong>etcd quorum reseat</strong> — move quorum onto the new lighthouses, or keep Eagle +<br>
+   (which new pair)? Sequence so quorum is never lost.</li>
+<li><strong>Execution surface</strong> — live nodes only (re-enroll/re-render/restart), or ALSO reflect<br>
+   in Tofu DNS + <code>docs/design/zones.md</code>, or both?</li>
+</ol>

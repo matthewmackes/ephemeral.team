@@ -1,0 +1,46 @@
+<h1 id="wl-arch-010-runtime-mount-identity-r498">WL-ARCH-010 runtime mount identity — r498</h1>
+<p>Date: 2026-08-13</p>
+<p>Branch: <code>agent/drain-worklist-20260725</code></p>
+<p>Starting revision: <code>3536c690ca84acdcc28751c81f66c2473a7c7982</code></p>
+<h2 id="executable-gap">Executable gap</h2>
+<p>The live installed/running application publishers use<br>
+<code>runtime_probe::is_meshfs_mounted</code> before writing their workload-adjacent<br>
+inventory to the replicated root. The guard accepted any matching<br>
+<code>/proc/mounts</code> row. Stacked mounts with the same target therefore remained<br>
+ambiguous: the checked filesystem could be shadowed by another mount before<br>
+publication, allowing inventory to land outside the intended replicated<br>
+runtime identity.</p>
+<h2 id="implementation">Implementation</h2>
+<p><code>crates/mesh/mackesd/src/workers/runtime_probe.rs</code> now:</p>
+<ul>
+<li>reads the calling process's <code>/proc/self/mountinfo</code> namespace;</li>
+<li>decodes mountinfo path escapes before exact target comparison;</li>
+<li>requires exactly one matching mount target;</li>
+<li>requires the target itself to be an existing non-symlink directory; and</li>
+<li>fails closed for missing, malformed, or stacked mount identities.</li>
+</ul>
+<p>The focused hostile regression covers one escaped valid target, two stacked<br>
+identities, malformed mountinfo escaping, and a nonmatching target. This is a<br>
+reachable boundary used by <code>AppsInstalledWorker::tick_once</code> and<br>
+<code>AppsRunningWorker::tick_once</code>; no unused parser or duplicate test seam was<br>
+added.</p>
+<h2 id="farm-gates">Farm gates</h2>
+<ul>
+<li><code>.170</code>, slot <code>arch010-runtime-mount-identity-clippy-r498</code> (reused after its<br>
+  Clippy gate):<br>
+<code>cargo test -p mackesd --lib workers::runtime_probe::tests::mount_readiness_rejects_ambiguous_or_malformed_identity -- --exact</code><br>
+  — passed 1/1; 4,947 filtered out. The initial <code>.90</code> cold-link attempt was<br>
+  interrupted and superseded rather than allowed to retain a farm lane.</li>
+<li><code>.170</code>, slot <code>arch010-runtime-mount-identity-clippy-r498</code>:<br>
+<code>cargo clippy -p mackesd --lib -- -D warnings</code> — passed.</li>
+<li><code>.90</code>, slot <code>arch010-runtime-mount-identity-fmt-r498</code>:<br>
+<code>rustfmt --edition 2021 --check crates/mesh/mackesd/src/workers/runtime_probe.rs</code><br>
+  in the synced isolated workspace — passed.</li>
+<li><code>.50</code> safely refused the formatting sync at 5.0 GiB available, below the<br>
+  helper's 8-GiB floor; the unique gate was rerouted to <code>.90</code>.</li>
+</ul>
+<h2 id="remaining-acceptance">Remaining acceptance</h2>
+<p>This closes only ambiguous local runtime mount admission. <code>WL-ARCH-010</code> still<br>
+requires package/repository gates, real libvirt/Quadlet <code>StartAndAttach</code><br>
+readiness, native KMS/Display1 recovery, and the deferred non-blocking<br>
+post-release installed-seat lifecycle matrix.</p>

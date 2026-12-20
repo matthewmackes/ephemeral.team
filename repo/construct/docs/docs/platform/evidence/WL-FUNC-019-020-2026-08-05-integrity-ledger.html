@@ -1,0 +1,297 @@
+<h1 id="wl-func-018-wl-func-019-wl-func-020-integrity-and-ledger-release-slice">WL-FUNC-018 / WL-FUNC-019 / WL-FUNC-020 integrity and ledger release slice</h1>
+<p>This dated evidence records the next bounded implementation slice for the<br>
+canonical platform worklist. It is evidence, not a second tracker, and it does<br>
+not close any epic.</p>
+<h2 id="wl-func-019-catalog-integrity-attestation">WL-FUNC-019 — catalog integrity attestation</h2>
+<p><code>ResourceCatalog</code> now carries an optional, backward-compatible<br>
+<code>catalog:v1:&lt;sha256&gt;</code> content digest. The canonical input is independent of<br>
+card arrival order and excludes the digest field itself. Validation rejects a<br>
+malformed or mismatched supplied digest, while legacy catalogs without a digest<br>
+continue to decode. Catalog construction and resource-mirror publication fill<br>
+the digest deterministically before publication.</p>
+<p>The catalog also has a detached HMAC-SHA256 publisher attestation bound to the<br>
+exact catalog digest, publisher, key ID, and freshness window. The focused<br>
+publisher proof passed 2/2 on farm <code>.50</code>. <code>service_aggregator</code> now reads the<br>
+approved <code>resource/publisher-hmac</code> secret, emits a publisher-scoped retained<br>
+proof topic, and withholds only that proof when the key is absent or invalid;<br>
+the focused publication suite passed 16/16 on BigBoy. Production key<br>
+provisioning and authenticated consumer enforcement remain open.</p>
+<p>Farm evidence:</p>
+<ul>
+<li>mesh resource types: 30/30 passed;</li>
+<li>publisher attestation: 2/2 passed on <code>.50</code>;</li>
+<li><code>service_catalog</code>: 6/6 passed;</li>
+<li><code>service_aggregator</code>: 16/16 passed on BigBoy <code>.130</code>, slot<br>
+<code>wl-crit-006-cloud-bigboy-r3</code>;</li>
+<li>reachable shell resource consumer: 2/2 passed on BigBoy <code>.130</code>, slot<br>
+<code>wl-func-019-resource-consumer-r2</code>;</li>
+<li>exact scoped rustfmt with <code>skip_children=true</code> and <code>git diff --check</code> passed;</li>
+<li>the disposable catalog farm slots were removed after verification.</li>
+</ul>
+<p>The follow-on trusted-LAN admission gate now revalidates the public<br>
+advertisement shape, requires caller-supplied <code>ObservedLan</code> trust and interface<br>
+scope, bounds freshness to 10 minutes, and emits <code>DiscoverySource::SsdpUpnp</code><br>
+with <code>ResourceScope::TrustedLan</code>. Reachable evidence is preserved, unknown<br>
+reachability remains unknown, and explicitly unreachable evidence is rejected.<br>
+The gate is pure: it performs no <code>rupnp</code> I/O, socket, scan, retry, URL fetch,<br>
+or roster mapping. The focused <code>.90</code> farm gate passed 38/38 tests. Runtime<br>
+<code>rupnp</code> integration and reviewed interface policy remain open.</p>
+<h2 id="wl-func-020-bounded-android-inventory-ledger">WL-FUNC-020 — bounded Android inventory ledger</h2>
+<p><code>AndroidInventoryLedger</code> is a pure bounded admission seam for correlated guest<br>
+inventory responses. It validates the existing strict request/response<br>
+boundary, retains at most 32 stable workload identities, treats duplicate<br>
+observations idempotently, accepts newer observations, and rejects replayed<br>
+older observations without contacting a provider, ADB, socket, or Cuttlefish<br>
+guest. Its snapshot is deterministic by workload ID.</p>
+<p>Farm evidence:</p>
+<ul>
+<li>the Android ledger module gate passed 17/17 on <code>.90</code> (six new ledger tests;<br>
+  4,345 unrelated tests filtered);</li>
+<li>the BigBoy cloud-worker gate passed 223/223, including pending-to-observed<br>
+  Workloads publication replacement and replay/no-rollback proof;</li>
+<li>exact scoped rustfmt and <code>git diff --check</code> passed;</li>
+<li>the disposable Android ledger slot was removed after verification.</li>
+</ul>
+<p>The pure ledger is now retained by <code>CloudWorker</code> and admitted responses replace<br>
+the matching pending Android VM inventory in <code>CloudState</code> publication by stable<br>
+workload ID. Pending remains the honest fallback; invalid, mismatched, older,<br>
+and capacity-rejected responses do not alter the retained snapshot. The<br>
+CloudWorker additionally persists admitted replacements to a host-scoped,<br>
+bounded JSON ledger through a synced temporary file and atomic rename, then<br>
+reloads it on restart. This durability covers retained observations only; no<br>
+real guest provider, ADB, socket, or Cuttlefish adapter is claimed.</p>
+<h2 id="wl-func-020-bounded-stale-evidence-projection">WL-FUNC-020 — bounded stale-evidence projection</h2>
+<p>The CloudWorker CloudState projection now advances an admitted inventory's<br>
+reported age from its immutable observation timestamp. Once the bounded<br>
+30-day observation window is crossed, the projection caps the displayed age,<br>
+marks the guest <code>Unavailable</code> with <code>ObservationStale</code>, and changes installed<br>
+entries to unavailable/non-launchable with the same typed reason. Pending,<br>
+missing-package, and image-unavailable facts are not rewritten into a false<br>
+success or a command-shaped diagnostic. The projection performs no provider,<br>
+ADB, socket, Cuttlefish, or network I/O.</p>
+<p>Farm evidence:</p>
+<ul>
+<li>CloudWorker focused gate: 225/225 passed on BigBoy <code>.130</code>, slot<br>
+<code>wl-func-020-stale-bigboy-r1</code>, including fresh-age and stale/non-launchable<br>
+  projection tests;</li>
+<li>the exact disposable BigBoy slot was removed after the run;</li>
+<li>worklist self-test/lint, doc-supersession lint, browser-helper self-test, and<br>
+<code>git diff --check</code> passed.</li>
+</ul>
+<h2 id="wl-func-020-cloudworker-provider-fold-and-durable-restart">WL-FUNC-020 — CloudWorker provider fold and durable restart</h2>
+<p><code>CloudWorker</code> now polls registered stable-ID Android providers on a bounded<br>
+30-second cadence and on relevant drift ticks. It sends only the typed<br>
+<code>AndroidGuestRequest::Inventory</code> request, accepts only a correlated typed<br>
+inventory response, and folds the result over the pending Android VM rows in<br>
+<code>CloudState</code>. A missing registration stays pending; a provider error, wrong<br>
+response, replay, invalid snapshot, or persistence failure remains an honest<br>
+non-success and cannot publish uncommitted retained state. A restarted worker<br>
+reloads the host-scoped ledger and restores the retained ready inventory with<br>
+its immutable observation timestamp; projection applies age and stale<br>
+non-launchability without mutating the observation.</p>
+<p>Farm evidence:</p>
+<ul>
+<li>CloudWorker suite: 231/231 passed on BigBoy <code>.130</code>, slot<br>
+<code>wl-crit-006-cloud-bigboy-r3</code>;</li>
+<li>Android provider/ledger module: 22/22 passed on <code>.50</code>, slot<br>
+<code>wl-func-020-android-durable-r5</code>;</li>
+<li>no live Cuttlefish provider or guest-session proof is implied by these<br>
+  process/farm tests.</li>
+</ul>
+<h2 id="wl-func-020-workloads-android-card-projection">WL-FUNC-020 — Workloads Android card projection</h2>
+<p>The shell Android projection now folds outer Workloads rows with the admitted<br>
+inventory mirror by stable workload identity. It renders a typed pending,<br>
+stale, unavailable, or observed state, preserves the closed unavailable reason,<br>
+derives retry eligibility without emitting a retry command, and labels evidence<br>
+inspection as read-only. Missing or malformed inventory remains pending or is<br>
+dropped; no launch, ADB, shell, or arbitrary-command action is introduced.</p>
+<p>Farm evidence:</p>
+<ul>
+<li><code>mde-shell-egui</code> Android projection: 9/9 passed on BigBoy <code>.130</code>, slot<br>
+<code>wl-func-020-android-ui-r2</code>;</li>
+<li>the compile included the current workspace and existing warnings only;</li>
+<li>no live seat, VM, or network state was changed.</li>
+</ul>
+<h2 id="wl-func-020-immutable-android-imagepackage-manifest">WL-FUNC-020 — immutable Android image/package manifest</h2>
+<p>The Android contract now admits a strict v1 image manifest and a separate<br>
+image-package manifest. The package manifest binds immutable image/source/<br>
+catalog provenance to the canonical nine AOSP starter identities, package IDs,<br>
+and bounded package versions in deterministic order. It has no installed,<br>
+readiness, launcher, command, ADB, or transport fields, so image contents cannot<br>
+be mistaken for a guest-owned inventory observation. Unknown, omitted,<br>
+duplicate, reordered, mismatched, malformed, and future-timestamped records fail<br>
+closed. <code>packaging/android/verify-manifest.sh</code> repeats the exact shape and<br>
+hostile-input gate without claiming a booted Cuttlefish guest.</p>
+<p>Farm evidence:</p>
+<ul>
+<li>Android image/provenance contract: 7/7 targeted tests on <code>.170</code>, slot<br>
+<code>wl-func-020-image-provenance-r2</code>;</li>
+<li>packaging manifest verifier self-test passed on <code>.90</code>, slot<br>
+<code>wl-func-020-image-packaging-r1</code>;</li>
+<li>no live Cuttlefish image, package-manager inventory, or installed-state proof<br>
+  is implied.</li>
+</ul>
+<h2 id="wl-func-019-wl-func-020-publication-and-workload-provider-slice">WL-FUNC-019 / WL-FUNC-020 — publication and workload-provider slice</h2>
+<p>The SSDP publication record now has a second, use-time validation boundary.<br>
+Directly constructed records cannot bypass advertisement grammar, trusted-LAN<br>
+provenance, source identity binding, explicit reachability, interface scope,<br>
+bounded TTL, or expiry. The gate remains pure and does not add <code>rupnp</code>, socket,<br>
+scan, retry, URL, or roster I/O.</p>
+<p>The Android provider seam is now a bounded process-local registry keyed by the<br>
+validated stable Android VM workload ID. The audited action worker dispatches<br>
+through that registry; an absent registration still returns pending inventory or<br>
+explicitly unavailable launch. Registered adapters receive only the admitted<br>
+closed Android request, and response correlation remains enforced. This is an<br>
+integration seam, not a live guest/provider claim.</p>
+<p>Farm evidence:</p>
+<ul>
+<li>Android provider/ledger module: 22/22 passed on <code>.50</code>, slot<br>
+<code>wl-func-020-android-durable-r5</code>;</li>
+<li>audited action worker: 35/35 passed on <code>.90</code>, slot<br>
+<code>wl-func-020-provider-action-r2</code>;</li>
+<li>desktop-source module: 39/39 passed on <code>.170</code>, slot<br>
+<code>wl-func-019-ssdp-revalidate-r4</code>;</li>
+<li>typed trusted-LAN SSDP adapter: 15/15 passed on <code>.170</code>, slot<br>
+<code>wl-func-019-ssdp-adapter-r3</code>, including bounded header admission,<br>
+  interface policy, use-time expiry, protocol folding, and card projection;</li>
+<li>completed disposable slots were reclaimed only after the farm process-CWD<br>
+  guard found no live job; no live seat or service was touched.</li>
+</ul>
+<p>The resource publication path now derives a short-lived proof from the<br>
+approved secret store without serializing key material. The catalog remains<br>
+the backward-compatible retained body; a consumer derives the<br>
+<code>state/resources/publisher-attestation/&lt;publisher&gt;</code> topic from its validated<br>
+publisher identity and verifies the exact catalog digest, key ID, and freshness<br>
+window before treating the catalog as authenticated.</p>
+<h2 id="wl-func-019-authenticated-shell-consumer-boundary">WL-FUNC-019 — authenticated shell consumer boundary</h2>
+<p>The reachable shell chooser now reads the retained catalog and its typed<br>
+discovery projection, re-derives the projection from the catalog, and rejects a<br>
+cross-topic mismatch. Production <code>ChooserState::default</code> injects the exact<br>
+<code>resource-publisher-hmac</code> systemd credential into <code>with_publisher_key</code>; the<br>
+credential is provisioned from the approved <code>mackesd secret get
+resource/publisher-hmac</code> API and never comes from arbitrary command input or a<br>
+logged value. When present, the key promotes only a proof with the exact<br>
+publisher, catalog digest, current key ID, validity window, and verified HMAC.<br>
+A missing, stale, malformed, or wrong-key proof leaves the validated catalog<br>
+available for inspection but disables service actions and sealed configuration.</p>
+<p>Farm evidence:</p>
+<ul>
+<li>resource contract publisher-attestation tests: 2/2 passed on <code>.50</code>, slot<br>
+<code>wl-func-019-resource-contract-r3</code>;</li>
+<li>shell loader + consumer admission: 5/5 passed on BigBoy <code>.130</code>, slot<br>
+<code>wl-func-019-resource-wiring-r2</code>;</li>
+<li>provisioning helper <code>bash -n</code> + self-test passed locally;</li>
+<li>no live seat, service, network, or credential state was changed.</li>
+</ul>
+<h2 id="wl-crit-006-production-publisher-attestation-evidence">WL-CRIT-006 — production publisher-attestation evidence</h2>
+<p><code>install-helpers/release-evidence.sh</code> now emits schema 5. A production verdict<br>
+requires a publisher-attestation descriptor with the closed key ID, catalog<br>
+digest, bounded issued/expiry window, and signature shape; the descriptor's<br>
+path, size, and SHA-256 are included in the evidence binding. Preview evidence<br>
+may omit it, and legacy schema-4 evidence remains accepted only when it is not<br>
+promoted. The helper self-test passes, including missing, malformed, mismatched,<br>
+legacy-production, and valid-production cases. The shell now owns the narrow<br>
+runtime consumer/key-store handoff; the remaining production boundary is<br>
+installing the encrypted credential on each workstation and wiring every other<br>
+resource consumer to an approved key source.</p>
+<h2 id="wl-func-018-admitted-app-vm-session-handoff">WL-FUNC-018 — admitted App VM session handoff</h2>
+<p>The App VM request contract now separates bounded wire validation from the<br>
+stronger admission check used at a launch/session boundary. Admission requires<br>
+a reverse-DNS Flatpak identity, the supported guest profile, and only the<br>
+closed capability policy. <code>mackesd</code> applies that check before an <code>OpenApp</code><br>
+session enters its roster.</p>
+<p>The App VM packaging lane now binds a non-null source revision and complete<br>
+base-image digest into both immutable image labels and guest-readable<br>
+provenance. A strict readiness manifest names the guest-owned Sway executable,<br>
+supervisor, readiness topic/state, and disabled host fallback; missing,<br>
+duplicate, unknown, ambiguous, or mismatched evidence fails closed before an<br>
+image artifact is accepted. Static contract and image self-tests pass locally,<br>
+and the focused farm readiness lane passed on <code>.90</code>, slot<br>
+<code>wl-func-018-image-readiness-r3</code>.</p>
+<p>The reachable session rail now reconstructs and retains the complete typed<br>
+<code>AppVmLaunchRequest</code> from each <code>OpenApp</code> record. An unadmitted identity or<br>
+host-facing capability is dropped before it can appear as a focus target or<br>
+produce an <code>AppSessionHandoff</code>; the VDI path consumes the request's own session<br>
+and app identities instead of re-deriving either from presentation text.</p>
+<p>Farm evidence:</p>
+<ul>
+<li>shared request admission: 3/3 on <code>.50</code>, slot<br>
+<code>wl-func-018-handoff-types-r1</code>;</li>
+<li>reachable session rail: 10/10 on <code>.90</code>, slot<br>
+<code>wl-func-018-handoff-rail-r1</code>;</li>
+<li>reachable VDI handoff: 1/1 on <code>.170</code>, slot<br>
+<code>wl-func-018-handoff-vdi-r1</code>;</li>
+<li>daemon App VM admission: 1/1 passed on <code>.170</code>, slot<br>
+<code>wl-func-018-app-broker-r4</code>, for the exact<br>
+<code>apply_request_rejects_unadmitted_app_identity_and_capability</code> filter;</li>
+<li><code>git diff --check</code> passed. No live guest, VM, seat, network, or T480 state was<br>
+  touched.</li>
+</ul>
+<h2 id="wl-func-019-typed-sshx11-admission-seam">WL-FUNC-019 — typed SSH/X11 admission seam</h2>
+<p>The mesh type boundary now keeps SFTP browsing, SSH-forwarded X11 applications,<br>
+and full remote X11 desktops as three separate closed resource forms. Host,<br>
+user, port, opaque secret reference, safe SFTP segments, numeric display, and<br>
+DRM-seat availability are bounded and validated; commands, URLs, raw paths,<br>
+private-key material, arbitrary <code>DISPLAY</code> strings, and open-ended protocol or<br>
+auth values are rejected. A DRM seat without an X server remains valid evidence<br>
+but is unavailable for X11 launch.</p>
+<p>Farm evidence:</p>
+<ul>
+<li>SSH/X11 focused admission and hostile-input tests: 9/9 on <code>.50</code>;</li>
+<li>SSH/X11 resource-card adapter and retained-roster consumer: 4/4 on <code>.170</code>,<br>
+  slot <code>wl-func-019-ssh-card-r1</code>;</li>
+<li>current full <code>mackes-mesh-types</code> crate gate: 404/404 on BigBoy <code>.130</code>, slot<br>
+<code>wl-func-019-020-types-r2</code>;</li>
+<li>clippy remains affected by unrelated pre-existing lint errors; the retained<br>
+  catalog consumer is wired, but no live <code>russh</code>/<code>x11rb</code> session or X11 proof is<br>
+  implied;</li>
+<li>no seat, network, worklist, or SSDP files were changed by this seam.</li>
+</ul>
+<h2 id="wl-func-019-bounded-subsonicopensubsonic-admission">WL-FUNC-019 — bounded Subsonic/OpenSubsonic admission</h2>
+<p>The shared mesh-types seam now distinguishes Navidrome, Airsonic-compatible,<br>
+and generic Subsonic-compatible providers, with opaque endpoint and secret-store<br>
+references, closed capability/action sets, and explicit launchable versus<br>
+unavailable states. It is an admission contract only: no URL, credential value,<br>
+provider HTTP call, or arbitrary command is carried by the card.</p>
+<p>Farm evidence:</p>
+<ul>
+<li>focused typed Subsonic tests: 7/7 on <code>.170</code>, slot<br>
+<code>wl-func-011-019-subsonic-final-r1</code>;</li>
+<li>current full <code>mackes-mesh-types</code> gate: 404/404 on BigBoy <code>.130</code>, slot<br>
+<code>wl-func-019-020-types-r2</code> (including the Subsonic and Cuttlefish contracts);</li>
+<li>native OpenSubsonic HTTP/client integration, live provider discovery, and<br>
+  playback proof remain open.</li>
+</ul>
+<h2 id="wl-func-020-workloads-android-launch-gate">WL-FUNC-020 — Workloads Android launch gate</h2>
+<p>The reachable Android Workloads projection now exposes launch readiness only<br>
+when the inventory itself validates, is workload-scoped, has a ready guest and<br>
+image provenance, is within the strict observation-age bound, and the selected<br>
+entry is installed, launcher-resolved, and launch-ready. Pending, stale,<br>
+unavailable, malformed, mismatched, or unscoped entries remain disabled; no<br>
+arbitrary intent, ADB, command, or host-app fallback is introduced.</p>
+<p>Farm evidence:</p>
+<ul>
+<li>exact Android UI launch-gate filter: 2/2 passed on <code>.170</code>, slot<br>
+<code>wl-func-020-android-launch-gate-r2</code>;</li>
+<li>the earlier interrupted BigBoy lane is not counted; no live guest, provider,<br>
+  seat, network, or deployment state was touched.</li>
+</ul>
+<h2 id="wl-func-020-bounded-cuttlefish-provider-contract">WL-FUNC-020 — bounded Cuttlefish provider contract</h2>
+<p>The shared provider seam now binds a stable Android VM identity to immutable<br>
+image provenance, guest boot/readiness evidence, lifecycle state, and<br>
+generation-checked provision/start/stop/reboot/destroy operations. Invalid<br>
+image drift, stale generations, false readiness, unsupported transitions, and<br>
+unknown wire fields fail closed before provider contact.</p>
+<p>Farm evidence:</p>
+<ul>
+<li>seven focused provider tests and the full <code>mackes-mesh-types</code> gate passed on<br>
+  BigBoy <code>.130</code>, slot <code>wl-func-020-cuttlefish-provider-final-r1</code>: 404/404;</li>
+<li>no Cuttlefish guest, nested-KVM lifecycle, image build, ADB, seat, or network<br>
+  mutation occurred; the real provider and live package/frame proof remain open.</li>
+</ul>
+<h2 id="release-boundary">Release boundary</h2>
+<p>No seat, VM, image, guest, audio, network, firewall, provider, ADB, socket, or<br>
+Cuttlefish mutation occurred in this slice. T480 remains a fixed-wired bench<br>
+seat. Browser VM acceptance is still below the 27 FPS floor; production key<br>
+provisioning/wiring, live <code>rupnp</code> discovery, live Cuttlefish provider/image<br>
+proof, live App VM guest/VDI handoff, and per-app launch proof remain open.</p>

@@ -1,0 +1,173 @@
+<h1 id="reporting-tool-integration-design">Reporting Tool Integration Design</h1>
+<p>Purpose: define how this platform should leverage open-source reporting tools<br>
+without turning the Console into a full BI product. The Console remains the<br>
+operator workflow surface; external reporting tools provide richer dashboards,<br>
+alerts, and long-horizon analysis.</p>
+<h2 id="recommendation">Recommendation</h2>
+<p>Use Grafana OSS as the primary reporting and observability target.</p>
+<p>Use a SQL export path for Metabase or DuckDB-backed reporting as an optional<br>
+secondary path for business-style reports.</p>
+<p>Do not start with Apache Superset. It is powerful, but heavier than this<br>
+private-operator proxy/console needs right now.</p>
+<h2 id="1-grafana-oss-reporting-path">1. Grafana OSS Reporting Path</h2>
+<h3 id="fit">Fit</h3>
+<p>Grafana fits the platform because the key questions are operational:</p>
+<ul>
+<li>Which models are failing?</li>
+<li>Which routes are slow?</li>
+<li>What is the current cost burn?</li>
+<li>Is Dedicated Inference healthy or idle?</li>
+<li>Are budgets, quotas, and rate limits close to enforcement?</li>
+<li>Did a gateway policy change alter fallback behavior?</li>
+</ul>
+<p>The repo already exposes Prometheus text metrics at <code>/metrics</code>, so Grafana can<br>
+be useful with a small integration layer.</p>
+<h3 id="target-architecture">Target Architecture</h3>
+<p>Data flow:</p>
+<pre><code class="language-text">Console/proxy runtime
+  -&gt; /metrics Prometheus scrape
+  -&gt; optional OpenTelemetry collector
+  -&gt; Grafana dashboards and alerts
+</code></pre>
+<p>Optional full observability stack:</p>
+<pre><code class="language-text">Prometheus or Grafana Mimir  -&gt; metrics
+Loki                         -&gt; structured logs / JSONL-derived logs
+Tempo                        -&gt; traces
+Grafana                      -&gt; dashboards and alerts
+</code></pre>
+<h3 id="exported-metrics">Exported Metrics</h3>
+<p>Minimum metrics:</p>
+<ul>
+<li><code>matts_console_requests_total{method,path,status}</code></li>
+<li><code>matts_model_requests_total{model,route,status}</code></li>
+<li><code>matts_model_latency_ms_bucket{model,route}</code></li>
+<li><code>matts_model_tokens_total{model,type}</code></li>
+<li><code>matts_model_cost_usd_total{model,route}</code></li>
+<li><code>matts_gateway_fallbacks_total{reason,from_model,to_model}</code></li>
+<li><code>matts_provider_errors_total{provider,model,category}</code></li>
+<li><code>matts_dedicated_state{model,state}</code></li>
+<li><code>matts_dedicated_runtime_seconds_total{model}</code></li>
+<li><code>matts_budget_used_usd{window}</code></li>
+<li><code>matts_budget_limit_usd{window}</code></li>
+<li><code>matts_rate_limit_blocks_total{path,actor_type}</code></li>
+<li><code>matts_eval_runs_total{dataset,status}</code></li>
+<li><code>matts_eval_pass_rate{dataset,model}</code></li>
+</ul>
+<h3 id="dashboard-bundle">Dashboard Bundle</h3>
+<p>Add versioned Grafana dashboard JSON under:</p>
+<pre><code class="language-text">config/grafana/dashboards/
+</code></pre>
+<p>Recommended dashboards:</p>
+<ul>
+<li><code>mde-llm-proxy-overview.json</code> - service health, request volume, error rate, spend.</li>
+<li><code>mde-llm-proxy-models.json</code> - model latency, cost, failures, tokens, access state.</li>
+<li><code>mde-llm-proxy-gateway.json</code> - routing decisions, fallbacks, budget/rate-limit blocks.</li>
+<li><code>mde-llm-proxy-dedicated.json</code> - Dedicated lifecycle, runtime, idle teardown, spend.</li>
+<li><code>mde-llm-proxy-evals.json</code> - eval pass rate, failures, baseline deltas, cost.</li>
+</ul>
+<h3 id="console-integration">Console Integration</h3>
+<p>Add a Console &gt; Reporting Integrations panel:</p>
+<ul>
+<li>Shows whether <code>/metrics</code> is enabled and reachable.</li>
+<li>Shows recommended Prometheus scrape config.</li>
+<li>Links to dashboard JSON files.</li>
+<li>Shows current exporter health.</li>
+<li>Offers copyable local Docker Compose snippets when appropriate.</li>
+</ul>
+<h3 id="privacy-and-security">Privacy And Security</h3>
+<p>Grafana metrics must not contain prompts, responses, raw tokens, endpoint<br>
+credentials, or source snippets. Labels should avoid high-cardinality raw<br>
+session names unless explicitly hashed or bounded.</p>
+<h2 id="2-sql-reporting-path-for-metabaseduckdb">2. SQL Reporting Path For Metabase/DuckDB</h2>
+<h3 id="fit_1">Fit</h3>
+<p>Metabase is useful for ad hoc business-style reporting over tables:</p>
+<ul>
+<li>Daily/monthly spend by model.</li>
+<li>Eval pass rates over time.</li>
+<li>Comparison reports and selected winners.</li>
+<li>Dedicated cost versus Serverless cost.</li>
+<li>Review queue throughput.</li>
+<li>Release readiness history.</li>
+</ul>
+<p>DuckDB is a good local file-backed target for this repo because it supports<br>
+analytics without requiring a database server.</p>
+<h3 id="target-architecture_1">Target Architecture</h3>
+<p>Data flow:</p>
+<pre><code class="language-text">JSONL/runtime files
+  -&gt; scheduled/manual export job
+  -&gt; build/reporting/mde-llm-proxy-reporting.duckdb or SQLite
+  -&gt; Metabase or local SQL tools
+</code></pre>
+<p>Recommended first target: DuckDB file export.</p>
+<p>Optional secondary target: SQLite for simpler portability if DuckDB is not<br>
+available.</p>
+<h3 id="exported-tables">Exported Tables</h3>
+<p>Initial tables:</p>
+<ul>
+<li><code>usage_events</code></li>
+<li><code>trace_events</code></li>
+<li><code>model_requests</code></li>
+<li><code>model_cost_daily</code></li>
+<li><code>eval_runs</code></li>
+<li><code>eval_results</code></li>
+<li><code>comparison_reports</code></li>
+<li><code>dedicated_lifecycle_events</code></li>
+<li><code>audit_events_redacted</code></li>
+<li><code>review_items</code></li>
+<li><code>release_checks</code></li>
+</ul>
+<h3 id="export-rules">Export Rules</h3>
+<ul>
+<li>Export is explicit/manual first; scheduled export can come later.</li>
+<li>Raw prompts and assistant responses are excluded by default.</li>
+<li>Secret-like fields are redacted before table write.</li>
+<li>Each export records source file fingerprints and export timestamp.</li>
+<li>Schema version is stored in a metadata table.</li>
+</ul>
+<h3 id="console-integration_1">Console Integration</h3>
+<p>Add a Console action:</p>
+<pre><code class="language-text">Export Reporting DB
+</code></pre>
+<p>It should show:</p>
+<ul>
+<li>Output path.</li>
+<li>Included tables.</li>
+<li>Source file fingerprints.</li>
+<li>Redaction mode.</li>
+<li>Warnings for missing or malformed source files.</li>
+</ul>
+<h2 id="3-implementation-phases">3. Implementation Phases</h2>
+<h3 id="phase-1-grafana-metrics-and-dashboards">Phase 1 - Grafana Metrics And Dashboards</h3>
+<ol>
+<li>Expand <code>/metrics</code> with model, gateway, Dedicated, eval, and cost metrics.</li>
+<li>Add bundled Grafana dashboard JSON.</li>
+<li>Add docs and sample Prometheus scrape config.</li>
+<li>Add tests for metric text output and label redaction.</li>
+</ol>
+<h3 id="phase-2-opentelemetry-alignment">Phase 2 - OpenTelemetry Alignment</h3>
+<ol>
+<li>Reuse INT-029 OpenTelemetry export design.</li>
+<li>Map traces and spans to Grafana Tempo-compatible OTel payloads.</li>
+<li>Keep exporter optional and non-blocking.</li>
+</ol>
+<h3 id="phase-3-sql-reporting-export">Phase 3 - SQL Reporting Export</h3>
+<ol>
+<li>Add reporting export service.</li>
+<li>Generate DuckDB or SQLite tables from runtime JSON/JSONL files.</li>
+<li>Add Metabase setup docs.</li>
+<li>Add redaction and source-fingerprint tests.</li>
+</ol>
+<h3 id="phase-4-reporting-integration-panel">Phase 4 - Reporting Integration Panel</h3>
+<ol>
+<li>Add Console UI for exporter health and setup snippets.</li>
+<li>Link dashboard files and reporting DB exports.</li>
+<li>Surface last export/check status.</li>
+</ol>
+<h2 id="done-criteria">Done Criteria</h2>
+<ul>
+<li>Grafana can visualize platform metrics without custom scraping scripts.</li>
+<li>Dashboard JSON ships with the repo.</li>
+<li>Optional SQL export supports Metabase-style reporting.</li>
+<li>Exports preserve the project's trace redaction and secret-handling rules.</li>
+<li>Reporting integration is optional and does not change local-first operation.</li>
+</ul>

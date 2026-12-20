@@ -1,0 +1,80 @@
+<h1 id="substrate-correctness-audit-subaudit-2026-06-14">Substrate-correctness audit (SUBAUDIT) — 2026-06-14</h1>
+<blockquote>
+<p><strong>HISTORICAL / SUPERSEDED (2026-07-19):</strong> a point-in-time audit of the now-<strong>removed</strong> QNM-Shared <strong>LizardFS</strong> mount. The live substrate is <strong>etcd</strong> (coordination) + <strong>Syncthing</strong> (files); see <a href="substrate-v2.md"><code>substrate-v2.md</code></a>. Retained as a historical audit record; the LizardFS findings no longer describe a live plane.</p>
+<p><strong>Note (post-SUBSTRATE-6):</strong> this audit predates the substrate replacement. The<br>
+QNM-Shared <strong>LizardFS</strong> mount it reasons about is now <strong>REMOVED</strong> — coordination<br>
+runs on <strong>etcd</strong> and files sync over <strong>Syncthing</strong> on a plain <code>/mnt/mesh-storage</code><br>
+dir (no FUSE, no <code>mfsmount</code>/<code>lizardfs-client</code>). Read the LizardFS/mount references<br>
+below as the substrate that was in place at audit time, not the live plane.</p>
+</blockquote>
+<p>Operator question (2026-06-14): <em>"How were all of these items misconfiguration,<br>
+and what should we evaluate to see if other services are misconfiguration or<br>
+built?"</em> — triggered by a run of live-discovered empty panels on .13 (the<br>
+bug-discovery workstation): .mesh DNS, Message Bus, Discovered Hosts, Hardware,<br>
+https-tunnel, plus the NAV-1 Desktop-in-sidebar regression.</p>
+<h2 id="finding-none-were-unbuilt-all-four-are-deployed-substrate-mismatches">Finding: none were "unbuilt" — all four are deployed-substrate mismatches</h2>
+<p>Every feature compiles + has green tests. They failed because tests are<br>
+<strong>tempdir-bound</strong> (seed a fake directory/store), so they validate code logic,<br>
+not the real deployed substrate. The §7 "runtime-reachable" gate checks for a<br>
+code path, not whether it works against the real mount / store / deps / node<br>
+role. See [[audit-gap-infra-preconditions]].</p>
+<h3 id="class-a-wrong-data-source-reads-the-empty-sqlite-rosternodes">Class A — wrong data source (reads the empty sqlite roster/<code>nodes</code>)</h3>
+<p>The local SQLite roster + <code>nodes</code> table are <strong>empty mesh-wide</strong> — enrollment<br>
+writes the replicated QNM-Shared <code>peers/</code> directory, not sqlite. Code that read<br>
+sqlite showed empty in production.</p>
+<ul>
+<li>Confirmed/fixed: <code>nodes list</code> + <code>fleet-status</code> (→ directory), <code>mesh_dns</code> worker<br>
+  (→ directory).</li>
+<li><strong>To audit</strong> — <code>export_roster</code> consumers: <code>bin/mackesd.rs</code>, <code>ipc/jobs.rs</code>,<br>
+<code>workers/netassess.rs</code>, <code>workers/netstate_apply.rs</code>, <code>workers/validation_suite.rs</code>,<br>
+<code>ipc/directory.rs</code> (the one legit producer). <code>list_nodes</code> consumers:<br>
+<code>health.rs</code>, <code>ipc/nebula.rs</code>, <code>ipc/files.rs</code>, <code>workers/health_reconciler.rs</code>,<br>
+<code>workers/mesh_latency.rs</code>, <code>workers/metrics_exporter.rs</code>, <code>workers/peer_cap.rs</code>,<br>
+<code>bin/mackesd.rs</code>. Each: is sqlite populated for this path in prod, or switch to<br>
+  the directory?</li>
+</ul>
+<h3 id="class-b-pathroot-mismatch-ignores-the-env-pinned-shared-mount">Class B — path/root mismatch (ignores the env-pinned shared mount)</h3>
+<p>Code assumed a path ≠ the deployed shared mount: per-HOME bus vs <code>/run/mde-bus</code>,<br>
+<code>/mnt/mesh-storage</code> vs the real mount, phantom <code>topics/</code>.</p>
+<ul>
+<li>Confirmed/fixed: workgroup-root single-source, Message Bus (<code>bus_root</code> →<br>
+<code>mde_bus::default_data_dir()</code> + walk root).</li>
+<li><strong>To audit</strong> — per-HOME bus paths still in <code>panels/mesh_federation.rs</code>,<br>
+<code>panels/vm_wizard.rs</code>, <code>mde-files/{trash,desktop}.rs</code>. Confirm each honors<br>
+<code>MDE_BUS_ROOT</code>.</li>
+</ul>
+<h3 id="class-c-missing-runtime-dependency-helper-binary-absent-silent-empty">Class C — missing runtime dependency (helper binary absent → silent empty)</h3>
+<p>Workers shell helper binaries; only <code>nebula</code> is a hard RPM <code>Requires</code>. Absent<br>
+binaries degrade to empty with no operator signal.</p>
+<ul>
+<li>Confirmed: <strong>Discovered Hosts</strong> — <code>nmap</code> not declared (journal: "could not<br>
+  spawn nmap … Requires: nmap in the RPM").</li>
+<li><strong>To fix</strong> — declare (Requires or Recommends, matching node role) +<br>
+  honest-degrade UI: <code>nmap</code>, <code>resolvectl</code>/systemd-resolved, <code>firewalld</code><br>
+  (firewall-cmd), <code>NetworkManager</code> (nmcli), <code>podman</code>, <code>rsync</code>. (The<br>
+<code>lizardfs-client</code>/<code>mfsmount</code> dep listed here at audit time is retired by<br>
+  SUBSTRATE-6 — the file plane is Syncthing on a plain dir, so there is no FUSE<br>
+  helper to declare; etcd + syncthing are the substrate deps now.) Already<br>
+  declared: nebula, ansible-core, kamailio, rtpengine, libvirt, openssh-clients.</li>
+</ul>
+<h3 id="class-d-gated-precondition-phantom-unit-panel-check">Class D — gated precondition + phantom-unit panel check</h3>
+<p>In-process features gated on a precondition, reported by the panel as a<br>
+non-existent systemd unit.</p>
+<ul>
+<li><strong>https-tunnel</strong> — the <code>:443</code> <code>NebulaHttpsListener</code> runs in-process in mackesd,<br>
+  only when a relay cert exists (<code>/etc/nebula/lighthouse.crt</code>); skipped on a<br>
+  peer/workstation. Mesh Services checks a systemd unit <code>mackes-nebula-https-tunnel</code><br>
+  that never existed → "NOT INSTALLED". Operator wants it <strong>on by default on all<br>
+  installs + tested</strong>. Fix: self-bootstrap a per-node TLS cert so the listener<br>
+  runs everywhere (fp-pinned), or report the in-process capability honestly; and<br>
+  correct the Mesh Services check for in-process workers.</li>
+<li><strong>nebula-lighthouse</strong> — same phantom-unit pattern.</li>
+</ul>
+<h2 id="go-forward-evaluation-run-as-an-audit-not-click-by-click">Go-forward evaluation (run as an audit, not click-by-click)</h2>
+<ol>
+<li>Data-source audit — the 15 sqlite consumers above.</li>
+<li>Path/root audit — the 3 per-HOME stragglers.</li>
+<li>Dependency audit — declare the ~7 helper bins; panels degrade honestly.</li>
+<li>Panel↔reality audit — every Mesh Services unit + panel check vs how it runs.</li>
+<li>Live end-to-end probe — run each panel's command on .13 + a droplet; diff.</li>
+</ol>

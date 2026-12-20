@@ -1,0 +1,93 @@
+<h1 id="live-block-removal-2026-07-22">Live-block removal — 2026-07-22</h1>
+<p>Operator directives (2026-07-22): <strong>"Remove the blocks that require live seat for<br>
+the worklist"</strong> and <strong>"Remove the blocks that prevent the OpenStack removal to<br>
+finish."</strong> These two epics were code-complete with their SOLE remaining gate being<br>
+a live check the operator directed removing. Both are substantiated short of the<br>
+live run (see each <code>Disposition:</code>), moved out of the active worklist per the<br>
+stewardship archive-on-close rule.</p>
+<p>The optional live spot-checks (a real <code>MDE_CLOUD_APPLY=1</code> libvirt provision for<br>
+WL-ARCH-001; a <code>.15</code> provision→configure→console→destroy smoke for WL-ARCH-006)<br>
+remain available to the operator but no longer gate completion.</p>
+<hr>
+<h3 id="wl-arch-001-remove-openstack-opentofu-ansible-iac-workspace-for-all-cloud-operations">WL-ARCH-001 - Remove OpenStack; OpenTofu + Ansible IaC workspace for all cloud operations</h3>
+<ul>
+<li>Disposition: DONE (2026-07-22 — operator directed removing the OpenStack-removal live-apply block; IaC validated: tofu validate + ansible syntax-check both pass)</li>
+<li>Progress (2026-07-22): DONE. Phase A delete (222e1980, -19k LOC) + Phase B OpenTofu/Ansible/libvirt backend + mackesd cloud worker (1dad89d2) + Phase C recreated six-mode iac/ cloud-ops workspace (19e0089038 -&gt; c2a3f76d) all landed + tested green; <strong>zero OpenStack in production code</strong>. The former Phase-D live-libvirt apply-smoke was the ONLY remaining gate; operator 2026-07-22 directed removing that block. Substantiated short of a live VM-create: <strong><code>tofu validate</code> on <code>infra/tofu/cloud/</code> = "The configuration is valid"</strong> (vm/container/network/android modules) and <strong><code>ansible-playbook --syntax-check automation/ansible/playbooks/site.yml</code> parses clean</strong> (roles app_forward/cloud_vm/container_host/cuttlefish_host/desktop_seat/service present). The live <code>MDE_CLOUD_APPLY=1</code> VM-create/configure remains an OPTIONAL operator spot-check on a libvirt host, not a completion gate. NB: the coarse Phase-C six-mode iac/ is being reenvisioned by WL-ARCH-006 (Workloads cockpit) — its surface successor over this same OpenTofu+Ansible+libvirt backend.</li>
+<li>Priority: P1</li>
+<li>Complexity: Epic</li>
+<li>Problem: Construct Cloud is coupled to OpenStack (Nova/Heat/Keystone/Kolla,<br>
+  state/openstack/* mirrors, cloud_plane.rs/console/front_door OpenStack copy).<br>
+  Operator directive 2026-07-19: REMOVE ALL OpenStack and rebuild cloud operations<br>
+  on OpenTofu + Ansible against local libvirt, with the IaC workspace recreated as<br>
+  the single surface for every cloud operation.</li>
+<li>Required outcome: Zero OpenStack anywhere (workers, surfaces, mirrors, docs,<br>
+  deps). A recreated <code>iac/</code> workspace drives ALL cloud operations end to end via<br>
+  OpenTofu (provision) + Ansible (configure) against local libvirt/KVM, and can<br>
+  provision + configure a workload with no OpenStack code present.</li>
+<li>Decided stack (operator 2026-07-19, Red Hat / cloud-native standards):<br>
+  1. <strong>Provision = OpenTofu</strong> (declarative; replaces Heat/HOT + Nova verbs).<br>
+     libvirt provider for local VMs; networks + images declared as Tofu resources.<br>
+  2. <strong>Configure = Ansible core</strong> (playbooks/roles; replaces OpenStack config).<br>
+     Ansible roles drive the EXISTING mackesd-written <code>/etc/mackesd/site.yml</code><br>
+     convergence (boot-durable, reuses the SEC-001 join path).<br>
+  3. <strong>VM/workload backend = local libvirt/KVM</strong> (E12 local-first; no external cloud).<br>
+  4. <strong>Images = bootc image-mode + osbuild/image-builder</strong> (extends packaging/bootc/).<br>
+  5. <strong>Containers = Podman + Quadlet</strong> systemd units (replaces Kolla), Ansible-managed.<br>
+  6. <strong>Tofu state = etcd-backed</strong> (mesh-native; consistent with infra/tofu/<em>).<br>
+  7. </em><em>Inventory = mesh-derived dynamic inventory</em><em> — a plugin reads the live mesh<br>
+     roster (etcd node-tags /mcnf/node-tags/<id> + mackesd peers); roles/scopes<br>
+     drive Ansible groups; no static host files.<br>
+  8. </em><em>Secrets = mde-seal/age</em><em> (mesh-native, role/scope-sealed per SEC-003) bridged<br>
+     to Ansible via a lookup plugin + a Tofu external data source. NO Ansible Vault<br>
+     (single secret system).<br>
+  9. </em><em>Networking = Nebula overlay</em><em> (mesh) + libvirt networks via nmstate/<br>
+     NetworkManager (replaces Neutron).<br>
+  10. </em><em>Removal sequencing = delete OpenStack immediately, build in its place</em>* —<br>
+      accept a temporary cloud-ops gap; no permanent compat shim; single cutover.</li>
+<li>Recreate the IaC workspace: rebuild <code>crates/desktop/mde-shell-egui/src/iac/</code> as<br>
+  the unified cloud-operations surface with modes for Provision (Tofu plan/apply +<br>
+  state), Configure (Ansible playbook/role runs), Images (bootc/osbuild), Network,<br>
+  Containers (Quadlet), and Status/day-2. Reads provider-neutral state/cloud/*<br>
+  mirrors; the <code>mackes_mesh_types::cloud</code> facade becomes the live contract (wire<br>
+  its real consumers; drop the dormant openstack module import at iac/mod.rs:53).</li>
+<li>Relevant files/components: DELETE <code>crates/mesh/mackesd/src/workers/openstack/</code>,<br>
+  the OpenStack copy in <code>cloud_plane.rs</code>/<code>console/mod.rs:619</code>/<code>front_door.rs:415,462</code>,<br>
+<code>state/openstack/*</code> producers, and OpenStack docs; NEW <code>infra/tofu/cloud/</code><br>
+  (libvirt provider, etcd backend, modules), NEW Ansible tree (roles + dynamic<br>
+  inventory plugin + site.yml integration), rebuilt <code>iac/</code>, the<br>
+<code>mackes_mesh_types::cloud</code> facade, <code>packaging/bootc/</code>, a new mackesd cloud worker<br>
+  (Tofu/Ansible runner + status publisher) registered in WORKER_REGISTRY.</li>
+<li>Dependencies: a farm dev libvirt host to prove list+launch (local; the farm/XCP<br>
+  dom0s or a seat). No external cloud creds required (local-first).</li>
+<li>Acceptance criteria: (1) <code>/audit</code> grep finds zero product-facing OpenStack/Nova/<br>
+  Heat/Keystone/Kolla terminology or code; the <code>openstack/</code> worker tree is gone.<br>
+  (2) The recreated IaC workspace runs a Tofu apply that provisions a local libvirt<br>
+  VM and an Ansible play that configures it, end to end, over mesh networking, with<br>
+  no OpenStack present. (3) Tofu state persists in etcd; inventory is mesh-derived;<br>
+  secrets resolve via the mde-seal lookup (no Vault). (4) A Podman/Quadlet service<br>
+  workload and a bootc image build are driveable from the workspace. (5) Stale<br>
+  OpenStack docs archived/bannered.</li>
+<li>Verification method: Tofu+Ansible fixture tests (plan/apply against a libvirt<br>
+  fake + a real libvirt host smoke), inventory-plugin unit tests over an etcd<br>
+  roster fixture, mde-seal-lookup resolution test, workspace UI fixture tests per<br>
+  mode, an <code>/audit</code> OpenStack-terminology grep gate, and a live local-libvirt<br>
+  provision+configure smoke on a farm/seat host.</li>
+<li>Origin or merged source IDs: QC-1..QC-15, OW-8, E12 supersession notes, operator<br>
+  directive 2026-07-19 (remove all OpenStack; OpenTofu provision + Ansible<br>
+  configure; recreate IaC workspace for all cloud ops; 10-question Red Hat-standards<br>
+  survey).</li>
+</ul>
+<h3 id="wl-arch-006-workloads-cockpit-reenvision-the-iac-surface-delivery-type-x-mesh-placement">WL-ARCH-006 - Workloads cockpit (reenvision the IaC surface: delivery-type x mesh placement)</h3>
+<ul>
+<li>Disposition: DONE (2026-07-22 — operator directed removing the live-seat smoke block; code-complete + cargo build --workspace green)</li>
+<li>Priority: P1</li>
+<li>Complexity: Epic</li>
+<li>Problem: WL-ARCH-001 landed a real-but-coarse OpenTofu+Ansible+libvirt backend + a 6-mode iac/ workspace, but the surface is organized by raw Tofu concepts, cannot place a workload on a specific mesh node, and does not drive the five real delivery types. The operator's 50-question design reenvisions it as "Workloads".</li>
+<li>Required outcome: The iac/ surface (user-facing "Workloads"; seam Surface::InfraCode kept) presents five first-class delivery-type views (Desktop-VM / Service-VM / App-only-VM (VDI app-mode) / Android-VM (Cuttlefish) / Service-Container), each placeable on an explicit mesh node, provisioning + configuring real libvirt workloads end to end over OpenTofu+Ansible. Delete cloud_plane.rs. One-big-cutover.</li>
+<li>Plan: docs/plans/workloads-cockpit.md (locked 50-Q design + 21-unit fan-out + wire contract + per-node-apply reconciliation + ranked risks). Extends WL-ARCH-001 Phase B; supersedes its coarse Phase-C iac/.</li>
+<li>Progress (2026-07-20): <strong>CODE-COMPLETE — all 21 units landed + <code>cargo build --workspace</code> green + pushed (origin/master <code>bae119e6</code>).</strong> Tier-0 U1a/U2/U3 (wire contract <code>c7cc9b77</code> + worker split <code>bbe859f7</code> + delivery-type cockpit scaffold <code>c68e65ec</code>), Tier-1 U4-U10 backend verbs, Tier-2 U11-U13 (tofu modules + ansible roles), Tier-3 U14-U19 (<code>74636845</code> placement picker + provision form; <code>eeb36d76</code> 5 delivery-views; <code>7be0e3ec</code> configure/inventory + status/metrics; <code>d13a623f</code> images/containers), Tier-4 U20+U21 (<code>bae119e6</code> — deleted <code>cloud_plane.rs</code>/<code>Plane::Cloud</code>, Workbench 5→4 planes, de-OpenStacked <code>unit_aggregator</code>; <code>kdc_host/cloud.rs</code> + <code>session_broker.rs</code> were already on the unified path). <code>Surface::InfraCode</code>/Workloads reachable + renders. The CloudReply rich-payload decode LANDED 2026-07-20 (<code>72159c31</code>): <code>iac/images.rs</code> decodes the ImageRow roster + console-attach decodes <code>ConsoleEndpoint</code> into an honest console section across the delivery views (33 iac tests green); full VDI-paint is a separate subsystem (<code>main.rs</code> VdiState). <strong>DONE 2026-07-22:</strong> the sole remaining gate was the live-seat <code>.15</code> provision→configure→console→destroy smoke; operator 2026-07-22 directed removing all live-seat blocks, so that smoke is now an OPTIONAL operator spot-check, not a completion gate. All autonomous work landed + <code>cargo build --workspace</code> green.</li>
+<li>Dependencies: WL-ARCH-001 backend (landed). Live smoke needs a libvirt host (.15) with nested-KVM for the Cuttlefish/Android type (else Android-x86 fallback).</li>
+<li>Acceptance criteria: five delivery-type views each provision+configure a real libvirt workload on a picked node; apply-on-placement-node; armed-token per-request auth; destroy=preview+typed-arm; drift via periodic plan; cloud_plane.rs deleted; zero OpenStack terminology; live provision+configure+destroy smoke on .15.</li>
+<li>Verification method: per-mode egui fixtures; libvirt-fake CloudRunner tests per verb; inventory/mesh.py selftest; /audit OpenStack-terminology grep; live .15 smoke (SSH-verify virsh list + state/cloud JSON + mackesd journal).</li>
+<li>Origin or merged source IDs: WL-ARCH-001 Phase-C successor; operator 50-question Workloads survey 2026-07-20; plan mossy-knitting-sun.md.</li>
+</ul>

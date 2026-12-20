@@ -1,0 +1,80 @@
+<h1 id="evaluation-workflows">Evaluation Workflows</h1>
+<p>Local eval datasets live in <code>evals/*.json</code>. Eval run history is written to the local studio state directory under <code>eval-runs/</code>.</p>
+<h2 id="dataset-format">Dataset Format</h2>
+<pre><code class="language-json">{
+  &quot;schema_version&quot;: 1,
+  &quot;id&quot;: &quot;smoke&quot;,
+  &quot;name&quot;: &quot;Smoke Eval&quot;,
+  &quot;description&quot;: &quot;Short routing and answer-quality checks.&quot;,
+  &quot;examples&quot;: [
+    {
+      &quot;id&quot;: &quot;reply-ok&quot;,
+      &quot;input&quot;: &quot;Reply only with the word ok.&quot;,
+      &quot;expected&quot;: &quot;ok&quot;,
+      &quot;tags&quot;: [&quot;smoke&quot;, &quot;format&quot;],
+      &quot;metadata&quot;: {
+        &quot;source_type&quot;: &quot;manual&quot;
+      }
+    }
+  ]
+}
+</code></pre>
+<p>Each example needs an <code>id</code> and <code>input</code>. <code>expected</code> is optional; when present, the runner scores exact matches as <code>1.0</code>, contained answers as <code>0.75</code>, and misses as <code>0.0</code>.</p>
+<p>Dataset and example <code>metadata</code> objects are optional. Builder-created examples use<br>
+metadata to preserve reviewed source context such as source type, trace ID, chat<br>
+ID, requested/routed model, routing reason, and cost. Metadata is not sent to<br>
+models during eval runs; only <code>input</code> is used as the user prompt.</p>
+<h2 id="dataset-builder">Dataset Builder</h2>
+<p>Operators can create or edit datasets through the dataset APIs. Manual examples<br>
+can be saved directly:</p>
+<pre><code class="language-bash">curl -X POST http://127.0.0.1:18182/v2/operate/evals/datasets \
+  -H 'content-type: application/json' \
+  -d '{&quot;id&quot;:&quot;manual&quot;,&quot;name&quot;:&quot;Manual&quot;,&quot;examples&quot;:[{&quot;input&quot;:&quot;Reply ok&quot;,&quot;expected&quot;:&quot;ok&quot;}]}'
+</code></pre>
+<p>Runtime-derived examples from traces, saved chats, and comparison runs must pass<br>
+an explicit redaction review before saving:</p>
+<pre><code class="language-bash">curl -X POST http://127.0.0.1:18182/v2/operate/evals/datasets/build \
+  -H 'content-type: application/json' \
+  -d '{
+    &quot;id&quot;: &quot;from-trace&quot;,
+    &quot;name&quot;: &quot;From Trace&quot;,
+    &quot;operator_notes&quot;: &quot;Reviewed and redacted by operator&quot;,
+    &quot;examples&quot;: [{
+      &quot;source_type&quot;: &quot;trace&quot;,
+      &quot;redaction_reviewed&quot;: true,
+      &quot;input&quot;: &quot;Redacted user goal&quot;,
+      &quot;expected&quot;: &quot;Expected behavior&quot;,
+      &quot;trace&quot;: {
+        &quot;trace_id&quot;: &quot;trace_123&quot;,
+        &quot;requested_model&quot;: &quot;deepseek-3.2&quot;,
+        &quot;routed_model&quot;: &quot;deepseek-3.2&quot;,
+        &quot;routing_reason&quot;: &quot;selected&quot;,
+        &quot;cost_usd&quot;: 0.002
+      },
+      &quot;tags&quot;: [&quot;trace&quot;, &quot;regression&quot;]
+    }]
+  }'
+</code></pre>
+<p>The builder rejects <code>trace</code>, <code>chat</code>, and <code>comparison</code> examples unless<br>
+<code>redaction_reviewed</code> is true. The reviewed <code>input</code> should be a sanitized prompt<br>
+that keeps the behavior under test while removing secrets, customer data, and<br>
+irrelevant transcript detail.</p>
+<p>Builder-created datasets are still plain <code>evals/*.json</code> files and can be run by<br>
+the existing eval runner without a separate conversion step.</p>
+<h2 id="running-evals">Running Evals</h2>
+<p>Open Console &gt; AgentBoard &gt; Evals, select a dataset, select one or more available text models, optionally choose a baseline run, and run the eval.</p>
+<p>Results include:</p>
+<ul>
+<li>per-model cost, average latency, failure count, and pass rate</li>
+<li>per-example answers for each model</li>
+<li>selected answer per example</li>
+<li>trace IDs when the underlying chat request emitted one</li>
+<li>baseline deltas for cost, latency, failures, and pass rate when a baseline run is selected</li>
+</ul>
+<p>The API equivalent is:</p>
+<pre><code class="language-bash">curl -X POST http://127.0.0.1:18182/v2/operate/evals/run \
+  -H 'content-type: application/json' \
+  -d '{&quot;dataset_id&quot;:&quot;smoke&quot;,&quot;models&quot;:[&quot;qwen3-coder-flash&quot;],&quot;max_examples&quot;:2}'
+</code></pre>
+<h2 id="create-comparisons">Create Comparisons</h2>
+<p>Create &gt; Advanced Settings includes a multi-model comparison selector. It supports one to five available text models. The platform rejects unavailable models before routing any request, then saves the full comparison as one chat history entry.</p>

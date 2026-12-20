@@ -1,0 +1,238 @@
+<h1 id="mesh-chat-the-icq-style-unified-messaging-notification-interface-notify-chat-16">Mesh Chat — the ICQ-style unified messaging + notification interface (NOTIFY-CHAT-1..6)</h1>
+<blockquote>
+<p><strong>Status: LOCKED 2026-07-02</strong> — 25-question operator survey (this session, per<br>
+<code>/plan</code>). A group + 1:1 chat with an authentic ICQ interface that <strong>becomes the<br>
+one notification interface</strong> for the whole platform: every system alert and every<br>
+clipboard copy from any host — local or remote — arrives as a <strong>message from that<br>
+host's contact</strong>, with the <strong>hostname as the username</strong>. Successor to the<br>
+completed NOTIFY-REDESIGN work; subsumes and removes the standalone Notifications<br>
+and Clipboard surfaces.</p>
+</blockquote>
+<h2 id="the-locks">The locks</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Fork</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Transport</td>
+<td><strong>Hybrid</strong>: <code>mde-bus</code> over Nebula for live delivery, <strong>Syncthing-replicated ring-buffer logs</strong> for durable history + offline backfill.</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Notify model</td>
+<td><strong>Each host is a contact; its alerts are its messages.</strong> A system notification from peer <code>nyc3</code> reads as a message from the <code>nyc3</code> contact — <strong>hostname = username</strong>. Human chat + machine notifications share one timeline per contact.</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Clipboard</td>
+<td><strong>Fully subsumed.</strong> A clipboard copy on a host is a message from that host's contact (monospace/preview, one-click re-copy); the standalone Clipboard surface is removed.</td>
+</tr>
+<tr>
+<td>4</td>
+<td>ICQ layout</td>
+<td><strong>Authentic ICQ</strong>: the surface <em>is</em> the contact roster (narrow list, per-contact status icon, <strong>Online/Offline groups</strong>, unread bold + count); selecting a contact opens its conversation as a focused in-shell pane (the DRM shell has no floating OS windows — "message windows" are shell panes). Classic status idiom in Construct <code>Style</code>.</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Presence</td>
+<td><strong>Auto from mesh health + manual override.</strong> Baseline from real reachability (Online / Away = stale heartbeat / Offline = unreachable, from the existing mesh-status snapshot); the operator may set <strong>Away / DND / Invisible / Free-for-Chat</strong> on their own node, gossiped to peers. DND suppresses sound + toast.</td>
+</tr>
+<tr>
+<td>6</td>
+<td>Roster identity</td>
+<td><strong>Every enrolled mesh member + self + VM guests.</strong> One contact per node (by hostname) and per VM-guest mesh peer, plus the local host (self-contact). Role badge (lighthouse / workstation / headless / VM). The roster <strong>is</strong> the peer directory.</td>
+</tr>
+<tr>
+<td>7</td>
+<td>Groups</td>
+<td><strong>Ad-hoc named rooms + auto system rooms.</strong> Operators create named rooms (membership = a signed, Syncthing-replicated room descriptor); PLUS auto-provisioned <strong>All Fleet</strong> + <strong>per-severity alert</strong> rooms so fleet-wide notifications have a home.</td>
+</tr>
+<tr>
+<td>8</td>
+<td>History</td>
+<td><strong>Recent-only ring buffer</strong> per conversation (bounded, no long archive).</td>
+</tr>
+<tr>
+<td>9</td>
+<td>Offline</td>
+<td><strong>Queue in mesh state, deliver on reconnect.</strong> Live Bus send fails → the message stays in the sender's Syncthing log → the peer backfills the ring on return (with an offline/delivered-later indicator). No loss within the ring window.</td>
+</tr>
+<tr>
+<td>10</td>
+<td>Security</td>
+<td><strong>Ed25519-signed</strong> (sender node identity — "from nyc3" is unforgeable, load-bearing since notifications drive ops) + <strong>Nebula-encrypted transit</strong> + mesh-trusted Syncthing at rest. No separate E2E layer (consistent with §8 flat-trust + §3 crypto locks).</td>
+</tr>
+<tr>
+<td>11</td>
+<td>Bridge</td>
+<td><strong>The chat worker subscribes every existing alert/event Bus lane</strong> and folds each into a message from the originating host (severity → styling, payload → body). <strong>No emitter changes</strong> — every current + future alert lane flows in automatically.</td>
+</tr>
+<tr>
+<td>12</td>
+<td>Sound</td>
+<td><strong>Per-kind sounds, DND-aware, via the seat mixer</strong> (E12-16). Human-message vs system-alert distinct; severity-scaled; suppressed by DND / conversation mute; operator-swappable set (ICQ "Uh-oh!"-style default).</td>
+</tr>
+<tr>
+<td>13</td>
+<td>Popups</td>
+<td><strong>Toast for messages + alerts</strong>, compact severity-colored egui overlay over anything fullscreen, click-to-open, DND/mute-suppressed — <strong>reuses the host-controls rich-OSD overlay</strong> (one overlay system).</td>
+</tr>
+<tr>
+<td>14</td>
+<td>Placement</td>
+<td><strong>New <code>Surface::Chat</code></strong> (roster + conversation panes) <strong>replaces <code>Surface::Notifications</code> + <code>Surface::Clipboard</code></strong>; the chrome bar gains a compact presence/unread indicator (total unread + your status flag) that expands into it — the always-visible ICQ tray.</td>
+</tr>
+<tr>
+<td>15</td>
+<td>Message kinds</td>
+<td><strong>Text + emoji · clipboard items (re-copyable) · system alert cards (severity + inline action, e.g. <code>action/shell/goto</code>) · file send-to (mesh transfer, reuse <code>mde-files</code> Send-To) · Call (SIP dialer, <code>mde-voice</code>) · Remote Control (VDI/RDP into that host, reuse <code>mde-vdi</code>/Instances)</strong> — the last two are per-contact conversation actions: chat is the launch point for voice + remote desktop.</td>
+</tr>
+<tr>
+<td>16</td>
+<td>Muting</td>
+<td><strong>Per-contact/room mute + a global per-severity threshold</strong> (e.g. toast/sound only for Warning+; Info stays silent but logged). Tames the machine-alert firehose without losing the audit trail or a real security alert.</td>
+</tr>
+<tr>
+<td>17</td>
+<td>Self</td>
+<td><strong>Self-contact carries local alerts/clips</strong> (pinned), no notes-to-self.</td>
+</tr>
+<tr>
+<td>18</td>
+<td>Architecture</td>
+<td><strong>New <code>mde-chat</code> crate</strong> (message/conversation/roster model, ring-buffer log, signing, alert-fold, presence — services tier) + a <strong>mackesd <code>chat</code> worker</strong> (live Bus send/recv, Syncthing logs, offline queue, alert-lane subscriptions, presence gossip); <code>Surface::Chat</code> renders it. <strong><code>mde-notify</code> is absorbed</strong> (its <code>AlertItem</code>/<code>Severity</code> become an <code>mde-chat</code> message kind).</td>
+</tr>
+<tr>
+<td>19</td>
+<td>Delivery UI</td>
+<td><strong>Sent / Delivered / Queued-offline</strong> (honest three-state checkmark; Delivered = peer worker acked over Bus; Queued = will backfill). No read receipts.</td>
+</tr>
+<tr>
+<td>20</td>
+<td>Alert reach</td>
+<td><strong>Fleet-wide</strong>: every host's alerts appear in that host's contact on <strong>every</strong> node's roster (matches no-fixed-center "any node reads fleet state"); the severity mute (16) tames volume.</td>
+</tr>
+<tr>
+<td>21</td>
+<td>Naming</td>
+<td><strong>Hostname is the unforgeable identity</strong> (shown, and what signing binds to); a node may set an optional cosmetic <strong>nickname</strong> + an ICQ-style free-text <strong>status message</strong> gossiped with presence.</td>
+</tr>
+<tr>
+<td>22</td>
+<td>Group delivery</td>
+<td><strong>Sender fans out on Bus to each online member + appends to one shared Syncthing room ring-log</strong>; offline members backfill from it. One canonical ordered log per room (sender timestamp + signature), Bus is the fast path — no central relay.</td>
+</tr>
+<tr>
+<td>23</td>
+<td>Migration</td>
+<td><strong>Hard cutover</strong>: when <code>Surface::Chat</code> is §7-complete, delete <code>Surface::Notifications</code> + <code>Surface::Clipboard</code> + their modules and fold+remove <code>mde-notify</code>. One notification interface, no dead parallel surfaces (E12-14 decommission discipline).</td>
+</tr>
+<tr>
+<td>24</td>
+<td>Epic</td>
+<td><strong>Folded into the NOTIFY-REDESIGN lineage</strong> as <code>NOTIFY-CHAT-1..6</code>.</td>
+</tr>
+<tr>
+<td>25</td>
+<td>Room authority</td>
+<td><strong>Open rooms — anyone can join</strong> (discoverable + self-join; every membership change is a signed, attributable room-descriptor update; consistent with §9 no-RBAC + flat-trust).</td>
+</tr>
+</tbody>
+</table>
+<h2 id="architecture">Architecture</h2>
+<pre><code>mde-shell-egui                        mackesd                         substrate
+┌───────────────────────────┐        ┌────────────────────────┐      ┌──────────────┐
+│ Surface::Chat (ICQ)       │ verbs  │ chat worker            │      │ Nebula       │
+│  · roster (Online/Offline │───────▶│  · Bus live send/recv  │─────▶│ (transit)    │
+│    · status · presence)   │  Bus   │    (action/chat/*,     │      │              │
+│  · conversation panes     │◀───────│     event/chat/message)│      │ Syncthing    │
+│  · composer + actions     │ state  │  · subscribes ALL alert│─────▶│ (ring logs:  │
+│    (call/remote/send-to)  │        │    lanes → fold to msg │      │  per-conv +  │
+│  · delivery status        │        │  · offline queue +     │      │  per-room)   │
+│ chrome: presence/unread   │        │    backfill            │      └──────────────┘
+│ toast (rich-OSD reuse)    │        │  · presence gossip     │
+└───────────────────────────┘        └────────────────────────┘
+        │ mde-chat (model: Message/Conversation/Room/Roster/Presence, ring-log,
+        │           Ed25519 sign+verify, alert-fold, message kinds) — services tier
+</code></pre>
+<ul>
+<li><strong><code>mde-chat</code></strong> (services tier) is the shared model + logic: <code>Message</code> (kinds:<br>
+  Text, Clipboard, Alert{severity,action}, File, CallAction, RemoteAction),<br>
+<code>Conversation</code>/<code>Room</code> ring-log, <code>Roster</code>/<code>Contact</code>/<code>Presence</code>, Ed25519<br>
+  sign/verify, and the pure <strong>alert-fold</strong> (a Bus alert payload → a Message from a<br>
+  host). Every fold + the ring-buffer + signing are pure, headless-tested (the<br>
+  mde-kvm/mde-seat pattern).</li>
+<li><strong>§6 tiers</strong>: <code>mde-chat</code> + the worker are services/substrate-facing; <code>Surface::Chat</code><br>
+  is shell. The chat worker runs on <strong>every</strong> node incl. headless (headless emits +<br>
+  relays, just no UI) — so alerts flow fleet-wide. No desktop dep in the substrate.</li>
+<li><strong>§9 one-state</strong>: conversations/rooms/rosters are etcd-presence + Syncthing-log +<br>
+  typed <code>mackesd</code> Bus verbs; the GUI is a renderer; CLI parity possible.</li>
+<li><strong>Reuse (§6 glue, not reimplementation)</strong>: presence from the existing mesh-status<br>
+  snapshot + voice roster; clipboard from the existing <code>event/clipboard/clip</code>;<br>
+  Send-To from <code>mde-files</code>; Call from <code>mde-voice</code>; Remote from <code>mde-vdi</code>/Instances;<br>
+  toast from the host-controls rich-OSD; sound from the E12-16 mixer.</li>
+</ul>
+<h2 id="the-units-notify-chat-16-lifted-to-worklist">The units (NOTIFY-CHAT-1..6, lifted to WORKLIST)</h2>
+<ul>
+<li><strong>NOTIFY-CHAT-1 — <code>mde-chat</code> core crate.</strong> The model + ring-log + Ed25519<br>
+  sign/verify + the pure alert-fold + presence types. Headless-tested; no I/O.</li>
+<li><strong>NOTIFY-CHAT-2 — mackesd <code>chat</code> worker.</strong> Live Bus send/recv, the Syncthing<br>
+  per-conversation + per-room ring logs, offline queue + reconnect backfill, the<br>
+  subscribe-all-alert-lanes fold (Lock 11), presence gossip + manual status.<br>
+  Runs on every node (headless included).</li>
+<li><strong>NOTIFY-CHAT-3 — <code>Surface::Chat</code> ICQ UI.</strong> Roster (Online/Offline groups,<br>
+  status icons, presence, unread), conversation panes, composer, delivery-status<br>
+  checkmarks — Construct <code>Style</code>, over the real worker (no demo_data).</li>
+<li><strong>NOTIFY-CHAT-4 — message kinds + per-contact actions.</strong> Text/emoji, clipboard<br>
+  re-copy, alert cards + inline action (<code>action/shell/goto</code>), file Send-To,<br>
+  Call (SIP), Remote Control (VDI) — each reusing its owning crate.</li>
+<li><strong>NOTIFY-CHAT-5 — rooms, muting, sound, toast.</strong> Ad-hoc + auto system rooms<br>
+  (open-join, shared room-log fan-out), per-contact + per-severity mute, per-kind<br>
+  DND-aware sounds via the mixer, rich-OSD toasts.</li>
+<li><strong>NOTIFY-CHAT-6 — hard cutover.</strong> Remove <code>Surface::Notifications</code> +<br>
+<code>Surface::Clipboard</code> + modules, fold + remove <code>mde-notify</code>, chrome<br>
+  presence/unread indicator, packaging (sound assets, any new deps).</li>
+</ul>
+<p><strong>Serialization</strong>: CHAT-1 first (the model everything imports); CHAT-2 + CHAT-3<br>
+parallelize on it (worker vs UI, disjoint crates); CHAT-4/5 layer on 2+3; CHAT-6<br>
+last (it deletes surfaces + folds mde-notify — touches dock.rs/main.rs, serialize<br>
+against any other shell-wiring unit).</p>
+<h2 id="acceptance-epic-level-runtime-observable">Acceptance (epic-level, runtime-observable)</h2>
+<ol>
+<li>Two workstations: a 1:1 message typed on A appears live on B's <code>A</code> contact,<br>
+   signed + verified; B offline → A shows "Queued-offline", and it backfills when<br>
+   B returns.</li>
+<li>A <code>event/security/alert</code> on <code>nyc3</code> appears as a severity-colored alert-card<br>
+   message from the <code>nyc3</code> contact on <strong>every</strong> node's roster, with a working<br>
+   inline "Go to …" action.</li>
+<li>A clipboard copy on a peer appears as a re-copyable message from that peer;<br>
+   clicking re-copies it locally. No standalone Clipboard surface remains.</li>
+<li>A named room with 3 members: a message reaches all online members live and an<br>
+   offline member on reconnect; anyone can join; the creator can dissolve it.</li>
+<li>Presence: setting DND silences sound + toast but still logs; an unreachable<br>
+   node shows Offline within a heartbeat window; a custom status message shows<br>
+   beside the hostname.</li>
+<li>From a contact: Call opens a SIP session and Remote Control opens that host's<br>
+   VDI desktop, both from the conversation.</li>
+<li>After cutover: <code>Surface::Notifications</code> + <code>Surface::Clipboard</code> are gone,<br>
+<code>mde-notify</code> removed, and the chrome unread indicator expands into <code>Surface::Chat</code>.</li>
+</ol>
+<h2 id="risks-out-of-scope">Risks / out of scope</h2>
+<ul>
+<li><strong>Risks</strong>: Syncthing sync latency for group-log consistency (Bus is the live<br>
+  path; the log is backfill/ordering — accept eventual consistency for history);<br>
+  ring-buffer sizing vs a security-alert flood (per-severity mute + caps);<br>
+  fleet-wide alert replication volume (every node stores every host's ring — bounded<br>
+  by the ring cap); signing throughput on a chatty alert stream (batch-verify).</li>
+<li><strong>Out of scope v1</strong>: read receipts, message editing/threading, E2E per-conversation<br>
+  encryption, per-person (non-node) identity, federation beyond the mesh, voice/video<br>
+<em>inside</em> chat (Call hands off to <code>mde-voice</code>). The <strong>global "Kiron" toast pattern</strong><br>
+  is a <strong>separate follow-up epic</strong> (<code>/plan</code> queued 2026-07-02) — this epic reuses the<br>
+  existing rich-OSD; that epic generalizes the toast system.</li>
+</ul>

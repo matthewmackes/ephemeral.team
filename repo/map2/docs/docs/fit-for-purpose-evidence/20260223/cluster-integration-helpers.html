@@ -1,0 +1,228 @@
+<pre>&quot;&quot;&quot;
+Integration helpers for cluster components
+
+These helpers facilitate communication between cluster services.
+&quot;&quot;&quot;
+
+import subprocess
+import asyncio
+from typing import List, Dict, Optional, Tuple
+from pathlib import Path
+import logging
+import aiohttp
+
+logger = logging.getLogger(__name__)
+
+
+class NodeSSHClient:
+    &quot;&quot;&quot;SSH client for node management.&quot;&quot;&quot;
+    
+    def __init__(self, node_id: str, ip_address: str, username: str = &quot;root&quot;):
+        self.node_id = node_id
+        self.ip_address = ip_address
+        self.username = username
+    
+    def execute_command(
+        self, 
+        command: str, 
+        timeout: int = 30,
+        check_returncode: bool = False
+    ) -&gt; Tuple[int, str, str]:
+        &quot;&quot;&quot;Execute command via SSH and return (returncode, stdout, stderr).&quot;&quot;&quot;
+        try:
+            cmd = [
+                &#x27;ssh&#x27;,
+                &#x27;-o&#x27;, &#x27;ConnectTimeout=5&#x27;,
+                &#x27;-o&#x27;, &#x27;StrictHostKeyChecking=no&#x27;,
+                &#x27;-o&#x27;, &#x27;UserKnownHostsFile=/dev/null&#x27;,
+                f&#x27;{self.username}@{self.ip_address}&#x27;,
+                command
+            ]
+            
+            result = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=timeout
+            )
+            
+            if check_returncode and result.returncode != 0:
+                logger.error(f&quot;SSH command failed on {self.node_id}: {result.stderr}&quot;)
+                raise RuntimeError(f&quot;Command failed: {result.stderr}&quot;)
+            
+            return result.returncode, result.stdout, result.stderr
+            
+        except subprocess.TimeoutExpired:
+            logger.error(f&quot;SSH timeout on {self.node_id}&quot;)
+            raise
+        except Exception as e:
+            logger.error(f&quot;SSH error on {self.node_id}: {e}&quot;)
+            raise
+    
+    def put_file(self, local_path: str, remote_path: str) -&gt; bool:
+        &quot;&quot;&quot;Copy file to node via SCP.&quot;&quot;&quot;
+        try:
+            subprocess.run(
+                [
+                    &#x27;scp&#x27;,
+                    &#x27;-o&#x27;, &#x27;ConnectTimeout=5&#x27;,
+                    &#x27;-o&#x27;, &#x27;StrictHostKeyChecking=no&#x27;,
+                    local_path,
+                    f&#x27;{self.username}@{self.ip_address}:{remote_path}&#x27;
+                ],
+                check=True,
+                timeout=30,
+                capture_output=True
+            )
+            logger.info(f&quot;Copied {local_path} to {self.node_id}:{remote_path}&quot;)
+            return True
+        except Exception as e:
+            logger.error(f&quot;SCP failed: {e}&quot;)
+            return False
+    
+    def get_file(self, remote_path: str, local_path: str) -&gt; bool:
+        &quot;&quot;&quot;Copy file from node via SCP.&quot;&quot;&quot;
+        try:
+            subprocess.run(
+                [
+                    &#x27;scp&#x27;,
+                    &#x27;-o&#x27;, &#x27;ConnectTimeout=5&#x27;,
+                    &#x27;-o&#x27;, &#x27;StrictHostKeyChecking=no&#x27;,
+                    f&#x27;{self.username}@{self.ip_address}:{remote_path}&#x27;,
+                    local_path
+                ],
+                check=True,
+                timeout=30,
+                capture_output=True
+            )
+            logger.info(f&quot;Retrieved {remote_path} from {self.node_id}&quot;)
+            return True
+        except Exception as e:
+            logger.error(f&quot;SCP failed: {e}&quot;)
+            return False
+
+
+class NodeAPIClient:
+    &quot;&quot;&quot;REST API client for node communication.&quot;&quot;&quot;
+    
+    def __init__(self, node_id: str, node_url: str):
+        self.node_id = node_id
+        self.node_url = node_url
+    
+    async def get(self, endpoint: str, timeout: int = 5) -&gt; Optional[Dict]:
+        &quot;&quot;&quot;GET request to node API.&quot;&quot;&quot;
+        try:
+            async with aiohttp.ClientSession() as session:
+                url = f&quot;{self.node_url}/api{endpoint}&quot;
+                async with session.get(url, timeout=timeout) as response:
+                    if response.status == 200:
+                        return await response.json()
+                    else:
+                        logger.warning(f&quot;API error from {self.node_id}: {response.status}&quot;)
+                        return None
+        except asyncio.TimeoutError:
+            logger.warning(f&quot;API timeout from {self.node_id}&quot;)
+            return None
+        except Exception as e:
+            logger.warning(f&quot;API error from {self.node_id}: {e}&quot;)
+            return None
+    
+    async def post(self, endpoint: str, data: Dict, timeout: int = 5) -&gt; Optional[Dict]:
+        &quot;&quot;&quot;POST request to node API.&quot;&quot;&quot;
+        try:
+            async with aiohttp.ClientSession() as session:
+                url = f&quot;{self.node_url}/api{endpoint}&quot;
+                async with session.post(url, json=data, timeout=timeout) as response:
+                    if response.status in [200, 201]:
+                        return await response.json()
+                    else:
+                        logger.warning(f&quot;API error from {self.node_id}: {response.status}&quot;)
+                        return None
+        except asyncio.TimeoutError:
+            logger.warning(f&quot;API timeout from {self.node_id}&quot;)
+            return None
+        except Exception as e:
+            logger.warning(f&quot;API error from {self.node_id}: {e}&quot;)
+            return None
+
+
+class HybridNodeClient:
+    &quot;&quot;&quot;Hybrid SSH+API client for node management.&quot;&quot;&quot;
+    
+    def __init__(self, node_id: str, ip_address: str, api_url: str = None):
+        self.node_id = node_id
+        self.ssh = NodeSSHClient(node_id, ip_address)
+        self.api = NodeAPIClient(node_id, api_url) if api_url else None
+    
+    def execute_command(self, command: str, **kwargs) -&gt; Tuple[int, str, str]:
+        &quot;&quot;&quot;Execute command, preferring API if available.&quot;&quot;&quot;
+        # Try API first (if available)
+        if self.api:
+            try:
+                loop = asyncio.get_event_loop()
+                result = loop.run_until_complete(
+                    self.api.post(&quot;/command&quot;, {&quot;command&quot;: command})
+                )
+                if result:
+                    return 0, result.get(&quot;stdout&quot;, &quot;&quot;), &quot;&quot;
+            except Exception:
+                pass
+        
+        # Fall back to SSH
+        return self.ssh.execute_command(command, **kwargs)
+    
+    def execute_update(self, packages: List[str]) -&gt; bool:
+        &quot;&quot;&quot;Execute DNF update on node.&quot;&quot;&quot;
+        # Build DNF command
+        pkg_list = &#x27; &#x27;.join(packages)
+        cmd = f&quot;dnf update -y {pkg_list} &amp;&amp; systemctl reboot&quot;
+        
+        try:
+            returncode, stdout, stderr = self.execute_command(cmd, timeout=600)
+            if returncode == 0:
+                logger.info(f&quot;Update executed on {self.node_id}&quot;)
+                return True
+            else:
+                logger.error(f&quot;Update failed on {self.node_id}: {stderr}&quot;)
+                return False
+        except Exception as e:
+            logger.error(f&quot;Update execution failed: {e}&quot;)
+            return False
+    
+    def validate_config(self, config_data: Dict) -&gt; bool:
+        &quot;&quot;&quot;Validate configuration on node.&quot;&quot;&quot;
+        try:
+            # Try API first
+            if self.api:
+                loop = asyncio.get_event_loop()
+                result = loop.run_until_complete(
+                    self.api.post(&quot;/validate/config&quot;, config_data)
+                )
+                if result and result.get(&quot;valid&quot;):
+                    return True
+            
+            # Fall back to SSH + local command
+            returncode, _, _ = self.execute_command(
+                &quot;/usr/local/bin/map2-validate-config&quot;,
+                timeout=10
+            )
+            return returncode == 0
+        except Exception:
+            return False
+
+
+def get_node_client(node_id: str, registry) -&gt; Optional[HybridNodeClient]:
+    &quot;&quot;&quot;Get a node client based on registry data.&quot;&quot;&quot;
+    try:
+        node_data = registry.get_node(node_id)
+        if not node_data:
+            return None
+        
+        ip = node_data.get(&quot;ip_address&quot;)
+        api_url = f&quot;http://{ip}:8080&quot;
+        
+        return HybridNodeClient(node_id, ip, api_url)
+    except Exception as e:
+        logger.error(f&quot;Failed to create node client: {e}&quot;)
+        return None
+</pre>

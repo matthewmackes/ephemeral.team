@@ -1,0 +1,36 @@
+<h1 id="wl-func-021-nws-no-fix-phase-desynchronized-retry">WL-FUNC-021 — NWS no-fix phase-desynchronized retry</h1>
+<p>Date: 2026-08-07</p>
+<h2 id="change">Change</h2>
+<p><code>crates/mesh/mackesd/src/workers/nws_alert_overlay.rs</code> now keeps the honest<br>
+empty degraded snapshot publication when the same-host MG90 fix is unavailable,<br>
+but no longer retries every seat on the same phase. The first retry in each<br>
+no-fix episode receives a deterministic host-derived offset of less than five<br>
+seconds. The offset is stable across restarts, is applied only once per episode,<br>
+and is reset after a successful NWS response. Later retries retain the bounded<br>
+5/10/20/40/60-second ladder; all retry delays are capped at 60 seconds (or a<br>
+shorter configured poll).</p>
+<p>The first unavailable snapshot is still published immediately with an empty<br>
+alert list, cleared feed metadata, and the existing explicit vehicle-fix gap.<br>
+This changes retry scheduling only; it does not turn unavailable data into a<br>
+successful or stale alert projection.</p>
+<h2 id="verification">Verification</h2>
+<ul>
+<li>Farm <code>.50</code>, slot <code>nws-phase-backoff-lib-r2</code>:</li>
+</ul>
+<p><code>text
+  MCNF_BUILD_HOST=172.20.0.50 MCNF_BUILD_SLOT=nws-phase-backoff-lib-r2 \
+    install-helpers/xcp-build.sh cargo test -p mackesd --lib \
+    nws_alert_overlay --features async-services --locked -- --nocapture</code></p>
+<p>Result: <strong>16 passed, 0 failed</strong>, 4382 filtered.<br>
+- The new <code>no_fix_retry_is_bounded_and_phase_desynchronized</code> regression covers<br>
+  stable per-host phase selection, different host phases, the 60-second retry<br>
+  ceiling, backoff progression, and short test polls.<br>
+- Farm <code>.50</code> file-scoped <code>rustfmt --edition 2021 --check</code> passed for the owned<br>
+  worker file.<br>
+- An earlier <code>.90</code> full test-target attempt reached linking but refused to<br>
+  claim a result because the VM ran out of space (<code>ENOSPC</code>). The exact failed<br>
+  slot was removed and the focused library-only gate was rerouted to <code>.50</code>.</p>
+<h2 id="remaining-proof">Remaining proof</h2>
+<p>This is source and farm evidence only. No Dell or installed-seat runtime was<br>
+mutated or claimed by this scoped change; post-package CPU sampling and live<br>
+NWS recovery remain separate runtime proof.</p>

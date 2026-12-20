@@ -1,0 +1,766 @@
+<h1 id="pipedal-server-operation-audit">PiPedal server operation audit</h1>
+<p>Research checkpoint for W145/W150, 2026-09-07. Enumerated all 104 message<br>
+registrations in local src/PiPedalSocket.cpp, compared with 42 connector Operation variants.<br>
+This file inventories exposed handlers, not qualified end-to-end functionality.<br>
+Plugin-specific metadata still needs separate review. The HTTP route and outbound-notification<br>
+surfaces are inventoried below; their payload and browser qualification remain W150 work.</p>
+<p>Source: sibling pipedal checkout commit 859183d0d9614372318680433326e6c94c0251e5.<br>
+PiPedalSocket.cpp has no local changes and SHA-256<br>
+09691576451b502849db9028c4e22fbba2a9f9b2105b40f01ad049c8d7ccdc61.<br>
+Source-first developer evidence: <code>docs/Architecture.md</code> at the same checkout commit, SHA-256<br>
+<code>54e3c6f68b9c8d397d88d7dee6af978e927f86b9ce7bf006b6e0b70b8011278a</code>, documents the<br>
+asynchronous JSON-over-WebSocket request/event model and privileged service split. Matching<br>
+client sources <code>vite/src/pipedal/PiPedalModel.tsx</code> and <code>vite/src/pipedal/PiPedalSocket.tsx</code><br>
+have SHA-256 <code>af961447f794aad616c61e75385b81e80027e4061c8eb221bf89ec638030a1a4</code> and<br>
+<code>29c93095aa8623b1650bcf745fe711cc8061c9c2427ea1542b4b06347b62286b</code>. These are<br>
+source-derived facts; they do not prove hardware/plugin readback or browser acceptance.<br>
+Connector source SHA-256:<br>
+097c255dca356a6a882f7507013c35e595694cb0f0dbe7fa73f6d9a2198fc2bf.<br>
+The locally installed <code>/usr/bin/pipedald</code> (the same inode as systemd's <code>/usr/sbin/pipedald</code>)<br>
+is not owned by an RPM. Its SHA-256 is<br>
+<code>08b54c4f5f4f87c9c1ac732e7b5db8f0367bee4a03d6f1f9227e7b58f5b758ba</code>, and its embedded<br>
+version strings are <code>PiPedal v2.0.110-Release</code> and <code>PiPedal v2.0.110</code>. This matches the pinned<br>
+checkout's CMake project/display version (<code>2.0.110</code> / <code>PiPedal v2.0.110-Release</code>). The checkout's<br>
+Release build artifact at <code>build/src/pipedald</code> is byte-for-byte identical to the installed<br>
+executable, including GNU build ID <code>357ed0938b81b0530351ccc38cfa66cd770ba2ab</code>; the tracked<br>
+checkout is clean, CMake records that checkout as <code>CMAKE_HOME_DIRECTORY</code>, and a dry-run build<br>
+reports <code>ninja: no work to do</code>. This establishes local build-tree-to-installed-binary provenance<br>
+at commit <code>859183d</code>. It is not a clean-room reproducible-build claim.</p>
+<p>Evidence order for this audit is manufacturer/vendor documentation where available, then<br>
+developer documentation and matching source, then read-only fixtures. Binary inspection is used<br>
+only for version/build provenance; undocumented message semantics are not inferred from it.</p>
+<p>Runtime boundary observed 2026-09-07: the pinned PiPedal 2.0.110 service auto-restarted after a<br>
+plain HTTP request to its WebSocket endpoint (<code>/pipedal</code>) caused<br>
+<code>std::filesystem::filesystem_error: cannot get file size: /etc/pipedal/react/pipedal</code> in<br>
+<code>WebServerImpl::on_http</code>. This is vendor/runtime evidence from <code>journalctl</code>, not a MACKES<br>
+protocol claim; normal MACKES health and bounded IPC behavior recovered after systemd restart.<br>
+Do not use a raw HTTP probe as a PiPedal WebSocket fixture.</p>
+<h2 id="http-and-server-event-inventory">HTTP and server-event inventory</h2>
+<p><code>src/WebServerConfig.cpp</code> SHA-256<br>
+<code>28e860b4d5e86604c7366872faf8e5bfe72abfaa6931c46191605ab1c3954917</code> contains 24 distinct<br>
+path segments handled outside the WebSocket request catalog:</p>
+<pre><code class="language-text">AudioMetadata, GetBank, GetPluginInfo, GetPluginPresets, GetPreset, NextAudioFile,
+PluginBank, PluginBanks, PluginPreset, PluginPresets, PreviousAudioFile, Thumbnail,
+displayMediaFile, downloadBank, downloadMediaFile, downloadPluginPresets, downloadPreset,
+t3k_response.html, t3k_uploadAsset, tone3000_thumbnail, uploadBank, uploadPluginPresets,
+uploadPreset, uploadUserFile
+</code></pre>
+<p>These routes cover media inspection/navigation, thumbnails, preset/plugin-preset/bank<br>
+import/export, user-file upload/download, and Tone3000 assets. Upload, import, and persistent<br>
+library actions require explicit confirmation, bounded payloads, path validation, and<br>
+non-production fixtures before W150 may expose them. Download/display and metadata operations<br>
+must retain the server's upload-directory and <code>..</code> rejection boundaries.</p>
+<p>The pinned <code>PiPedalSocket.cpp</code> contains 37 distinct unsolicited <code>on*</code> event names:</p>
+<pre><code class="language-text">onAlsaSequencerConfigurationChanged, onBanksChanged, onChannelSelectionChanged,
+onControlChanged, onErrorMessage, onFavoritesChanged, onGovernorSettingsChanged,
+onHasWifiChanged, onInputVolumeChanged, onItemEnabledChanged, onJackConfigurationChanged,
+onJackServerSettingsChanged, onLoadPluginPreset, onLv2PluginsChanging, onLv2StateChanged,
+onNetworkChanging, onNotifyMidiListener, onNotifyPathPatchPropertyChanged,
+onOutputVolumeChanged, onPatchPropertyChanged, onPedalboardChanged,
+onPluginPresetsChanged, onPresetChanged, onPresetsChanged, onSelectedSnapshotChanged,
+onShowStatusMonitorChanged, onSnapshotModified, onSystemMidiBindingsChanged,
+onTone3000DownloadComplete, onTone3000DownloadError, onTone3000DownloadProgress,
+onTone3000DownloadStarted, onUpdateStatusChanged, onUseItemModUiChanged,
+onVst3ControlChanged, onWifiConfigSettingsChanged, onWifiDirectConfigSettingsChanged
+</code></pre>
+<p>This closes the inventory omission, not the behavioral qualification. W150 must correlate each<br>
+user-addressable request with its direct reply (if any), authoritative event(s), subscription<br>
+lifetime, reconnect behavior, and bounded queue policy. In particular, control and volume writes<br>
+may converge through events rather than direct replies; browser state must not fabricate an ACK.</p>
+<p>Source-derived response census for the pinned <code>PiPedalSocket.cpp</code>: 65 of 104 handlers emit a<br>
+direct <code>Reply(replyTo, ...)</code>; 39 do not. Of those 39 send/event-oriented handlers, 37 invoke the<br>
+model and two are protocol helpers without a model call. The no-reply set is explicitly retained<br>
+in the per-operation inventory rather than being treated as a failed request: W150 must identify<br>
+the authoritative event or subscription completion for each, or classify it as an internal/helper<br>
+operation before exposing it in the browser.</p>
+<h2 id="per-operation-inventory">Per-operation inventory</h2>
+<p>Each stable feature ID is pipedal.<handler>. All rows use the source pin above.<br>
+“Catalogued” means enum membership only; payload, compatibility, permissions, persistence,<br>
+notifications and browser acceptance remain to be reconciled individually.<br>
+UI destination below is a proposed design home. Technical helper operations may support a<br>
+user-facing workflow without needing an independent button; require a documented disposition.</p>
+<table>
+<thead>
+<tr>
+<th>Handler / feature suffix</th>
+<th>Connector catalog</th>
+<th>Proposed UI home</th>
+<th>Qualification</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>setControl</td>
+<td>catalogued</td>
+<td>Pedalboard and parameter inspector</td>
+<td>pending W150</td>
+</tr>
+<tr>
+<td>makeTone3000Pkce</td>
+<td>catalogued</td>
+<td>Device assets/library</td>
+<td>bounded redirect query and PKCE-object readback projection implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>writeTone3000Readme</td>
+<td>catalogued</td>
+<td>Device assets/library</td>
+<td>confirmed bounded adapter write implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>sha256Base64url</td>
+<td>catalogued</td>
+<td>Device assets/library</td>
+<td>bounded adapter query and digest readback projection implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>previewControl</td>
+<td>catalogued</td>
+<td>Pedalboard and parameter inspector</td>
+<td>pending W150</td>
+</tr>
+<tr>
+<td>setInputVolume</td>
+<td>catalogued</td>
+<td>Pedalboard and parameter inspector</td>
+<td>pending W150</td>
+</tr>
+<tr>
+<td>setOutputVolume</td>
+<td>catalogued</td>
+<td>Pedalboard and parameter inspector</td>
+<td>pending W150</td>
+</tr>
+<tr>
+<td>previewInputVolume</td>
+<td>catalogued</td>
+<td>Pedalboard and parameter inspector</td>
+<td>adapter/browser preview path implemented; full installed qualification pending W150</td>
+</tr>
+<tr>
+<td>previewOutputVolume</td>
+<td>catalogued</td>
+<td>Pedalboard and parameter inspector</td>
+<td>adapter/browser preview path implemented; full installed qualification pending W150</td>
+</tr>
+<tr>
+<td>listenForMidiEvent</td>
+<td>catalogued</td>
+<td>Monitoring and MIDI</td>
+<td>bounded adapter/daemon queue path; event readback pending W150</td>
+</tr>
+<tr>
+<td>cancelListenForMidiEvent</td>
+<td>catalogued</td>
+<td>Monitoring and MIDI</td>
+<td>bounded adapter/daemon queue path; event readback pending W150</td>
+</tr>
+<tr>
+<td>monitorPatchProperty</td>
+<td>catalogued</td>
+<td>Monitoring and MIDI</td>
+<td>bounded adapter/daemon queue path; event readback pending W150</td>
+</tr>
+<tr>
+<td>cancelMonitorPatchProperty</td>
+<td>catalogued</td>
+<td>Monitoring and MIDI</td>
+<td>bounded adapter/daemon queue path; event readback pending W150</td>
+</tr>
+<tr>
+<td>getUpdateStatus</td>
+<td>catalogued</td>
+<td>Device system settings</td>
+<td>bounded nested readback and adapter projection implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>getHasWifi</td>
+<td>catalogued</td>
+<td>Device system settings</td>
+<td>bounded startup readback and adapter projection implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>updateNow</td>
+<td>catalogued</td>
+<td>Device system settings</td>
+<td>confirmed bounded adapter write implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>getJackStatus</td>
+<td>catalogued</td>
+<td>Device system settings</td>
+<td>bounded response decoder and adapter projection implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>getAlsaDevices</td>
+<td>catalogued</td>
+<td>Device system settings</td>
+<td>bounded response decoder and adapter projection implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>getKnownWifiNetworks</td>
+<td>catalogued</td>
+<td>Device system settings</td>
+<td>bounded startup readback and adapter projection implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>getWifiChannels</td>
+<td>catalogued</td>
+<td>Device system settings</td>
+<td>bounded response decoder and adapter projection implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>getPluginPresets</td>
+<td>catalogued</td>
+<td>Presets and snapshots</td>
+<td>bounded response decoder and adapter projection implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>loadPluginPreset</td>
+<td>catalogued</td>
+<td>Presets and snapshots</td>
+<td>pending W150</td>
+</tr>
+<tr>
+<td>setJackServerSettings</td>
+<td>catalogued</td>
+<td>Device system settings</td>
+<td>confirmed bounded adapter write implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>setGovernorSettings</td>
+<td>catalogued</td>
+<td>Device system settings</td>
+<td>pending W150</td>
+</tr>
+<tr>
+<td>setWifiConfigSettings</td>
+<td>catalogued</td>
+<td>Device system settings</td>
+<td>source payload contains Wi-Fi credentials; intentionally not exposed by the bounded connector</td>
+</tr>
+<tr>
+<td>getWifiConfigSettings</td>
+<td>catalogued</td>
+<td>Device system settings</td>
+<td>password-redacted bounded readback and adapter projection implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>setWifiDirectConfigSettings</td>
+<td>catalogued</td>
+<td>Device system settings</td>
+<td>source payload contains Wi-Fi Direct PIN; intentionally not exposed by the bounded connector</td>
+</tr>
+<tr>
+<td>getWifiDirectConfigSettings</td>
+<td>catalogued</td>
+<td>Device system settings</td>
+<td>source response contains Wi-Fi Direct PIN; intentionally not retained by the bounded connector</td>
+</tr>
+<tr>
+<td>getGovernorSettings</td>
+<td>catalogued</td>
+<td>Device system settings</td>
+<td>bounded startup readback and adapter projection implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>getJackServerSettings</td>
+<td>catalogued</td>
+<td>Device system settings</td>
+<td>bounded response decoder and adapter projection implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>getBankIndex</td>
+<td>catalogued</td>
+<td>Presets and snapshots</td>
+<td>bounded readback implemented; full browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>getJackConfiguration</td>
+<td>catalogued</td>
+<td>Device system settings</td>
+<td>bounded response decoder and adapter projection implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>getJackSettings</td>
+<td>catalogued</td>
+<td>Device system settings</td>
+<td>bounded response decoder and adapter projection implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>saveCurrentPreset</td>
+<td>catalogued</td>
+<td>Presets and snapshots</td>
+<td>pending W150</td>
+</tr>
+<tr>
+<td>saveCurrentPresetAs</td>
+<td>catalogued</td>
+<td>Presets and snapshots</td>
+<td>source-backed payload; execution/readback pending W150</td>
+</tr>
+<tr>
+<td>setSelectedPedalboardPlugin</td>
+<td>catalogued</td>
+<td>Pedalboard and parameter inspector</td>
+<td>pending W150</td>
+</tr>
+<tr>
+<td>savePluginPresetAs</td>
+<td>catalogued</td>
+<td>Presets and snapshots</td>
+<td>source-backed payload; execution/readback pending W150</td>
+</tr>
+<tr>
+<td>getPresets</td>
+<td>catalogued</td>
+<td>Presets and snapshots</td>
+<td>bounded readback implemented; full browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>setPedalboardItemEnable</td>
+<td>catalogued</td>
+<td>Pedalboard and parameter inspector</td>
+<td>pending W150</td>
+</tr>
+<tr>
+<td>setPedalboardItemUseModUi</td>
+<td>catalogued</td>
+<td>Pedalboard and parameter inspector</td>
+<td>pending W150</td>
+</tr>
+<tr>
+<td>updateCurrentPedalboard</td>
+<td>catalogued</td>
+<td>Pedalboard and parameter inspector</td>
+<td>pending W150</td>
+</tr>
+<tr>
+<td>setSnapshot</td>
+<td>catalogued</td>
+<td>Presets and snapshots</td>
+<td>pending W150</td>
+</tr>
+<tr>
+<td>setSnapshots</td>
+<td>catalogued</td>
+<td>Presets and snapshots</td>
+<td>pending W150</td>
+</tr>
+<tr>
+<td>currentPedalboard</td>
+<td>catalogued</td>
+<td>Pedalboard and parameter inspector</td>
+<td>bounded readback decoder and adapter projection implemented; full browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>plugins</td>
+<td>catalogued</td>
+<td>Pedalboard and parameter inspector</td>
+<td>bounded identity/catalog decoder and adapter projection implemented; full browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>pluginClasses</td>
+<td>catalogued</td>
+<td>Pedalboard and parameter inspector</td>
+<td>bounded class-tree decoder and adapter validation implemented; full browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>hello</td>
+<td>catalogued</td>
+<td>Device session/preferences</td>
+<td>bounded startup handshake and correlated <code>ehlo</code> client-id readback already implemented; installed qualification pending W150</td>
+</tr>
+<tr>
+<td>setShowStatusMonitor</td>
+<td>catalogued</td>
+<td>Monitoring and MIDI</td>
+<td>confirmed bounded adapter write implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>getShowStatusMonitor</td>
+<td>catalogued</td>
+<td>Monitoring and MIDI</td>
+<td>bounded startup readback and adapter projection implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>version</td>
+<td>catalogued</td>
+<td>Device session/preferences</td>
+<td>bounded session-scoped readback and adapter projection implemented; full installed qualification pending W150</td>
+</tr>
+<tr>
+<td>loadPreset</td>
+<td>catalogued</td>
+<td>Presets and snapshots</td>
+<td>pending W150</td>
+</tr>
+<tr>
+<td>updatePresets</td>
+<td>catalogued</td>
+<td>Presets and snapshots</td>
+<td>confirmed bounded adapter write implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>updatePluginPresets</td>
+<td>catalogued</td>
+<td>Presets and snapshots</td>
+<td>confirmed bounded adapter write implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>moveBank</td>
+<td>catalogued</td>
+<td>Presets and snapshots</td>
+<td>confirmed bounded adapter write implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>shutdown</td>
+<td>catalogued</td>
+<td>Device system settings</td>
+<td>pending W150</td>
+</tr>
+<tr>
+<td>restart</td>
+<td>catalogued</td>
+<td>Device system settings</td>
+<td>pending W150</td>
+</tr>
+<tr>
+<td>deletePresetItems</td>
+<td>catalogued</td>
+<td>Presets and snapshots</td>
+<td>confirmed bounded adapter write implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>deleteBankItem</td>
+<td>catalogued</td>
+<td>Presets and snapshots</td>
+<td>confirmed bounded adapter write implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>renameBank</td>
+<td>catalogued</td>
+<td>Presets and snapshots</td>
+<td>confirmed bounded adapter write implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>openBank</td>
+<td>catalogued</td>
+<td>Presets and snapshots</td>
+<td>confirmed bounded adapter write implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>saveBankAs</td>
+<td>catalogued</td>
+<td>Presets and snapshots</td>
+<td>confirmed bounded adapter write implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>nextBank</td>
+<td>catalogued</td>
+<td>Presets and snapshots</td>
+<td>confirmed bounded adapter write implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>previousBank</td>
+<td>catalogued</td>
+<td>Presets and snapshots</td>
+<td>confirmed bounded adapter write implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>nextPreset</td>
+<td>catalogued</td>
+<td>Presets and snapshots</td>
+<td>confirmed bounded adapter write implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>previousPreset</td>
+<td>catalogued</td>
+<td>Presets and snapshots</td>
+<td>confirmed bounded adapter write implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>renamePresetItem</td>
+<td>catalogued</td>
+<td>Presets and snapshots</td>
+<td>confirmed bounded adapter write implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>copyPreset</td>
+<td>catalogued</td>
+<td>Presets and snapshots</td>
+<td>confirmed bounded adapter write implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>copyPluginPreset</td>
+<td>catalogued</td>
+<td>Presets and snapshots</td>
+<td>confirmed bounded adapter write implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>setPatchProperty</td>
+<td>catalogued</td>
+<td>Pedalboard and parameter inspector</td>
+<td>confirmed bounded raw JSON adapter write implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>setPedalboardItemTitle</td>
+<td>catalogued</td>
+<td>Pedalboard and parameter inspector</td>
+<td>pending W150</td>
+</tr>
+<tr>
+<td>getPatchProperty</td>
+<td>catalogued</td>
+<td>Pedalboard and parameter inspector</td>
+<td>bounded raw-property query payload and adapter boundary implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>monitorPort</td>
+<td>catalogued</td>
+<td>Monitoring and MIDI</td>
+<td>confirmed bounded adapter write implemented; event readback and daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>unmonitorPort</td>
+<td>catalogued</td>
+<td>Monitoring and MIDI</td>
+<td>confirmed bounded adapter write implemented; event readback and daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>addVuSubscription</td>
+<td>catalogued</td>
+<td>Monitoring and MIDI</td>
+<td>confirmed bounded adapter write implemented; event readback and daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>removeVuSubscription</td>
+<td>catalogued</td>
+<td>Monitoring and MIDI</td>
+<td>confirmed bounded adapter write implemented; event readback and daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>imageList</td>
+<td>catalogued</td>
+<td>Device assets/library</td>
+<td>bounded filename-list readback and adapter projection implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>getFavorites</td>
+<td>catalogued</td>
+<td>Device session/preferences</td>
+<td>bounded startup readback and snapshot projection implemented; full browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>setFavorites</td>
+<td>catalogued</td>
+<td>Device session/preferences</td>
+<td>source-backed map and event; execution/readback pending W150</td>
+</tr>
+<tr>
+<td>setUpdatePolicy</td>
+<td>catalogued</td>
+<td>Device system settings</td>
+<td>confirmed bounded adapter write implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>forceUpdateCheck</td>
+<td>catalogued</td>
+<td>Device system settings</td>
+<td>confirmed bounded adapter write implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>setSystemMidiBindings</td>
+<td>catalogued</td>
+<td>Monitoring and MIDI</td>
+<td>pending W150</td>
+</tr>
+<tr>
+<td>getSystemMidiBindings</td>
+<td>catalogued</td>
+<td>Monitoring and MIDI</td>
+<td>bounded startup/read-only query path; installed qualification pending W150</td>
+</tr>
+<tr>
+<td>requestFileList</td>
+<td>catalogued</td>
+<td>Device assets/library</td>
+<td>source handler is registered but explicitly obsolete and always throws <code>No longer implemented</code>; no adapter operation exposed</td>
+</tr>
+<tr>
+<td>requestFileList2</td>
+<td>catalogued</td>
+<td>Device assets/library</td>
+<td>bounded source-shaped request and file-entry response projection implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>newPreset</td>
+<td>catalogued</td>
+<td>Presets and snapshots</td>
+<td>confirmed bounded adapter write implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>deleteUserFile</td>
+<td>catalogued</td>
+<td>Device assets/library</td>
+<td>confirmed bounded adapter write implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>createNewSampleDirectory</td>
+<td>catalogued</td>
+<td>Device assets/library</td>
+<td>confirmed bounded adapter write implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>renameFilePropertyFile</td>
+<td>catalogued</td>
+<td>Device assets/library</td>
+<td>confirmed bounded adapter write implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>copyFilePropertyFile</td>
+<td>catalogued</td>
+<td>Device assets/library</td>
+<td>confirmed bounded adapter write implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>getFilePropertyDirectoryTree</td>
+<td>catalogued</td>
+<td>Device assets/library</td>
+<td>bounded source-shaped query and directory-tree projection implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>moveAudioFile</td>
+<td>catalogued</td>
+<td>Device assets/library</td>
+<td>confirmed bounded adapter write implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>setOnboarding</td>
+<td>catalogued</td>
+<td>Device system settings</td>
+<td>confirmed bounded adapter write implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>getWifiRegulatoryDomains</td>
+<td>catalogued</td>
+<td>Device system settings</td>
+<td>bounded startup readback and adapter projection implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>setAlsaSequencerConfiguration</td>
+<td>catalogued</td>
+<td>Device system settings</td>
+<td>confirmed bounded adapter write implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>getAlsaSequencerConfiguration</td>
+<td>catalogued</td>
+<td>Device system settings</td>
+<td>bounded response decoder and adapter projection implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>getAlsaSequencerPorts</td>
+<td>catalogued</td>
+<td>Device system settings</td>
+<td>bounded response decoder and adapter projection implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>requestBankPresets</td>
+<td>catalogued</td>
+<td>Presets and snapshots</td>
+<td>bounded bank query implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>importPresetsFromBank</td>
+<td>catalogued</td>
+<td>Presets and snapshots</td>
+<td>confirmed bounded adapter write implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>copyPresetsToBank</td>
+<td>catalogued</td>
+<td>Presets and snapshots</td>
+<td>confirmed bounded adapter write implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>getChannelRouterSettings</td>
+<td>catalogued</td>
+<td>Device session/preferences</td>
+<td>bounded typed readback and adapter projection implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>setChannelRouterSettings</td>
+<td>catalogued</td>
+<td>Device session/preferences</td>
+<td>confirmed bounded typed adapter write implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>DownloadModelsFromTone3000</td>
+<td>catalogued</td>
+<td>Device assets/library</td>
+<td>source payload carries PKCE credentials and download authorization context; intentionally not exposed by the bounded connector</td>
+</tr>
+<tr>
+<td>cancelTone3000Download</td>
+<td>catalogued</td>
+<td>Device assets/library</td>
+<td>confirmed bounded adapter write implemented; daemon/browser/installed qualification pending W150</td>
+</tr>
+<tr>
+<td>pingTone3000Server</td>
+<td>catalogued</td>
+<td>Device assets/library</td>
+<td>bounded read-only adapter query implemented; asynchronous service qualification pending W150</td>
+</tr>
+</tbody>
+</table>
+<h2 id="concrete-semantic-findings">Concrete semantic findings</h2>
+<ul>
+<li>setControl and previewControl read ControlChangedBody and call distinct model functions.<br>
+  The inspected handlers do not issue a direct Reply. W150 must identify the actual notification<br>
+  path and correlation rules; awaiting a fabricated per-request ACK would hang.</li>
+<li>setSnapshot reads a scalar int64 index; setSnapshots reads SetSnapshotsBody.<br>
+  They cannot share a generic object payload without a verified adapter conversion.</li>
+<li>setInputVolume and setOutputVolume read scalar float values. Range and unit must come<br>
+  from the model/client metadata, not a blanket normalized 0–1 browser input.</li>
+<li>saveCurrentPreset supplies the server client ID to the model, with no direct Reply in this<br>
+  handler. Save-as uses a structured payload and returns a preset identity.</li>
+<li>saveCurrentPresetAs and savePluginPresetAs reply with the observed name<br>
+  saveCurrentPresetsAs. Preserve protocol spelling in version-specific fixtures.</li>
+<li>Selecting a plugin changes UI context; enabling it changes audio behavior. Distinguish those<br>
+  operation semantics in the visual editor and undo/persistence policy.</li>
+<li>A source-derived comparison of the 104 server handlers with the matching TypeScript client<br>
+  finds 103 client request/send names, 102 exact-name overlaps, two server registrations emitted<br>
+  through dynamic helpers (<code>setControl</code>, <code>previewControl</code>), and one case-mismatched client name<br>
+  (<code>downloadModelsFromTone3000</code> versus server <code>DownloadModelsFromTone3000</code>). This is an exact<br>
+  coverage checkpoint for the pinned revisions, not browser acceptance. Server-only registrations<br>
+  still require classification as internal, obsolete, or another-client operations; absence from<br>
+  this client is not evidence of product unsupport.</li>
+<li>Replies are correlated by numeric <code>reply</code> ID; textual reply names are not validated. Current<br>
+  source contains <code>saveCurrentPresetsAs</code>, <code>setJackserverSettings</code>,<br>
+<code>GetFilePropertydirectoryTree</code>, and a <code>getKnownWifiNetworks</code> reply named <code>getWifiChannels</code>.<br>
+  Preserve these in versioned fixtures, but do not treat mismatches as general aliases.</li>
+<li>The matching client invokes a reply handler twice and retains its reservation until reconnect.<br>
+  MACKES must dispatch a correlation exactly once and release it on reply, timeout, cancellation,<br>
+  or disconnect.</li>
+<li>The web control now labels <code>pipedal-value</code> as a native control-domain value, removes the false<br>
+<code>0..1</code> constraint, and the IPC field documents the same native-domain contract. Resolution<br>
+  entries now carry plugin URI and symbol, allowing the editor to join each persisted mapping to<br>
+  catalog <code>min_value</code>/<code>max_value</code>; the adapter remains the authoritative validator. A browser<br>
+  The deterministic fixture <code>docs/fixtures/pipedal-native-range-example.json</code> and<br>
+<code>scripts/check-pipedal-range-fixture.py</code> cover a <code>-12..12</code> gain range; interactive browser<br>
+  observation remains separate acceptance evidence.</li>
+</ul>
+<h2 id="requirements-to-close-the-newly-discovered-gap">Requirements to close the newly discovered gap</h2>
+<p>W150 must reconcile every row against client serializers, server body types, model side effects,<br>
+reply/event emission and matching-version fixtures. Extend the connector for user-addressable<br>
+operations missing from its catalog. Record internal helper operations with the workflow that uses<br>
+them; do not classify the entire missing catalog as unsupported. Keep service changes, file<br>
+deletion, imports, downloads and preset writes explicit user actions. No such action was run<br>
+during this read-only audit.</p>
+<p>For each row add payload schema, response/event, value domain, persistence, confirmation and<br>
+idempotency rules, canonical editor/control and browser evidence. Test subscriptions with<br>
+unsubscribe/reconnect and bounded queues. Test library operations with non-production fixtures<br>
+and path validation. Qualify the inventoried HTTP upload/download routes before declaring the<br>
+device inventory exhaustive. External account workflows require actual account authorization at execution.</p>

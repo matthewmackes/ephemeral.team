@@ -1,0 +1,777 @@
+<h1 id="privileged-bus-consumer-inventory">Privileged Bus consumer inventory</h1>
+<p>Checked: 2026-08-10. This is an evidence ledger, not a second work tracker.<br>
+WL-SEC-007 is now closed and archived in<br>
+<code>docs/worklist-archive/2026-07-24-sec007-closure.md</code>; the dispositions below<br>
+describe the audited code state that supported closure.</p>
+<h2 id="root-and-classification-rules">Root and classification rules</h2>
+<p>The shipped service sets <code>MDE_BUS_ROOT=/run/mde-bus</code>. <code>mde_bus::default_data_dir</code><br>
+therefore opens that sticky <code>1777</code> spool with its cross-UID SQLite index. A<br>
+consumer on that root is reachable by any local Bus writer and must treat the<br>
+topic as transport, not authority. “Private root” below means the consumer still<br>
+uses <code>dirs::data_dir()/mde/bus</code> directly (normally<br>
+<code>/root/.local/share/mde/bus</code>) and is not reachable from the shipped shared spool;<br>
+that split is a functional routing defect, not an authorization control.</p>
+<p>Auth classes:</p>
+<ul>
+<li><strong>HMAC v1</strong>: exact canonical body, closed verb/node/target, schema 1, at most<br>
+  30 seconds remaining lifetime, and a durable single-use nonce.</li>
+<li><strong>Typed/confirm only</strong>: parsing, allow-lists, typed echoes, or confirmation,<br>
+  but no proof that the shared-spool writer is the privileged shell.</li>
+<li><strong>Open</strong>: no caller-authentication boundary before the privileged side effect.</li>
+<li><strong>Open read</strong>: deliberately available list/status/plan/refresh operation.</li>
+</ul>
+<h2 id="capability-gated-or-retired">Capability-gated or retired</h2>
+<table>
+<thead>
+<tr>
+<th>Exact topic</th>
+<th>Production consumer and root</th>
+<th>Privileged effect</th>
+<th>Current auth class</th>
+<th>Legitimate publisher</th>
+<th>Disposition</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>action/exec/request</code></td>
+<td><code>workers/action.rs</code>; shared <code>/run/mde-bus</code></td>
+<td>Runs a closed set of administrative lifecycle actions</td>
+<td>HMAC v1</td>
+<td>administrative action surface</td>
+<td>Covered before this audit; keep hostile no-run tests.</td>
+</tr>
+<tr>
+<td><code>action/cloud/{configure,set-desired,image-build,android-provision,browser-provision,app-provision}</code></td>
+<td><code>workers/cloud</code>; shared root via <code>mde_bus::default_data_dir</code></td>
+<td>Ansible configuration plus typed desired-state, image, Android, Browser, and App mutations</td>
+<td>HMAC v1</td>
+<td>Workloads/IaC and specialized typed callers</td>
+<td>Auth and routing covered in the 2026-07-23 closure slice; reads stay open. Direct VM provision/lifecycle, container deploy, and console verbs are retired and fail before backend contact.</td>
+</tr>
+<tr>
+<td><code>action/host/&lt;node&gt;/verb</code>; forwarded <code>action/host/local/apply</code></td>
+<td><code>workers/host_state.rs</code>; shared root via <code>mde_bus::default_data_dir</code></td>
+<td>Seat volume/display/session/power control</td>
+<td>HMAC v1 plus host interlocks</td>
+<td>remote host-control surface; local shell consumes the approved apply lane</td>
+<td>Auth and routing covered in the 2026-07-23 closure slice; the forwarded lane remains internal and interlocked.</td>
+</tr>
+<tr>
+<td><code>action/pty/&lt;peer&gt;</code> (<code>open</code>, <code>write</code>, <code>resize</code>, <code>close</code>, <code>detach</code>, <code>reattach</code>)</td>
+<td><code>workers/pty_broker.rs</code>; shared <code>/run/mde-bus</code></td>
+<td>Opens and drives a root-owned SSH login shell</td>
+<td>HMAC v1 via shared <code>ipc/action_auth.rs</code></td>
+<td><code>mde-term-egui</code> when hosted by the root shell</td>
+<td>Gated in the 2026-07-22 tranche. <code>heartbeat</code> and <code>list</code> remain open harmless nudges/reads.</td>
+</tr>
+<tr>
+<td><code>action/mesh-mount/&lt;host&gt;</code> (<code>mount</code>, <code>escalate</code>, <code>unmount</code>)</td>
+<td><code>workers/mesh_mount.rs</code>; shared <code>/run/mde-bus</code></td>
+<td>Mounts a peer home or full <code>/</code> over sshfs; unmounts it</td>
+<td>HMAC v1 via shared <code>ipc/action_auth.rs</code></td>
+<td><code>mde-files-egui</code> when hosted by the root shell</td>
+<td>Gated in the 2026-07-22 tranche.</td>
+</tr>
+<tr>
+<td><code>action/storage/&lt;node&gt;</code> <code>apply</code></td>
+<td><code>workers/storage.rs</code>; shared <code>/run/mde-bus</code> (explicitly honors <code>MDE_BUS_ROOT</code>)</td>
+<td>Applies physical partition/filesystem queues through UDisks/tools</td>
+<td>HMAC v1 via shared <code>ipc/action_auth.rs</code>, in addition to existing disk walls/typed echo</td>
+<td>root shell Storage surface</td>
+<td>Gated in the 2026-07-22 tranche; <code>refresh</code> remains open.</td>
+</tr>
+<tr>
+<td><code>action/storage/&lt;node&gt;/virtual</code> <code>apply</code></td>
+<td><code>workers/virtual_storage.rs</code>, owned by Storage worker on shared root</td>
+<td>Runs <code>qemu-img</code>/Podman virtual-storage queues</td>
+<td>HMAC v1 via shared <code>ipc/action_auth.rs</code></td>
+<td>No production publisher found</td>
+<td>Consumer is fail-closed; <code>refresh</code> remains open. Add a root publisher only with this envelope.</td>
+</tr>
+<tr>
+<td><code>action/apps/uninstall</code></td>
+<td>No consumer after the uninstall arm was deleted from <code>ipc/apps.rs</code>; shared responder returns unknown verb</td>
+<td>Formerly root package removal</td>
+<td>Retired</td>
+<td>No production publisher found</td>
+<td>Deleted rather than carrying an unauthenticated dormant package-removal path; regression test pins its absence.</td>
+</tr>
+<tr>
+<td><code>action/jobs/launch</code></td>
+<td><code>ipc/jobs.rs</code>; root responder on shared root</td>
+<td>Materializes and launches a fleet job</td>
+<td>HMAC v1 via shared <code>ipc/action_auth.rs</code>, plus a per-target short-lived execution envelope binding run id, node, normalized playbook path, and SHA-256 digest before <code>ansible-runner</code></td>
+<td>Root <code>mackesd remediate fire</code> CLI, which mints a capability and submits the real Bus request/reply</td>
+<td>Bus launch and the CLI publisher share the same gate; the executor refuses unsigned, path-escaped, mismatched, or tampered replicated runs. <code>list-templates</code>, <code>runs</code>, and <code>run-results</code> remain open reads.</td>
+</tr>
+<tr>
+<td><code>action/fleet/{push-revision,rollback,nudge}</code></td>
+<td><code>ipc/fleet.rs</code>; root responder on shared root</td>
+<td>Mutates replicated baseline revisions or triggers convergence</td>
+<td>HMAC v1 via shared <code>ipc/action_auth.rs</code></td>
+<td>No production Bus publisher found</td>
+<td>Gated in the 2026-07-22 tranche; <code>nudge</code> additionally restricts signed peer targets to one trimmed non-dot path component before the filesystem write (focused responder suite 9/9). The revision store now admits only validated canonical non-symlink files and commits append-only files with no-replace installation; <code>magic-fleet</code> is 50/50 + 3/3, <code>ipc::fleet</code> is 9/9, and <code>netstate_apply</code> is 3/3. <code>list-revisions</code> and <code>diff-revisions</code> remain open reads. The direct revisions CLI is a separate authority path.</td>
+</tr>
+<tr>
+<td><code>action/dc/{tofu-apply,tofu-destroy}</code></td>
+<td><code>ipc/tofu.rs</code>; root responder on shared <code>/run/mde-bus</code></td>
+<td>Unattended OpenTofu apply/destroy in allow-listed workspaces</td>
+<td>HMAC v1 via shared <code>ipc/action_auth.rs</code>, in addition to existing workspace allow-list/confirm checks</td>
+<td>No Rust publisher found</td>
+<td>Gated in the 2026-07-22 tranche; 14/14 focused farm tests pass. <code>tofu-plan</code> and <code>tofu-state</code> remain open reads.</td>
+</tr>
+<tr>
+<td><code>action/dc/{host-power,gateway-reboot,dr-backup,lighthouse-restart,lighthouse-promote,host-vlan-create,router-seal-cred,farm-scale,testbed-up,testbed-down}</code></td>
+<td><code>ipc/host_ops.rs</code>; root responder on shared root</td>
+<td>Dom0 power/evacuation, gateway reboot/backup, lighthouse operations, VLAN/credential changes, desired farm shape/plan mutation, and test VM creation/deletion</td>
+<td>HMAC v1 via shared <code>ipc/action_auth.rs</code>, in addition to existing typed/confirm interlocks</td>
+<td>Datacenter shell (where present); several have no Rust publisher</td>
+<td>Gated in the 2026-07-22 tranche; 47/47 focused farm tests pass. <code>host-impact</code>, <code>host-pool</code>, <code>gateway-status</code>, <code>host-net</code>, <code>gateway-dhcp</code>, and <code>testbed-list</code> remain open reads.</td>
+</tr>
+<tr>
+<td><code>action/vpn/{add-tunnel,remove-tunnel,tunnel-up,tunnel-down,setup-provider,set-route,clear-route}</code></td>
+<td><code>ipc/vpn_gw.rs</code>; root responder on shared root</td>
+<td>Writes decrypted VPN configs, invokes tunnel tools, changes egress routing</td>
+<td>HMAC v1 via shared <code>ipc/action_auth.rs</code>, before config/secret-store/backend access</td>
+<td>VPN shell surface</td>
+<td>Gated in the 2026-07-23 tranche; 26/26 focused farm tests pass, including all seven unsigned mutations and authorized replay. <code>list-tunnels</code>, <code>tunnel-status</code>, <code>list-providers</code>, <code>list-routes</code>, <code>route-status</code>, <code>verify-egress</code>, and <code>egress-health</code> stay open.</td>
+</tr>
+<tr>
+<td><code>action/ddns/{set-config,add-record,remove-record}</code></td>
+<td><code>ipc/ddns.rs</code>; root responder on shared root</td>
+<td>Writes replicated DDNS configuration consumed by the egress reconciler</td>
+<td>HMAC v1 via shared <code>ipc/action_auth.rs</code>, bound to <code>config</code> or the normalized record name before config I/O</td>
+<td>DDNS shell/CLI surface</td>
+<td>Gated in the 2026-07-23 tranche; focused farm coverage is 9/9. <code>get-config</code> and <code>record-status</code> remain open reads. The direct <code>mackesd ddns</code> CLI is an explicit root authority path, not a shared-spool consumer.</td>
+</tr>
+<tr>
+<td><code>action/hardware/surface/{node}/enable</code></td>
+<td><code>surface::enable::SurfaceEnableWorker</code>; shared root via <code>mde_bus::default_data_dir</code></td>
+<td>Runs fixed iptsd/SAM activation and stages the fixed MOK certificate; it has no reboot verb or reboot authority</td>
+<td>HMAC v1 via shared <code>ipc/action_auth.rs</code>, exact body bound to <code>surface-enable</code>, node, and node target, before activation or MOK import</td>
+<td>Root-only <code>mackesd mint-surface-mok-import</code>; the shell is an observer, not an enable publisher</td>
+<td>The short-lived request is bound to a separately sealed, one-use MOK import credential. Any legacy non-null reboot-arm input is refused before effects. Results use the bounded shared <code>surface_enable</code> contract and can report <code>awaiting_governed_host_reboot</code>, but cannot carry an arm token or <code>RebootArmed</code>; the shell navigates to the independent host-state power workflow.</td>
+</tr>
+<tr>
+<td><code>action/hardware/surface/{node}/fw-apply</code></td>
+<td><code>surface::firmware::SurfaceFirmwareWorker</code>; shared root via <code>mde_bus::default_data_dir</code></td>
+<td>Applies one inventory-bound fwupd release to the exact addressed Surface device</td>
+<td>HMAC v1 via shared <code>ipc/action_auth.rs</code>, exact body bound to <code>surface-firmware-apply</code>, node, and fwupd device id before provider access; the separate fixed firmware confirmation phrase must also match</td>
+<td>Install/Surface shell publisher</td>
+<td>Production uses bounded fixed-argv fwupd inventory and exact device/release/checksum revalidation before device-scoped apply. Missing provider or unavailable release is an honest closed result, not a blanket integration gate.</td>
+</tr>
+<tr>
+<td><code>action/hardware/surface/{node}/camera-proof</code></td>
+<td><code>surface::verify::SurfaceVerifyWorker</code>; shared root via <code>mde_bus::default_data_dir</code></td>
+<td>Opens the fixed libcamera provider for exactly one frame, counts successful completion, and immediately discards it</td>
+<td>HMAC v1 exact-body capability bound to <code>surface-camera-functional-proof</code>, node, and <code>one-frame-discard</code>, plus the fixed operator arm phrase and exact Pro 5/6 generation</td>
+<td>Local Surface card</td>
+<td>The request/result contracts are bounded and closed. No image bytes, output path, stream, device selector, or retained media crosses the Bus; unsigned, replayed, foreign-generation, unarmed, unavailable-provider, timeout, and capture-failure outcomes fail closed. Fingerprint verification remains separate read-only fprintd device enumeration and never claims a reader or reads enrolled biometric data.</td>
+</tr>
+</tbody>
+</table>
+<p>Consolidated farm evidence for the current tree is green: the shared authorizer<br>
+filter passed 2/2, and the cross-consumer <code>hostile_</code> filter passed 13/13,<br>
+including PTY, mesh-mount, physical/virtual storage, Jobs, and Fleet no-backend<br>
+and replay cases.</p>
+<p>The 2026-07-23 producer audit closes the previously omitted direct UI writers:<br>
+Chat file send-to, Browser session/read-aloud/translate/offline-cache/voice/<br>
+passkey/share/send-tab/bookmark, and Chooser desktop-source add/remove now mint<br>
+the exact worker-bound capability before writing the shared spool. The Browser<br>
+protocol/tab-suspend topics remain projection-only, and <code>action/voice/dial</code> has<br>
+no in-tree privileged consumer; neither is being promoted to an authority lane<br>
+without a consumer effect and a corresponding gate.</p>
+<h2 id="shared-spool-privileged-consumers-still-feeding-wl-sec-007">Shared-spool privileged consumers still feeding WL-SEC-007</h2>
+<table>
+<thead>
+<tr>
+<th>Exact topic</th>
+<th>Production consumer and root</th>
+<th>Privileged effect</th>
+<th>Current auth class</th>
+<th>Legitimate publisher</th>
+<th>Disposition</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>action/dc/{lighthouse-create,genesis-write,sr-create,vdi-create,vdi-attach,vdi-detach,sr-snapshot}</code></td>
+<td><code>ipc/datacenter.rs</code> plus <code>ipc/storage_ops.rs</code>; root responder on shared root</td>
+<td>Writes live lighthouse IaC or mutates adopted XCP storage</td>
+<td>HMAC v1 via shared <code>ipc/action_auth.rs</code>, before op-lock or filesystem/backend calls</td>
+<td>shell Datacenter panels</td>
+<td>VM lifecycle and console verbs were retired in the Workloads hard cut. Surviving mutations remain gated; <code>do-regions</code>, <code>genesis-plan</code>, and <code>backoffice-plan</code> are open reads.</td>
+</tr>
+<tr>
+<td><code>action/dc/{wol,ipmi-power,idle-policy}</code></td>
+<td><code>ipc/dc_power.rs</code>; root responder on shared root</td>
+<td>Wakes or power-controls hardware and changes idle policy</td>
+<td>HMAC v1 via shared <code>ipc/action_auth.rs</code></td>
+<td>Datacenter Energy surface</td>
+<td>Gated in the 2026-07-23 tranche; 30/30 focused farm tests pass (unsigned/tampered/replayed/future-schema refusal); <code>wake-eta</code> is an open read.</td>
+</tr>
+<tr>
+<td><code>action/connect/{set-policy,expose,unexpose,set-template,apply-template}</code></td>
+<td><code>ipc/connect.rs</code>; root responder on shared root</td>
+<td>Changes public exposure and ingress policy</td>
+<td>HMAC v1 via shared <code>ipc/action_auth.rs</code></td>
+<td>Connect shell surface</td>
+<td>Gated in the 2026-07-23 tranche; focused farm suite 12/12. <code>list-services</code>, <code>list-candidates</code>, and <code>list-templates</code> stay open.</td>
+</tr>
+<tr>
+<td><code>action/route/{trace,traceroute}</code></td>
+<td><code>ipc/route.rs</code>; shared root</td>
+<td>Reads exposure/peer/firewall state and optionally runs a bounded local <code>traceroute</code> measurement</td>
+<td>Open observation/read path; target is restricted to an IP literal or DNS hostname before the root-owned helper runs, with no mutation or authority effect</td>
+<td>Route/Network surface</td>
+<td>Added in the 2026-07-23 exhaustive audit. The responder remains intentionally open because it returns modeled/measured path data only; malformed, path-shaped, control, and overlong targets degrade to an unavailable typed result.</td>
+</tr>
+<tr>
+<td><code>action/clipboard/{pin,unpin,delete,clear}</code></td>
+<td><code>ipc/clipboard.rs</code>; root responder on shared root</td>
+<td>Mutates/deletes replicated clipboard history</td>
+<td>HMAC v1 via shared <code>ipc/action_auth.rs</code></td>
+<td>Clipboard surface</td>
+<td>Gated in the 2026-07-23 tranche; focused farm suite 2/2. <code>list</code> stays open.</td>
+</tr>
+<tr>
+<td><code>action/settings/{set,restore}</code></td>
+<td><code>ipc/settings.rs</code>; root responder on shared root</td>
+<td>Applies host settings or restores a snapshot</td>
+<td>HMAC v1 via shared <code>ipc/action_auth.rs</code>, before settings I/O</td>
+<td>Settings surface</td>
+<td>Gated in the 2026-07-23 tranche; focused farm suite 7/7. <code>get</code>, <code>list-keys</code>, and <code>snapshot</code> stay open.</td>
+</tr>
+<tr>
+<td><code>action/voip/{set-gateway,clear-gateway}</code></td>
+<td><code>ipc/voip.rs</code>; root responder on shared root</td>
+<td>Writes/removes replicated VoIP credentials/config</td>
+<td>HMAC v1 via shared <code>ipc/action_auth.rs</code>, before gateway-file I/O</td>
+<td>voice/communications administration surface</td>
+<td>Gated in the 2026-07-23 tranche; focused farm suite 6/6. <code>get-gateway</code> remains an open read with the password field redacted and a non-secret <code>password_set</code> indicator.</td>
+</tr>
+<tr>
+<td><code>action/printers/sync-now</code> (<code>list</code> is a read)</td>
+<td><code>workers/cups_sync.rs</code>; shared root</td>
+<td>Runs the local CUPS/filesystem convergence and printer import/export commands</td>
+<td>HMAC v1 via shared <code>ipc/action_auth.rs</code>, bound to the local node before CUPS/filesystem effects</td>
+<td>No production publisher found; periodic daemon tick remains an explicit local authority path</td>
+<td>Gated in the 2026-07-23 closure slice; unsigned, tampered, authorized, and replayed Bus requests are covered.</td>
+</tr>
+<tr>
+<td><code>action/nebula/regen-certs</code></td>
+<td><code>ipc/nebula.rs</code>; root responder on shared root</td>
+<td>Rotates the mesh CA epoch and peer certificates</td>
+<td>HMAC v1 via shared <code>ipc/action_auth.rs</code>, before passphrase/CA access</td>
+<td>Mesh Control CA-rotation surface</td>
+<td>Gated in the 2026-07-23 tranche; focused farm suite 20/20, including exact-body tamper and durable replay refusal. Other Nebula verbs are open reads.</td>
+</tr>
+<tr>
+<td><code>action/file-ops/{send-to,rollback}</code>; <code>action/files-inbox/mark-opened</code>; <code>action/files-outbox/cancel</code></td>
+<td><code>ipc/files.rs</code>; root responders on shared root</td>
+<td>Copies/rolls back files and mutates inbox/outbox records</td>
+<td>HMAC v1 via one process-wide <code>ipc/action_auth.rs</code> verifier, before file/inbox/outbox I/O</td>
+<td>Files surface</td>
+<td>Gated in the 2026-07-23 tranche; focused farm suite 19/19. Listing/audit/download/roster reads stay open.</td>
+</tr>
+<tr>
+<td><code>action/onboard/apply</code></td>
+<td><code>workers/onboard_apply.rs</code> + <code>onboard/remote_push.rs</code>; shared root</td>
+<td>Applies a signed role/secret/broker onboarding bundle</td>
+<td>Ed25519 issuer authorization, freshness, durable nonce, plus thin-lighthouse media/fileshare scope rejection before apply</td>
+<td>Leader onboarding control path</td>
+<td>Thin-lighthouse bundle guard added in the 2026-07-23 tranche; focused farm suites are 22/22 and 10/10, including no-partial-apply media-secret refusal.</td>
+</tr>
+<tr>
+<td><code>action/onboard/spawn-lighthouse</code></td>
+<td><code>workers/spawn_lighthouse_onboard.rs</code>; shared root</td>
+<td>Runs the leader-coordinated lighthouse provisioning and CA-migration apply seam</td>
+<td>HMAC v1 via shared <code>ipc/action_auth.rs</code> for apply; dry-run remains unsigned/read-only</td>
+<td>Spawn Lighthouse shell flow</td>
+<td>Gated in the 2026-07-23 closure slice; shell publisher and daemon authorization proof is 1/1. Cloud/SSH/CA execution remains an honest integration-gated result when live credentials are absent.</td>
+</tr>
+<tr>
+<td><code>action/seat/remote-input</code></td>
+<td><code>workers/seat_remote_input.rs</code>; shared root</td>
+<td>Invokes the root/uinput helper to inject keyboard and pointer events</td>
+<td>HMAC v1 via shared <code>ipc/action_auth.rs</code>, bound to node and phone</td>
+<td><code>workers/kdc_host</code></td>
+<td>Gated in the 2026-07-23 tranche; focused farm suite 16/16 plus KDC handoff 1/1.</td>
+</tr>
+<tr>
+<td><code>action/seat/remote-input-arm</code></td>
+<td><code>workers/seat_remote_input.rs</code>; shared root</td>
+<td>Changes the local consent/TTL state that permits later phone input and drives the on-seat indicator</td>
+<td>HMAC v1 via shared <code>ipc/action_auth.rs</code>, exact body bound to <code>seat-remote-input-arm</code>, node, and <code>seat</code> before arm/disarm state mutation</td>
+<td><code>mde-shell-egui/seat_remote_input_consent.rs</code></td>
+<td>Closed in the 2026-07-23 slice: unsigned, tampered, replayed, and hostile arm/disarm controls fail closed; worker proof is 17/17 and shell publisher proof is 10/10.</td>
+</tr>
+<tr>
+<td><code>action/federation/{accept,revoke,refuse-mint}</code></td>
+<td><code>workers/federation_enforcer.rs</code>; shared root</td>
+<td>Changes federation trust/certificate state</td>
+<td>HMAC v1 via shared <code>ipc/action_auth.rs</code>, before grant/mint/trust I/O</td>
+<td>federation UI/control path</td>
+<td>Gated in the 2026-07-23 tranche; focused farm suite 6/6, including unsigned-before-state, exact-body tamper/replay, and unsafe-target refusal; shell producer target validation is 1/1 before minting.</td>
+</tr>
+<tr>
+<td><code>action/voice/{provision,did-route,failover,shared-config}</code></td>
+<td><code>workers/voice_provision.rs</code>; shared root</td>
+<td>Provider provisioning and telephony routing/config convergence</td>
+<td>HMAC v1 via shared <code>ipc/action_auth.rs</code>, before desired-state/provider/config effects; accepted intents persist in owner-only local journal</td>
+<td>Communications voice administration</td>
+<td>Gated in the 2026-07-23 tranche; focused farm suite 40/40, including unsigned/tamper/replay, restart-safe token-free intent recovery, and group-readable journal refusal. Integration gating remains a backend availability signal, not caller authorization.</td>
+</tr>
+<tr>
+<td><code>action/vehicle/reboot</code></td>
+<td><code>workers/vehicle.rs</code>; shared root when a gateway is configured</td>
+<td>Reboots the attached vehicle gateway over privileged SSH</td>
+<td>HMAC v1 via shared <code>ipc/action_auth.rs</code> before the ESN probe or SSH, plus typed ESN arming</td>
+<td>vehicle control surface</td>
+<td>Gated in the 2026-07-23 tranche; focused farm suite 19/19, including unsigned-before-probe, tamper, replay, and authorized typed-arm. <code>action/vehicle/get-config</code> stays open read.</td>
+</tr>
+<tr>
+<td><code>action/desktops/{add-source,remove-source}</code></td>
+<td><code>workers/desktop_sources.rs</code>; shared root via <code>mde_bus::default_data_dir</code></td>
+<td>Writes/removes the node-local manual desktop-source store</td>
+<td>HMAC v1 via shared <code>ipc/action_auth.rs</code>, before store mutation</td>
+<td>Desktop Chooser surface</td>
+<td>Gated in the 2026-07-23 tranche; focused farm suite 23/23, including unsigned/tampered/replayed requests refused before persistence. <code>action/desktops/refresh</code> remains an open read-only discovery nudge.</td>
+</tr>
+<tr>
+<td><code>action/bookmarks/{add,edit,move,delete,add-folder,rename}</code></td>
+<td><code>workers/bookmarks.rs</code>; shared root via <code>mde_bus::default_data_dir</code></td>
+<td>Mutates the root-owned node bookmark op-log and mirrored collection</td>
+<td>HMAC v1 via shared <code>ipc/action_auth.rs</code>, with typed item/folder/URL targets; daemon-owned <code>check-links</code> remains observational</td>
+<td>Browser bookmark surface</td>
+<td>Gated in the current WL-SEC-007 slice; focused worker suite 15/15.</td>
+</tr>
+<tr>
+<td><code>action/adfilter/{allow,block}</code></td>
+<td><code>workers/adfilter.rs</code>; shared root via <code>mde_bus::default_data_dir</code></td>
+<td>Mutates the root-owned replicated first-party allowlist and compiled filter state</td>
+<td>HMAC v1 via shared <code>ipc/action_auth.rs</code>, bound to the normalized domain</td>
+<td>Browser site-blocking surface</td>
+<td>Gated in the current WL-SEC-007 slice; focused tests cover unsigned, tampered, future-schema, oversized, and replay refusal.</td>
+</tr>
+<tr>
+<td><code>action/mesh-transfer/direct</code></td>
+<td><code>ipc/mesh_transfer.rs</code>; shared root via <code>mde_bus::default_data_dir</code></td>
+<td>Runs the typed remote-to-remote SSH/rsync transfer plan</td>
+<td>HMAC v1 via shared <code>ipc/action_auth.rs</code>, bound to source→destination peers before key/backend access; a root-signed mounted-scope projection is required before any <code>full</code> scope is honored</td>
+<td>Files <code>TransferDispatch</code> plus the root Chat file bridge</td>
+<td>The publisher now mints a schema-v1 exact-body <code>mesh-transfer-direct</code> capability bound to <code>src-&gt;dst</code> and fails closed to relay when unavailable; forged, missing, stale, or replayed authority still fails before the transfer plan.</td>
+</tr>
+<tr>
+<td><code>action/mesh/wake</code></td>
+<td><code>ipc/directory.rs</code>; shared root via <code>mde_bus::default_data_dir</code></td>
+<td>Broadcasts a Wake-on-LAN packet</td>
+<td>HMAC v1 via shared <code>ipc/action_auth.rs</code>, bound to the canonical MAC before <code>wol::wake</code></td>
+<td>No production publisher found; CLI wake is a separate explicit authority path</td>
+<td>Gated in the current WL-SEC-007 slice; the responder remains fail-closed without a capability.</td>
+</tr>
+<tr>
+<td><code>action/apps/{set-favorite,set-groups}</code></td>
+<td><code>ipc/apps.rs</code>; shared root via <code>mde_bus::default_data_dir</code></td>
+<td>Writes per-user favorites/group files on the shared root</td>
+<td>HMAC v1 via shared <code>ipc/action_auth.rs</code>; list/favorites/groups/peer-list stay open reads and <code>launch</code> is handled by the separately gated peer-app worker</td>
+<td>No production publisher found</td>
+<td>Gated in the current WL-SEC-007 slice; pure builders remain usable for read/test composition.</td>
+</tr>
+<tr>
+<td><code>action/chat/send</code></td>
+<td><code>workers/chat.rs</code>; shared root via <code>MDE_BUS_ROOT</code> or <code>dirs::data_dir()/mde/bus</code></td>
+<td>Mints the local node's Ed25519 signature, appends the message to the node's replicated outbound chat log, and relays <code>event/chat/message</code></td>
+<td>HMAC v1 via shared <code>ipc/action_auth.rs</code>, exact body bound to <code>chat-send</code>, node, and <code>peer:&lt;to&gt;</code>/<code>room:&lt;to&gt;</code> before signing, persistence, or relay</td>
+<td>Root Chat/Browser shell plus Files/Terminal bridges, each minting from the systemd action credential</td>
+<td>Closed in the current slice: unsigned, tampered, future-schema, and one-shot replay requests fail before the chat effect; the worker suite is 34/34. Producer bridge suites remain part of the final farm gate.</td>
+</tr>
+<tr>
+<td><code>action/chat/{presence,mute,notify-prefs,room,alert-action}</code></td>
+<td><code>workers/chat.rs</code>; shared root via <code>MDE_BUS_ROOT</code> or <code>dirs::data_dir()/mde/bus</code></td>
+<td>Mutates manual presence, seat notification policy, room membership, or typed alert action state/relay</td>
+<td>HMAC v1 exact-body capabilities, bound to node and <code>self</code>, mute, room, or alert target, are verified before effects</td>
+<td>Root Chat shell/render publishers</td>
+<td>Gated in the current slice; Chat responder coverage is 34/34 and the shell publisher rerun is farm-green.</td>
+</tr>
+<tr>
+<td><code>action/collab/*</code> (41 typed Communications commands)</td>
+<td><code>workers/collab.rs</code>; universal shared root</td>
+<td>Creates and mutates spaces, membership, messages, alerts, clipboard, documents, transfers, calls, and AI-suggestion state</td>
+<td>HMAC v1 exact-body capability, bound to <code>collab-command</code>, node, and command verb, is verified before deserialization or engine effects</td>
+<td>Communications shell command sink</td>
+<td>Gated in the current slice; worker hostile/authorized/replay coverage is 16/16 and the Communications publisher proof is 4/4.</td>
+</tr>
+<tr>
+<td><code>action/copilot/ask</code></td>
+<td><code>workers/copilot.rs</code>; leader-gated shared root</td>
+<td>Reads the sealed Codex credential and launches the external <code>codex</code> process to answer an operator ask</td>
+<td>HMAC v1 exact-body capability, bound to <code>copilot-ask</code>, node, and <code>ask</code>, is verified before key access or process spawn</td>
+<td>Front Door/Copilot ask publisher</td>
+<td>Gated in the current slice; focused worker coverage is 58/58, including hostile, authorized, and replay refusal. Proposal/suggestion topics remain proposal/read outputs and never execute directly.</td>
+</tr>
+<tr>
+<td><code>action/music/*</code> mutable queue/transport/playlist/peer takeover verbs</td>
+<td><code>services/mde-musicd/bus_responder.rs</code>; shared root</td>
+<td>Changes playback, queues, playlists, or peer-control state</td>
+<td>HMAC v1 exact-body capability, target-scoped and single-use, before queue/transport/playlist/peer effects</td>
+<td>Music surface</td>
+<td>Gated in the current slice; focused responder suite is 21/21, including hostile, authorized, and replay refusal; reads/status remain open.</td>
+</tr>
+<tr>
+<td><code>action/browser-policy/set</code>, <code>action/browser/passkey</code>, browser session/cache/command actions</td>
+<td><code>mde-browser-workers/{browser_policy,browser_passkeys,browser_session_sync,browser_offline_cache,browser_read_aloud,browser_voice_command,browser_translate}.rs</code>; shared root</td>
+<td>Persists browser policy/credential/session state or triggers configured command execution</td>
+<td>HMAC v1 exact-body capability, target-scoped and single-use, before mutation or command execution</td>
+<td>Browser worker/UI bridges</td>
+<td>Gated in the current slice; the serialized full worker suite is 110/110, including hostile, authorized, and replay refusal; a parallel run exposed only an environment-sensitive STT stdout race.</td>
+</tr>
+<tr>
+<td><code>action/browser/protocol</code></td>
+<td><code>mde-browser-workers/browser_protocol.rs</code>; shared root</td>
+<td>Publishes browser protocol/status projection events; no direct privileged backend effect identified</td>
+<td>Open projection lane; no caller-authentication boundary</td>
+<td><code>mde-shell-egui/web/mod.rs</code></td>
+<td>Added by the 2026-07-23 exhaustive audit. Keep classified as non-authoritative until a future backend effect is added; if its contract expands, require HMAC v1 before dispatch.</td>
+</tr>
+<tr>
+<td><code>action/browser/tab-suspend</code></td>
+<td><code>mde-browser-workers/browser_tab_suspend.rs</code>; shared root</td>
+<td>Publishes browser tab-suspension/status projection events; no direct privileged backend effect identified</td>
+<td>Open projection lane; no caller-authentication boundary</td>
+<td>Browser shell worker bridge</td>
+<td>Added by the 2026-07-23 exhaustive audit. Keep classified as non-authoritative until a future backend effect is added; if its contract expands, require HMAC v1 before dispatch.</td>
+</tr>
+<tr>
+<td><code>action/connect/share</code> browser producers</td>
+<td><code>mde-browser-workers/{browser_session_sync,browser_share}.rs</code>; shared root</td>
+<td>Publishes a connect/share mutation for downstream handling</td>
+<td>Direct Browser share/send-tab producers mint the exact-body HMAC v1 envelope with the root credential and target <code>device:&lt;device_id&gt;</code> before publication</td>
+<td>Browser session/share bridges</td>
+<td>Gated in the current slice; the independent phone-share and send-tab producer regressions pass 2/2, including target mismatch refusal.</td>
+</tr>
+<tr>
+<td><code>action/file-ops/send-to</code> producer</td>
+<td><code>services/mde-files/bus_backend.rs</code> plus the root Chat file bridge; shared root</td>
+<td>Requests peer file transfer</td>
+<td>Producer mints the exact-body HMAC v1 capability with the root credential before publication and fails closed without it</td>
+<td>Files transfer backend and Chat <code>send_file</code> bridge</td>
+<td>Gated in the current slice; the existing focused producer suite is 15/15, and the Chat file bridge now uses the matching <code>file-ops-send-to</code> envelope; responder-side file mutation gate is covered elsewhere.</td>
+</tr>
+<tr>
+<td><code>action/compute/migrate</code></td>
+<td><code>workers/compute_migrate.rs</code>; shared root via <code>mde_bus::default_data_dir</code></td>
+<td>Source-side virsh/rsync migration dispatch</td>
+<td>HMAC v1 via shared <code>ipc/action_auth.rs</code>, before virsh/rsync</td>
+<td>Compute migration surface</td>
+<td>Source and event dispatch are gated in the 2026-07-23 tranche; focused farm suite 55/55 covers unsigned-before-dispatch, tamper nonce preservation, replay refusal, and unsigned/tampered/replayed ready/committed/failed event rejection. Production publishers now mint distinct schema-v1 HMAC envelopes for all three event lanes before <code>virsh define/start</code> or <code>undefine/rollback</code>.</td>
+</tr>
+</tbody>
+</table>
+<p>| <code>action/services/lifecycle-result</code> | <code>ipc/directory.rs</code>; shared root | Reads and deletes a replicated lifecycle result file for a requested peer/id | HMAC v1 via shared <code>ipc/action_auth.rs</code>, exact body bound to <code>lifecycle-result</code>, local responder node, and <code>&lt;peer&gt;:&lt;id&gt;</code> before <code>take_result</code> | No production publisher found after the direct lifecycle verb retirement | Closed in the 2026-07-23 audit slice; unsigned, authorized, and durable replay polls are covered before result consumption. |<br>
+| <code>action/schedule/place</code> | <code>workers/scheduler.rs</code>; shared root | Produces placement proposals and desired-state records only; it never invokes a VM/container actuator | Open observation/nudge lane; request parsing is typed, but it is not an authority for lifecycle execution | Scheduler/placement surface | Explicitly non-authoritative. Any future execution must publish the bounded authenticated <code>action/workload/operation</code> contract. |<br>
+| <code>action/netassess/refresh</code> | <code>workers/netassess.rs</code>; shared root | Triggers bounded local network telemetry collection between hourly ticks | Open observation/nudge lane; no destructive backend effect identified | Portal network-assessment refresh | Explicitly non-authoritative; command inputs are fixed and the request body is not interpreted. |<br>
+| <code>action/surrounding/refresh</code> | <code>workers/surrounding_worker.rs</code>; shared root | Triggers a surrounding-host discovery sweep | Open observation/nudge lane; no direct privileged mutation identified | Mesh Control surrounding-host refresh | Explicitly non-authoritative; keep this row under review if discovery starts changing firewall/trust state directly. |<br>
+| <code>action/units/get-stream</code> | <code>workers/unit_aggregator/verb.rs</code>; shared root | Returns a typed service/unit stream | Open read | Explorer/Fleet service inventory | Read-only; no caller-authentication boundary is required. |<br>
+| <code>action/editor/open</code> | <code>services/mde-files/editor_open.rs</code>; shared root | Hands a selected file to the local Editor surface | HMAC v1 exact-body capability bound to <code>editor-open</code>, local node, and <code>editor</code>, before the shell drains the request; no privileged backend effect identified | Files surface | Capability-gated in the current slice; unsigned requests are skipped by the Editor drain while the path remains a local UI projection rather than a host-security authority. |<br>
+| <code>action/browser/media-control/&lt;node&gt;</code> | <code>mde-shell-egui/web/mod.rs</code> plus the KDC MPRIS bridge; shared root | Applies an allow-listed transport command to a local Browser tab | Open local projection lane; KDC origin is pairing-gated and Browser-targeted commands now require an active Browser media projection | Browser media surface and paired-phone MPRIS bridge | Explicitly non-authoritative for host security. The focused KDC regression is 1/1 and the Browser worker suite is 110/110; if media control gains a host/backend effect, require HMAC v1 before dispatch. |</p>
+<h2 id="production-root-splits-and-dormantprivate-consumers">Production-root splits and dormant/private consumers</h2>
+<p>These do not reduce the threat of the shared responders above. They explain why<br>
+some apparently implemented surfaces cannot reach their worker in the shipped<br>
+service and must not be mistaken for a security boundary.</p>
+<table>
+<thead>
+<tr>
+<th>Exact topic</th>
+<th>Private consumer</th>
+<th>Effect/auth</th>
+<th>Publisher/reachability</th>
+<th>Disposition</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>live classified <code>action/cloud/*</code> mutations</td>
+<td><code>CloudWorker</code> shared resolver</td>
+<td>HMAC v1</td>
+<td>Workloads/IaC and specialized typed callers publish shared root</td>
+<td>Resolver regression passes. Retired provision is retained only for an explicit no-effect refusal; direct VM lifecycle and console verbs are unclassified.</td>
+</tr>
+<tr>
+<td><code>action/host/&lt;node&gt;/verb</code></td>
+<td><code>HostStateWorker</code> shared resolver</td>
+<td>HMAC v1</td>
+<td>remote host surface targets shared root</td>
+<td>Closed in the 2026-07-23 closure slice; authenticated apply-forwarding regression passes.</td>
+</tr>
+<tr>
+<td><code>action/connect/{pair,pair-device,unpair,ring,sms,clipboard,share,sftp,mesh-enroll-token}</code></td>
+<td><code>workers/kdc_host</code>; shared root via <code>mde_bus::default_data_dir</code></td>
+<td>Pairing/store mutation, outbound phone actions, and invite minting</td>
+<td>HMAC v1 via shared <code>ipc/action_auth.rs</code>, exact <code>connect-*</code> context before store/transport/invite effects</td>
+<td>Phones hub publisher; read-only roster/browser queries remain open</td>
+</tr>
+<tr>
+<td><code>action/apps/launch</code></td>
+<td><code>workers/peer_app_launch.rs</code>; shared root via <code>mde_bus::default_data_dir</code></td>
+<td>Spawns an allow-listed peer app process</td>
+<td>HMAC v1 via shared <code>ipc/action_auth.rs</code>, before catalog resolution/launch</td>
+<td>Peer-app launcher surface</td>
+</tr>
+<tr>
+<td><code>compute/{expose,unexpose}/&lt;peer&gt;</code></td>
+<td><code>workers/compute_expose.rs</code>; shared root via <code>mde_bus::default_data_dir</code></td>
+<td>firewalld forward-port mutation</td>
+<td>HMAC v1 via shared <code>ipc/action_auth.rs</code>, before firewall calls</td>
+<td>Compute shell surface</td>
+</tr>
+<tr>
+<td><code>action/vdi/session</code></td>
+<td><code>workers/session_broker.rs</code>; shared root via <code>mde_bus::default_data_dir</code></td>
+<td>Session roster/state mutations and leader convergence</td>
+<td>HMAC v1 via shared <code>ipc/action_auth.rs</code>, before roster/store mutation</td>
+<td>VDI session surface</td>
+</tr>
+<tr>
+<td><code>action/vdi/session</code> (console broker consumer)</td>
+<td><code>workers/console_broker.rs</code>; shared root</td>
+<td>Resolves a session VM console and starts/stops the local SPICE/VNC relay</td>
+<td>HMAC v1 via the console broker's exact session-body verifier before <code>virsh domdisplay</code> or relay spawn</td>
+<td>VDI session surface</td>
+</tr>
+<tr>
+<td><code>action/vdi/roaming</code></td>
+<td><code>workers/session_roaming.rs</code>; shared root via <code>mde_bus::default_data_dir</code></td>
+<td>Roaming-session/layout mutations</td>
+<td>HMAC v1 via shared <code>ipc/action_auth.rs</code>, before fold/layout/store writes</td>
+<td>VDI roaming surface</td>
+</tr>
+<tr>
+<td><code>action/onboard/service-add</code></td>
+<td><code>workers/service_onboard.rs</code>; shared root via <code>mde_bus::default_data_dir</code></td>
+<td>Service onboarding orchestration; live Music lighthouse path is retired and returns a typed refusal</td>
+<td>Dry-run is read-only; apply uses HMAC v1 via shared <code>ipc/action_auth.rs</code> before resolve/backend dispatch</td>
+<td>Services shell Apply mints the root/systemd capability; Preview stays read-only</td>
+</tr>
+</tbody>
+</table>
+<h2 id="non-bus-privileged-replicated-directory-channels">Non-Bus privileged replicated-directory channels</h2>
+<p>These are not consumers of the cross-UID <code>/run/mde-bus</code> spool, so they are not<br>
+counted as shared-Bus HMAC rows. They are still privileged mutation authorities<br>
+and remain visible here to keep the publisher and transport inventory exhaustive.</p>
+<table>
+<thead>
+<tr>
+<th>Replicated path</th>
+<th>Production consumer and root</th>
+<th>Privileged effect</th>
+<th>Current auth class</th>
+<th>Legitimate publisher</th>
+<th>Disposition</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>action/router/&lt;target-host&gt;/*.json</code></td>
+<td><code>workers/router_action.rs</code>; replicated workgroup root, not the shared Bus spool</td>
+<td>Applies typed Vyatta firewall edits to the node's primary gateway</td>
+<td>Typed appliance-id confirmation plus node-local gateway binding, hash-chain audit, and <code>commit-confirm</code> auto-revert; live mutation additionally requires <code>MDE_ROUTER_ACTION_LIVE=1</code></td>
+<td>Device Manager/router-control shell</td>
+<td>Separate archived WL-RUN-006 authority path. The default is staged and audited; the live gateway smoke remains operator-gated. This channel is not represented as HMAC v1 and must not be described as closed by WL-SEC-007's shared-spool fixture.</td>
+</tr>
+<tr>
+<td><code>upgrade-intent/*.json</code></td>
+<td><code>workers/upgrade_intent_watcher.rs</code>; replicated mesh root</td>
+<td>Runs coordinated <code>dnf upgrade</code>/<code>mde-install</code> actions on every daemon watcher</td>
+<td>Root-issued exact-body HMAC v1 capability bound to the intent filename and re-issued after each authenticated state transition</td>
+<td><code>mackesd upgrade --coordinate</code></td>
+<td>Remediation is farm-proven 16/16: the CLI signs the canonical replicated intent and the watcher refuses unsigned, tampered, expired, replayed, or provenance-mismatched documents before package-manager execution; valid transitions reach the package-manager seams.</td>
+</tr>
+<tr>
+<td><code>node-tags/&lt;host&gt;.json</code></td>
+<td><code>cli/tag.rs</code>; replicated mesh root</td>
+<td>Changes capability tags consumed by job execution and hop/hypervisor duties</td>
+<td>Direct CLI/operator authority with single-component target-path validation</td>
+<td><code>mackesd tag --host … --set …</code></td>
+<td>Target validation is implemented and farm-proven 2/2; dotted, mixed-case, underscored, and <code>peer:</code> mesh identifiers remain accepted while traversal/control/path escapes are rejected.</td>
+</tr>
+<tr>
+<td><code>topology/hops/&lt;host&gt;.json</code></td>
+<td><code>cli/hop_advertise.rs</code> + <code>workers/nebula_supervisor.rs</code>; replicated mesh root</td>
+<td>Influences Nebula unsafe-route folding</td>
+<td>Direct CLI/operator authority with local-owner, canonical IPv4, and canonical network-CIDR binding</td>
+<td><code>mackesd hop-advertise</code></td>
+<td>Owner/IP/CIDR validation is implemented and farm-proven 4/4; mismatched owners, unsafe host keys, unusable/non-local addresses, host-bit routes, and malformed CIDRs are rejected before publication.</td>
+</tr>
+<tr>
+<td><code>trust.json</code></td>
+<td><code>cli/surrounding_trust.rs</code> + <code>workers/mesh_firewall.rs</code>; replicated workgroup root</td>
+<td>Folds surrounding-host trust into persistent firewalld DROP rules</td>
+<td>Signed Ed25519 schema-v1 envelope, owner/mode-0600 no-follow sealed storage, canonical <code>&lt;workgroup-root&gt;/surrounding</code> root, and firewall retain-on-error behavior; direct operator trust remains an explicit non-Bus authority</td>
+<td><code>mackesd surrounding-trust</code></td>
+<td>Root-split and forged-entry remediation are closed: surrounding-host tests are 52/52 and mesh-firewall tests are 4/4, including malformed, tampered, symlink, unsafe-permission, and no-unblock cases.</td>
+</tr>
+<tr>
+<td><code>fleet/nudges/&lt;hostname&gt;</code></td>
+<td><code>workers/fleet_reconcile.rs</code>; replicated workgroup root</td>
+<td>Removes the marker and triggers <code>magic-fleet reconcile</code>, which can converge host-local state</td>
+<td>Authenticated producer envelope is carried through the replicated marker; destination verifies exact-body HMAC v1 and durably consumes its nonce before reconcile</td>
+<td><code>ipc/fleet.rs</code> <code>action/fleet/nudge</code> responder</td>
+<td>Closed in the 2026-07-23 follow-on slice; unsigned/plain markers, wrong-host bodies, and durable replay are refused before reconcile (focused worker proof 1/1).</td>
+</tr>
+<tr>
+<td><code>ssh-keys/{user/}&lt;hostname&gt;.pub</code></td>
+<td><code>workers/ssh_pubkey_gossip.rs</code>; replicated workgroup root</td>
+<td>Installs an enrolled peer's SSH key into the managed <code>authorized_keys</code> block</td>
+<td>Signed schema-v1 envelope binds the exact <code>peer:&lt;host&gt;</code>, user lane, and SSH key tuple; unsigned, tampered, or relocated files are rejected. The embedded node-key signature is provenance, not a new membership ACL: enrolled-mesh auto-trust remains an intentional direct policy and is not HMAC-closed.</td>
+<td><code>ssh_pubkey_gossip</code> peer publishers</td>
+<td>Closed in the 2026-07-23 exhaustive audit slice: plain replicated keys no longer reach <code>authorized_keys</code>; focused farm proof covers valid, unsigned, tampered, wrong-node, and wrong-lane cases.</td>
+</tr>
+<tr>
+<td>Local Nebula leadership marker consumed by <code>mirror_syncd</code></td>
+<td><code>workers/nebula_supervisor.rs</code> → <code>workers/mirror_syncd.rs</code>; local/replicated state root</td>
+<td>Influences which worker treats this node as the active leadership authority</td>
+<td>Exact schema, owner/mode-0600 no-follow sealed marker bound to the local node, plus matching live filesystem/etcd lease; this is a direct authority protocol, not shared-Bus HMAC</td>
+<td>Nebula supervisor</td>
+<td>Closed in the 2026-07-23 provenance slice: supervisor 33/33 and mirror 3/3; marker existence alone cannot elevate mirror pulls.</td>
+</tr>
+<tr>
+<td><code>nebula-bundle.json</code>, CA ban/revoke state, enrollment bearer ledger</td>
+<td><code>cli/ca.rs</code>, <code>ca/revoke.rs</code>, <code>cli/enroll_token.rs</code>; replicated mesh root</td>
+<td>Issues/revokes certificates, updates ban lists, and mints enrollment bearers</td>
+<td>Existing CA/issuer/bearer cryptographic protocols plus no-follow/validated-generation reads and atomic sealed writes</td>
+<td>CA/enrollment CLI</td>
+<td>Direct authority is now guarded: CA seal hostile-link suite 12/12 and enrollment/endpoint/listener suite 80/80; path-shaped <code>ca revoke</code>/<code>lighthouse retire</code> identities are rejected before SQLite or replicated-file mutation and revoke events use JSON serialization (focused revocation suite 5/5). The current integrated BigBoy library gate is 3,876 passed, 0 failed, 1 ignored.</td>
+</tr>
+<tr>
+<td><code>/etc/nebula/enroll-endpoint.{crt,key}</code></td>
+<td><code>cli/found.rs</code> + <code>workers/nebula_enroll_listener.rs</code></td>
+<td>Terminates the fingerprint-pinned <code>/enroll</code> TLS bootstrap endpoint</td>
+<td>Explicit root/operator authority; the private key uses the no-follow, atomic, create-at-0600 sealed writer before listener use</td>
+<td><code>mackesd found</code></td>
+<td>The endpoint key no longer uses plain <code>fs::write</code> followed by chmod; symlink replacement and transient-unsafe-permission windows are closed by the shared sealed writer. The public certificate remains a non-secret direct bootstrap artifact.</td>
+</tr>
+<tr>
+<td><code>ca/rotation-passphrase.hash</code></td>
+<td><code>ca/rotation_gate.rs</code>; replicated mesh root</td>
+<td>Stores the hash that authorizes CA rotation</td>
+<td>Direct CLI authority with the shared no-follow, mode-0600 atomic sealed writer</td>
+<td><code>mackesd ca set-passphrase</code></td>
+<td>Closed in the 2026-07-23 slice: hostile leaf replacement and symlinked-parent refusal are covered in 5/5 focused farm tests; the stored value remains a digest, never the passphrase.</td>
+</tr>
+<tr>
+<td>Local secret store and mesh SSH key/config state</td>
+<td><code>cli/secret.rs</code>, <code>ipc/secret_store.rs</code>, <code>ipc/mesh_ssh_key.rs</code></td>
+<td>Changes encrypted replicated secrets or authorized SSH/sshd configuration</td>
+<td>Explicit root/operator authority with validated names, no-follow reads, mode-0600 atomic local writes, and staged SSH configuration replacement</td>
+<td>Secret and mesh-SSH CLI</td>
+<td>Direct authority is now guarded: secret-store hostile/round-trip suite 12/12 and mesh-SSH provisioning suite 14/14; symlink targets, unsafe names, invalid mesh users/CIDRs, and partial-commit paths are covered.</td>
+</tr>
+<tr>
+<td>Mirror/image/profile replicated definitions and provisioning artifacts</td>
+<td><code>workers/mirror_syncd.rs</code>, <code>cli/images.rs</code>, <code>cli/profiles.rs</code>; replicated mesh root plus host package/image paths</td>
+<td>Changes package repositories, runs image builders, and overrides install metadata</td>
+<td>Direct provisioning authority with safe target/content identity checks and atomic durable definition writes</td>
+<td>Mirror/image/profile CLI and daemon</td>
+<td>Direct authority is now guarded: image catalog suite 9/9 and install-profile suite 13/13; symlinked parents/final targets, moved content, invalid kinds/versions/roles/tags, and replacement durability are covered.</td>
+</tr>
+<tr>
+<td><code>.mackesd-leader.lock</code></td>
+<td><code>cli/take_leadership.rs</code>; replicated mesh root</td>
+<td>Forces the leader identity trusted by leader-gated workers</td>
+<td>Explicit operator override with no-follow lock acquisition and shared-root ownership guard</td>
+<td><code>mackesd take-leadership</code></td>
+<td>Direct authority is now guarded: leadership suite 15/15, including hostile lock-target refusal and force-take refusal outside the shared writable root. The override remains operator-only and explicitly audited.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="explicit-direct-cli-authority-paths">Explicit direct-CLI authority paths</h2>
+<p>The shared-spool review does not convert every root-executed CLI into a Bus<br>
+capability consumer. A process launched directly as the root service/operator is<br>
+already inside the explicit local authority boundary; these paths do not read an<br>
+<code>action/*</code> spool row and therefore cannot be secured by making the responder<br>
+verify a Bus envelope. The audited mutation paths that correspond to shared<br>
+responders are:</p>
+<table>
+<thead>
+<tr>
+<th>Direct command path</th>
+<th>Direct effect</th>
+<th>Boundary/disposition</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>mackesd remediate fire</code> → signed <code>action/jobs/launch</code> request/reply</td>
+<td>Submits a remediation job through the Jobs responder</td>
+<td>Root/systemd credential mints the exact HMAC capability, then the real shared Bus responder performs the mutation; no direct <code>build_reply</code> bypass remains.</td>
+</tr>
+<tr>
+<td><code>mackesd revisions rollback</code> and <code>mackesd fleet-push-setting</code></td>
+<td>Writes desired-config/fleet revision state directly</td>
+<td>Explicit root CLI authority; the Bus fleet mutation gate remains independently required.</td>
+</tr>
+<tr>
+<td><code>mackesd ddns {set-config,add-record,remove-record}</code></td>
+<td>Writes DDNS config through the same service builder</td>
+<td>Explicit root CLI authority; the Bus DDNS responder still requires HMAC v1.</td>
+</tr>
+<tr>
+<td><code>mackesd wake-peer</code></td>
+<td>Sends a WoL packet directly</td>
+<td>Explicit root CLI authority; the Bus <code>action/mesh/wake</code> responder remains fail-closed without HMAC v1.</td>
+</tr>
+<tr>
+<td><code>mackesd vpn-import</code></td>
+<td>Writes a named VPN profile under the shared topology store</td>
+<td>Explicit root CLI authority; profile names are restricted to one safe filename component before the shared-root write. Focused path-traversal proof is 1/1.</td>
+</tr>
+<tr>
+<td><code>mackesd validate run</code></td>
+<td>Writes the leader nudge marker under the shared validation tree</td>
+<td>Explicit root CLI authority; the sticky-world-writable marker is opened with <code>O_NOFOLLOW</code>/<code>CLOEXEC</code> and synced, so a hostile final symlink cannot redirect the write. Focused symlink-redirection proof preserves the outside sentinel.</td>
+</tr>
+<tr>
+<td><code>mackesd node-admin remove-peer</code> / <code>lighthouse-retire</code></td>
+<td>Removes etcd membership and performs lighthouse cleanup before any droplet deletion</td>
+<td>Explicit root CLI authority; missing bridge, etcd failure, or cleanup failure now blocks completion. Focused fail-closed proof is 1/1.</td>
+</tr>
+<tr>
+<td><code>mackesd leave --yes</code></td>
+<td>Evicts the local cert, removes this node's replicated roster/authority rows, wipes <code>/etc/nebula</code>, and unpins the local role</td>
+<td>Explicit root CLI authority; when configured, etcd membership removal is confirmed before local teardown, and unavailable/failed membership removal leaves local state intact for retry. Focused departure-gate coverage covers confirmed, idempotent, unavailable, and failed outcomes.</td>
+</tr>
+</tbody>
+</table>
+<p>Other CLI commands remain classified as local provisioning, enrollment,<br>
+recovery, read-only, or operator-maintenance paths rather than shared-spool<br>
+consumers. The rows above are the direct authorities that still need explicit<br>
+review; their local root/process boundary does not make their replicated inputs<br>
+an implicit security boundary.</p>
+<h2 id="evidence-anchors">Evidence anchors</h2>
+<ul>
+<li>Shared-root contract: <code>crates/platform/mde-bus/src/lib.rs</code>.</li>
+<li>Root responder registration and reachability: <code>crates/mesh/mackesd/src/bin/mackesd/spawn.rs</code>.</li>
+<li>Common verifier: <code>crates/mesh/mackesd/src/ipc/action_auth.rs</code>.</li>
+<li>Capability implementation and durable replay ledger:<br>
+<code>crates/mesh/mackesd/src/workers/cloud/gate.rs</code>.</li>
+<li>Consumer source paths and topic constants are named in each table row; the<br>
+  apps-uninstall retirement is pinned by <code>ipc/apps.rs</code> tests.</li>
+</ul>
+<p>This ledger must be rechecked whenever an <code>action/*</code> consumer gains a backend,<br>
+changes its Bus-root resolver, or adds/removes a verb. Any new work item belongs<br>
+under a new or reopened worklist epic, not in this file.</p>
+<h2 id="wl-sec-007-closure-evidence-2026-07-24">WL-SEC-007 closure evidence — 2026-07-24</h2>
+<ul>
+<li>BigBoy <code>.130</code>: the current-tree <code>mackesd</code> async library gate passed 3,879<br>
+  tests, with zero failures and one ignored test.</li>
+<li>Farm <code>.90</code>: the real cross-UID shared-spool fixture passed. An unprivileged<br>
+  writer persisted unsigned, tampered, authorized, and replay bodies; only the<br>
+  authorized body produced one effect, and replay was refused.</li>
+<li>Live <code>.15</code>: an unsigned <code>action/apps/set-groups</code> request was refused before<br>
+  the app-groups file changed. A root-credential-signed request persisted a<br>
+  temporary probe group, a second signed request restored the prior state, and<br>
+  the exact pre-probe file state was verified. No secret, token, or credential<br>
+  material was recorded.</li>
+</ul>

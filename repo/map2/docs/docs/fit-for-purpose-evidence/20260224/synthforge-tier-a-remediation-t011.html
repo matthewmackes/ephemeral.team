@@ -1,0 +1,104 @@
+<h1 id="synthforge-t011-remediation-report-2026-02-24">SynthForge T011 Remediation Report (2026-02-24)</h1>
+<h2 id="scope">Scope</h2>
+<p>Remediate host-side real-time behavior after <code>T010</code> Tier A soak failure and re-qualify with the same SynthForge stress harness at locked settings:</p>
+<ul>
+<li><code>48kHz</code>, <code>64</code> buffer</li>
+<li>voice cycle <code>8/16/32/64</code></li>
+<li>strict gates: <code>xruns == 0</code>, peak jitter <code>&lt;= 0.2ms</code>, headroom <code>&gt;= 30%</code>, budget utilization <code>&lt;= 70%</code></li>
+</ul>
+<h2 id="remediation-actions-applied">Remediation Actions Applied</h2>
+<ol>
+<li>Host runtime pinning for soak process: <code>taskset -c 2,3</code> + <code>chrt -f 60</code>.</li>
+<li>PipeWire JACK wrapper comparison run: <code>pw-jack</code> (kept default JUCE ALSA selection in this host profile).</li>
+<li>JUCE callback timing hardening:<br>
+   - switched callback interval timing from <code>std::high_resolution_clock</code> to <code>std::steady_clock</code> in <code>JuceAudioIO</code>.</li>
+<li>JUCE recovery-thread lifecycle hardening in <code>JuceAudioIO</code>:<br>
+   - removed detached recovery-thread risk by introducing explicit shutdown gating and join behavior.</li>
+<li>Regression verification:<br>
+   - <code>pytest -q tests/test_juce_engine_audio_start_stability.py</code> (pass).</li>
+</ol>
+<h2 id="evidence-matrix">Evidence Matrix</h2>
+<table>
+<thead>
+<tr>
+<th>Run</th>
+<th style="text-align: right;">Duration</th>
+<th style="text-align: right;">Xruns</th>
+<th style="text-align: right;">Xruns/min</th>
+<th style="text-align: right;">Peak jitter (ms)</th>
+<th style="text-align: right;">Mean jitter (ms)</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Baseline <code>T010</code> (<code>synthforge-tier-a-soak-30m.json</code>)</td>
+<td style="text-align: right;">1800.197s</td>
+<td style="text-align: right;">2579</td>
+<td style="text-align: right;">85.96</td>
+<td style="text-align: right;">38.401</td>
+<td style="text-align: right;">0.827</td>
+<td>FAIL</td>
+</tr>
+<tr>
+<td>RT pinned (<code>synthforge-tier-a-soak-rtpin-5m.json</code>)</td>
+<td style="text-align: right;">300.164s</td>
+<td style="text-align: right;">231</td>
+<td style="text-align: right;">46.17</td>
+<td style="text-align: right;">23.971</td>
+<td style="text-align: right;">0.811</td>
+<td>FAIL</td>
+</tr>
+<tr>
+<td>RT pinned + <code>pw-jack</code> (<code>synthforge-tier-a-soak-rtpin-pwjack-5m.json</code>)</td>
+<td style="text-align: right;">300.165s</td>
+<td style="text-align: right;">223</td>
+<td style="text-align: right;">44.58</td>
+<td style="text-align: right;">23.252</td>
+<td style="text-align: right;">0.810</td>
+<td>FAIL</td>
+</tr>
+<tr>
+<td>RT pinned + steady-clock fix (<code>synthforge-tier-a-soak-rtpin-steadyclock-5m.json</code>)</td>
+<td style="text-align: right;">300.165s</td>
+<td style="text-align: right;">180</td>
+<td style="text-align: right;">35.98</td>
+<td style="text-align: right;">23.375</td>
+<td style="text-align: right;">0.812</td>
+<td>FAIL</td>
+</tr>
+<tr>
+<td>RT pinned + steady-clock extended (<code>synthforge-tier-a-soak-rtpin-steadyclock-10m.json</code>)</td>
+<td style="text-align: right;">600.184s</td>
+<td style="text-align: right;">24094</td>
+<td style="text-align: right;">2408.66</td>
+<td style="text-align: right;">27.252</td>
+<td style="text-align: right;">0.634</td>
+<td>FAIL</td>
+</tr>
+</tbody>
+</table>
+<h2 id="best-run-threshold-check-rt-pinned-steady-clock">Best-Run Threshold Check (RT pinned + steady-clock)</h2>
+<ul>
+<li>Xruns <code>&lt;= 0</code>: <strong>FAIL</strong> (<code>180</code>)</li>
+<li>Peak callback jitter <code>&lt;= 0.2ms</code>: <strong>FAIL</strong> (<code>23.375ms</code>)</li>
+<li>Min headroom <code>&gt;= 30%</code>: <strong>PASS</strong> (<code>58.74%</code>)</li>
+<li>Peak budget utilization <code>&lt;= 70%</code>: <strong>PASS</strong> (<code>41.31%</code>)</li>
+<li>Voice tracking target coverage: <strong>PASS</strong></li>
+</ul>
+<h2 id="additional-blocker-found">Additional Blocker Found</h2>
+<p>Forced JACK backend is currently unstable:</p>
+<pre><code class="language-bash">MAP2_AUDIO_PREFER_JACK=1 python3 -u /tmp/repro_jack_noshutdown.py
+</code></pre>
+<p>Observed outcome on this host:</p>
+<ul>
+<li>process exits with <code>SIGSEGV</code> (<code>RC=139</code>) shortly after <code>start_audio</code>.</li>
+</ul>
+<p>This requires separate callback-path crash triage before JACK can be considered production-ready for Tier A validation.</p>
+<h2 id="recommendation">Recommendation</h2>
+<p><strong>NO-GO for enterprise Tier A sign-off on this host</strong> at this time.</p>
+<p>Progress is real (xrun density reduced from <code>85.96/min</code> to <code>35.98/min</code> in best remediation run), but strict timing gates remain unmet and forced JACK is crashing. Proceed with:</p>
+<ol>
+<li><code>T012</code>: forced-JACK crash root-cause + regression hardening.</li>
+<li><code>T013</code>: privileged host RT tuning and full-duration (<code>&gt;=30m</code>) re-qualification outside unprivileged command-session limits.</li>
+</ol>

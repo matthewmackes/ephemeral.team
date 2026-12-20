@@ -1,0 +1,56 @@
+<h1 id="local-rag-document-workspace">Local RAG Document Workspace</h1>
+<p>The console includes a local retrieval workspace for grounding chat, eval, comparison, and Claude Code launch prompts against operator-selected project files. It is opt-in per request and stores only a local lexical index.</p>
+<h2 id="collections">Collections</h2>
+<p>Collections are stored in the configured <code>rag_config_file</code> path, defaulting to <code>.cache/local-rag.json</code>. A collection declares explicit include and exclude globs relative to the project root:</p>
+<pre><code class="language-json">{
+  &quot;schema_version&quot;: 1,
+  &quot;collections&quot;: [
+    {
+      &quot;id&quot;: &quot;project-docs&quot;,
+      &quot;name&quot;: &quot;Project Docs&quot;,
+      &quot;include&quot;: [&quot;README.md&quot;, &quot;GOVERNANCE.md&quot;, &quot;MAIN-WORKLIST.md&quot;, &quot;docs/**/*.md&quot;],
+      &quot;exclude&quot;: [],
+      &quot;max_file_bytes&quot;: 250000
+    }
+  ]
+}
+</code></pre>
+<p>The default collection indexes project documentation and worklist context. Operators can define additional collections through <code>POST /api/rag/config</code>, then index one collection with <code>POST /api/rag/index</code>.</p>
+<p>Supported file types are Markdown, text, JSON, Python, JavaScript, TypeScript, HTML, CSS, shell, YAML, and YML. Large files over <code>max_file_bytes</code> are skipped.</p>
+<h2 id="boundaries">Boundaries</h2>
+<p>Indexing is local by default. The service does not crawl outside the project root and always applies runtime-state and secret-oriented excludes before collection-specific rules. Built-in excludes include <code>.git</code>, <code>.cache</code>, build/dist folders, <code>frontend/node_modules</code>, <code>frontend/dist</code>, Python bytecode/cache directories, <code>.env</code>, and paths containing token, secret, or key.</p>
+<p>The index is stored in the configured <code>rag_index_file</code> path, defaulting to <code>.cache/local-rag-index.json</code>. Do not commit local RAG config or index files unless the collection intentionally contains only non-sensitive project documentation.</p>
+<h2 id="request-use">Request Use</h2>
+<p>Retrieval is enabled by adding a <code>retrieval</code> object:</p>
+<pre><code class="language-json">{
+  &quot;retrieval&quot;: {
+    &quot;enabled&quot;: true,
+    &quot;collection_id&quot;: &quot;project-docs&quot;,
+    &quot;query&quot;: &quot;gateway routing policy&quot;,
+    &quot;limit&quot;: 5
+  }
+}
+</code></pre>
+<p>For chat, eval, and comparison requests, matching snippets are inserted as a system message that asks the model to cite sources as <code>[path#chunk]</code>. For Claude Code launch prompts, the cited context is prepended to the generated prompt.</p>
+<p>If <code>query</code> is omitted, chat/eval retrieval uses the prompt or most recent user message. The UI exposes a Local retrieval toggle, collection field, optional query field, index action, and search preview in Chat advanced settings.</p>
+<h2 id="citations">Citations</h2>
+<p>Responses include retrieval metadata when grounding is enabled:</p>
+<pre><code class="language-json">{
+  &quot;retrieval&quot;: {
+    &quot;enabled&quot;: true,
+    &quot;query&quot;: &quot;gateway routing policy&quot;,
+    &quot;matches&quot;: [
+      {
+        &quot;collection_id&quot;: &quot;project-docs&quot;,
+        &quot;path&quot;: &quot;docs/gateway-routing.md&quot;,
+        &quot;chunk&quot;: 2,
+        &quot;score&quot;: 25,
+        &quot;text&quot;: &quot;...&quot;
+      }
+    ]
+  }
+}
+</code></pre>
+<p>The Chat response detail panel exposes this payload alongside routing, trace, cost, token, and streaming diagnostics.</p>
+<h2 id="limits">Limits</h2>
+<p>Retrieval is lexical rather than vector based. It is deterministic, dependency-free, and private, but it will miss semantic matches that do not share query terms. Use focused collection includes and explicit queries for best results.</p>

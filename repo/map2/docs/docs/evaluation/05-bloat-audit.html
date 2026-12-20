@@ -1,0 +1,192 @@
+<h1 id="map2-bloat-and-unnecessary-complexity-audit">MAP2 Bloat and Unnecessary Complexity Audit</h1>
+<p>Date: 2026-03-10<br>
+Worklist task: <code>T081-subE</code></p>
+<h2 id="executive-assessment">Executive assessment</h2>
+<p>MAP2 has crossed from "feature-rich" into "maintenance-heavy".</p>
+<p>The core problem is not just repository size. It is that too much of the codebase now serves secondary product ambitions, experimental surfaces, or overlapping operator experiences rather than the smallest strong version of MAP2's core value: a reliable headless real-time audio appliance.</p>
+<p>The bloat pattern appears in four forms:</p>
+<ol>
+<li>checkout/repository bloat</li>
+<li>monolithic hotspot files</li>
+<li>subsystem breadth that exceeds core product value</li>
+<li>dependency layering without a clear simplification policy</li>
+</ol>
+<h2 id="quantitative-snapshot">Quantitative snapshot</h2>
+<h3 id="lines-of-code-by-major-area">Lines of code by major area</h3>
+<ul>
+<li><code>app/routes</code>: <code>48,427</code> lines across <code>103</code> files</li>
+<li><code>app/services</code>: <code>99,228</code> lines across <code>227</code> files</li>
+<li><code>web/src/app/pages</code>: <code>20,288</code> lines across <code>38</code> files</li>
+<li><code>web/src/app/components</code>: <code>113,491</code> lines across <code>381</code> files</li>
+<li><code>juce-engine/Source</code>: <code>52,936</code> lines across <code>108</code> files</li>
+<li><code>docs</code>: <code>52,544</code> lines across <code>207</code> files</li>
+</ul>
+<h3 id="checkout-size-hotspots">Checkout size hotspots</h3>
+<ul>
+<li><code>juce-engine/build</code>: <code>1.6G</code></li>
+<li><code>juce-engine/build-asan</code>: <code>868M</code></li>
+<li><code>juce-engine/build-asan-clang</code>: <code>692M</code></li>
+<li><code>juce-engine/build-avdecc-test</code>: <code>681M</code></li>
+<li><code>juce-engine/build-check</code>: <code>384M</code></li>
+<li><code>node_modules</code>: <code>110M</code></li>
+<li><code>docs/fit-for-purpose-evidence</code>: <code>80M</code></li>
+<li><code>data/repair-backups</code>: <code>6.3M</code></li>
+</ul>
+<h3 id="large-hotspot-files">Large hotspot files</h3>
+<p>Source and app-owned hotspots from this pass include:</p>
+<ul>
+<li><code>tui/screens/chains_refactored.py</code>: <code>6092</code> lines</li>
+<li><code>juce-engine/Source/PythonBindings.cpp</code>: <code>5287</code> lines</li>
+<li><code>web/src/map2/api.ts</code>: <code>4743</code> lines</li>
+<li><code>juce-engine/Source/Map2AudioEngine.cpp</code>: <code>4252</code> lines</li>
+<li><code>app/services/backup_service.py</code>: <code>3855</code> lines</li>
+<li><code>app/routes/avb.py</code>: <code>3842</code> lines</li>
+<li><code>web/src/app/components/AvbRouting/components/TopBar/TopBar.tsx</code>: <code>3833</code> lines</li>
+<li><code>app/services/juce_engine_service.py</code>: <code>3409</code> lines</li>
+<li><code>web/src/app/pages/GridFlowPage.tsx</code>: <code>2712</code> lines</li>
+<li><code>app/services/avb/avb_router.py</code>: <code>2585</code> lines</li>
+<li><code>app/routes/system.py</code>: <code>2503</code> lines</li>
+</ul>
+<h2 id="what-is-not-bloat">What is not bloat</h2>
+<p>Not all large code is bad.</p>
+<p>The following are heavy, but justified or at least understandable:</p>
+<ul>
+<li>JUCE engine core and DSP code</li>
+<li>qualification evidence that proves real behavior</li>
+<li>automated tests for critical routing and AVB behavior</li>
+<li>vendor code that is intentionally embedded for a required dependency</li>
+</ul>
+<p>This audit is not arguing for indiscriminate deletion. It is arguing for a sharper boundary between core product weight and optional/peripheral weight.</p>
+<h2 id="specific-bloat-candidates">Specific bloat candidates</h2>
+<table>
+<thead>
+<tr>
+<th>Candidate</th>
+<th>Why it looks bloated</th>
+<th>Recommendation</th>
+<th>Estimated maintenance savings</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Tracked/generated build output (<code>juce-engine/build*</code>, <code>node_modules</code>, repair backups)</td>
+<td>Huge checkout cost with no product value in source control; already acknowledged in <code>T082-subD</code>.</td>
+<td>Remove from source repo and keep release/build artifacts out of the main tree.</td>
+<td>Very high: multi-GB clone/CI savings and less accidental commit churn.</td>
+</tr>
+<tr>
+<td>Asset scraper families (<code>app/services/ir_library/*</code>, <code>app/services/soundfont_library/*</code>)</td>
+<td><code>26</code> Python files dedicated to downloading third-party assets. Useful, but peripheral to the core appliance.</td>
+<td>Move to optional package/sidecar or sharply narrow the supported catalog.</td>
+<td>Medium-high: dozens of files and significant long-tail breakage risk removed from the core platform.</td>
+</tr>
+<tr>
+<td>AVB control-plane sprawl</td>
+<td><code>app/routes/avb.py</code> alone is <code>3842</code> lines; AVB UI also has very large component/test surfaces.</td>
+<td>Break into narrower route domains and hide lab-only flows behind explicit maturity flags.</td>
+<td>High: lower regression blast radius for one of the most complex subsystems.</td>
+</tr>
+<tr>
+<td>Monolithic operator pages</td>
+<td><code>GridFlowPage.tsx</code>, <code>EdirolUA1000Page.tsx</code>, <code>LCDPage.tsx</code>, <code>AboutPage.tsx</code>, and <code>MIDIPage.tsx</code> are all large enough to resist calm iteration.</td>
+<td>Split by workflow, not by visual section alone.</td>
+<td>Medium: smaller review surfaces and fewer accidental UX regressions.</td>
+</tr>
+<tr>
+<td>Overgrown service hubs</td>
+<td><code>backup_service.py</code>, <code>juce_engine_service.py</code>, <code>avb_router.py</code>, <code>mpx1_service.py</code>, <code>service_orchestrator.py</code> carry multiple responsibilities each.</td>
+<td>Split by domain boundary or narrow product scope.</td>
+<td>Medium: less cross-feature breakage and easier targeted testing.</td>
+</tr>
+<tr>
+<td>Visualization stack layering</td>
+<td>The frontend carries MUI/Emotion, Ariakit, Phosphor, Lucide, ReactFlow, Three.js, D3, Recharts, and Framer Motion.</td>
+<td>Standardize on fewer rendering/visualization paths.</td>
+<td>Medium: lower dependency churn, smaller builds, clearer UI conventions.</td>
+</tr>
+<tr>
+<td>Duplicate or weak-value UI surfaces</td>
+<td>3D Grid, duplicate hardware route usage, multiple broad system/status pages.</td>
+<td>Default-hide, merge, or remove surfaces that do not outperform the main workflow.</td>
+<td>Medium: clearer product and fewer screens to maintain.</td>
+</tr>
+<tr>
+<td>TUI/application overlap</td>
+<td>A large TUI surface plus a large web shell plus LCD/operator flows means three operator surfaces evolving in parallel.</td>
+<td>Define which workflows truly need all three surfaces and narrow the rest.</td>
+<td>Medium-high: less duplicated UX/support work.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="bloat-by-subsystem">Bloat by subsystem</h2>
+<h3 id="1-asset-acquisition-breadth-is-too-high-for-core-product-value">1. Asset acquisition breadth is too high for core product value</h3>
+<p>MAP2 currently ships many scrapers and download managers for IRs and soundfonts. This is convenient, but it is also classic maintenance bloat:</p>
+<ul>
+<li>third-party sites change</li>
+<li>scraping breaks silently</li>
+<li>legal/provenance expectations grow</li>
+<li>none of this directly improves the audio engine itself</li>
+</ul>
+<p>This is the clearest candidate to move out of the core platform or drastically narrow.</p>
+<h3 id="2-avb-is-both-strategically-important-and-structurally-bloated">2. AVB is both strategically important and structurally bloated</h3>
+<p>AVB is a legitimate differentiator for MAP2, so the answer is not removal.</p>
+<p>The answer is to stop letting one subsystem sprawl across:</p>
+<ul>
+<li>very large routes</li>
+<li>very large UI components</li>
+<li>broad tests</li>
+<li>complex qualification scaffolding</li>
+<li>deployment/runbook logic</li>
+</ul>
+<p>without stronger internal sub-boundaries.</p>
+<p>This is not dead weight. It is live strategic weight that needs decomposition.</p>
+<h3 id="3-the-frontend-has-too-many-giant-files-for-a-calm-product-team-to-live-with">3. The frontend has too many giant files for a calm product team to live with</h3>
+<p>The large pages and components are not merely "big files." They are signs that multiple workflows are being maintained inside single components because the product surface expanded faster than the interaction model was simplified.</p>
+<p>Examples from this pass:</p>
+<ul>
+<li><code>GridFlowPage.tsx</code> at <code>2712</code> lines</li>
+<li><code>EdirolUA1000Page.tsx</code> at <code>1902</code> lines</li>
+<li><code>LCDPage.tsx</code> at <code>1806</code> lines</li>
+<li><code>MIDIPage.tsx</code> at <code>1437</code> lines</li>
+<li><code>TopBar.tsx</code> in AVB routing at <code>3833</code> lines</li>
+</ul>
+<p>That is expensive UI weight.</p>
+<h3 id="4-backup-system-and-management-surfaces-are-heavier-than-the-core-story-needs">4. Backup, system, and management surfaces are heavier than the core story needs</h3>
+<p><code>backup_service.py</code> is one of the largest services in the backend. That may still be justified, but it is an example of a management feature becoming a subsystem in its own right. The same is true of broad <code>system.py</code> and <code>audio.py</code> route surfaces.</p>
+<p>This matters because MAP2 is supposed to be an audio appliance first. Support tooling is valuable, but it should not quietly become the dominant complexity center.</p>
+<h2 id="dead-weight-or-low-yield-patterns">Dead-weight or low-yield patterns</h2>
+<p>These are not always removable immediately, but they are the patterns I would challenge first.</p>
+<ol>
+<li>Experimental visualization surfaces that do not strengthen the main operator workflow</li>
+<li>Per-device pages that create parallel UX taxonomies instead of capability-based workflows</li>
+<li>Huge route files that aggregate unrelated controls because "they are both AVB" or "they are both system"</li>
+<li>Background helpers and managers that exist because the platform grew around them, not because they are a clean abstraction</li>
+<li>Dependency additions that solve one page's problem but widen the whole frontend stack</li>
+</ol>
+<h2 id="simplification-priorities">Simplification priorities</h2>
+<h3 id="priority-1-remove-non-source-weight-from-the-main-repo">Priority 1: Remove non-source weight from the main repo</h3>
+<p>This is already recognized in <code>T082-subD</code> and remains the fastest high-value win.</p>
+<h3 id="priority-2-narrow-optional-subsystems-out-of-the-default-product-slice">Priority 2: Narrow optional subsystems out of the default product slice</h3>
+<p>Best candidates:</p>
+<ul>
+<li>asset scrapers/download catalogs</li>
+<li>3D visualization paths</li>
+<li>duplicated hardware-specific navigation</li>
+</ul>
+<h3 id="priority-3-break-up-the-largest-routeservicepage-hotspots">Priority 3: Break up the largest route/service/page hotspots</h3>
+<p>Best candidates:</p>
+<ul>
+<li><code>app/routes/avb.py</code></li>
+<li><code>app/routes/system.py</code></li>
+<li><code>app/services/juce_engine_service.py</code></li>
+<li><code>web/src/app/pages/GridFlowPage.tsx</code></li>
+<li><code>web/src/app/components/AvbRouting/components/TopBar/TopBar.tsx</code></li>
+</ul>
+<h3 id="priority-4-reduce-dependency-overlap-in-the-web-app">Priority 4: Reduce dependency overlap in the web app</h3>
+<p>Aim for fewer visualization and UI stacks doing overlapping jobs.</p>
+<h2 id="final-verdict">Final verdict</h2>
+<p>MAP2's bloat is not random. It comes from success at adding capabilities without an equally strong rule for saying no.</p>
+<p>That has produced a platform that can demonstrate many ideas, but where the maintenance surface is larger than the current finished product slice.</p>
+<p>The most important bloat conclusion is:</p>
+<p><strong>MAP2 does not mainly need more code. It needs a harder boundary around what belongs in the core platform.</strong></p>
+<p>That boundary decision will save more time than another month of additive feature work.</p>

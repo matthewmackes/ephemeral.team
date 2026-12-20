@@ -1,0 +1,181 @@
+<h1 id="kdc-mesh-kde-connect-over-the-nebula-mesh-mesh-aware-phones">KDC-MESH — KDE Connect over the Nebula mesh (mesh-aware phones)</h1>
+<p>Operator-locked 2026-07-04 (16-Q <code>/plan</code> survey). Make the platform's KDE Connect<br>
+integration (the existing <code>crates/kdc/</code> subsystem + the <code>kdc_host</code> worker + the SEC-5<br>
+mesh-shunt) run <strong>over the Nebula overlay</strong> so a phone — running the <strong>Android Nebula<br>
+client + the KDE Connect app</strong> — is a <strong>full mesh member</strong> with access to <strong>all<br>
+services on all nodes</strong>, not tied to any one node.</p>
+<p>Three operator goals: <strong>A</strong> traffic travels the Nebula network; <strong>B</strong> all KDE Connect<br>
+features online; <strong>C</strong> mesh-aware — the phone reaches every node's services.</p>
+<h2 id="what-exists-today-grounding">What exists today (grounding)</h2>
+<ul>
+<li><code>crates/kdc/{mde-kdc-host, mde-kdc-proto}</code> — the host impl + wire protocol; RSA-4096<br>
+  device identity (H1), TOFU pairing + fingerprint-pin (SEC-4), a proptest'd codec.</li>
+<li><code>workers/kdc_host.rs</code> — binds <strong>TCP 1716</strong> on <strong>Workstation-rank</strong> nodes (LAN), pairing<br>
+  store, <code>LanTransport</code>; <code>kdc_outbound</code> drains ring/sms/clipboard/share/phone-hub over the LAN.</li>
+<li><strong>SEC-5 mesh-shunt</strong> — each peer publishes its paired phones to <code>&lt;root&gt;/kdc-phones/&lt;host&gt;.json</code>;<br>
+<code>run_host</code> collects neighbors' files → <code>SyntheticAnnounce</code> → injects into the roster the<br>
+  desktops read. So phone <em>rosters</em> already relay mesh-wide — the <strong>transport</strong> is still LAN.</li>
+<li><code>firewall_preset.rs</code> opens 1716 only where <code>kdc_host</code> runs (headless nodes keep it closed).</li>
+</ul>
+<h2 id="locked-decisions-16">Locked decisions (16)</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Area</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Phone on mesh</td>
+<td><strong>Full Nebula member</strong> — the Android Nebula client enrolls the phone as a real peer (overlay IP + signed cert); KDE Connect rides the overlay peer-to-peer.</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Discovery</td>
+<td><strong>Mesh roster → directed announce</strong> — reuse the mesh-shunt roster + peer directory; the phone learns every host's overlay IP, hosts directed-announce to the phone's overlay IP (no UDP broadcast, which Nebula doesn't carry).</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Transport</td>
+<td><strong>Nebula overlay ONLY</strong> — all KDC traffic rides the overlay always (encrypted E2E by Nebula, one code path); no LAN direct even when co-located.</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Pairing</td>
+<td><strong>Pair once, over the overlay</strong> — the SEC-4 TOFU + fingerprint-pin flow reaching a host by overlay IP.</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Identity</td>
+<td><strong>One mesh-wide identity, paired once</strong> — the phone is a single trusted device to the WHOLE mesh; every node recognizes it without re-pairing (the pairing record is shared mesh-wide).</td>
+</tr>
+<tr>
+<td>6</td>
+<td>Serving node</td>
+<td><strong>All nodes simultaneously</strong> — every node serves the phone at once (a phone notification appears on every desktop; clipboard syncs everywhere).</td>
+</tr>
+<tr>
+<td>7</td>
+<td>Any-node reach</td>
+<td><strong>Mesh service directory, pick the node</strong> — the phone can target ANY node's KDC services (files, run-commands) directly over the overlay via a mesh-wide service directory.</td>
+</tr>
+<tr>
+<td>8</td>
+<td>Presentation</td>
+<td><strong>One 'Mesh' device + a node picker</strong> — the mesh presents as a single "Construct Mesh" device for the follow-everywhere features, with drill-in to individual nodes for node-specific actions. <em>(See the Android-constraint note.)</em></td>
+</tr>
+<tr>
+<td>9</td>
+<td>Notifications</td>
+<td><strong>Bidirectional, mesh-wide</strong> — phone notifications appear on every desktop AND the mesh/system notify feed (CHAT-FIX-2) pushes to the phone; reply-from-desktop where supported.</td>
+</tr>
+<tr>
+<td>10</td>
+<td>Remote/media</td>
+<td><strong>Both</strong> — the phone is a touchpad + keyboard for the active desktop (remote input) AND controls media (play/pause/next/vol) + presenter on whichever node plays.</td>
+</tr>
+<tr>
+<td>11</td>
+<td>Files</td>
+<td><strong>Both directions, any node</strong> — send/receive (done) + browse the phone's FS from a desktop (SFTP) + browse any node's shared files from the phone (via the Q7 directory).</td>
+</tr>
+<tr>
+<td>12</td>
+<td>More features</td>
+<td><strong>All</strong> — typed Workloads lifecycle verbs across nodes (start/stop/reboot/etc. from the phone), battery + connectivity report, telephony (call/SMS alerts), find-my-devices (both ways).</td>
+</tr>
+<tr>
+<td>13</td>
+<td>Phone hub</td>
+<td><strong>A 'Phones' hub in the shell</strong> — lists paired phone(s), mesh identity, battery/signal, per-feature toggles, the file browser, the typed Workloads action editor, and pairing. Folds in the existing phone-hub/kdc pieces (§6).</td>
+</tr>
+<tr>
+<td>14</td>
+<td>Pairing UX</td>
+<td><strong>QR from the shell, pair-to-mesh</strong> — the hub shows a QR encoding the mesh enroll + a KDC pairing token; one phone scan enrolls onto Nebula AND pairs to the mesh.</td>
+</tr>
+<tr>
+<td>15</td>
+<td>Which nodes</td>
+<td><strong>Every node (universal, rank-0)</strong> — <code>kdc_host</code> runs on ALL nodes (lighthouses + headless included) so any-node + all-nodes-simultaneously actually work. Overlay-only transport means NO public port opens (it binds the overlay iface, not the public NIC).</td>
+</tr>
+<tr>
+<td>16</td>
+<td>Security</td>
+<td><strong>Pairing plus typed authorization</strong> — a paired, mesh-enrolled phone may request typed Workloads verbs, with explicit confirmation for destructive actions. Every action is recorded in the KDC hash-chained audit log (<code>events::append_event</code>).</td>
+</tr>
+</tbody>
+</table>
+<h2 id="the-android-side-constraint-key-architectural-note">The Android-side constraint (key architectural note)</h2>
+<p>The phone runs the <strong>stock</strong> Android Nebula client + the <strong>stock</strong> KDE Connect Android app<br>
+(both out of this repo). We control only the <strong>host/mesh side</strong>. Stock KDE Connect lists<br>
+each host as a separate device. So <strong>lock #8 ("one Mesh device")</strong> is realized host-side:<br>
+- Every node runs <code>kdc_host</code> sharing ONE mesh-wide pairing (#5/#15); to stock KDE Connect<br>
+  they appear as multiple devices that all trust the phone.<br>
+- A designated <strong>mesh endpoint</strong> (the follow-the-user node, else a stable primary)<br>
+  advertises as <strong>"Construct Mesh"</strong> — the single device the user interacts with for the<br>
+  follow-everywhere features (#6/#9/#10); a mackesd <strong>mesh-fanout</strong> relays its actions to<br>
+  all nodes and aggregates their responses. Node-specific actions (#7) target a node by<br>
+  its own overlay identity via the service directory / the desktop Phones hub.<br>
+- A first-class "one Mesh device" UX end-to-end would need a mesh-aware KDE Connect Android<br>
+  fork — <strong>out of scope v1</strong>; the host-side fanout gives the experience with stock apps.</p>
+<h2 id="architecture-hostmesh-side">Architecture (host/mesh side)</h2>
+<ul>
+<li><strong>Overlay transport</strong> (<code>crates/kdc/mde-kdc-host</code>): a new <code>OverlayTransport</code> replacing/<br>
+  beside <code>LanTransport</code> — bind the node's <strong>Nebula overlay IP</strong> on 1716, dial peers/phones<br>
+  by overlay IP; overlay-only (#3). The <code>kdc_outbound</code> drainer sends over it.</li>
+<li><strong>Directed discovery</strong> (<code>kdc_host</code> worker): consume the mesh-shunt roster + peer directory<br>
+  to learn the phone's overlay IP; directed-announce hosts↔phone (#2). No broadcast.</li>
+<li><strong>Mesh-wide pairing</strong> (<code>PairingStore</code> + a shared record): one pairing, replicated on the<br>
+  substrate so every node's <code>kdc_host</code> recognizes the phone (#5); QR encodes enroll + pair<br>
+  token (#14).</li>
+<li><strong>Universal role</strong> (<code>worker_role.rs</code>): <code>kdc_host</code> → <strong>rank 0</strong> (every node, #15); the<br>
+  firewall preset opens 1716 on the <strong>overlay iface only</strong>, never the public NIC.</li>
+<li><strong>Mesh service directory</strong>: each node publishes its KDC service set (files, run-commands,<br>
+  media) to the substrate; the phone (via the mesh endpoint) + the desktop hub browse it and<br>
+  target any node (#7).</li>
+<li><strong>Feature workers</strong> (complete the set, §7 each): bidirectional notifications wired into the<br>
+  CHAT-FIX-2 notify producer (#9); remote input via the shell's evdev/input injection (#10);<br>
+  media control via the media surface transport seam (#10); SFTP both ways (#11);<br>
+  typed Workloads lifecycle verbs (#12), never raw shell commands or provider-specific APIs;<br>
+  battery/connectivity/telephony/find-my-devices (#12) — all over the overlay transport, all<br>
+  audited (<code>events::append_event</code>, #16).</li>
+<li><strong>Phones hub surface</strong> (<code>mde-shell-egui</code>): the desktop-side management surface (#13).</li>
+</ul>
+<h2 id="acceptance-runtime-observable-per-task-in-the-worklist">Acceptance (runtime-observable; per-task in the worklist)</h2>
+<ul>
+<li>A phone running the Android Nebula client + KDE Connect, enrolled via the hub QR, pairs<br>
+  ONCE and is recognized by every node; all KDC traffic rides the overlay (verified: 1716<br>
+  bound on the overlay IP, nothing on the public NIC).</li>
+<li>A phone notification appears on every desktop; the mesh notify feed reaches the phone;<br>
+  clipboard/media/remote-input work follow-everywhere; the phone browses any node's files<br>
+  and requests a typed Workloads reboot on a chosen node.</li>
+<li><code>kdc_host</code> runs on every node (census rank-0); the public boundary stays default-deny<br>
+  (overlay-only bind — asserted).</li>
+<li>Every phone-triggered action lands in the hash-chained audit log.</li>
+</ul>
+<h2 id="risks">Risks</h2>
+<ul>
+<li><strong>Stock Android apps</strong> (above) — the "one Mesh device" is a host-side fanout, not a true<br>
+  single device; a fork is the only way to a fully-unified Android UX (out of scope).</li>
+<li><strong>All-nodes-simultaneously noise</strong> — a notification on every desktop can be duplicative;<br>
+  needs de-dup/coalescing so one phone notification isn't N desktop toasts unpleasantly.</li>
+<li><strong>Paired-phone blast radius</strong> (#16) — a paired phone can request Workloads lifecycle<br>
+  across the fleet, so typed authorization, destructive confirmation, and the audit log<br>
+  remain mandatory. A lost/stolen paired phone must be unpaired quickly and mesh-wide.</li>
+<li><strong>Overlay-only + big file transfers</strong> — SFTP/large shares over the overlay (no LAN<br>
+  shortcut) may be slower on the same segment; acceptable per #3, note it.</li>
+<li><strong>Mesh-wide pairing replication</strong> — the shared pairing record must converge before a new<br>
+  node trusts the phone; honest-gate a node that hasn't synced it yet.</li>
+</ul>
+<h2 id="out-of-scope-v1">Out of scope (v1)</h2>
+<ul>
+<li>A mesh-aware KDE Connect Android fork (stock apps + host fanout only).</li>
+<li>Provider-specific APIs or raw shell commands from the phone; all actions use typed<br>
+  Workloads verbs and the platform's authorization/confirmation path.</li>
+<li>Non-Nebula transports (overlay-only, #3).</li>
+</ul>
+<h2 id="tasks-docsworklistmd-kdc-mesh-1n">Tasks → <code>docs/WORKLIST.md</code> KDC-MESH-1..N.</h2>

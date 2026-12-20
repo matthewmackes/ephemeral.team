@@ -1,0 +1,67 @@
+<h1 id="map2-device-packs">MAP2 Device Packs</h1>
+<p>Canonical home for every supported audio interface, MIDI controller, HID device, and bulk USB device on the MAP2 Audio Platform.</p>
+<p><strong>Architecture:</strong> <a href="../docs/architecture/CONTROLLER_LAYER.md"><code>docs/architecture/CONTROLLER_LAYER.md</code></a> · <strong>Worklist anchor:</strong> <code>T2459</code> (T800-equivalent epic) · <strong>Schema reference:</strong> <a href="SCHEMA.md"><code>SCHEMA.md</code></a></p>
+<h2 id="directory-layout">Directory layout</h2>
+<pre><code>device-packs/
+├── README.md                    this file
+├── SCHEMA.md                    schema reference + worked examples
+├── _runtime/                    shared MAP2-authored JS libraries (AGPL-3.0-only)
+│   ├── map2-components.js       Button / Knob / Encoder / Deck / Component framework
+│   ├── common-hid-parser.js     HID packet parser library
+│   └── sysex-tags.js            shared MPX-1 / IntelFX name-tag helpers
+├── _schema/                     JSON Schema files (Draft-07)
+│   ├── pack.schema.yaml
+│   ├── audio-profile.schema.yaml
+│   ├── midi-profile.schema.yaml
+│   └── hid-profile.schema.yaml
+├── _mixx-imports/               GPLv2-or-later imports from upstream Mixxx
+│   ├── LICENSE.MIXX             upstream license + Mixxx authorship
+│   ├── MANIFEST.yaml            upstream commit hash + import date
+│   ├── _runtime/                GPLv2 versions of common-hid-packet-parser.js etc.
+│   └── res/controllers/         full mirror of upstream mixxx/res/controllers/
+├── _tests/
+│   └── fixture-pack/            synthetic pack used by validation tests
+└── &lt;vendor&gt;/                    one directory per vendor
+    ├── pack.yaml                vendor manifest
+    ├── shared/
+    │   ├── identifier_rules.yaml
+    │   ├── images/
+    │   └── overrides/           shared React override TSX components
+    ├── profiles/
+    │   ├── &lt;model&gt;.audio.yaml
+    │   ├── &lt;model&gt;.midi.yaml
+    │   └── &lt;model&gt;.hid.yaml
+    ├── scripts/
+    │   └── &lt;model&gt;-scripts.js
+    └── overrides/
+        └── &lt;Component&gt;.tsx       per-model React override
+</code></pre>
+<h2 id="hard-rules">Hard rules</h2>
+<ol>
+<li><strong><code>device-packs/</code> is shipped, not generated.</strong> Single repo, lockstep release with the platform. No submodules. No external pack registry.</li>
+<li><strong>A broken pack must never block backend boot.</strong> <code>ProfileRegistry.load_packs()</code> validates every YAML at startup; broken packs are logged and skipped, other packs still load.</li>
+<li><strong>Mixxx-imported files are read-only.</strong> The upstream Mixxx headers are preserved verbatim. Only the sidecar <code>&lt;file&gt;.MAP2.yaml</code> files are MAP2-mutable. CI test <code>tests/test_mixxx_imports_immutable.py</code> enforces this.</li>
+<li><strong>Override TSX components are subject to MAP2's Carbon conformance review</strong> per <code>docs/design/CARBON_CONTRIBUTION_REVIEW_CHECKLIST.md</code>. They build with the rest of the frontend via <code>npm --prefix web run build</code>.</li>
+<li><strong>Fast-path C++ bindings are per-control opt-in only.</strong> A <code>fast_path: true</code> row in YAML is wired in C++ inside <code>Map2MidiController::dispatch()</code> directly to the engine target, bypassing the IPC round-trip and QuickJS execution. Arbitrary JS cannot be promoted to fast path.</li>
+</ol>
+<h2 id="authoring-a-new-pack">Authoring a new pack</h2>
+<ol>
+<li>Create <code>device-packs/&lt;vendor&gt;/pack.yaml</code> following <a href="_schema/pack.schema.yaml"><code>_schema/pack.schema.yaml</code></a>.</li>
+<li>Add audio/MIDI/HID profile YAML files under <code>device-packs/&lt;vendor&gt;/profiles/</code> for each supported model, matching the schemas under <a href="_schema/"><code>_schema/</code></a>.</li>
+<li>(Optional) Add JS scripts under <code>device-packs/&lt;vendor&gt;/scripts/</code> for stateful logic.</li>
+<li>(Optional) Add Carbon-conformant React override components under <code>device-packs/&lt;vendor&gt;/overrides/</code> for vendor-specific UX.</li>
+<li>Run <code>pytest tests/test_device_packs_schema.py</code> — every YAML must validate.</li>
+<li>Run <code>npm --prefix web run typecheck</code> — every override TSX must compile.</li>
+</ol>
+<h2 id="authoring-a-new-mapping-binding-hardware-to-map2-actions">Authoring a new mapping (binding hardware to MAP2 actions)</h2>
+<p>The <strong>primary</strong> authoring surface is the Carbon node-graph editor at <code>/devices/&lt;id&gt;/mappings</code> (T2459-C4). Hand-editing YAML is supported but the GUI is the recommended path. The GUI supports both YAML+JS export (for native packs) and Mixxx XML+JS export (for upstream Mixxx-format compatibility).</p>
+<h2 id="mixxx-interoperability">Mixxx interoperability</h2>
+<p>MAP2 reads and writes upstream Mixxx XML+JS mapping format. The full upstream <code>mixxx/res/controllers/</code> corpus is mirrored under <code>_mixx-imports/</code> with original copyright headers preserved.</p>
+<p>Mixxx <code>[ChannelN]</code> decks have no direct MAP2 equivalent — when an operator imports a Mixxx mapping, a one-time wizard maps each <code>[ChannelN]</code> to a MAP2 chain. The choices persist in the sidecar <code>&lt;file&gt;.MAP2.yaml</code>. Mixxx bindings touching features MAP2 doesn't have (scratch on a beatgrid, AutoDJ, sampler) <strong>fail soft</strong> — logged warning, binding skipped, hardware control still works for the bindings that do map.</p>
+<h2 id="license-posture">License posture</h2>
+<ul>
+<li>Pack-original content (overrides, scripts, MAP2-authored profiles): <strong>AGPL-3.0-only</strong> (matches MAP2 root license).</li>
+<li><code>_mixx-imports/</code>: <strong>GPLv2-or-later</strong> (preserved from upstream Mixxx). License-compatible with MAP2's AGPL-3.0-only via the GPLv2-or-later → GPLv3 → AGPLv3 upward chain.</li>
+<li>License attribution is non-negotiable. Edits to Mixxx-attributed files are forbidden by CI.</li>
+</ul>
+<p>See <a href="../docs/architecture/CONTROLLER_LAYER.md"><code>docs/architecture/CONTROLLER_LAYER.md</code></a> §6 for the full posture.</p>

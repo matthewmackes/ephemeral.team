@@ -1,0 +1,28 @@
+<h1 id="wl-func-021-reconnect-zero-delay-guard-2026-08-07">WL-FUNC-021 — reconnect zero-delay guard (2026-08-07)</h1>
+<h2 id="finding">Finding</h2>
+<p><code>backoff_delay_secs</code> accepted a zero retry base or cap and returned a<br>
+zero-second delay. A caller with that malformed budget could issue duplicate<br>
+provider retries in a tight loop, defeating the reconnect CPU bound. The<br>
+primitive now normalizes either zero input to a one-second floor while keeping<br>
+the normal production schedule unchanged.</p>
+<h2 id="change">Change</h2>
+<ul>
+<li><code>crates/services/mde-musicd/src/reconnect.rs</code></li>
+<li>added <code>MIN_RETRY_DELAY_SECS = 1</code>;</li>
+<li>normalized zero base/cap values before exponential calculation;</li>
+<li>added regression coverage that every zero-budget attempt remains delayed.</li>
+</ul>
+<p>The existing finite reconnect connect/request timeout constants and recovery<br>
+behavior were preserved. No worklist or unrelated source file was edited.</p>
+<h2 id="verification">Verification</h2>
+<p>Farm <code>.50</code>, slot <code>music-reconnect-zero-delay-r1</code>:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.50 MCNF_BUILD_SLOT=music-reconnect-zero-delay-r1 \
+  install-helpers/xcp-build.sh cargo test -p mde-musicd reconnect --locked -- --nocapture
+</code></pre>
+<p>Result: <strong>9 passed, 0 failed</strong>, including the zero-budget guard, bounded<br>
+stalled-provider timeout, interruptible retry budget, and mid-stream audible<br>
+offset recovery tests.</p>
+<h2 id="blockers">Blockers</h2>
+<p>No farm blocker. Live Dell provider-loss interruption and hardware/audio<br>
+continuity remain outside this source-only, non-destructive gate because the<br>
+authorized Dell endpoints are unavailable.</p>

@@ -1,0 +1,75 @@
+<h1 id="t2482-p12-iter-69-host-process-dispatch-latency-for-the-iter-64-envelopes">T2482-P1.2 (iter 69) — host-process dispatch latency for the iter-64 envelopes</h1>
+<p><strong>Date:</strong> 2026-05-01 (iter 69)<br>
+<strong>Host:</strong> bench Linux (Fedora 43, kernel 6.18.5-200.fc43)<br>
+<strong>Binary:</strong> <code>juce-engine/build/map2-controller-host</code> v0.1<br>
+<strong>Method:</strong> Python <code>time.monotonic_ns()</code> around <code>MidiHostClient</code>-shape IPC round-trips. 100 samples per measurement after warmup. 40 ms inter-call sleep so the daemon's single-accept main loop reclaims the previous connection (same constraint documented in iter 50's latency floor measurement).</p>
+<hr>
+<h2 id="what-this-measures">What this measures</h2>
+<p>The iter-50 latency floor measurement covered the existing IPC paths<br>
+(<code>is_daemon_available</code> p99 = 130 µs; <code>send_short_message</code> p99 = 193 µs;<br>
+<code>list_ports</code> p99 = 24 ms). Iter 69 adds the same measurement for the <strong>3<br>
+new lifecycle envelopes</strong> that landed in iter 64 / 67:</p>
+<table>
+<thead>
+<tr>
+<th>Path</th>
+<th>p50</th>
+<th>p95</th>
+<th>p99</th>
+<th>Compared to iter 50</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>mapping_deactivate</code></td>
+<td>4.7 ms</td>
+<td>6.0 ms</td>
+<td><strong>22.5 ms</strong></td>
+<td>within iter-50 <code>list_ports</code> p99 envelope</td>
+</tr>
+<tr>
+<td><code>mapping_activate</code> (empty)</td>
+<td>4.7 ms</td>
+<td>7.7 ms</td>
+<td><strong>22.6 ms</strong></td>
+<td>same</td>
+</tr>
+<tr>
+<td><code>mapping_reload</code> (empty)</td>
+<td>4.7 ms</td>
+<td>8.9 ms</td>
+<td><strong>13.4 ms</strong></td>
+<td>same</td>
+</tr>
+</tbody>
+</table>
+<p>All three converge around the <strong>daemon's main-loop poll cycle</strong> (~5 ms<br>
+p50), exactly as iter 50 found for <code>list_ports</code>. The three new envelopes<br>
+do NOT add measurable latency above the existing dispatcher's baseline.</p>
+<p>The p99 outliers (13–22 ms) are the same accept-loop scheduling artifact<br>
+documented in iter 50; production hot-path consumers should use<br>
+fire-and-forget paths (<code>send_short_message</code>, <code>send_sysex</code>) to avoid the<br>
+full round-trip cost.</p>
+<h2 id="what-this-does-not-measure-still-deferred">What this does NOT measure (still deferred)</h2>
+<p>The iter-50 design doc's "p99 &lt; 100 µs end-to-end" DoD gate requires<br>
+measuring the <strong>audio-thread engine-side</strong> path: libremidi callback →<br>
+shm event ring write (host producer) → shm read (engine consumer<br>
+inside the JUCE audio callback) → MidiBindingApplier dispatch.</p>
+<p>Per the iter-61 P1.2 reality audit:</p>
+<blockquote>
+<p>Gap B (libremidi → MappingEngine end-to-end): PARTIALLY WIRED — shm<br>
+ring producer side done, no consumer pulls events through the<br>
+mapping engine. Biggest remaining gap.</p>
+</blockquote>
+<p>Without the consumer side wired, there is <strong>no audio-thread to measure<br>
+the latency of</strong>. The producer side (libremidi → shm ring write) is<br>
+already in place but lands in a ring no one reads. SHIP loop 8 (iters<br>
+71-74) closes this gap; the engine-side measurement repeats post-Gap-B<br>
+with the iter-69 script extended to drive shm-ring-end-to-end traffic.</p>
+<h2 id="cross-references">Cross-references</h2>
+<ul>
+<li>Raw measurement JSON: <code>T2482_P1_2_DISPATCH_LATENCY.json</code> (this dir)</li>
+<li>Iter 50 latency floor: <code>../20260430/T2482_P1_1_LATENCY_FLOOR.md</code></li>
+<li>Iter 61 P1.2 reality audit: <code>../../architecture/T2482_P1_2_REALITY_AUDIT.md</code></li>
+<li>Measurement script: <code>scripts/measure_p1_2_dispatch_latency.py</code></li>
+</ul>

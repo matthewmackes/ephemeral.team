@@ -1,0 +1,44 @@
+<h1 id="wl-func-016-drm-paste-ownership-boundary-2026-08-09">WL-FUNC-016 DRM paste ownership boundary — 2026-08-09</h1>
+<p>Base revision: <code>ee5f356794f2042edef13fec663a709b1be68291</code>.</p>
+<h2 id="production-audit-and-correction">Production audit and correction</h2>
+<p>The production path is <code>mde-shell-egui::Shell::render</code> setting the focused<br>
+surface through <code>set_drm_clipboard_owner</code>, followed by<br>
+<code>run_drm_with_clipboard_and_display1</code> consuming that marker in the sole direct<br>
+DRM/libinput loop. The loop owns one <code>LocalClipboardAuthority</code>; the injected<br>
+client only polls and publishes completed provider work.</p>
+<p>The existing authority admits at most <code>MAX_CLIPBOARD_OFFERS</code>, validates each<br>
+canonical Clipboard V2 MIME payload, keeps only one current offer, invalidates<br>
+its generation on focus/app changes, and maps Ctrl+X/C/V to egui cut, copy, and<br>
+exact plain-text paste events. Rich MIME order remains intact in the provider<br>
+when egui consumes the plain-text representation.</p>
+<p>The missing production boundary was an unleased asynchronous Ctrl+V request.<br>
+An unavailable provider kept the DRM loop waking every 10 ms indefinitely, and<br>
+a focus/app switch could let the original request complete into the newly<br>
+focused surface. The direct runner now expires a request after one second and<br>
+cancels it whenever clipboard focus changes or is released. Provider methods<br>
+remain nonblocking, expiry emits no fabricated paste event, and an app switch<br>
+does not discard the explicit-copy rich MIME offer from the global provider; a<br>
+new app must issue its own Ctrl+V.</p>
+<h2 id="focused-farm-verification">Focused farm verification</h2>
+<p>Farm target: XEN-194 build VM <code>mcnf-build-xen-194</code> (<code>172.20.0.170</code>), slot<br>
+<code>func016-drm-runtime-r10</code>.</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.170 MCNF_BUILD_SLOT=func016-drm-runtime-r10 \
+  install-helpers/xcp-build.sh cargo test -p mde-egui --features drm drm_clipboard_ -- --nocapture
+
+12 passed; 0 failed; 0 ignored; 315 filtered out
+</code></pre>
+<p>The focused set includes the new app-switch/generation test and the unavailable<br>
+provider expiry/no-spin test, alongside existing cut/copy/paste, provider poll,<br>
+clear, normalization, output bound, and no-fabrication checks. Exact-file<br>
+<code>cargo fmt --check</code> and <code>git diff --check</code> passed.</p>
+<p>Source hashes after verification:</p>
+<pre><code class="language-text">374deab6cad5e6d3a17144b307a5d2b11536037aa680dee55492cab689900b38  crates/shared/mde-egui/src/drm.rs
+b3125e5ca4d7d68a98477ce7e3e5fa6f22aa266a8e432e1efb384ed4958b8dc4  crates/shared/mde-egui/src/clipboard.rs
+</code></pre>
+<h2 id="live-seat-blocker">Live-seat blocker</h2>
+<p>The <code>.170</code> farm VM exposes a virtual QEMU DRM/input seat, not a physical<br>
+Workstation seat; the <code>mm</code> test user cannot read its input devices. This gate<br>
+therefore proves the production-reachable state machine and DRM-feature build,<br>
+not physical focus switching or native selection ownership. Live direct-seat<br>
+copy/cut/paste across local apps and the five-seat cleanup proof remain required<br>
+before WL-FUNC-016 can close.</p>

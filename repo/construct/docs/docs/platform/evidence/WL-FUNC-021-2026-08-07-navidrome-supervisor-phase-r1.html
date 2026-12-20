@@ -1,0 +1,32 @@
+<h1 id="wl-func-021-navidrome-supervisor-startup-phase-audit-2026-08-07">WL-FUNC-021 — Navidrome supervisor startup-phase audit (2026-08-07)</h1>
+<h2 id="finding">Finding</h2>
+<p><code>navidrome_supervisor</code> had no persistent state-file write to suppress. Its<br>
+first 30-second pass nevertheless synchronously invoked <code>systemctl</code> for the<br>
+unit-active and unit-installed checks, so media-capable seats starting one<br>
+daemon generation could reach that probe boundary together.</p>
+<h2 id="change">Change</h2>
+<p><code>NavidromeSupervisor</code> now reads the local <code>/etc/hostname</code> and derives a stable<br>
+FNV-1a startup phase bounded to 1.5 seconds. The first probe runs after<br>
+<code>tick - phase</code>, never later than the previous 30-second deadline; subsequent<br>
+30-second cadence and all restart/reprovision decisions are unchanged. The<br>
+startup delay is shutdown-aware, and an unavailable hostname preserves the<br>
+legacy immediate phase.</p>
+<h2 id="farm-verification">Farm verification</h2>
+<p>The first focused lane on <code>.90</code> reached compilation but stopped with<br>
+<code>No space left on device</code>; this was an infrastructure failure, not a test<br>
+failure. The same real focused gate was rerouted to the warmed BigBoy VM<br>
+(<code>172.20.0.130</code>) and passed:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.130 MCNF_BUILD_SLOT=cpu-mitigation-release-r4 \
+  install-helpers/xcp-build.sh cargo test -p mackesd navidrome_supervisor \
+  --features async-services --locked -- --nocapture
+</code></pre>
+<p>Result: <strong>2 passed, 0 failed, 0 ignored; 4,413 filtered out</strong> in<br>
+<code>mackesd_core</code>, with all other filtered test targets also passing. The new<br>
+regression covers deterministic identity mapping, the 1.5-second bound, the<br>
+preserved first-pass deadline, the short-interval bound, and the empty-host<br>
+fallback; the existing supervisor decision matrix also passed.</p>
+<h2 id="scope-and-remaining-proof">Scope and remaining proof</h2>
+<p>Changed files for this audit are this evidence record and<br>
+<code>crates/mesh/mackesd/src/workers/navidrome_supervisor.rs</code>; the active worklist<br>
+was not edited. Live multi-seat CPU acceptance still requires reachable Dell<br>
+seats and an installed package containing this worker change.</p>

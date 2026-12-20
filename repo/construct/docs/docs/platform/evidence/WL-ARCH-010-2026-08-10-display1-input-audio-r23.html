@@ -1,0 +1,64 @@
+<h1 id="wl-arch-010-lease-bound-display1-input-and-local-vm-audio">WL-ARCH-010 — lease-bound Display1 input and local VM audio</h1>
+<p>Date: 2026-08-10</p>
+<p>Input implementation revision: <code>458cbd31</code> (<code>add lease-bound Display1 guest input</code>)</p>
+<h2 id="delivered-boundary">Delivered boundary</h2>
+<p>The DRM owner now routes guest input only after a native frame has completed<br>
+KMS presentation and a pointer press has explicitly focused that frame. The<br>
+shell sends bounded <code>SOCK_SEQPACKET</code> input envelopes carrying the exact<br>
+Workload lease, workload ID, generation, and a strictly increasing sequence.<br>
+The daemon rejects ancillary descriptors, stale or mismatched identity,<br>
+replay/regression, unsupported keys/buttons, out-of-frame pointer coordinates,<br>
+and input before a retained scanout.</p>
+<p>Super/meta, media keys, and Escape remain host-only. The retained QEMU<br>
+Display1 control connection exposes only the advertised Keyboard and Mouse<br>
+interfaces. Every successful key/button press is retained daemon-side and is<br>
+released on the matching edge, focus loss, relay replacement, disconnect,<br>
+lease expiry/revocation, QEMU loss, or shutdown. Failed QEMU releases remain<br>
+held and retry behind a bounded D-Bus timeout; fresh input cannot overtake<br>
+that cleanup.</p>
+<p>The reconciler's VM definition no longer asks system QEMU to discover a<br>
+nonexistent per-user native PipeWire socket. It uses the packaged,<br>
+localhost-only PipeWire-Pulse endpoint at <code>127.0.0.1:4713</code>, with separate<br>
+capture and playback streams named from the escaped Workload domain. VM start,<br>
+restart-start, and migration-start now refuse with actionable retry state when<br>
+that endpoint is unreachable.</p>
+<h2 id="farm-verification">Farm verification</h2>
+<ul>
+<li>BigBoy <code>.130</code>, slot <code>arch010-s6-input-daemon</code>:<br>
+<code>cargo test -p mackesd --features async-services --lib display1 -- --nocapture</code><br>
+  passed 21 tests after the exact sequence replay/regression seam was added.</li>
+<li>Machine 196, slot <code>arch010-s6-input-shell</code>:<br>
+<code>cargo test -p mde-shell-egui --features drm display1_client::tests -- --nocapture</code><br>
+  passed 10 tests.</li>
+<li>The worker's focused DRM Display1 run passed 5 tests; exact rustfmt and<br>
+<code>git diff --check</code> passed.</li>
+<li>Machine 194 build VM <code>.170</code>, slot <code>arch010-s6-input-drm</code>:<br>
+<code>cargo test -p mde-egui --features drm display1_absolute_pointer_uses_bounded_console_pixels --locked -- --nocapture</code><br>
+  passed 1 test. An earlier zero-test <code>--exact</code> invocation was rejected and is<br>
+  not evidence.</li>
+<li>KVM-XCP1 build VM <code>.90</code>, slot <code>workload-audio-r23</code>:<br>
+<code>cargo test -p mackesd --features async-services --lib workers::workload_vm::tests::definition_uses_display1_and_escapes_untrusted_fields --locked -- --exact --nocapture</code><br>
+  passed 1 test. The same warmed slot then ran<br>
+<code>workers::workload_compute::tests::vm_start_requires_a_reachable_local_audio_endpoint</code><br>
+  with <code>--exact</code>; 1 test passed and proved both reachable admission and<br>
+  actionable refusal of a closed endpoint.</li>
+</ul>
+<h2 id="live-audio-baseline">Live audio baseline</h2>
+<p>Read-only inspection found Dell and seat 15 running <code>browser-vm</code> with the<br>
+same proven libvirt contract now used by Workloads: virtio sound, a<br>
+<code>pulseaudio</code> backend at <code>tcp:127.0.0.1:4713</code>, and separate capture/playback<br>
+streams. On Dell, seat 15, and T480,<br>
+<code>mcnf-qemu-pulse-endpoint.service</code> was active and its installed <code>--health</code><br>
+probe reported <code>healthy user=mm address=127.0.0.1 port=4713</code>.</p>
+<h2 id="source-binding">Source binding</h2>
+<pre><code class="language-text">display1_client.rs  5847c813316cc36f5efe85a072a7951bc4e47675447c873005c3fc078001c06e
+display1_broker.rs  c461c0cd88c78a4ed18db6048545242b3bb6b8e7d42f23879303f15515199abf
+workload_compute.rs 77fcd99e12cc9bd9b1cc799138f53b1041e0cfede3e500ec75543fa716bc0c17
+workload_vm.rs      806257d0c1fe3857ddf0207808b85964d12ed762106676db04ed903cafc51814
+drm.rs              ee7458af8d03861c66663097ee3ebf15dbb486cda136037119e7ed3719705ddf
+</code></pre>
+<h2 id="remaining-limitation">Remaining limitation</h2>
+<p>No physical-seat test injected keyboard, pointer, or PCM through a newly<br>
+created typed Workload VM in this slice. Native first-frame/input/audio and<br>
+device-loss proof on real QEMU/KMS hardware therefore remains required before<br>
+ARCH-010 S6 or S8 can close.</p>

@@ -1,0 +1,203 @@
+<h1 id="router-control-per-node-vyatta-cli-routerfirewall-discovery-control">Router Control — per-node Vyatta-CLI router/firewall discovery + control</h1>
+<blockquote>
+<p><strong>HISTORICAL / SUPERSEDED IN PART (2026-07-19):</strong> the router-control feature lives on, but this doc's GUI is the retired <code>mde-workbench</code> Router panel. The live desktop is the egui-native, DRM-native shell <code>mde-shell-egui</code> — see <a href="quasar-vdi-desktop.md"><code>quasar-vdi-desktop.md</code></a>. Read the <code>mde-workbench</code> GUI references below as historical.</p>
+</blockquote>
+<p><strong>Status:</strong> Locked (survey 2026-06-27). <strong>Scope:</strong> generalize the single<br>
+hardcoded EdgeRouter integration into a <strong>per-node, auto-discovered Vyatta-CLI<br>
+router/firewall control plane</strong>. <strong>Master rule (§0):</strong> Secure, Simple,<br>
+No-Fixed-Center Workgroup — discovery + control run per-node, creds live in the<br>
+replicated mesh secret store, no central router-controller.</p>
+<h2 id="1-problem">1. Problem</h2>
+<p>Each node may sit behind its own router/firewall it can leverage. Today MCNF<br>
+controls exactly <strong>one</strong> appliance: the EdgeRouter at a hardcoded <code>172.20.0.1</code>,<br>
+via <code>infra/tofu/edgeos/</code> (Vyatta CLI over SSH: <code>configure/set/delete/commit/save</code>,<br>
+creds in <code>/root/.mcnf-ubnt-cred</code>) plus a single <code>MCNF_UNIFI_HOST</code> + <code>unifi-cred</code><br>
+in <code>datacenter_orchestrator</code> (<code>gateway-status</code>/<code>gateway-dhcp</code>/<code>gateway-reboot</code>).<br>
+There is <strong>no auto-discovery</strong> of a node's default-route appliance and <strong>no VyOS<br>
+support</strong>.</p>
+<p>This epic makes every node:<br>
+- <strong>(A)</strong> find its default-route appliance (+ enumerate LAN management appliances),<br>
+- <strong>(B)</strong> fingerprint it as a Vyatta-CLI router (EdgeRouter/EdgeOS or VyOS) and<br>
+  match a stored credential, and<br>
+- <strong>(C)</strong> surface its controls in a dedicated Router panel,</p>
+<p>reusing the existing <code>edgeos</code> tofu pattern (Vyatta CLI over SSH) as the engine.</p>
+<h2 id="2-locks-survey-re-ask-confirmed">2. Locks (survey + re-ask confirmed)</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Discovery source</td>
+<td>Default-route hop <strong>+ all LAN management appliances</strong> (reuse <code>netassess::parse_default_gateway</code> + <code>surrounding_hosts</code>)</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Where it runs</td>
+<td><strong>Per-node, locally</strong> (always-on, not leader-gated)</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Multi-homed</td>
+<td>Manage the <strong>lowest-metric default route</strong> as primary</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Unknown / no creds</td>
+<td>Surface <strong>read-only</strong> with a <strong>"needs credentials"</strong> prompt; never guess</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Fingerprint</td>
+<td><strong>Layered</strong>: passive (MAC-OUI + SSH banner) → credentialed <code>show version</code></td>
+</tr>
+<tr>
+<td>6</td>
+<td>Vendor scope</td>
+<td><strong>EdgeRouter / Vyatta-CLI only</strong> — one adapter (VyOS rides the same CLI). No UniFi-OS, no REST APIs</td>
+</tr>
+<tr>
+<td>7</td>
+<td>EdgeOS vs VyOS</td>
+<td><strong>Post-login <code>show version</code></strong> ("EdgeOS"/"UBNT" vs "VyOS")</td>
+</tr>
+<tr>
+<td>8</td>
+<td>UniFi-OS</td>
+<td><strong>Out of scope</strong></td>
+</tr>
+<tr>
+<td>9</td>
+<td>Cred keying</td>
+<td><strong>Per-appliance <code>router/&lt;id&gt;</code></strong> in the age-encrypted mesh secret store</td>
+</tr>
+<tr>
+<td>10</td>
+<td>Cred id</td>
+<td><strong>Gateway MAC</strong> (hardware-stable, from ARP/<code>ip neigh</code>)</td>
+</tr>
+<tr>
+<td>11</td>
+<td>Discovery → tofu</td>
+<td>Discovery writes a <strong>per-node tfvars</strong> (<code>edgeos_host</code> + cred-ref)</td>
+</tr>
+<tr>
+<td>12</td>
+<td>Tofu state</td>
+<td><strong>Per-appliance http backend</strong> <code>state/router/&lt;id&gt;</code> (mirrors xen-xapi/zone1-do)</td>
+</tr>
+<tr>
+<td>13</td>
+<td>Control surfaces</td>
+<td>Interfaces+status (read), DHCP (exists), <strong>Firewall</strong>, <strong>Port-forward/NAT</strong>, <strong>VPN endpoint</strong>, <strong>Reboot</strong></td>
+</tr>
+<tr>
+<td>14</td>
+<td>GUI</td>
+<td><strong>New dedicated Router panel</strong> (mde-workbench, under Fleet)</td>
+</tr>
+<tr>
+<td>15</td>
+<td>Mutation safety</td>
+<td><strong>Vyatta <code>commit-confirm</code></strong> auto-rollback + typed-confirm + hash-chain audit</td>
+</tr>
+<tr>
+<td>16</td>
+<td>Rollout</td>
+<td><strong>Read slice first</strong> (discover→fingerprint→cred-match→read), mutations fast-follow</td>
+</tr>
+</tbody>
+</table>
+<h2 id="3-architecture">3. Architecture</h2>
+<h3 id="a-discovery-per-node-in-mackesd">A. Discovery (per-node, in mackesd)</h3>
+<p>A per-node <code>router_discovery</code> source (always-on, in <code>datacenter_orchestrator</code><br>
+or a sibling worker) that each tick:<br>
+1. Reads the <strong>lowest-metric default route</strong> via <code>netassess::parse_default_gateway</code><br>
+   (<code>ip route show default</code>) → the primary appliance IP.<br>
+2. Enumerates <strong>LAN management appliances</strong> from <code>surrounding_hosts</code> (hosts typed<br>
+<code>HostType::Router</code> by MAC-OUI / HTTP banner / nmap).<br>
+3. Resolves each appliance's <strong>MAC</strong> (ARP/<code>ip neigh</code>) → the stable <code>&lt;id&gt;</code>.<br>
+4. Emits candidates into the <strong>router-registry</strong> (below), marked <code>managed</code> only<br>
+   when a <code>router/&lt;mac&gt;</code> cred exists; otherwise <code>unmanaged</code> + <code>needs-creds</code>.</p>
+<h3 id="b-fingerprint-layered">B. Fingerprint (layered)</h3>
+<ul>
+<li><strong>Passive:</strong> MAC-OUI (Ubiquiti…) + SSH banner — cheap, reuses <code>surrounding_hosts</code>.</li>
+<li><strong>Active (when a cred exists):</strong> SSH in over the Vyatta CLI and run<br>
+<code>show version</code> → classify <code>EdgeOS</code> vs <code>VyOS</code>. Vendor family = <strong>Vyatta-CLI only</strong>;<br>
+  anything else is surfaced <code>unmanaged/unknown-vendor</code>.</li>
+</ul>
+<h3 id="c-credentials">C. Credentials</h3>
+<ul>
+<li>Per-appliance, <strong><code>router/&lt;mac&gt;</code></strong> in the mesh secret store (the <code>mcnf-secret.sh</code><br>
+  / <code>secret_store</code> path that already does <code>xcp/&lt;host&gt;</code>, <code>vpn/&lt;if&gt;</code>). Generalizes<br>
+<code>/root/.mcnf-ubnt-cred</code>/<code>unifi-cred</code>.</li>
+<li><strong>Operator-sealed only</strong> (GUI cred form or <code>mackesd secret put router/&lt;mac&gt;</code>);<br>
+  the agent never invents creds (matches the live <code>unifi-cred</code> flow).</li>
+<li>Cred body reuses the EdgeOS shape (<code>user:pass</code>, default user <code>ubnt</code>/<code>vyos</code>),<br>
+  consumed exactly like the <code>edgeos</code> tofu <code>cred_file</code> (<code>sshpass -f</code>, never argv).</li>
+</ul>
+<h3 id="c-control-the-router-panel-tofu-engine">C′. Control (the Router panel + tofu engine)</h3>
+<ul>
+<li><strong>New <code>router</code> panel</strong> in <code>mde-workbench</code> (wired app.rs/model.rs/panels/mod.rs,<br>
+  Carbon tokens), one card per discovered appliance (per node), driven by<br>
+<code>action/router/*</code> Bus RPCs (mirrors <code>action/dc/*</code>).</li>
+<li><strong>Reads:</strong> status/interfaces/version/uptime/model + DHCP reservations &amp; live<br>
+  leases (reuse the <code>edgeos</code> <code>poll-leases.sh</code> + a <code>show interfaces</code>/<code>show version</code><br>
+  probe).</li>
+<li><strong>Mutations are tofu-as-code:</strong> a per-appliance generalization of<br>
+<code>infra/tofu/edgeos/</code> — discovery writes a <strong>per-node tfvars</strong> (<code>edgeos_host</code>,<br>
+  cred-ref), state in the <strong>per-appliance http backend</strong> <code>state/router/&lt;mac&gt;</code>. New<br>
+<code>null_resource</code> converge scripts for <strong>firewall</strong>, <strong>port-forward/NAT</strong>, and<br>
+<strong>VPN endpoint</strong> rulesets, same converge-to-exact UX as DHCP.</li>
+<li><strong>Safety:</strong> every mutating apply wraps the Vyatta <code>commit-confirm &lt;min&gt;</code> so a<br>
+  self-lockout auto-reverts; plus the existing typed-confirm + prod-arm + hash-chain<br>
+  audit (<code>event/dc/audit/*</code>). <strong>Reboot</strong> stays a direct confirm-gated SSH command<br>
+  (not tofu).</li>
+</ul>
+<h3 id="registry">Registry</h3>
+<p>A <code>router-registry</code> mirroring <code>media_registry</code>: per-node publish to Bus<br>
+<code>mesh/devices/router/&lt;mac&gt;</code> + QNM-Shared <code>&lt;workgroup_root&gt;/&lt;node&gt;/router-registry.json</code><br>
+(on-change + heartbeat). The panel unions these for a fleet view.</p>
+<h2 id="4-rollout-read-slice-first">4. Rollout (read slice first)</h2>
+<ol>
+<li><strong>Read slice:</strong> discovery + layered fingerprint + cred-match + READ<br>
+   (status/version/interfaces/leases) across all nodes; router-registry; the<br>
+   Router panel <strong>read</strong> view; <code>mackesd secret put router/&lt;mac&gt;</code> + GUI cred form.</li>
+<li><strong>Mutations fast-follow:</strong> generalize the <code>edgeos</code> tofu root to per-appliance<br>
+   (per-node tfvars + <code>state/router/&lt;mac&gt;</code>); firewall + port-forward/NAT + VPN-endpoint<br>
+   converge scripts; commit-confirm + typed-confirm + audit; reboot.</li>
+</ol>
+<h2 id="5-acceptance-runtime-observable">5. Acceptance (runtime-observable)</h2>
+<ul>
+<li>A node behind an EdgeRouter auto-lists its appliance (IP+MAC+vendor+version) in<br>
+  the Router panel within one discovery tick, with no <code>MCNF_UNIFI_HOST</code> set.</li>
+<li>A second node behind a <em>different</em> EdgeRouter lists <em>its</em> appliance, keyed by<br>
+  that appliance's MAC, using <code>router/&lt;mac&gt;</code> creds.</li>
+<li>An appliance with no sealed cred shows <code>unmanaged — needs credentials</code>; sealing<br>
+<code>router/&lt;mac&gt;</code> flips it to managed + populates <code>show version</code>.</li>
+<li>A firewall/port-forward edit applies via tofu converge, is visible on the live<br>
+  router, and <strong>auto-reverts</strong> if not re-confirmed (commit-confirm), with an audit row.</li>
+</ul>
+<h2 id="6-risks">6. Risks</h2>
+<ul>
+<li><strong>Self-lockout</strong> (a firewall/NAT edit cuts the node off its own router) →<br>
+  mitigated by Vyatta <code>commit-confirm</code> auto-rollback. Load-bearing.</li>
+<li><strong>MAC-keyed cred orphaning</strong> if an appliance NIC changes — acceptable; re-seal.</li>
+<li><strong>VyOS-on-Ubiquiti-hardware</strong> misfingerprint by MAC-OUI → the active <code>show version</code><br>
+  is authoritative.</li>
+<li><strong>el9 nodes can't run mackesd</strong> (e.g. <code>rocky9-kvm2</code>, glibc 2.34) → those nodes<br>
+  can't host the per-node worker; their appliance is managed from a Vyatta-capable<br>
+  mesh node or left to the existing single-<code>edgeos</code>-root path. (See<br>
+<code>eagle-offmesh-restore</code> memory.)</li>
+<li><strong>Multi-default ambiguity</strong> → lowest-metric only (lock #3); others surfaced but<br>
+  unmanaged.</li>
+</ul>
+<h2 id="7-out-of-scope">7. Out of scope</h2>
+<p>UniFi-OS / Dream Machine (mca-cli-op, controller API); the VyOS HTTP API;<br>
+non-Vyatta vendors (MikroTik/OPNsense/pfSense/generic); WAN-side / ISP-gateway<br>
+mutation. These can extend the adapter registry later.</p>

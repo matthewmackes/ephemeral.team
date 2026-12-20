@@ -1,0 +1,321 @@
+<pre>&quot;&quot;&quot;
+AVB Stream Management Service
+
+Manages AVB/TSN audio streams:
+- Stream creation/deletion
+- Stream status monitoring
+- Integration with JUCE audio engine
+- Cluster-aware stream routing
+&quot;&quot;&quot;
+
+import logging
+from typing import Dict, List, Optional, Any, Tuple
+from urllib.parse import urlparse
+from dataclasses import dataclass, asdict, field
+from enum import Enum
+
+from app.services.avb.readiness import get_avb_readiness
+
+logger = logging.getLogger(__name__)
+
+
+class StreamDirection(Enum):
+    &quot;&quot;&quot;AVB stream direction&quot;&quot;&quot;
+    TALKER = &quot;talker&quot;
+    LISTENER = &quot;listener&quot;
+
+
+class StreamState(Enum):
+    &quot;&quot;&quot;AVB stream state&quot;&quot;&quot;
+    STOPPED = &quot;stopped&quot;
+    STARTING = &quot;starting&quot;
+    RUNNING = &quot;running&quot;
+    STOPPING = &quot;stopping&quot;
+    ERROR = &quot;error&quot;
+
+
+@dataclass
+class AvbStreamConfig:
+    &quot;&quot;&quot;AVB stream configuration&quot;&quot;&quot;
+    stream_id: str
+    direction: StreamDirection
+    channels: int
+    sample_rate: int
+    buffer_size: int
+    interface: str
+    dest_mac: Optional[str] = None  # For talkers
+    presentation_offset_us: int = 2000
+    priority: int = 3  # 802.1Q SR Class A
+    failover_policy: str = &quot;none&quot;
+    failover_interfaces: List[str] = field(default_factory=list)
+    srp_reservation_id: Optional[str] = None
+    srp_admission_id: Optional[str] = None
+    srp_metadata: Dict[str, Any] = field(default_factory=dict)
+    owner_node_id: Optional[str] = None
+    peer_node_id: Optional[str] = None
+    owner_endpoint_id: Optional[str] = None
+    peer_endpoint_id: Optional[str] = None
+    talker_node_id: Optional[str] = None
+    listener_node_id: Optional[str] = None
+    talker_endpoint_id: Optional[str] = None
+    listener_endpoint_id: Optional[str] = None
+
+
+@dataclass
+class AvbStreamStats:
+    &quot;&quot;&quot;AVB stream statistics&quot;&quot;&quot;
+    frames_sent: int = 0
+    frames_received: int = 0
+    send_errors: int = 0
+    receive_errors: int = 0
+    underruns: int = 0
+    overruns: int = 0
+    timestamp_errors: int = 0
+    sequence_errors: int = 0
+    sequence_gap_events: int = 0
+    timestamp_skew_events: int = 0
+    decode_errors: int = 0
+    max_timestamp_skew_ns: int = 0
+    bytes_transferred: int = 0
+    max_latency_ns: int = 0
+    min_latency_ns: int = 0
+
+
+@dataclass
+class AvbStreamInfo:
+    &quot;&quot;&quot;Complete AVB stream information&quot;&quot;&quot;
+    stream_id: str
+    direction: StreamDirection
+    state: StreamState
+    config: AvbStreamConfig
+    stats: AvbStreamStats
+    error: Optional[str] = None
+
+
+class AvbService:
+    &quot;&quot;&quot;
+    AVB Stream Management Service
+
+    Singleton service for managing AVB audio streams.
+    Integrates with JUCE audio engine for actual stream I/O.
+    &quot;&quot;&quot;
+
+    _ENGINE_ONLY_CONFIG_FIELDS = (
+        &quot;srp_reservation_id&quot;,
+        &quot;srp_admission_id&quot;,
+        &quot;srp_metadata&quot;,
+        &quot;owner_node_id&quot;,
+        &quot;peer_node_id&quot;,
+        &quot;owner_endpoint_id&quot;,
+        &quot;peer_endpoint_id&quot;,
+        &quot;talker_node_id&quot;,
+        &quot;listener_node_id&quot;,
+        &quot;talker_endpoint_id&quot;,
+        &quot;listener_endpoint_id&quot;,
+    )
+    _ACTIVE_CONNECTION_METHODS = (
+        &quot;get_active_connections&quot;,
+        &quot;getActiveConnections&quot;,
+    )
+    _AVDECC_INTERFACE_NAME = &quot;avdecc&quot;
+    _UA1000_INPUTS = [
+        &quot;Input 1 (Analog)&quot;,
+        &quot;Input 2 (Analog)&quot;,
+        &quot;Input 3 (Analog)&quot;,
+        &quot;Input 4 (Analog)&quot;,
+        &quot;S/PDIF L&quot;,
+        &quot;S/PDIF R&quot;,
+        &quot;ADAT 1&quot;,
+        &quot;ADAT 2&quot;,
+        &quot;ADAT 3&quot;,
+        &quot;ADAT 4&quot;,
+    ]
+    _UA1000_OUTPUTS = [
+        &quot;Output 1 (Main L)&quot;,
+        &quot;Output 2 (Main R)&quot;,
+        &quot;Output 3&quot;,
+        &quot;Output 4&quot;,
+        &quot;Output 5&quot;,
+        &quot;Output 6&quot;,
+        &quot;Output 7&quot;,
+        &quot;Output 8&quot;,
+        &quot;S/PDIF L&quot;,
+        &quot;S/PDIF R&quot;,
+    ]
+
+    def __init__(self):
+        self.streams: Dict[str, AvbStreamInfo] = {}
+        self._srp_bindings: Dict[str, Dict[str, Any]] = {}
+        self._engine = None  # Will be set by juce_engine_service
+
+    def set_engine(self, engine):
+        &quot;&quot;&quot;Set JUCE audio engine reference&quot;&quot;&quot;
+        self._engine = engine
+
+    def _ensure_engine_bound(self) -&gt; None:
+        &quot;&quot;&quot;Lazily bind to JUCE engine if available.&quot;&quot;&quot;
+        if self._engine is not None:
+            return
+
+        try:
+            from app.services.juce_engine_service import get_audio_engine
+
+            engine_service = get_audio_engine()
+            engine = getattr(engine_service, &quot;_engine&quot;, None)
+            if engine is not None:
+                self._engine = engine
+        except Exception as e:
+            logger.debug(f&quot;AVB engine bind skipped: {e}&quot;)
+
+    def is_available(self) -&gt; bool:
+        &quot;&quot;&quot;
+        Check if AVB is available.
+
+        Availability is derived from canonical readiness evaluation.
+        &quot;&quot;&quot;
+        readiness = self.get_readiness()
+        if bool(readiness.get(&quot;available&quot;, False)):
+            return True
+
+        # Preserve legacy unit-test behavior in MAP2_TEST_MODE where host-level
+        # AVB prerequisites may be intentionally absent.
+        import os
+
+        test_mode = str(os.getenv(&quot;MAP2_TEST_MODE&quot;, &quot;&quot;)).lower() in {&quot;1&quot;, &quot;true&quot;, &quot;yes&quot;}
+        if test_mode:
+            checks = readiness.get(&quot;checks&quot;, {}) if isinstance(readiness, dict) else {}
+            probe_value = checks.get(&quot;engine_avb_available&quot;) if isinstance(checks, dict) else None
+            if probe_value is not None:
+                return bool(probe_value)
+            return self._engine_reports_avb_available()
+
+        return False
+
+    def get_readiness(self) -&gt; Dict[str, Any]:
+        &quot;&quot;&quot;Get canonical AVB readiness using the currently bound JUCE engine.&quot;&quot;&quot;
+        self._ensure_engine_bound()
+        return get_avb_readiness(engine=self._engine)
+
+    def _engine_reports_avb_available(self) -&gt; bool:
+        if self._engine is None:
+            return False
+        for method_name in (&quot;is_avb_available&quot;, &quot;isAvbAvailable&quot;):
+            method = getattr(self._engine, method_name, None)
+            if not callable(method):
+                continue
+            try:
+                return bool(method())
+            except Exception as exc:
+                logger.debug(&quot;Engine AVB probe failed via %s: %s&quot;, method_name, exc)
+                return False
+        return False
+
+    def _call_engine_stream_api(
+        self,
+        method_candidates: List[str],
+        *args: Any,
+    ) -&gt; Tuple[bool, bool, Optional[str]]:
+        &quot;&quot;&quot;
+        Try calling a stream-related engine method by candidate names.
+
+        Returns:
+            (method_found, success, error_message)
+        &quot;&quot;&quot;
+        self._ensure_engine_bound()
+        if self._engine is None:
+            return False, False, &quot;Engine not initialized&quot;
+
+        for method_name in method_candidates:
+            method = getattr(self._engine, method_name, None)
+            if not callable(method):
+                continue
+
+            try:
+                result = method(*args)
+
+                if isinstance(result, bool):
+                    return True, result, None if result else f&quot;{method_name} returned False&quot;
+
+                if isinstance(result, dict):
+                    if result.get(&quot;error&quot;):
+                        return True, False, str(result.get(&quot;error&quot;))
+                    if &quot;success&quot; in result:
+                        ok = bool(result.get(&quot;success&quot;))
+                        return True, ok, None if ok else str(result.get(&quot;message&quot;, &quot;engine call failed&quot;))
+                    return True, True, None
+
+                if result is None:
+                    return True, True, None
+
+                ok = bool(result)
+                return True, ok, None if ok else f&quot;{method_name} returned falsy result&quot;
+
+            except Exception as exc:
+                return True, False, str(exc)
+
+        return False, False, None
+
+    def _call_engine_stream_data_api(
+        self,
+        method_candidates: List[str],
+        *args: Any,
+    ) -&gt; Tuple[bool, Optional[Any], Optional[str]]:
+        &quot;&quot;&quot;
+        Try calling a stream-related engine method that returns data.
+
+        Returns:
+            (method_found, data, error_message)
+        &quot;&quot;&quot;
+        self._ensure_engine_bound()
+        if self._engine is None:
+            return False, None, &quot;Engine not initialized&quot;
+
+        for method_name in method_candidates:
+            method = getattr(self._engine, method_name, None)
+            if not callable(method):
+                continue
+
+            try:
+                return True, method(*args), None
+            except Exception as exc:
+                return True, None, str(exc)
+
+        return False, None, None
+
+    @staticmethod
+    def _missing_engine_stream_api_error(operation: str) -&gt; Dict[str, Any]:
+        &quot;&quot;&quot;Standardized error payload for unavailable engine AVB stream hooks.&quot;&quot;&quot;
+        return {
+            &quot;error&quot;: f&quot;Engine AVB stream {operation} API unavailable&quot;,
+            &quot;code&quot;: &quot;ENGINE_METHOD_UNAVAILABLE&quot;,
+        }
+
+    @staticmethod
+    def _engine_not_ready_error(message: Optional[str]) -&gt; Dict[str, Any]:
+        &quot;&quot;&quot;Standardized error payload when JUCE engine is not ready.&quot;&quot;&quot;
+        return {
+            &quot;error&quot;: message or &quot;Engine not initialized&quot;,
+            &quot;code&quot;: &quot;ENGINE_NOT_READY&quot;,
+        }
+
+    @staticmethod
+    def _coerce_non_negative_int(value: Any, default: int) -&gt; int:
+        &quot;&quot;&quot;Coerce values into non-negative integers, preserving defaults on failure.&quot;&quot;&quot;
+        try:
+            parsed = int(value)
+            if parsed &lt; 0:
+                return default
+            return parsed
+        except Exception:
+            return default
+
+    @classmethod
+    def _normalize_stream_stats(
+        cls,
+        raw_stats: Any,
+        fallback: AvbStreamStats,
+    ) -&gt; AvbStreamStats:
+        &quot;&quot;&quot;Normalize engine stats payload (dict/object) into AvbStreamStats.&quot;&quot;&quot;
+        values = asdict(fallback)
+        aliases = {
+</pre>

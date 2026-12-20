@@ -1,0 +1,138 @@
+<h1 id="tesira-direct-deployment-plan-without-tesira-software-ui">Tesira Direct Deployment Plan (Without Tesira Software UI)</h1>
+<h2 id="goal">Goal</h2>
+<p>Enable MAP2 operators to deploy a recommended Tesira signal chain to units without opening the Tesira Software desktop application during normal operations.</p>
+<h2 id="constraint-summary">Constraint Summary</h2>
+<ul>
+<li>Tesira Text Protocol (TTP) is a runtime control protocol and does not expose full design-authoring + compile primitives.</li>
+<li>Tesira compile/build actions are part of Tesira Software workflows.</li>
+<li>Practical direct path is deployment of precompiled layouts plus runtime parameterization.</li>
+</ul>
+<p>Vendor references:<br>
+- TTP control surface (no full compiler surface): https://tesira-help.biamp.com/System_Control/Third_Part_Control.htm<br>
+- TTP v4.2 reference: https://downloads.biamp.com/assets/docs/default-source/control/tesira_text_protocol_v4-2_jan22.pdf?sfvrsn=100c2497_46<br>
+- Compiler workflow in Tesira Software docs: https://tesira-help.biamp.com/System_Design/Compiler.htm<br>
+- SageVue layout operations: https://sagevue-help.biamp.com/Tesira_Layouts.htm</p>
+<h2 id="target-architecture">Target Architecture</h2>
+<ol>
+<li>MAP2 stores a catalog of precompiled Tesira layout templates (golden layouts).</li>
+<li>MAP2 calls SageVue APIs to push selected layout to target Tesira units.</li>
+<li>MAP2 uses TTP (telnet/ssh) to apply post-deploy runtime parameters (levels, EQ, crosspoints, presets, scenes, GPIO).</li>
+<li>MAP2 validates AVB/PTP/health and marks deployment success/failure.</li>
+<li>MAP2 supports one-click rollback to previous known-good layout.</li>
+</ol>
+<h2 id="implementation-model">Implementation Model</h2>
+<h3 id="a-golden-layout-catalog">A. Golden Layout Catalog</h3>
+<ul>
+<li>Source of truth: signed artifacts generated offline from validated Tesira projects.</li>
+<li>Artifact metadata:</li>
+<li><code>layout_id</code>, <code>version</code>, <code>device_family</code>, <code>channel_profile</code>, <code>required_firmware</code>, <code>checksum</code>.</li>
+<li>expected instance-tag map and supported feature flags.</li>
+<li>Store in MAP2 DB + artifact storage.</li>
+</ul>
+<h3 id="b-chain-recipe-overlay">B. Chain Recipe Overlay</h3>
+<ul>
+<li>New MAP2 recipe object that references a <code>layout_id</code> and runtime overrides.</li>
+<li>Overrides include:</li>
+<li>Level defaults</li>
+<li>EQ profiles</li>
+<li>Mixer crosspoint matrices</li>
+<li>Preset bindings</li>
+<li>AVB stream bindings</li>
+<li>Result: deterministic deployable package without rebuilding DSP graph on unit.</li>
+</ul>
+<h3 id="c-deployment-orchestrator">C. Deployment Orchestrator</h3>
+<p>Deployment transaction per unit:<br>
+1. Preflight:<br>
+   - Device reachable<br>
+   - Model/firmware compatible<br>
+   - Maintenance window lock acquired<br>
+2. Deploy:<br>
+   - Invoke SageVue layout deployment job<br>
+   - Stream job status to MAP2 UI<br>
+3. Post-deploy hydrate:<br>
+   - Reconnect TTP<br>
+   - Apply chain overlay values<br>
+4. Verify:<br>
+   - Core tags probe succeeds<br>
+   - AVB streams present<br>
+   - PTP state valid<br>
+   - Fault baseline captured<br>
+5. Commit or rollback:<br>
+   - Commit if all checks pass<br>
+   - Rollback to prior layout if verification fails</p>
+<h3 id="d-ops-ux">D. Ops UX</h3>
+<ul>
+<li>New <code>Deploy Chain</code> action in Tesira device dashboard.</li>
+<li>Dry-run mode showing compatibility report before deploy.</li>
+<li>Live progress timeline:</li>
+<li><code>preflight -&gt; deploy -&gt; hydrate -&gt; verify -&gt; done/rollback</code>.</li>
+<li>One-click rollback and downloadable deployment report.</li>
+</ul>
+<h2 id="map2-deliverables">MAP2 Deliverables</h2>
+<h3 id="1-backend">1) Backend</h3>
+<ul>
+<li><code>app/services/tesira/sagevue_client.py</code></li>
+<li><code>app/services/tesira/layout_catalog.py</code></li>
+<li><code>app/services/tesira/tesira_deploy_orchestrator.py</code></li>
+<li><code>app/services/tesira/chain_overlay_service.py</code></li>
+<li>New routes:</li>
+<li><code>GET /api/tesira/layouts</code></li>
+<li><code>POST /api/tesira/layouts/import</code></li>
+<li><code>POST /api/tesira/devices/{id}/deploy</code></li>
+<li><code>GET /api/tesira/deployments/{job_id}</code></li>
+<li><code>POST /api/tesira/deployments/{job_id}/rollback</code></li>
+</ul>
+<h3 id="2-database">2) Database</h3>
+<ul>
+<li><code>TesiraLayoutArtifact</code></li>
+<li><code>TesiraChainRecipe</code></li>
+<li><code>TesiraDeploymentJob</code></li>
+<li><code>TesiraDeploymentEvent</code></li>
+</ul>
+<h3 id="3-frontend">3) Frontend</h3>
+<ul>
+<li><code>TesiraDeployDialog.tsx</code></li>
+<li><code>TesiraDeploymentTimeline.tsx</code></li>
+<li><code>TesiraLayoutCatalogPage.tsx</code></li>
+<li><code>TesiraChainRecipeEditor.tsx</code></li>
+</ul>
+<h3 id="4-validation">4) Validation</h3>
+<ul>
+<li>Contract tests for deployment APIs and state transitions</li>
+<li>Integration tests with mocked SageVue adapter</li>
+<li>HIL validation on at least 2 units:</li>
+<li>success deploy</li>
+<li>failed deploy + rollback</li>
+<li>post-deploy TTP control readiness</li>
+</ul>
+<h2 id="delivery-phases">Delivery Phases</h2>
+<h3 id="phase-1-mvp">Phase 1 (MVP)</h3>
+<ul>
+<li>Read-only layout catalog</li>
+<li>Single-unit deployment job orchestration</li>
+<li>Post-deploy TTP verification</li>
+</ul>
+<h3 id="phase-2">Phase 2</h3>
+<ul>
+<li>Chain recipe overlays</li>
+<li>Rollback automation</li>
+<li>Deployment timeline UI</li>
+</ul>
+<h3 id="phase-3">Phase 3</h3>
+<ul>
+<li>Fleet/batch deployment</li>
+<li>Maintenance window scheduling</li>
+<li>Policy gates and approval workflow</li>
+</ul>
+<h2 id="acceptance-criteria">Acceptance Criteria</h2>
+<ul>
+<li>Operator can deploy a recommended chain from MAP2 without opening Tesira Software UI.</li>
+<li>Deployment succeeds on supported device families with deterministic verification.</li>
+<li>Rollback succeeds to last known-good layout.</li>
+<li>MAP2 regains full runtime control (TTP + dashboards) after deployment.</li>
+</ul>
+<h2 id="known-limits">Known Limits</h2>
+<ul>
+<li>This plan does not make Tesira units self-compiling authoring targets over TTP.</li>
+<li>New DSP topology authoring/compile parity still depends on MAP2-native canvas/compiler roadmap (<code>T069</code>, <code>T070</code>, <code>T071</code>).</li>
+</ul>

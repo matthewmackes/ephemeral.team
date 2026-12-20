@@ -1,0 +1,50 @@
+<h1 id="wl-arch-008-browser-bookmarks-surface-reachability-r500">WL-ARCH-008 — Browser bookmarks surface reachability (r500)</h1>
+<p>Date: 2026-08-13</p>
+<h2 id="finding">Finding</h2>
+<p>The full static RPM payload diagnostic reported <code>mde-bookmarks-egui</code> as<br>
+<code>built-but-dead</code>: the crate was a workspace member and a direct dependency of<br>
+the shipped <code>mde-shell-egui</code> binary, but it was absent from the shell's<br>
+authoritative <code>EMBEDDED_SURFACE_CRATES</code> catalog.</p>
+<p>The crate is not dead code. <code>mde-shell-egui/src/web/mod.rs</code> owns a<br>
+<code>BookmarksManager</code> and <code>BookmarksBus</code>; the production Browser render path pumps<br>
+the Bus and renders <code>bookmarks_panel</code> under the <code>browser-bookmarks</code> identity.<br>
+Removing it would delete reachable Browser behavior. The correction records<br>
+that existing production mount in the authoritative embedded-surface catalog<br>
+and adds a regression naming the live <code>web::web_panel</code> boundary.</p>
+<h2 id="farm-evidence">Farm evidence</h2>
+<ul>
+<li><code>.90</code>, <code>bookmarks-repro-r500</code>: before the change,<br>
+<code>install-helpers/verify-rpm-payload.sh all</code> failed with two surface errors,<br>
+  including <code>mde-bookmarks-egui built-but-dead: NOT-mounted</code>.</li>
+<li><code>.90</code>, <code>bookmarks-all-r500</code>: after the change, the same complete diagnostic<br>
+  reports <code>mde-bookmarks-egui mounted in surfaces.rs AND compiled into the
+  shipped shell</code>. That intermediate run exited non-zero solely for<br>
+<code>mde-panel-egui</code>; the failure count fell from two to one.</li>
+<li>The <code>mde-panel-egui</code> path was then inspected directly. It contained only<br>
+  untracked empty <code>src/</code> and parent directories: no <code>Cargo.toml</code>, source,<br>
+  workspace member, shell dependency, Git history entry, or executable surface.<br>
+  The directory-name scanner had classified rsynced local residue as a crate.<br>
+  The empty directories were removed rather than adding a false dependency,<br>
+  catalog entry, or policy exemption.</li>
+<li><code>.90</code>, <code>surface-all-final-r500</code>: the exact complete<br>
+<code>install-helpers/verify-rpm-payload.sh all</code> diagnostic passed all payload and<br>
+  surface checks. Bookmarks remains explicitly mounted and no Panel crate is<br>
+  enumerated.</li>
+<li><code>.130</code>, <code>bookmarks-catalog-test-r500</code>: the fully qualified catalog regression<br>
+  passed 1/1 (<code>1,577</code> filtered).</li>
+<li><code>.50</code>, <code>bookmarks-browser-render-r500</code>: the fully qualified production<br>
+  Browser render-path regression passed 1/1 (<code>1,577</code> filtered), proving the<br>
+  Browser frame renders the bookmark manager at the guest boundary.</li>
+<li><code>.90</code>, <code>bookmarks-crate-tests-r500</code>: the complete <code>mde-bookmarks-egui</code> suite<br>
+  passed 41/41; doc tests passed.</li>
+<li><code>.196</code>, <code>bookmarks-crate-clippy-r500</code>: strict all-target Bookmarks clippy<br>
+  passed.</li>
+<li><code>.170</code>, <code>bookmarks-shell-clippy-r500</code>: shell-wide strict all-target clippy<br>
+  reached the changed catalog and then failed on three pre-existing out-of-scope<br>
+  test lints in <code>car_keymap.rs</code>, <code>status_bar.rs</code>, and <code>system/mesh.rs</code>; no<br>
+  Bookmarks diagnostic was emitted.</li>
+<li><code>.196</code>, <code>bookmarks-shell-fmt-r500</code>: <code>cargo fmt -p mde-shell-egui -- --check</code><br>
+  passed.</li>
+</ul>
+<p>No worker or packaging-helper source was changed. The remaining panel failure<br>
+is not masked or allowlisted by this slice.</p>

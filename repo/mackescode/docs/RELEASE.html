@@ -1,0 +1,150 @@
+<h1 id="release-upgrade-and-rollback">Release, Upgrade, And Rollback</h1>
+<p>This project separates release-owned files from runtime state. A release should be testable from a clean checkout, upgradeable on an existing host, and rollback-safe when Dedicated Inference or local runtime data exists.</p>
+<h2 id="release-gate">Release Gate</h2>
+<p>Run this before tagging, packaging, or pushing a release branch:</p>
+<pre><code class="language-bash">scripts/release-check.sh
+</code></pre>
+<p>The gate runs:</p>
+<ul>
+<li>Python unit and smoke tests</li>
+<li>line-hit coverage report</li>
+<li>Python syntax checks</li>
+<li>generated V2 OpenAPI/client freshness checks</li>
+<li>React frontend build when <code>npm</code> is available, using <code>npm ci --no-audit</code> if <code>frontend/package-lock.json</code> is present and dependencies are missing</li>
+<li>V2 frontend bundle-boundary and production dependency audit checks</li>
+<li>V2 health validation and headless browser smoke when Playwright is installed, including the V2 Console TUI bridge</li>
+</ul>
+<p>The V2 launcher, V2 browser smoke, and release gate treat <code>frontend/package-lock.json</code> as authoritative. On clean hosts, missing <code>frontend/node_modules</code> is restored with <code>npm ci --no-audit</code>; plain <code>npm install --no-audit</code> is only a no-lockfile fallback. Install steps intentionally skip npm's implicit audit output because the release gate runs the explicit production audit check below.</p>
+<p>The frontend audit gate intentionally checks shipped dependencies with <code>npm audit --omit=dev</code>. A full <code>npm audit</code> can still report Vite/esbuild development-server advisories on hosts using the current Node 16 toolchain; the first Vite releases that clear those advisories require Node 18+ or Node 20+. Treat the Vite dev server as a trusted local development tool until the project baseline moves to a newer Node runtime, and do not expose it as production infrastructure.</p>
+<p>For CI or strict local validation:</p>
+<pre><code class="language-bash">MATTS_BROWSER_SMOKE_REQUIRED=1 scripts/release-check.sh
+</code></pre>
+<h2 id="public-release-policy">Public Release Policy</h2>
+<p>Public releases use semantic versions and annotated Git tags named <code>vX.Y.Z</code>.<br>
+The July 12, 2026 public package releases are <code>v2.2.0</code> and <code>v2.1.0</code>;<br>
+<code>v2.0.0</code> remains the July 11 baseline release.</p>
+<p>Before publishing a release:</p>
+<ol>
+<li>Commit the release-ready source to <code>main</code>.</li>
+<li>Run the strict release gate:</li>
+</ol>
+<pre><code class="language-bash">MATTS_BROWSER_SMOKE_REQUIRED=1 scripts/release-check.sh
+</code></pre>
+<ol start="3">
+<li>Build the RPM artifact:</li>
+</ol>
+<pre><code class="language-bash">scripts/build-rpm.sh
+</code></pre>
+<ol start="4">
+<li>Tag the exact committed source with an annotated tag:</li>
+</ol>
+<pre><code class="language-bash">git tag -a vX.Y.Z -m &quot;Release vX.Y.Z&quot;
+</code></pre>
+<ol start="5">
+<li>Push <code>main</code> and the matching tag to <code>origin</code>.</li>
+</ol>
+<p>Use patch versions for compatible bug fixes, minor versions for compatible<br>
+features or operational surface changes, and major versions for incompatible<br>
+runtime-state, API, packaging, or installation changes.</p>
+<h2 id="clean-checkout-verification">Clean Checkout Verification</h2>
+<p>From a fresh clone:</p>
+<pre><code class="language-bash">./claude-DO.sh --list-models
+python3 -m unittest tests.test_v2_app_launcher tests.test_v2_openapi_generation
+</code></pre>
+<p><code>--list-models</code> must return the active route-enabled model registry without requiring a model access token; the V2 launcher/OpenAPI checks must prove the current console can start from the checkout.</p>
+<h2 id="runtime-state-backup">Runtime-State Backup</h2>
+<p>Before upgrade or rollback, stop write-heavy activity and create a backup:</p>
+<pre><code class="language-bash">scripts/runtime-state.py backup --output build/runtime-state-$(date +%Y%m%d-%H%M%S).tar.gz
+</code></pre>
+<p>The default archive includes:</p>
+<ul>
+<li>active model registry</li>
+<li>gateway policy</li>
+<li>Dedicated Inference runtime state and lifecycle events</li>
+<li>audit log</li>
+<li>auth sessions</li>
+<li>Serverless catalog cache</li>
+<li>trace log</li>
+<li>tmux session registry</li>
+<li>image history, generated images, and saved chats</li>
+<li>eval runs</li>
+<li>usage logs and budgets</li>
+<li>wallpaper cache</li>
+</ul>
+<p>Token files are excluded by default. To include secrets for a controlled host migration:</p>
+<pre><code class="language-bash">scripts/runtime-state.py backup --include-secrets --output secure-runtime-state.tar.gz
+</code></pre>
+<p>Store secret-bearing archives outside the repository.</p>
+<h2 id="upgrade-procedure">Upgrade Procedure</h2>
+<ol>
+<li>Run <code>scripts/release-check.sh</code> on the target release.</li>
+<li>Create a runtime-state backup.</li>
+<li>Stop local Console and proxy services or tmux sessions.</li>
+<li>Update the working tree or installed package.</li>
+<li>Preserve runtime paths:<br>
+   - <code>config/models.json</code> or <code>MATTS_MODEL_CONFIG_FILE</code><br>
+   - <code>$HOME/.cache/matts-value-set/studio/dedicated-inference.json</code><br>
+   - <code>$HOME/.cache/matts-value-set/studio/tmux-sessions.json</code><br>
+   - <code>$HOME/.cache/matts-value-set/usage.jsonl</code><br>
+   - <code>$HOME/.cache/matts-value-set/budgets.json</code></li>
+<li>Start the proxy and V2 Console.<br>
+   - Proxy: use the existing <code>claude-DO.sh</code> path or run <code>do-anthropic-proxy.py</code> directly on <code>127.0.0.1:18081</code>.<br>
+   - V2 console: run <code>python3 matts-v2-console.py --host 127.0.0.1 --port 18182</code>; add <code>--build-frontend</code> to force a React rebuild before FastAPI starts.</li>
+<li>Run health validation:</li>
+</ol>
+<pre><code class="language-bash">scripts/health-validate.py
+</code></pre>
+<p>The default validator checks the React/FastAPI V2 console (<code>/v2/health</code> and the<br>
+React shell on port <code>18182</code>) and the proxy. Use <code>--v2-only</code> when validating a V2<br>
+endpoint in isolation.</p>
+<p>If Console is up but proxy is intentionally offline:</p>
+<pre><code class="language-bash">scripts/health-validate.py --allow-degraded-console
+</code></pre>
+<ol start="8">
+<li>Open Console &gt; LLM Management and confirm registry/proxy sync.</li>
+<li>Open Console &gt; Inference Hosting Lifecycle and confirm Dedicated state, idle policy, and cost counters.</li>
+<li>Review the Release Candidate dashboard. Missing drift baselines and active<br>
+    medium/high/critical config drift block readiness; only-low-risk runtime<br>
+    drift, such as tmux session registry churn from live Console/TUI validation,<br>
+    is advisory and should be reviewed rather than treated as an automatic<br>
+    release stop.</li>
+</ol>
+<h2 id="rollback-procedure">Rollback Procedure</h2>
+<ol>
+<li>If Dedicated Inference is active and the rollback cannot serve it safely, tear it down from Console or the DigitalOcean control plane before reverting.</li>
+<li>Stop services.</li>
+<li>Restore the previous release checkout or package.</li>
+<li>Restore runtime state:</li>
+</ol>
+<pre><code class="language-bash">scripts/runtime-state.py restore build/runtime-state-YYYYMMDD-HHMMSS.tar.gz
+</code></pre>
+<p>Existing files are moved aside with a <code>.pre-restore-&lt;timestamp&gt;</code> suffix unless <code>--overwrite</code> is supplied.</p>
+<ol start="5">
+<li>Restart services.</li>
+<li>Run <code>scripts/health-validate.py</code>.</li>
+<li>Send a small chat request and inspect <code>Show Detail</code> to verify requested model, routed model, backend, trace ID, and cost metadata.</li>
+</ol>
+<h2 id="release-notes-template">Release Notes Template</h2>
+<p>Use this structure in <code>CHANGELOG.md</code> for release entries:</p>
+<pre><code class="language-markdown">## vX.Y.Z - YYYY-MM-DD
+
+### Added
+- 
+
+### Changed
+- 
+
+### Fixed
+- 
+
+### Migration Notes
+- Runtime state impact:
+- Config changes:
+- Dedicated Inference impact:
+- Rollback note:
+
+### Verification
+- `scripts/release-check.sh`
+- clean checkout `./claude-DO.sh --list-models`
+- `scripts/health-validate.py`
+</code></pre>

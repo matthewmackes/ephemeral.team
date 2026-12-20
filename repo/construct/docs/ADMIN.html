@@ -1,0 +1,139 @@
+<h1 id="mcnf-operators-day-2-guide">MCNF — Operator's Day-2 Guide</h1>
+<p>The lifecycle of a running mesh, in the order you'll live it. Deep runbooks<br>
+live in <a href="docs/help/"><code>docs/help/</code></a> — in the repo, and installed on every node at<br>
+<code>/usr/share/mde/help/</code>. Read them there or here: the egui shell does not render<br>
+these runbooks in-product. This page is the map. The trust model and its limits:<br>
+<a href="DISCLAIMER.md"><code>DISCLAIMER.md</code></a> · <a href="SUPPORT.md"><code>SUPPORT.md</code></a>.</p>
+<h2 id="0-install-first-boot">0. Install + first boot</h2>
+<p>→ <a href="docs/help/install.md"><code>docs/help/install.md</code></a></p>
+<p>One RPM (ISO or <code>dnf install &lt;release URL&gt;</code>; the RPM drops the<br>
+<code>[magic-mesh]</code> dnf repo + signing key, so <code>dnf upgrade</code> works afterward).<br>
+First boot: the role chooser pins one of the two roles — <strong>Lighthouse →<br>
+Workstation</strong> (upgrade-only, never downgrade; a headless box is a Workstation<br>
+without a display). Per-role expectations:<br>
+<a href="docs/help/node-setup.md"><code>docs/help/node-setup.md</code></a>.</p>
+<h3 id="production-boundary">Production boundary</h3>
+<p>Construct's supported production purpose is a small, mutually trusted workgroup<br>
+mesh with headless control-plane services and VM-based desktops. It is not a<br>
+zero-trust, multi-tenant, hyperscale, or general consumer desktop platform.</p>
+<p>Production promotion requires the fixed six-node baseline: <strong>three<br>
+lighthouses plus three workstations</strong>. A static GitHub check result is necessary<br>
+but not sufficient; signed release evidence must also contain successful farm,<br>
+Fedora compatibility, mesh join, failover, recovery, workload, VDI, and<br>
+required hardware gates. A missing or unavailable gate means engineering<br>
+preview, not production-ready.</p>
+<h2 id="1-stand-up-the-mesh-enroll-peers">1. Stand up the mesh + enroll peers</h2>
+<pre><code class="language-bash"># On the first node (the Lighthouse):
+mackesd mesh-init --mesh-id &lt;name&gt; --external-addr &lt;ip-or-dns&gt;
+
+# Per joining peer — mint a token on the Lighthouse, redeem on the peer:
+mackesd enroll-token --mesh-id &lt;name&gt;     # prints a one-time token
+mackesd join '&lt;token&gt;'                    # on the new peer
+</code></pre>
+<p>Enrollment is CSR-based: the CSR goes straight to the Lighthouse's <code>/enroll</code><br>
+endpoint over TLS pinned to the token's fingerprint, and its auto-signer signs<br>
+it under the active CA epoch (manual path: <code>mackesd ca sign-csr</code>). Full<br>
+sequence: <a href="packaging/ENROLLMENT.md"><code>packaging/ENROLLMENT.md</code></a>.</p>
+<h2 id="2-provision-the-backup-do-this-on-day-one">2. Provision the backup — do this on day one</h2>
+<pre><code class="language-bash"># Provision the CA-backup passphrase as a root-only systemd credential.
+# The lighthouse join path provisions this automatically; for manual setup,
+# follow the systemd-creds + LoadCredentialEncrypted example in
+# packaging/systemd/mackesd.service. Never export the passphrase or put it in
+# a unit Environment= setting or command argument.
+</code></pre>
+<p>With the credential provisioned, the daily backup worker writes an encrypted<br>
+(XChaCha20-Poly1305 + Argon2id) <code>state-backup.enc</code> to the replicated volume.<br>
+<strong>Unset, the backup is disabled</strong> — and the daemon tells you so: the alert<br>
+<code>MDE_BACKUP_PASSPHRASE unset</code> repeats in the journal and<br>
+<code>mackesd_backup_passphrase_set 0</code> shows in the metrics. Staleness (&gt;48 h)<br>
+also alerts.</p>
+<p>The current encrypted backup remains mandatory while the selected future<br>
+recovery model moves toward replicated live state. Do not disable it until the<br>
+peer-replication recovery drill is complete and its signed evidence is attached<br>
+to the release record.</p>
+<p>Off-cluster copy (recommended, monthly + after CA rotation):</p>
+<pre><code class="language-bash">mackesd ca export --passphrase-stdin --output /safe/offsite/ca-bundle.enc
+</code></pre>
+<h2 id="3-watch-it">3. Watch it</h2>
+<table>
+<thead>
+<tr>
+<th>Surface</th>
+<th>What</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>mackesd healthz</code></td>
+<td>store view: node-health buckets, audit chain</td>
+</tr>
+<tr>
+<td>Bus <code>healthz</code> response</td>
+<td>live workers, breaker, the <code>ready</code> verdict</td>
+</tr>
+<tr>
+<td><code>meshctl doctor</code> / <code>meshctl fleet status</code></td>
+<td>binaries, service, overlay, fleet</td>
+</tr>
+<tr>
+<td><code>journalctl -u mackesd | grep mackesd::alert</code></td>
+<td>every alert, severity-mapped (the headless surface)</td>
+</tr>
+<tr>
+<td><code>/var/lib/node_exporter/textfile_collector/mackesd.prom</code></td>
+<td>Prometheus gauges: node health, CA days-remaining, router latency histogram, workers/breaker, disk headroom, backup posture</td>
+</tr>
+<tr>
+<td><code>[[alert_hooks]]</code> in <code>/etc/mackesd/mackesd.toml</code></td>
+<td>your command, event JSON on stdin (wire <code>curl</code>/pager yourself)</td>
+</tr>
+</tbody>
+</table>
+<h2 id="4-upgrade">4. Upgrade</h2>
+<ul>
+<li><strong>The platform:</strong> <code>sudo dnf upgrade magic-mesh</code> (the repo + key shipped in<br>
+  step 0 make this work). Workers restart with the daemon; the role pin and<br>
+  store carry over.</li>
+<li><strong>Fleet desired-state:</strong> author a revision with the<br>
+<code>action/fleet/push-revision</code> Bus verb; every node's reconcile worker<br>
+  elects the head and converges itself — no push-SSH, no center.</li>
+</ul>
+<h2 id="5-roll-back">5. Roll back</h2>
+<ul>
+<li><strong>Fleet revision:</strong> the <code>action/fleet/rollback</code> Bus verb — the log<br>
+  keeps prior revisions; nodes converge to the elected head as usual.</li>
+<li><strong>A bad config experiment on one node:</strong> node-local exceptions<br>
+  (<code>magic-fleet reconcile --except &lt;file&gt;</code>) keep a node out of a baseline<br>
+  domain without forking the fleet.</li>
+</ul>
+<h2 id="6-restore-disaster-recovery">6. Restore / disaster recovery</h2>
+<p>→ <a href="docs/help/mesh-recovery.md"><code>docs/help/mesh-recovery.md</code></a> (the full<br>
+lighthouse-loss runbook)</p>
+<pre><code class="language-bash">mackesd state-restore --passphrase-stdin &lt;path/to/state-backup.enc&gt;
+# or, for the off-cluster CA bundle:
+mackesd ca import --passphrase-stdin --input /safe/offsite/ca-bundle.enc
+</code></pre>
+<p>Then re-mint enroll tokens for peers that need to rejoin<br>
+(<code>mackesd enroll-token --mesh-id &lt;name&gt;</code>), and <code>mackesd take-leadership</code> if<br>
+the recovered node should hold the leader role.</p>
+<h2 id="7-certificate-lifecycle">7. Certificate lifecycle</h2>
+<ul>
+<li><strong>Watch the cliff:</strong> <code>mackesd_ca_cert_days_remaining</code> (metrics) warns at<br>
+  ≤30 days. Peer certs don't expire mid-epoch — the CA cert is the cliff.</li>
+<li><strong>Rotate:</strong> <code>mackesd ca rotate</code> — bumps the CA epoch; the supervisor<br>
+  re-signs peers under the new epoch automatically.</li>
+<li><strong>Evict a peer:</strong> <code>mackesd decommission peer:&lt;name&gt;</code> (cert revoked,<br>
+  fingerprint blocklisted, tunnels refused) — also via<br>
+<code>meshctl decommission peer:&lt;name&gt;</code>.</li>
+<li><strong>Rotate the shared passcode:</strong> <code>mackesd rotate-passcode</code>.</li>
+</ul>
+<p>After any CA rotation: refresh the off-cluster export (step 2).</p>
+<h2 id="8-troubleshoot">8. Troubleshoot</h2>
+<p>→ <a href="docs/help/troubleshooting.md"><code>docs/help/troubleshooting.md</code></a></p>
+<pre><code class="language-bash">meshctl doctor                 # the first move, always
+meshctl test connectivity      # then the focused probes: dns, firewall
+meshctl logs --since 1h
+</code></pre>
+<p>A tripped circuit breaker (<code>mackesd_breaker_tripped</code> &gt; 0 / the crit alert)<br>
+means a worker died repeatedly and stays down by design — fix the cause,<br>
+then <code>systemctl restart mackesd</code> to re-arm.</p>

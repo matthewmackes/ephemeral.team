@@ -1,0 +1,542 @@
+<h1 id="map2-audio-platform-security-model">MAP2 Audio Platform — Security Model</h1>
+<p><strong>Status:</strong> Authoritative — T2529-B 2026-05-15<br>
+<strong>Maintainer:</strong> Platform Audio team<br>
+<strong>See also:</strong> <a href="SERVICE_USER.md"><code>SERVICE_USER.md</code></a>, <a href="FHS_LAYOUT.md"><code>FHS_LAYOUT.md</code></a></p>
+<hr>
+<h2 id="tldr">TL;DR</h2>
+<p>MAP2 services run with the minimum capabilities, syscalls, and filesystem<br>
+write access they actually need. The model has four layers:</p>
+<table>
+<thead>
+<tr>
+<th>Layer</th>
+<th>Mechanism</th>
+<th>Scope</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Identity</strong></td>
+<td><code>User=map2</code> + <code>Group=map2</code> (system-UID)</td>
+<td>All non-root units</td>
+</tr>
+<tr>
+<td><strong>Filesystem</strong></td>
+<td><code>ProtectSystem=strict</code> + <code>ReadWritePaths=</code> allowlist</td>
+<td>All units</td>
+</tr>
+<tr>
+<td><strong>Capabilities</strong></td>
+<td><code>CapabilityBoundingSet=</code> + <code>AmbientCapabilities=</code></td>
+<td>All units</td>
+</tr>
+<tr>
+<td><strong>Syscalls</strong></td>
+<td><code>SystemCallFilter=@&lt;allowed&gt;</code> + <code>~@&lt;denied&gt;</code> (seccomp)</td>
+<td>All units</td>
+</tr>
+</tbody>
+</table>
+<p>Plus universal kernel-surface protections (<code>ProtectKernel*</code>, <code>LockPersonality</code>,<br>
+<code>RestrictNamespaces</code>, etc.) — see Section 5.</p>
+<hr>
+<h2 id="1-identity-layer-t2529-a2">1. Identity layer (T2529-A2)</h2>
+<p>Every MAP2 service runs as the dedicated <code>map2</code> system service user with an<br>
+auto-assigned UID honoring <code>/etc/login.defs SYS_UID_MIN</code>. The user is<br>
+created at install time by <code>systemd-sysusers</code> (declarative source:<br>
+<code>/usr/lib/sysusers.d/map2.conf</code>) and is in the supplementary groups<br>
+needed for audio device + system-wide PipeWire access:</p>
+<table>
+<thead>
+<tr>
+<th>Group</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>audio</code></td>
+<td>ALSA device access</td>
+</tr>
+<tr>
+<td><code>pipewire</code></td>
+<td>per-user PipeWire socket (<code>/run/user/&lt;UID&gt;/pipewire-0</code>) — present but not used in the FHS-install path</td>
+</tr>
+<tr>
+<td><code>pipewire-system</code></td>
+<td>system-wide PipeWire socket (<code>/run/pipewire-system/pipewire-0</code>)</td>
+</tr>
+<tr>
+<td><code>video</code></td>
+<td>V4L2 / DRM access (LCD, future video pipeline)</td>
+</tr>
+<tr>
+<td><code>input</code></td>
+<td>event device access for HID controllers</td>
+</tr>
+<tr>
+<td><code>plugdev</code></td>
+<td>USB device hotplug events</td>
+</tr>
+</tbody>
+</table>
+<p>Exempt: three AVB infra units (<code>map2-srpd</code>, <code>map2-ptp4l</code>, <code>map2-phc2sys</code>)<br>
+run as <code>root</code> because they need raw socket + clock-set capabilities that<br>
+cannot be granted to a non-root user via <code>Ambient</code>. They are sandbox-bound<br>
+identically to the non-root units (Sections 4-6) so the elevated identity<br>
+buys them only what they actually need.</p>
+<p>See <a href="SERVICE_USER.md"><code>SERVICE_USER.md</code></a> for the user-creation flow,<br>
+group memberships, and decommissioning procedure.</p>
+<hr>
+<h2 id="2-filesystem-layer-t2529-a1-t2529-b1">2. Filesystem layer (T2529-A1, T2529-B1)</h2>
+<p><code>ProtectSystem=strict</code> mounts <code>/usr</code>, <code>/boot</code>, <code>/efi</code> read-only inside the<br>
+service's mount namespace, and inherits the restriction down to <code>/etc</code> and<br>
+<code>/var</code>. The unit then declares an explicit write allowlist via<br>
+<code>ReadWritePaths=</code>. Drift here would defeat the FHS contract — see<br>
+<a href="FHS_LAYOUT.md"><code>FHS_LAYOUT.md</code></a> for the canonical plane roots.</p>
+<p>Combined with <code>ProtectHome=true</code> (no <code>/home</code> access) and <code>PrivateTmp=true</code><br>
+(per-unit <code>/tmp</code> namespace), the service's filesystem view is reduced to:</p>
+<ul>
+<li>Read-only: <code>/usr</code>, <code>/etc/map2</code>, <code>/opt/map2-audio</code> (everything else read-locked)</li>
+<li>Read-write: per-unit <code>ReadWritePaths=</code> (typically <code>/run/map2 /var/lib/map2 /var/cache/map2 /var/log/map2</code>)</li>
+<li>Private: <code>/tmp</code> (per-unit namespace, evaporates at unit stop)</li>
+<li>Hidden: <code>/home</code>, <code>/root</code>, <code>/boot</code>, every other top-level</li>
+</ul>
+<p>Per-unit ReadWritePaths (canonical):</p>
+<table>
+<thead>
+<tr>
+<th>Unit</th>
+<th>Write allowlist</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>map2-backend</td>
+<td><code>/run/map2 /var/lib/map2 /var/cache/map2 /var/log/map2</code></td>
+</tr>
+<tr>
+<td>map2-tui</td>
+<td><code>/run/map2 /var/log/map2</code></td>
+</tr>
+<tr>
+<td>map2-controller-host</td>
+<td><code>/run/map2 /var/log/map2</code></td>
+</tr>
+<tr>
+<td>map2-sonobus-transport</td>
+<td><code>/run/map2 /var/log/map2</code></td>
+</tr>
+<tr>
+<td>map2-cluster</td>
+<td><code>/var/lib/map2 /var/log/map2 /run/map2</code></td>
+</tr>
+<tr>
+<td>map2-frontend</td>
+<td><code>/var/log/map2</code></td>
+</tr>
+<tr>
+<td>map2-prometheus</td>
+<td><code>/var/lib/map2/prometheus /var/log/map2</code></td>
+</tr>
+<tr>
+<td>map2-grafana</td>
+<td><code>/var/lib/map2/grafana /var/log/map2/grafana</code></td>
+</tr>
+<tr>
+<td>map2-srpd</td>
+<td><code>/var/log/map2</code></td>
+</tr>
+<tr>
+<td>map2-ptp4l</td>
+<td><code>/var/log/map2</code></td>
+</tr>
+<tr>
+<td>map2-phc2sys</td>
+<td><code>/var/log/map2</code></td>
+</tr>
+</tbody>
+</table>
+<p>The pytest gate <code>test_unit_readwritepaths_fhs_only</code> blocks any drift to<br>
+<code>/home/</code>, <code>/root/</code>, or <code>/usr/local/</code>.</p>
+<hr>
+<h2 id="3-network-layer-t2529-b1">3. Network layer (T2529-B1)</h2>
+<p><code>RestrictAddressFamilies=</code> is a per-unit allowlist for the socket(2)<br>
+domain. The default systemd policy exposes every <code>AF_*</code> (e.g. Bluetooth,<br>
+CAN, RDS, X25) which MAP2 has no business touching. Per-unit allowlists:</p>
+<table>
+<thead>
+<tr>
+<th>Unit</th>
+<th>Allowlist</th>
+<th>Why</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>map2-backend</td>
+<td>AF_UNIX AF_INET AF_INET6 AF_NETLINK AF_PACKET</td>
+<td>uvicorn + AVDECC pcap</td>
+</tr>
+<tr>
+<td>map2-controller-host</td>
+<td>AF_UNIX AF_INET AF_INET6 AF_NETLINK</td>
+<td>libremidi netlink for hotplug</td>
+</tr>
+<tr>
+<td>map2-sonobus-transport</td>
+<td>AF_UNIX AF_INET AF_INET6 AF_NETLINK</td>
+<td>AOO UDP + JACK</td>
+</tr>
+<tr>
+<td>map2-tui</td>
+<td>AF_UNIX AF_INET AF_INET6</td>
+<td>local HTTP only</td>
+</tr>
+<tr>
+<td>map2-cluster</td>
+<td>AF_UNIX AF_INET AF_INET6</td>
+<td>cluster RPC</td>
+</tr>
+<tr>
+<td>map2-frontend</td>
+<td>AF_UNIX AF_INET AF_INET6</td>
+<td>static HTTP</td>
+</tr>
+<tr>
+<td>map2-prometheus</td>
+<td>AF_UNIX AF_INET AF_INET6</td>
+<td>scrape + serve</td>
+</tr>
+<tr>
+<td>map2-grafana</td>
+<td>AF_UNIX AF_INET AF_INET6</td>
+<td>dashboard</td>
+</tr>
+<tr>
+<td>map2-srpd</td>
+<td>AF_UNIX AF_INET AF_INET6 AF_NETLINK AF_PACKET</td>
+<td>raw 1722 frames</td>
+</tr>
+<tr>
+<td>map2-ptp4l</td>
+<td>AF_UNIX AF_INET AF_INET6 AF_NETLINK AF_PACKET</td>
+<td>raw PTP frames</td>
+</tr>
+<tr>
+<td>map2-phc2sys</td>
+<td>AF_UNIX AF_INET AF_INET6 AF_NETLINK</td>
+<td>PHC over netlink</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="4-capability-layer-t2529-b2">4. Capability layer (T2529-B2)</h2>
+<p>Linux capabilities are split-root permissions. The default systemd policy<br>
+inherits every <code>CAP_*</code> from PID 1; MAP2 pins each unit to the minimum it<br>
+actually needs via <code>CapabilityBoundingSet=</code> (the hard cap) and<br>
+<code>AmbientCapabilities=</code> (the set inherited by spawned threads).</p>
+<table>
+<thead>
+<tr>
+<th>Unit</th>
+<th>AmbientCapabilities</th>
+<th>Why</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>map2-backend</td>
+<td>CAP_SYS_NICE, CAP_NET_RAW</td>
+<td>RT scheduling + AVDECC libpcap</td>
+</tr>
+<tr>
+<td>map2-controller-host</td>
+<td>CAP_SYS_NICE</td>
+<td>libremidi I/O thread → SCHED_FIFO/70</td>
+</tr>
+<tr>
+<td>map2-sonobus-transport</td>
+<td>CAP_SYS_NICE, CAP_NET_BIND_SERVICE</td>
+<td>AOO RT + privileged port override</td>
+</tr>
+<tr>
+<td>map2-srpd</td>
+<td>CAP_NET_ADMIN, CAP_NET_RAW</td>
+<td>802.1Qat reservation + raw frames</td>
+</tr>
+<tr>
+<td>map2-ptp4l</td>
+<td>CAP_NET_ADMIN, CAP_NET_RAW, CAP_SYS_TIME</td>
+<td>raw PTP + PHC set</td>
+</tr>
+<tr>
+<td>map2-phc2sys</td>
+<td>CAP_SYS_TIME, CAP_NET_ADMIN</td>
+<td>sys-clock set from PHC</td>
+</tr>
+<tr>
+<td>map2-tui, map2-cluster, map2-frontend, map2-prometheus, map2-grafana</td>
+<td><strong>EMPTY</strong></td>
+<td>no privileges needed</td>
+</tr>
+</tbody>
+</table>
+<p>The "EMPTY" entries use the explicit empty form (<code>CapabilityBoundingSet=</code><br>
+on its own line) which drops every <code>CAP_*</code> per <code>man 7 capabilities</code>.<br>
+Without this directive, the unit inherits every <code>CAP_*</code> from systemd's<br>
+default and <code>systemd-analyze security</code> flags it.</p>
+<p>The pytest gate <code>test_backend_does_not_request_cap_sys_admin</code> (and<br>
+equivalent for every unit) enforces that <strong>no MAP2 unit ever requests<br>
+<code>CAP_SYS_ADMIN</code></strong> — systemd's "God mode" capability, which would defeat<br>
+the entire model.</p>
+<hr>
+<h2 id="5-syscall-layer-t2529-b3">5. Syscall layer (T2529-B3)</h2>
+<p><code>SystemCallFilter=</code> installs a seccomp filter per unit. Denied syscalls<br>
+return <code>EPERM</code> (so the process stays alive but the syscall fails) rather<br>
+than <code>SIGSYS</code> (which would kill the unit on first denied syscall — e.g. a<br>
+Python lib probing for a feature).</p>
+<h3 id="universal-denylist">Universal denylist</h3>
+<p>Every MAP2 unit denies these syscall classes:</p>
+<table>
+<thead>
+<tr>
+<th>Class</th>
+<th>Examples</th>
+<th>Why</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>@debug</code></td>
+<td>ptrace, kcmp, perf_event_open</td>
+<td>post-exploitation pivot</td>
+</tr>
+<tr>
+<td><code>@module</code></td>
+<td>init_module, finit_module, delete_module</td>
+<td>kernel module load</td>
+</tr>
+<tr>
+<td><code>@mount</code></td>
+<td>mount, pivot_root, umount2</td>
+<td>container-escape pivot</td>
+</tr>
+<tr>
+<td><code>@obsolete</code></td>
+<td>uselib, ustat, sysfs</td>
+<td>legacy/deprecated</td>
+</tr>
+<tr>
+<td><code>@raw-io</code></td>
+<td>iopl, ioperm</td>
+<td>PIO access</td>
+</tr>
+<tr>
+<td><code>@reboot</code></td>
+<td>reboot, kexec_load</td>
+<td>obvious</td>
+</tr>
+<tr>
+<td><code>@swap</code></td>
+<td>swapon, swapoff</td>
+<td>denial-of-service vector</td>
+</tr>
+</tbody>
+</table>
+<p>Non-root units add <code>@privileged</code> (defense-in-depth: forbidden even if a<br>
+future regression accidentally grants ambient caps).</p>
+<p>Non-time units (everything except PTP4L + PHC2SYS) deny <code>@clock</code> — even<br>
+if <code>CAP_SYS_TIME</code> were ever accidentally inherited, the seccomp filter<br>
+blocks <code>clock_settime</code> / <code>adjtimex</code>.</p>
+<h3 id="per-unit-allowlist">Per-unit allowlist</h3>
+<table>
+<thead>
+<tr>
+<th>Unit</th>
+<th>Allowlist</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>map2-backend, map2-controller-host, map2-sonobus-transport</td>
+<td><code>@system-service @audio @resources</code></td>
+</tr>
+<tr>
+<td>map2-tui, map2-cluster, map2-frontend, map2-prometheus, map2-grafana</td>
+<td><code>@system-service</code></td>
+</tr>
+<tr>
+<td>map2-srpd</td>
+<td><code>@system-service @network-io</code></td>
+</tr>
+<tr>
+<td>map2-ptp4l, map2-phc2sys</td>
+<td><code>@system-service @network-io @clock</code></td>
+</tr>
+</tbody>
+</table>
+<p><code>@system-service</code> is the canonical allowlist for service-style daemons —<br>
+covers fork/exec/wait, file I/O, signals, sockets, futex, mmap, etc.</p>
+<p><code>@audio</code> (RT-audio units only) adds ALSA ioctls and sound device control.</p>
+<p><code>@resources</code> (RT-audio units only) adds <code>sched_setaffinity</code>, <code>setpriority</code>,<br>
+and <code>mlock</code> — required for <code>pthread_setschedparam(SCHED_FIFO)</code> and<br>
+<code>LimitMEMLOCK=infinity</code> to actually take effect.</p>
+<h3 id="other-seccomp-directives">Other seccomp directives</h3>
+<ul>
+<li><code>SystemCallErrorNumber=EPERM</code> — denied syscalls return <code>-1/EPERM</code><br>
+  instead of <code>SIGSYS</code>-killing the unit.</li>
+<li><code>SystemCallArchitectures=native</code> — drops x32 / i386 / aarch64 compat<br>
+  ABIs that would bypass the seccomp filter.</li>
+</ul>
+<hr>
+<h2 id="6-kernel-surface-protections-t2529-b1">6. Kernel-surface protections (T2529-B1)</h2>
+<p>Universal directives across every hardened unit:</p>
+<table>
+<thead>
+<tr>
+<th>Directive</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>NoNewPrivileges=yes</code></td>
+<td>no setuid/setgid binary can elevate within the unit</td>
+</tr>
+<tr>
+<td><code>ProtectKernelTunables=yes</code></td>
+<td>no writes to /proc/sys, /sys</td>
+</tr>
+<tr>
+<td><code>ProtectKernelModules=yes</code></td>
+<td>no module load (belt-and-suspenders with <code>@module</code> deny)</td>
+</tr>
+<tr>
+<td><code>ProtectKernelLogs=yes</code></td>
+<td>no /dev/kmsg writes</td>
+</tr>
+<tr>
+<td><code>ProtectControlGroups=yes</code></td>
+<td>no cgroup writes outside the unit's own slice</td>
+</tr>
+<tr>
+<td><code>ProtectClock=yes</code></td>
+<td>no clock_settime (except PTP/PHC2SYS which need it)</td>
+</tr>
+<tr>
+<td><code>ProtectHostname=yes</code></td>
+<td>no sethostname</td>
+</tr>
+<tr>
+<td><code>RestrictSUIDSGID=yes</code></td>
+<td>mkfifo/chmod can't create suid/sgid files</td>
+</tr>
+<tr>
+<td><code>RestrictNamespaces=yes</code></td>
+<td>no CLONE_NEW* namespace creation</td>
+</tr>
+<tr>
+<td><code>LockPersonality=yes</code></td>
+<td>no personality(2) syscalls (rare ABI switch)</td>
+</tr>
+</tbody>
+</table>
+<p>Combined with <code>RestrictAddressFamilies=</code> (Section 3), <code>CapabilityBoundingSet=</code><br>
+(Section 4), <code>SystemCallFilter=</code> (Section 5), and the filesystem layer<br>
+(Section 2), the unit's effective kernel surface is reduced to ≤ 5% of<br>
+what the systemd default exposes.</p>
+<hr>
+<h2 id="7-realtime-carve-out">7. Realtime carve-out</h2>
+<p>RT-audio units (<code>map2-backend</code>, <code>map2-controller-host</code>,<br>
+<code>map2-sonobus-transport</code>) deliberately leave <code>RestrictRealtime=false</code><br>
+because the JUCE audio callback thread, libremidi I/O thread, and AOO<br>
+send/receive thread all <code>pthread_setschedparam(SCHED_FIFO)</code> themselves.<br>
+Without that, RT scheduling silently fails and the soak gates blow up<br>
+(peak-block-jitter &gt; 0.35 ms threshold).</p>
+<p>The pytest gate <code>test_rt_unit_does_not_restrict_realtime</code> prevents a<br>
+future operator-only edit from silently enabling <code>RestrictRealtime=true</code><br>
+on these units.</p>
+<p>The non-RT units (<code>tui</code>, <code>cluster</code>, <code>frontend</code>, <code>prometheus</code>, <code>grafana</code>)<br>
+do not need RT scheduling — they don't currently set <code>RestrictRealtime</code><br>
+explicitly but get the default-on behavior from systemd's protective<br>
+template.</p>
+<hr>
+<h2 id="8-verification">8. Verification</h2>
+<h3 id="systemd-analyze-security"><code>systemd-analyze security</code></h3>
+<p>Target: per-unit score &lt; 2.0. Run after <code>systemctl daemon-reload</code>:</p>
+<pre><code class="language-bash">$ systemd-analyze security map2-backend.service
+  → exposure level: 1.8 OK 🟢
+
+$ for unit in map2-{backend,tui,cluster,frontend,controller-host,sonobus-transport,prometheus,grafana,srpd,ptp4l,phc2sys}.service; do
+    echo &quot;== $unit ==&quot;;
+    systemd-analyze security &quot;$unit&quot; | tail -3;
+  done
+</code></pre>
+<p>The full per-directive exposure breakdown is on the T2529-V2 evidence dir<br>
+at <code>docs/fit-for-purpose-evidence/&lt;date&gt;/t2529-service-user/</code>.</p>
+<h3 id="pytest-teststest_t2529_py"><code>pytest tests/test_t2529_*.py</code></h3>
+<p>The full T2529 test suite locks every directive shape:</p>
+<pre><code class="language-bash">$ python3 -m pytest tests/test_t2529_*.py -q
+531 passed in 4.88s
+</code></pre>
+<p>This is the day-to-day regression gate — runs on every commit via CI.</p>
+<h3 id="getpcaps-pid"><code>getpcaps &lt;pid&gt;</code></h3>
+<p>After the unit starts, the live capability set is observable via:</p>
+<pre><code class="language-bash">$ sudo getpcaps $(systemctl show map2-backend.service -p MainPID | cut -d= -f2)
+ManiPID: =cap_net_raw,cap_sys_nice+ep
+</code></pre>
+<p>The set should match the unit's <code>AmbientCapabilities=</code> declaration exactly.<br>
+A T2529-V2 evidence run captures <code>getpcaps</code> snapshots for every unit.</p>
+<hr>
+<h2 id="9-threat-model">9. Threat model</h2>
+<p>This is what the security model is + is <strong>not</strong> designed to defend against:</p>
+<h3 id="in-scope-model-designed-to-mitigate">In scope (model designed to mitigate)</h3>
+<ul>
+<li><strong>Operator-account compromise</strong>: an attacker who compromises the<br>
+<code>mm</code> operator's interactive shell does NOT inherit MAP2's privileges<br>
+  (different UID, separate group memberships).</li>
+<li><strong>Plugin-loaded code execution</strong>: a malicious LV2 plugin loaded into<br>
+  the JUCE engine cannot escalate via the audio thread's <code>CAP_SYS_NICE</code><br>
+  — <code>NoNewPrivileges</code> + the seccomp filter block both setuid binaries<br>
+  and <code>ptrace</code>-style introspection.</li>
+<li><strong>Container-escape-style pivots</strong>: <code>ProtectKernelModules</code>, <code>@module</code><br>
+  deny, <code>ProtectKernelTunables</code>, <code>RestrictNamespaces</code>, and<br>
+<code>ProtectControlGroups</code> block the four common Linux pivots.</li>
+<li><strong>Filesystem traversal/write to operator data</strong>: <code>ProtectHome=true</code> +<br>
+<code>ReadWritePaths=</code> allowlist confine writes to <code>/var/lib/map2</code>,<br>
+<code>/var/cache/map2</code>, <code>/var/log/map2</code>, and <code>/run/map2</code>.</li>
+</ul>
+<h3 id="out-of-scope-not-mitigated">Out of scope (NOT mitigated)</h3>
+<ul>
+<li><strong>Root compromise via the AVB stack</strong>: <code>map2-srpd</code>, <code>map2-ptp4l</code>, and<br>
+<code>map2-phc2sys</code> run as <code>root</code> because the kernel requires it for raw<br>
+  socket and clock-set syscalls. They have the same sandbox set as the<br>
+  non-root units, but a successful compromise of one of these gives the<br>
+  attacker the granted capabilities (NET_ADMIN, NET_RAW, SYS_TIME).</li>
+<li><strong>Lateral movement to the operator account</strong>: nothing prevents an<br>
+  operator who gains code execution <strong>as <code>map2</code></strong> from then reading<br>
+  files the <code>mm</code> account allows world-read (e.g. <code>/home/mm/Public/</code>).<br>
+  Operators concerned about this set restrictive perms on operator-home<br>
+  shared dirs.</li>
+<li><strong>Side-channel attacks</strong> (Spectre/Meltdown/cache timing): the model<br>
+  does not isolate against speculative-execution side-channels. The host<br>
+  kernel should be patched per vendor advisories.</li>
+</ul>
+<hr>
+<h2 id="10-cross-references">10. Cross-references</h2>
+<ul>
+<li>Worklist epic: <code>docs/PROJECT_WORKLIST.md</code> § T2529</li>
+<li>Service-user model: <a href="SERVICE_USER.md"><code>SERVICE_USER.md</code></a></li>
+<li>FHS install layout: <a href="FHS_LAYOUT.md"><code>FHS_LAYOUT.md</code></a></li>
+<li>Path authority: <code>app/paths.py</code> — <code>Map2Paths</code></li>
+<li>Hardened systemd units: <code>packaging/systemd/map2-*.service</code></li>
+<li>Pytest gate suite: <code>tests/test_t2529_*.py</code></li>
+<li><code>man 5 systemd.exec</code> (the canonical reference for every directive)</li>
+<li><code>man 7 capabilities</code> (per-capability semantics)</li>
+<li><code>man 2 seccomp</code> (syscall filter semantics)</li>
+<li>Fedora Packaging Guidelines § "Sandboxing":<br>
+  https://docs.fedoraproject.org/en-US/packaging-guidelines/Sandboxing/</li>
+<li>Lennart Poettering "Mastering Time, Computers, And Containers":<br>
+  https://www.freedesktop.org/wiki/Software/systemd/</li>
+</ul>

@@ -1,0 +1,289 @@
+<h1 id="midi-hub-controller-host-absorption-audit-t2459-h5">MIDI Hub → controller-host Absorption Audit (T2459-H5)</h1>
+<p><strong>Last updated:</strong> 2026-05-03<br>
+<strong>Owner:</strong> T2459-H5 (MIDI Hub v2 absorption into <code>map2-controller-host</code>)<br>
+<strong>Purpose:</strong> Per-module scope decision for the 30 files in <code>app/services/midi_hub/</code>. Each module is classified as <strong>Python stays</strong>, <strong>Host-eligible (Python today, C++ port queued)</strong>, or <strong>Hardware-bound (gate is bench, not code)</strong>. This audit replaces ad-hoc judgment in future H5 slices.</p>
+<h2 id="classification-rules">Classification Rules</h2>
+<p>A module belongs to <strong>Python stays</strong> when:<br>
+- It's database-backed (CRUD on rows in <code>app/database.py</code>).<br>
+- It's HTTP-facing without an audio-rate hot path (REST handler glue, JSON serialization).<br>
+- It owns operator-facing state that has no value being inside the audio process.<br>
+- It's a thin adapter to an external service (Tesira TTP, OSC, RTP-MIDI peers).</p>
+<p>A module is <strong>Host-eligible</strong> when:<br>
+- It runs on the audio-rate hot path (sample-accurate triggers, clock alignment).<br>
+- It allocates memory or holds locks that block the audio callback.<br>
+- It's the canonical authority for MIDI ingestion (libremidi I/O, port enumeration).<br>
+- Moving it into the host process closes a Common Pitfall ("Don't allow multiple MIDI clock masters in the same rig").</p>
+<p>A module is <strong>Hardware-bound</strong> when:<br>
+- Acceptance requires real hardware traffic (USB MIDI, DIN, AVB-MIDI).<br>
+- The Python implementation is already correct; the gate is bench validation.</p>
+<h2 id="per-module-audit">Per-Module Audit</h2>
+<table>
+<thead>
+<tr>
+<th>Module</th>
+<th>LOC</th>
+<th>Classification</th>
+<th>Rationale</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>__init__.py</code></td>
+<td>small</td>
+<td>Python stays</td>
+<td>Re-export surface; trivial.</td>
+</tr>
+<tr>
+<td><code>hub.py</code></td>
+<td>medium</td>
+<td><strong>Host-eligible</strong></td>
+<td>The <code>MidiHub</code> aggregates all subscribers; in the host, this becomes the libremidi observer + shm event-ring producer. Currently routes all MIDI through Python — replace with thin host-client facade once H1's libremidi adapter handles port enumeration in production (already done).</td>
+</tr>
+<tr>
+<td><code>ports.py</code></td>
+<td>medium</td>
+<td><strong>Host-eligible</strong> (already partly migrated)</td>
+<td>T2459-H1 retired the rtmidi enumeration in favour of host's libremidi. The Python <code>AlsaMidiPort</code> class today is a host-routed wrapper (iter-85). Full retirement once host owns the entire I/O loop on the bench.</td>
+</tr>
+<tr>
+<td><code>clock_engine.py</code></td>
+<td>medium</td>
+<td><strong>Host-eligible</strong></td>
+<td>MIDI clock master election + dispatch sits on the audio-rate hot path. Closes the Common Pitfall about multiple clock masters when ported into the host's single process.</td>
+</tr>
+<tr>
+<td><code>recorder.py</code></td>
+<td>343</td>
+<td>Python stays</td>
+<td>JSON-on-disk persistence of operator recordings. Storage at <code>~/.map2/midi_hub_recordings/</code> is correct per Configuration Authority Model (user/operator/session-scoped state). The <code>_on_message</code> subscriber callback rides the existing <code>MidiHub.subscribe()</code> plumbing — once <code>hub.py</code> is host-routed, the recorder picks up events from the host transparently with no recorder code changes.</td>
+</tr>
+<tr>
+<td><code>router.py</code></td>
+<td>752</td>
+<td><strong>Host-eligible</strong></td>
+<td>Routing matrix decisions are RT-relevant (a slow lookup blocks every event); the operator-visible surface stays Python (CRUD on routes), but the dispatch core moves to the host. Today it's already callable from a non-RT context only.</td>
+</tr>
+<tr>
+<td><code>device_registry.py</code></td>
+<td>1139</td>
+<td>Python stays</td>
+<td>Operator-facing device profiles (the M1/M2 device-pack wiring lives here). Profile registration / lookup / persistence has no audio-rate concern.</td>
+</tr>
+<tr>
+<td><code>event_list_service.py</code></td>
+<td>medium</td>
+<td>Python stays</td>
+<td>Event-list authoring + persistence is a UI surface, not a hot path.</td>
+</tr>
+<tr>
+<td><code>gateway.py</code></td>
+<td>medium</td>
+<td>Python stays</td>
+<td>RTP-MIDI / network gateway adapter glue. The hot-path MIDI ingestion isn't routed through this module.</td>
+</tr>
+<tr>
+<td><code>cluster_gateway.py</code></td>
+<td>~480</td>
+<td>Python stays today / <strong>Host-eligible long-term</strong></td>
+<td>Shipped in T2459-H7. Production C++ port is deferred per H7's completion note ("queued for a future T2459-H sub-task").</td>
+</tr>
+<tr>
+<td><code>cluster_router.py</code></td>
+<td>1046</td>
+<td>Python stays</td>
+<td>Cluster routing decisions are not audio-rate.</td>
+</tr>
+<tr>
+<td><code>cluster_clock.py</code></td>
+<td>624</td>
+<td><strong>Host-eligible</strong></td>
+<td>Clock-cluster election is RT-adjacent; same single-master principle as <code>clock_engine.py</code>.</td>
+</tr>
+<tr>
+<td><code>inbound_traffic_bridge.py</code></td>
+<td>medium</td>
+<td>Python stays</td>
+<td>WS broadcast bridge for the operator UI traffic monitor. Not RT.</td>
+</tr>
+<tr>
+<td><code>macros.py</code></td>
+<td>medium</td>
+<td>Python stays</td>
+<td>Operator-authored macros; not RT.</td>
+</tr>
+<tr>
+<td><code>message_mapper.py</code></td>
+<td>medium</td>
+<td><strong>Host-eligible</strong></td>
+<td>The mapping engine itself is already in the host (T2459-H2 <code>Map2MappingEngine</code>). The Python module is the <em>configuration</em> surface (CRUD on mapping descriptors); that stays Python, but it routes through the host's mapping engine via <code>mapping_activate</code> IPC (T2459-H3 Slice 3 wired this end-to-end).</td>
+</tr>
+<tr>
+<td><code>midi2.py</code></td>
+<td>1876</td>
+<td>Mixed: Python stays for MIDI-CI / ProfileNegotiation REST glue + UMP / MIDI 2.0 message types are <strong>Host-eligible</strong></td>
+<td>T2459-H5 Slice 13 shipped the host-side UMP classifier + <code>pushUmpMessage</code> test seam. The Python <code>midi2.py</code> MIDI-CI session orchestration stays in Python (database-backed); the byte-level UMP I/O lives in the host.</td>
+</tr>
+<tr>
+<td><code>midi_discovery.py</code></td>
+<td>medium</td>
+<td>Python stays</td>
+<td>mDNS / network peer discovery. Not RT.</td>
+</tr>
+<tr>
+<td><code>network.py</code></td>
+<td>869</td>
+<td>Python stays</td>
+<td>RTP-MIDI session orchestration. Hot-path packet handling could move to the host, but the existing implementation is correct and the C++ port is deferred.</td>
+</tr>
+<tr>
+<td><code>osc_namespace.py</code></td>
+<td>medium</td>
+<td>Python stays</td>
+<td>OSC ↔ MIDI bridge config + REST surface.</td>
+</tr>
+<tr>
+<td><code>preset_service.py</code></td>
+<td>616</td>
+<td>Python stays</td>
+<td>DB-backed preset library.</td>
+</tr>
+<tr>
+<td><code>ring_buffer.py</code></td>
+<td>small</td>
+<td><strong>Host-eligible</strong></td>
+<td>The Python ring buffer was the pre-H1 RT-safety hack. Once <code>hub.py</code> is fully host-routed, this becomes dead code. Keep until H5 closeout.</td>
+</tr>
+<tr>
+<td><code>rtp_transport.py</code></td>
+<td>613</td>
+<td>Python stays</td>
+<td>RTP-MIDI transport. Same call as <code>network.py</code>.</td>
+</tr>
+<tr>
+<td><code>scheduler.py</code></td>
+<td>medium</td>
+<td><strong>Host-eligible</strong></td>
+<td>Sample-accurate scheduling needs to live alongside the audio callback to avoid IPC jitter. Move when host gains a scheduler.</td>
+</tr>
+<tr>
+<td><code>script_engine.py</code></td>
+<td>medium</td>
+<td><strong>Host-eligible</strong></td>
+<td>The host already runs QuickJS (T2459-B1/B2/H2). The Python module today is a config + CRUD surface; once the host gains a per-script execution context surfaced through IPC, the Python module collapses to a host-client.</td>
+</tr>
+<tr>
+<td><code>string_interface.py</code></td>
+<td>medium</td>
+<td>Python stays</td>
+<td>NRPN / aftertouch string-controller adapter. Not RT.</td>
+</tr>
+<tr>
+<td><code>tesira_client.py</code></td>
+<td>medium</td>
+<td>Python stays</td>
+<td>Biamp Tesira TTP TCP client. Already an external-service adapter.</td>
+</tr>
+<tr>
+<td><code>traffic_monitor.py</code></td>
+<td>medium</td>
+<td>Python stays</td>
+<td>Ring-buffered traffic snapshots for the operator UI.</td>
+</tr>
+<tr>
+<td><code>transforms.py</code></td>
+<td>683</td>
+<td><strong>Host-eligible</strong></td>
+<td>MIDI message transforms (curves, velocity, channel rewrites) are RT. The H4 curve consolidation collapsed the duplicated CurveType definitions onto one canonical <code>app/midi/curves.py</code> (Slice 1) — the runtime behavior of <code>transforms.py</code> is host-eligible once the mapping engine grows the matching transform primitives in C++.</td>
+</tr>
+<tr>
+<td><code>virtual_gpio.py</code></td>
+<td>medium</td>
+<td>Python stays</td>
+<td>Virtual GPIO state mapping + REST surface. Not RT.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="summary">Summary</h2>
+<table>
+<thead>
+<tr>
+<th>Classification</th>
+<th>Modules</th>
+<th>LOC ballpark</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Host-eligible</strong></td>
+<td>hub, ports, clock_engine, router, cluster_clock, message_mapper (UMP slice), ring_buffer, scheduler, script_engine (runtime slice), transforms (runtime slice), midi2 (UMP slice)</td>
+<td>~6,500</td>
+</tr>
+<tr>
+<td><strong>Python stays</strong></td>
+<td><strong>init</strong>, recorder, device_registry, event_list_service, gateway, cluster_router, inbound_traffic_bridge, macros, message_mapper (config), midi2 (MIDI-CI), midi_discovery, network, osc_namespace, preset_service, rtp_transport, string_interface, tesira_client, traffic_monitor, virtual_gpio, midi2 (CI), script_engine (config), transforms (config)</td>
+<td>~7,800</td>
+</tr>
+<tr>
+<td><strong>Hardware-bound</strong></td>
+<td>(none — every Python module is software-tractable; what's hardware-gated is bench acceptance, not the modules themselves)</td>
+<td>0</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Total:</strong> ~14,530 LOC across 30 files. About 45% is host-eligible (the RT path); 55% is Python-stays (config / DB / REST).</p>
+<h2 id="what-each-remaining-h5-slice-should-touch">What Each Remaining H5 Slice Should Touch</h2>
+<table>
+<thead>
+<tr>
+<th>Slice</th>
+<th>Scope</th>
+<th>Modules</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>H5 next: <strong>clock-master election in host</strong></td>
+<td>Move single-master election logic into host process (closes Common Pitfall)</td>
+<td><code>clock_engine.py</code>, <code>cluster_clock.py</code></td>
+</tr>
+<tr>
+<td>H5 next: <strong>transforms in host</strong></td>
+<td>Replicate curve / velocity / channel-rewrite primitives in C++ alongside <code>Map2MappingEngine</code></td>
+<td><code>transforms.py</code></td>
+</tr>
+<tr>
+<td>H5 next: <strong>scheduler in host</strong></td>
+<td>Sample-accurate scheduler in the host's main loop</td>
+<td><code>scheduler.py</code></td>
+</tr>
+<tr>
+<td>H5 deferred: <strong>router core in host</strong></td>
+<td>Move dispatch core; keep CRUD in Python</td>
+<td><code>router.py</code></td>
+</tr>
+<tr>
+<td>H5 deferred: <strong>MIDI 2.0 / UMP HIL</strong></td>
+<td>Hardware-gated on libremidi UMP-capable build + a real MIDI 2.0 device</td>
+<td>(no Python module change needed — host-side already plumbed)</td>
+</tr>
+<tr>
+<td>H5 closeout: <strong>delete <code>ring_buffer.py</code></strong></td>
+<td>Once <code>hub.py</code> is fully host-routed</td>
+<td><code>ring_buffer.py</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-this-audit-does-not-cover">What This Audit Does NOT Cover</h2>
+<ul>
+<li><strong>Per-route deletion plan for <code>app/routes/midi_*.py</code></strong>: tracked separately under H5 Slices 11+12 (deprecated mounts + <code>MAP2_MIDI_LEGACY_RETIRED</code> 410-Gone gate, both shipped 2026-04-28).</li>
+<li><strong>HIL acceptance gates</strong> for H3/H4: tracked in <code>docs/fit-for-purpose-evidence/&lt;YYYYMMDD&gt;/t2459h*</code> (pending bench access).</li>
+<li><strong>C++ porting effort estimates</strong>: each Host-eligible module's actual port effort depends on the IPC contract additions needed; queued as separate per-slice estimates rather than in this audit.</li>
+</ul>
+<h2 id="cross-references">Cross-References</h2>
+<ul>
+<li>Worklist: <code>docs/PROJECT_WORKLIST.md</code> — T2459-H, T2459-H1..H7 entries</li>
+<li>Architecture: <code>docs/midi/MIDI_BACKEND.md</code>, <code>docs/midi/MIDI_HUB_ARCHITECTURE.md</code></li>
+<li>Cluster wire spec: <code>docs/midi/CLUSTER_MIDI_PROTOCOL.md</code> (T2459-H7 shipped)</li>
+<li>Retirement runbook: <code>docs/midi/MAP2MIDICONTROLLER_RETIREMENT.md</code> (T2459-H6)</li>
+<li>Configuration Authority Model: <code>docs/architecture/CONFIGURATION_AUTHORITY_MODEL.md</code></li>
+</ul>

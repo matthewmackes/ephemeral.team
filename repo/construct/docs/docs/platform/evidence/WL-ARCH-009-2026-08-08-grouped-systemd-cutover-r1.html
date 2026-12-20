@@ -1,0 +1,87 @@
+<h1 id="wl-arch-009-grouped-systemd-cutover-2026-08-08">WL-ARCH-009 grouped systemd cutover — 2026-08-08</h1>
+<p>This checkpoint replaces the source and bootc-image launch boundary for the<br>
+retired group-less <code>mackesd.service</code> with the six process groups admitted by the<br>
+production CLI:</p>
+<ul>
+<li><code>mackesd-control.service</code></li>
+<li><code>mackesd-observation.service</code></li>
+<li><code>mackesd-actions.service</code></li>
+<li><code>mackesd-data.service</code></li>
+<li><code>mackesd-compute.service</code></li>
+<li><code>mackesd-integrations.service</code></li>
+</ul>
+<p><code>mackesd.target</code> requires all six services and is enabled by the bootc preset.<br>
+Each service invokes exactly <code>/usr/bin/mackesd serve --group &lt;group&gt;</code>, is tied to<br>
+the aggregate target with <code>PartOf=</code>, and declares independent watchdog, restart,<br>
+start-limit, memory, CPU, task, and I/O budgets. The bootc image explicitly<br>
+disables and removes the RPM-installed legacy unit before enabling the grouped<br>
+target, so no group-less command remains in that image.</p>
+<p>The source validator now rejects unknown group units, missing target edges,<br>
+extra CLI arguments, absent resource/watchdog policy, and any surviving<br>
+<code>packaging/systemd/mackesd.service</code>. Its hostile fixture includes the previously<br>
+proposed <code>--sqlite-writer</code> argument and proves that packaging cannot invent a<br>
+flag absent from the production CLI.</p>
+<h2 id="focused-farm-verification">Focused farm verification</h2>
+<p>Host <code>.50</code>, slot <code>arch009-grouped-units-20260808-r1</code>:</p>
+<pre><code class="language-text">python3 install-helpers/verify-mackesd-process-boundary.py --self-test
+verify-mackesd-process-boundary.py: self-test passed
+
+python3 install-helpers/verify-mackesd-process-boundary.py
+mackesd process boundary: PASS
+
+systemd-analyze verify --root=&quot;$fixture&quot; \
+  mackesd.target mackesd-control.service \
+  mackesd-observation.service mackesd-actions.service \
+  mackesd-data.service mackesd-compute.service \
+  mackesd-integrations.service
+exit 0
+</code></pre>
+<p>The <code>systemd-analyze</code> fixture copied the Fedora farm host's system unit tree and<br>
+installed a non-executing <code>/usr/bin/mackesd</code> placeholder solely so the analyzer<br>
+could resolve the packaged absolute path. It reported unrelated dangling dracut<br>
+aliases inherited from the farm image; none named a mackesd unit and the command<br>
+exited zero.</p>
+<p>Base revision: <code>9e553521f7b50b5dda2895d15f875df6fb459410</code>.<br>
+Combined SHA-256 over the target, six units, validator, bootc Containerfile,<br>
+bootc verifier, and preset: <code>06f77df9d6fe13073db1609007b13b42544f014d80b76bc24e613593800b70c9</code>.</p>
+<h2 id="rpm-and-operational-consumer-cutover">RPM and operational-consumer cutover</h2>
+<p>Release 13 of the base/server package metadata and release 6 of the thin<br>
+lighthouse metadata now independently ship <code>mackesd.target</code> and all six units.<br>
+No RPM variant ships <code>mackesd.service</code>. Upgrade scriptlets remember whether the<br>
+old daemon was active, stop and remove its vendor unit and known local drop-ins,<br>
+daemon-reload, enable the target, and immediately start it only on an active<br>
+upgrade. Fresh installs remain enable-only. Full removal disables the target.</p>
+<p>The cloud mutation credential is exposed only to <code>mackesd-compute.service</code><br>
+(the governed home of the cloud worker) and <code>mde-shell-egui.service</code>; the other<br>
+five daemon processes cannot read it. The etcd setup helper writes ordering<br>
+drop-ins for all six processes. The small-lighthouse helper places all six in a<br>
+single <code>mackesd-small.slice</code>, preserving the former aggregate 240/320 MiB and<br>
+100% CPU budget instead of multiplying it sixfold. Health recovery checks every<br>
+group individually, and the Music CPU proof aggregates all six PIDs and restart<br>
+counters.</p>
+<p>The seat, health/status, VoIP, kickstart, cloud-init, substrate cutover,<br>
+five-seat recovery, workload live proof, Nebula rotation proof, and package<br>
+activation consumers now reference the target or exact governed group. A final<br>
+scan of <code>install-helpers/</code> and <code>packaging/</code> leaves <code>mackesd.service</code> only in<br>
+explicit hostile checks, absence assertions, preset disablement, and one-way<br>
+upgrade cleanup.</p>
+<p>Focused farm verification on <code>.130</code> slots<br>
+<code>arch009-rpm-payload-r13</code>, <code>arch009-process-contract-r13</code>, and<br>
+<code>arch009-unit-hygiene-r13</code>, plus <code>.50</code> slot<br>
+<code>arch009-final-operational-r13</code>, proved:</p>
+<pre><code class="language-text">verify-rpm-payload.sh grouped-process: PASS (base/server/lighthouse)
+verify-rpm-payload.sh payload: PASS
+test-rpm-seat-service-activation.sh: contract + shell syntax PASS
+verify-mackesd-process-boundary.py --self-test: PASS
+verify-mackesd-process-boundary.py: PASS
+bash -n + ShellCheck over migrated operational helpers: PASS
+py_compile test-five-seat-core.py verify-workloads-live-proof.py: PASS
+systemd-analyze verify (staged Fedora dependency root): exit 0
+</code></pre>
+<h2 id="honest-remaining-runtime-blocker">Honest remaining runtime blocker</h2>
+<p>A partial one-persistent-SQLite-writer boundary now exists in the control<br>
+group, and seven canonical mutations cross its typed socket. Global read-only<br>
+enforcement is still blocked by the checked inventory of 61 residual direct<br>
+write sites. Those sites must be classified and migrated before built-RPM<br>
+six-process crash/recovery proof; this checkpoint proves package/process<br>
+wiring, not complete writer ownership.</p>

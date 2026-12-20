@@ -1,0 +1,99 @@
+<h1 id="audio-state-authority-big-bang-etcd-cutover">Audio State Authority - Big-Bang etcd Cutover</h1>
+<h2 id="decision">Decision</h2>
+<p>MAP2 will perform a big-bang cutover to a single authoritative audio-state control plane.</p>
+<ul>
+<li>Snapshots remain the centralized durable store of saved configurations.</li>
+<li>etcd becomes the only live/control-plane source of truth.</li>
+<li>Nodes report observations; they do not declare final truth.</li>
+<li>UI and APIs must read committed authority state for all operator-visible live status.</li>
+</ul>
+<h2 id="authority-options-considered">Authority Options Considered</h2>
+<ol>
+<li>MAP2-native authority service backed by one primary management node and a versioned database row/event log.</li>
+<li>etcd-backed audio authority with MAP2 as the state machine. Selected.</li>
+<li>PostgreSQL primary with synchronous standbys and logical decoding.</li>
+<li>NATS JetStream KV/stream authority bus.</li>
+<li>Consul KV/session-backed authority and leader election.</li>
+</ol>
+<h2 id="canonical-model">Canonical Model</h2>
+<p>Three layers only:</p>
+<ul>
+<li><code>Snapshot Store</code></li>
+<li>SQL-backed saved rig definitions and revisions.</li>
+<li><code>Desired / Observed / Committed</code></li>
+<li>etcd-backed cluster control plane.</li>
+<li><code>Draft</code></li>
+<li>local editor-only unsaved state.</li>
+</ul>
+<p>There is no fourth runtime truth.</p>
+<h2 id="keyspace">Keyspace</h2>
+<pre><code class="language-text">/map2/audio-state/v1/leader
+/map2/audio-state/v1/desired
+/map2/audio-state/v1/committed
+/map2/audio-state/v1/observed/&lt;node_id&gt;
+/map2/audio-state/v1/events/&lt;revision&gt;
+/map2/audio-state/v1/acks/&lt;node_id&gt;
+</code></pre>
+<h2 id="runtime-rules">Runtime Rules</h2>
+<ul>
+<li>All live widgets read <code>/committed</code>.</li>
+<li>Snapshot activation compiles a saved snapshot revision into a <code>CompiledSnapshotIntent</code>.</li>
+<li>Nodes watch <code>/desired</code>, apply locally, and publish <code>/observed/&lt;node_id&gt;</code>.</li>
+<li>The authority service reconciles observations into <code>/committed</code>.</li>
+<li><code>Snapshot.live_state</code> and related legacy runtime fields are no longer authoritative.</li>
+</ul>
+<h2 id="snapshot-reapply-contract">Snapshot Reapply Contract</h2>
+<p>Snapshots stay centralized in SQL and are re-applied by compiling them into deployable intent:</p>
+<ol>
+<li>Load snapshot definition from SQL.</li>
+<li>Normalize into <code>CompiledSnapshotIntent</code>.</li>
+<li>Write intent to <code>/desired</code>.</li>
+<li>Wait for node observations.</li>
+<li>Commit reconciled <code>AuthoritativeAudioState</code> to <code>/committed</code>.</li>
+</ol>
+<h2 id="fedora-installation-standard">Fedora Installation Standard</h2>
+<p>This repo now treats etcd as a required control-plane dependency for the big-bang path.</p>
+<h3 id="recommended-topology">Recommended topology</h3>
+<ul>
+<li>3 management-capable nodes for etcd quorum</li>
+<li>dedicated data directory per node</li>
+<li>systemd-managed etcd service</li>
+<li>TLS enabled for production clusters</li>
+<li>MAP2 authority namespace isolated under <code>/map2/audio-state/v1</code></li>
+</ul>
+<h3 id="installation-workflow">Installation workflow</h3>
+<ol>
+<li>Install or stage the official etcd binaries on every management-capable node.</li>
+<li>Create a dedicated <code>etcd</code> system user and data directory.</li>
+<li>Configure peer and client URLs explicitly, with single-node or clustered bootstrap declared intentionally.</li>
+<li>Write the MAP2 authority bridge into <code>/etc/map2/environment</code> so <code>map2-backend.service</code> picks up the same endpoint, namespace, timeout, and TLS settings without unit-file edits.</li>
+<li>Start etcd under systemd with restart policies enabled.</li>
+<li>Verify cluster health and namespace writability before starting MAP2 authority writers.</li>
+<li>Configure MAP2 runtime keys:<br>
+   - <code>audio_state.authority_backend=etcd</code><br>
+   - <code>audio_state.etcd_endpoints=[...]</code><br>
+   - <code>audio_state.etcd_namespace=/map2/audio-state/v1</code><br>
+   - <code>audio_state.etcd_verify_tls=true|false</code><br>
+   - <code>audio_state.etcd_ca_cert_path=/path/to/ca.crt</code> when TLS is enabled</li>
+</ol>
+<h3 id="installer-expectations">Installer expectations</h3>
+<ul>
+<li>installer supports dry-run planning before any host mutation</li>
+<li>installer creates rollback-friendly backups for generated unit/env artifacts</li>
+<li>installer supports uninstall of generated files without silently removing etcd data</li>
+<li>installer verifies endpoint health, member status, and a writable key under the MAP2 namespace</li>
+</ul>
+<h3 id="operational-requirements">Operational requirements</h3>
+<ul>
+<li>treat etcd quorum loss as a control-plane outage</li>
+<li>do not allow UI live-state writes to bypass the authority service</li>
+<li>do not infer live path success from local editor topology</li>
+<li>require monotonically increasing <code>state_version</code></li>
+<li>require node observation TTLs and stale-node expiry</li>
+</ul>
+<h2 id="cutover-impact">Cutover Impact</h2>
+<ul>
+<li>Legacy split snapshot/runtime UI readers must be removed or rewritten.</li>
+<li>Audio Grid hero cards, path pills, runtime summaries, and node sync status must read authority state.</li>
+<li>Snapshot editing remains local until explicitly saved or activated.</li>
+</ul>

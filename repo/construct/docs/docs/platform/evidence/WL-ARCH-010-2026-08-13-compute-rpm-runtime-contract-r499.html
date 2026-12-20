@@ -1,0 +1,56 @@
+<h1 id="wl-arch-010-compute-rpm-runtime-contract-2026-08-13">WL-ARCH-010 compute RPM runtime contract — 2026-08-13</h1>
+<h2 id="gap-closed">Gap closed</h2>
+<p>The Fedora RPM builder compiled the typed Workloads actuator into both the<br>
+<code>magic-mesh</code> base package and the headless <code>magic-mesh-server</code> variant, but the<br>
+server variant replaced the base dependency table with a smaller table. Podman<br>
+and libvirt were only weak recommendations there, while KVM, QEMU's D-Bus<br>
+display backend, the libvirt storage driver, guest image tooling, cloud-init ISO<br>
+tooling, and virtiofs were absent. A clean headless compute install could<br>
+therefore produce a successful RPM while lacking the runtime needed for the<br>
+sole Quadlet/libvirt actuator.</p>
+<p><code>install-helpers/build-rpm-fedora43.sh</code> now applies a deterministic packaging<br>
+transform in its disposable farm checkout before <code>cargo generate-rpm</code>. Both<br>
+compute manifests hard-require exactly these runtime providers:</p>
+<ul>
+<li><code>podman</code></li>
+<li><code>libvirt</code></li>
+<li><code>qemu-kvm</code></li>
+<li><code>qemu-ui-dbus</code></li>
+<li><code>libvirt-daemon-kvm</code></li>
+<li><code>libvirt-daemon-driver-storage</code></li>
+<li><code>guestfs-tools</code></li>
+<li><code>genisoimage</code></li>
+<li><code>virtiofsd</code></li>
+</ul>
+<p>Existing hard requirements remain exact-once, weak metadata remains intact,<br>
+and an exit trap restores the source manifest on success or failure. The thin<br>
+Lighthouse package remains governed by its separate replacement manifest and<br>
+does not inherit compute dependencies. After each base or server artifact is<br>
+generated, the builder queries the actual RPM header and fails the cut if any<br>
+provider is absent. This is separate from, and does not modify or duplicate,<br>
+the concurrently owned general payload verifier.</p>
+<h2 id="farm-evidence">Farm evidence</h2>
+<ul>
+<li><code>.50</code>, slot <code>arch010-rpm-build-syntax-r499</code>: final-source<br>
+<code>bash -n install-helpers/build-rpm-fedora43.sh</code> passed.</li>
+<li><code>.90</code>, slot <code>arch010-rpm-runtime-selftest-r499</code>:<br>
+<code>install-helpers/build-rpm-fedora43.sh --self-test</code> passed. The hostile<br>
+  fixture began with only one base hard dependency, one server hard dependency,<br>
+  and weak Podman/libvirt entries; both transformed compute sections contained<br>
+  all nine hard providers exactly once without corrupting the weak entry.</li>
+<li><code>.196</code>, slot <code>arch010-rpm-runtime-manifest-r499</code>: the self-test passed and the<br>
+  internal build transform was applied to the real mackesd packaging manifest;<br>
+  static inspection reported <code>transformed-runtime-contract-pass</code>.</li>
+<li>Local tiny probes: final-source shell syntax, self-test, and<br>
+<code>git diff --check</code> passed. No local build or heavy test ran.</li>
+</ul>
+<p>The first attempted parallel command composition was rejected locally before<br>
+execution because it contained explicit temporary cleanup syntax. It is not<br>
+claimed as farm evidence.</p>
+<h2 id="scope-and-residual-acceptance">Scope and residual acceptance</h2>
+<p>This slice changes only <code>install-helpers/build-rpm-fedora43.sh</code> and this evidence<br>
+record. Concurrent Rust changes and the active <code>verify-rpm-payload.sh</code> owner<br>
+were not touched.</p>
+<p>Remaining WL-ARCH-010 acceptance is a full release RPM/repository transaction,<br>
+real libvirt/Quadlet <code>StartAndAttach</code> readiness, native KMS/Display1 recovery,<br>
+and the deferred post-release installed-seat/fleet lifecycle matrix.</p>

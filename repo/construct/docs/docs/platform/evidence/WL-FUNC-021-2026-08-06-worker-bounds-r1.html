@@ -1,0 +1,43 @@
+<h1 id="wl-func-021-evidence-bounded-standalone-music-worker-lanes-2026-08-06">WL-FUNC-021 evidence — bounded standalone Music worker lanes (2026-08-06)</h1>
+<p>Working-tree base revision: <code>e52322ec</code> (changes are intentionally uncommitted).</p>
+<h2 id="implemented-invariant">Implemented invariant</h2>
+<p>The standalone/embedded <code>mde-music-egui</code> worker handoff no longer uses<br>
+unbounded standard-library channels. UI commands are admitted through a fixed<br>
+64-item synchronous queue; worker updates use a fixed 256-item queue and apply<br>
+backpressure at the worker boundary. The UI uses non-blocking <code>try_send</code> for<br>
+commands and surfaces queue saturation as an honest error instead of freezing<br>
+the render thread or silently growing memory. Provider credentials, catalog<br>
+access, playback engine ownership, and mutations remain in the existing Music<br>
+worker/daemon contracts; no second provider authority was introduced.</p>
+<p>Changed files:</p>
+<ul>
+<li><code>crates/desktop/mde-music-egui/src/app.rs</code></li>
+<li><code>crates/desktop/mde-music-egui/src/worker.rs</code></li>
+</ul>
+<h2 id="farm-verification">Farm verification</h2>
+<p>All heavy verification ran on explicit farm host <code>.50</code> in isolated slot<br>
+<code>music-worker-r1</code>:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.50 MCNF_BUILD_SLOT=music-worker-r1 \
+  install-helpers/xcp-build.sh cargo test -p mde-music-egui -- --nocapture
+result: 37 passed, 0 failed; 0 binary tests; 0 doctests
+
+ssh mm@172.20.0.50 \
+  'rustfmt --edition 2021 --check \
+   crates/desktop/mde-music-egui/src/app.rs \
+   crates/desktop/mde-music-egui/src/worker.rs'
+result: pass
+</code></pre>
+<p>The hostile regressions are <code>music_worker_command_queue_is_bounded</code> and<br>
+<code>music_worker_update_queue_is_bounded</code>. A post-change search of the Music UI<br>
+source finds only <code>sync_channel</code> for the worker/UI lanes; no unbounded<br>
+<code>mpsc::channel</code> remains in the crate. Local <code>git diff --check</code> passed.</p>
+<h2 id="remaining-migration-and-runtime-proof">Remaining migration and runtime proof</h2>
+<p>This is a bounded handoff step, not completion of the GUI-worker migration.<br>
+The direct Airsonic/engine worker remains to be retired after complete Bus<br>
+parity, with standalone/shell migration, live two-catalog playback, network<br>
+loss, seat handoff, DLNA, and direct-DRM proof still open. Dell runtime was not<br>
+mutated or rebooted.</p>
+<h2 id="source-hashes-at-capture">Source hashes at capture</h2>
+<pre><code class="language-text">2a77ed229d0bf22bc0663f463c2152bcf4d920e3f782e56eb9bc43b749ee42c7  crates/desktop/mde-music-egui/src/app.rs
+71e73598653e5df9ad7f225eec7079a9e9c245df3a356ab8464a6c5abfd6f8fd  crates/desktop/mde-music-egui/src/worker.rs
+</code></pre>

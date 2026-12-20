@@ -1,0 +1,138 @@
+<h1 id="parameter-control-standard">Parameter Control Standard</h1>
+<p>Updated: 2026-03-26 16:17 EDT<br>
+Status: Authoritative behavior spec for numeric parameter controls</p>
+<h2 id="goal">Goal</h2>
+<p>One control model must drive every numeric audio-facing parameter, regardless of whether the surface looks like a knob, slider, inline number field, or compact value display.</p>
+<h2 id="principles">Principles</h2>
+<ul>
+<li>Separate UI interaction state from the audio engine state.</li>
+<li>Live updates must be low-latency and must not depend on heavy React rerenders.</li>
+<li>Commit events must be explicit and must be reserved for undo history, persistence, and non-real-time side effects.</li>
+<li>Visual form must not change the semantic contract.</li>
+</ul>
+<h2 id="interaction-model">Interaction Model</h2>
+<ul>
+<li>Pointer drag</li>
+<li><code>ParameterKnob</code>: vertical drag.</li>
+<li><code>ParameterSlider</code>: horizontal drag.</li>
+<li>Both support mouse, touch, and pen.</li>
+<li>Drag start captures the current committed value into a local interaction ref.</li>
+<li>Drag move updates <code>liveValue</code>.</li>
+<li>Pointer up commits the final value.</li>
+<li>Keyboard</li>
+<li><code>ArrowUp</code> / <code>ArrowRight</code>: one small step up.</li>
+<li><code>ArrowDown</code> / <code>ArrowLeft</code>: one small step down.</li>
+<li><code>PageUp</code>: one large step up.</li>
+<li><code>PageDown</code>: one large step down.</li>
+<li><code>Home</code>: minimum.</li>
+<li><code>End</code>: maximum.</li>
+<li><code>Enter</code>: commit current text-entry draft.</li>
+<li><code>Escape</code>: revert the current draft to the last committed value.</li>
+<li>Modifier keys</li>
+<li><code>Shift</code>: fine adjustment.</li>
+<li>Fine adjustment affects drag, wheel, and arrow/page step sizes.</li>
+<li>Double-click</li>
+<li>Reset to <code>defaultValue</code>.</li>
+<li>No prompt-based editing for double-click.</li>
+<li>Numeric entry</li>
+<li>Every control must expose direct numeric entry.</li>
+<li>Text entry must show the raw editable number while focused and the formatted display value while unfocused.</li>
+<li>Invalid drafts must not commit; on blur they revert to the last committed value.</li>
+<li>Wheel</li>
+<li>Supported only when the control is focused or intentionally armed.</li>
+<li>Wheel updates <code>liveValue</code>.</li>
+<li>Wheel commits after a short inactivity timeout because there is no pointer-up event.</li>
+</ul>
+<h2 id="value-lifecycle">Value Lifecycle</h2>
+<ul>
+<li><code>committedValue</code></li>
+<li>The last accepted value from the store/engine.</li>
+<li>Drives persistence, undo, snapshots, and non-real-time side effects.</li>
+<li><code>liveValue</code></li>
+<li>The ephemeral interaction value during drag, wheel, or keyboard stepping.</li>
+<li>May differ from <code>committedValue</code> until the interaction commits.</li>
+<li>Update flow</li>
+<li>Start interaction from <code>committedValue</code>.</li>
+<li>Emit <code>onLiveChange(nextValue)</code> during motion.</li>
+<li>Emit <code>onCommit(nextValue)</code> only on:<ul>
+<li>pointer up</li>
+<li><code>Enter</code></li>
+<li>blur</li>
+<li>wheel idle timeout</li>
+</ul>
+</li>
+<li>If the value returns to the original committed value, <code>onCommit</code> may be skipped.</li>
+</ul>
+<h2 id="scaling">Scaling</h2>
+<ul>
+<li><code>linear</code></li>
+<li>Default for gain, percent, blend, pan, and bounded engineering values.</li>
+<li><code>log</code></li>
+<li>Required for frequency, time, and other perceptual exponential ranges.</li>
+<li>The display domain remains the real value domain.</li>
+<li>Normalization and denormalization handle the nonlinear mapping.</li>
+<li><code>skew</code></li>
+<li>Required when a control needs more precision in one part of the range but is not truly logarithmic.</li>
+<li><code>stepped</code></li>
+<li>Snap after scale conversion.</li>
+<li>Stepped numeric controls still support drag and keyboard, but every emitted value is snapped.</li>
+</ul>
+<h2 id="formatting">Formatting</h2>
+<ul>
+<li>Units</li>
+<li>Display units must be part of the parameter definition, not hardcoded per surface where avoidable.</li>
+<li>Precision</li>
+<li>The display precision must come from explicit metadata or a deterministic derivation from <code>step</code>.</li>
+<li>Display rules</li>
+<li><code>Hz</code> values may render as <code>kHz</code> when large.</li>
+<li>Time values may render as <code>ms</code> or <code>s</code> depending on magnitude.</li>
+<li>Signed dB values should include <code>+</code> for positive values.</li>
+<li>Focused text entry always shows the raw editable numeric value, not the abbreviated display string.</li>
+</ul>
+<h2 id="accessibility">Accessibility</h2>
+<ul>
+<li>Every control must have a visible label or an explicit <code>aria-label</code>.</li>
+<li>Every interactive visual control must expose correct slider semantics:</li>
+<li><code>aria-valuemin</code></li>
+<li><code>aria-valuemax</code></li>
+<li><code>aria-valuenow</code></li>
+<li><code>aria-valuetext</code></li>
+<li>Focus states must be visible and consistent across knob, slider, and numeric-entry presentations.</li>
+<li>Keyboard navigation order must follow DOM order and must not require pointer interaction.</li>
+<li>If a value display is separate from the editable field, the field remains the accessibility source of truth.</li>
+</ul>
+<h2 id="performance-contract">Performance Contract</h2>
+<ul>
+<li><code>onLiveChange</code> must be safe to call frequently.</li>
+<li><code>onLiveChange</code> must not trigger heavyweight React tree work on every pointer move.</li>
+<li>Preferred live path</li>
+<li>write through refs, imperative adapters, or narrowly scoped external stores.</li>
+<li>batch visual mirrors with <code>requestAnimationFrame</code> if needed.</li>
+<li><code>onCommit</code> may update:</li>
+<li>undo history</li>
+<li>persistence</li>
+<li>network mutations that are not real-time safe</li>
+<li>broader React query/store state</li>
+</ul>
+<h2 id="control-variants">Control Variants</h2>
+<ul>
+<li><code>ParameterKnob</code></li>
+<li>Best for dense plugin cards and compact multi-parameter layouts.</li>
+<li><code>ParameterSlider</code></li>
+<li>Best for transport, mixer, trim, and wide-range linear controls.</li>
+<li><code>ParameterNumericInput</code></li>
+<li>Best for calibration, engineering, and exact-value entry.</li>
+<li><code>ParameterValueDisplay</code></li>
+<li>Read-only formatted value, synchronized with the active control.</li>
+</ul>
+<h2 id="explicit-anti-patterns">Explicit Anti-Patterns</h2>
+<ul>
+<li>Do not use plain <code>input[type=number]</code> as the final shared control.</li>
+<li>Do not use plain <code>input[type=range]</code> as the only interaction path.</li>
+<li>Do not fire persistence or undo work on every pointer move.</li>
+<li>Do not let visual form change keyboard semantics.</li>
+<li>Do not keep per-surface modifier key rules.</li>
+<li>Do not treat <code>onChangeEnd</code> as optional if the surface needs commit semantics.</li>
+</ul>
+<h2 id="migration-rule">Migration Rule</h2>
+<p>During migration, wrapper-based compatibility is acceptable, but the shared standard above is the source of truth. A surface is not considered migrated until its live path, commit path, scaling, reset behavior, and keyboard behavior all match this document.</p>

@@ -1,0 +1,81 @@
+<h1 id="wl-ux-011-surface-cancellation-journal-and-acceptance-seal-r18">WL-UX-011 Surface cancellation journal and acceptance seal (r18)</h1>
+<p>Date: 2026-08-10</p>
+<p>Implementation commits:</p>
+<ul>
+<li><code>dce742e8</code> — seal fresh Surface acceptance evidence;</li>
+<li><code>5deafa79</code> — harden Surface action cancellation recovery.</li>
+</ul>
+<p>Supersedes the cancellation architecture and claims in r17. This checkpoint is<br>
+runtime/tooling evidence, not physical Surface acceptance or release promotion.</p>
+<h2 id="corrected-cancellation-authority">Corrected cancellation authority</h2>
+<ul>
+<li>The daemon no longer treats Bus claim rows or cancellation result rows as<br>
+  mutation or recovery authority. The Bus remains transport/presentation only.</li>
+<li>One root-owned Surface action journal arbitrates enable/MOK and exact-device<br>
+  firmware apply. It retains a validated directory descriptor and performs<br>
+  lock, record, rename, unlink, and fsync operations relative to that descriptor.</li>
+<li>The journal is root-owned <code>0700</code>, uses <code>0600</code> bounded records, rejects<br>
+  symlinks, unsafe ownership/modes, duplicate or unknown JSON fields, foreign<br>
+  Pro 5/6 identities, substituted firmware targets, oversized rows, excess<br>
+  entries, and conflicting claims.</li>
+<li>A cancellation intent is durable before its nonce is consumed. An action<br>
+  claim is durable before effects. Whichever exact typed claim wins first is<br>
+  retained across restart; a cancellation never interrupts an already claimed<br>
+  MOK, service, fwupd, or firmware effect.</li>
+<li>Recovery runs before new Bus polling and does not depend on retained Bus<br>
+  requests. <code>CancelClaimed</code> closes as exact <code>Cancelled</code>; <code>ActionClaimedCancel</code><br>
+  closes its cancellation as exact <code>TooLate</code>; orphan <code>ActionClaimed</code> closes the<br>
+  normal action as <code>Interrupted</code>. No effect is replayed.</li>
+<li>Every terminal body and SHA-256 is retained until exact publication succeeds.<br>
+  A crash between a late-cancel claim and its decision synthesizes and persists<br>
+<code>TooLate</code> before the action is closed. Publication failures remain retryable.</li>
+<li>Garbage collection admits only terminal, published records after the<br>
+  conservative retention window. Journal capacity exhaustion refuses new work<br>
+  and never evicts a live or ambiguous claim.</li>
+<li>Firmware cancellation remains an exact fresh local presentation in the<br>
+  Surface card. Enable/MOK cancellation is reachable through the governed<br>
+  root-only <code>cancel-surface-mok-import</code> wrapper, which loads only the fixed<br>
+  encrypted action credential and accepts only an exact lowercase v4 request<br>
+  UUID.</li>
+</ul>
+<h2 id="race-free-physical-collection">Race-free physical collection</h2>
+<ul>
+<li>The canonical collector flow is now <code>prepare</code> → operator-authorized<br>
+<code>PROVE CAMERA</code> → <code>seal</code>. Slow inventory cannot consume the camera result's<br>
+  90-second lifetime.</li>
+<li>Prepared inventory is root-owned/private, no-clobber, bounded, hash-bound to<br>
+  the exact collector, node, seat, generation, timestamps, identity, artifact<br>
+  set, sizes, statuses, and SHA-256 values. Seal revalidates current DMI and<br>
+  copies through no-follow descriptors before atomic publication.</li>
+<li>The manifest and recorder now share the canonical twelve physical checks.<br>
+  The obsolete nine-row checklist and camera-preview wording are deliberately<br>
+  recollection-only; the camera proof remains one-frame discard with no frame,<br>
+  device id, or request id retained.</li>
+</ul>
+<h2 id="verification">Verification</h2>
+<p>Named farm/current-tree gates completed with no failed final test:</p>
+<ul>
+<li>root journal hostile/recovery suite on <code>.90</code>: 10/10;</li>
+<li>shared Surface cancellation contracts on <code>.90</code>: 17/17;</li>
+<li>journal-only daemon recovery on <code>.170</code>: 2/2, including the<br>
+<code>ActionClaimedCancel</code> crash edge;</li>
+<li>governed MOK cancellation CLI: 6/6;</li>
+<li>exact firmware-card cancellation presentation: 1/1;</li>
+<li>focused daemon compile with <code>async-services</code>: passed;</li>
+<li>governed wrapper hostile self-test: passed locally and on the farm;</li>
+<li>collector prepare/seal hostile self-test, physical recorder self-test, and<br>
+  promotion verifier self-test: passed;</li>
+<li>exact formatting and <code>git diff --check</code>: passed.</li>
+</ul>
+<p>Independent adversarial review first rejected the Bus-authority implementation,<br>
+then rejected incomplete descriptor anchoring, unbounded cleanup, nonterminal<br>
+GC, untyped persisted identity, Bus-dependent recovery, and a missing late<br>
+<code>TooLate</code> crash decision. The final frozen tree was re-reviewed after each<br>
+correction; the last two residual checks were green.</p>
+<h2 id="remaining-hard-gates">Remaining hard gates</h2>
+<p>The release and physical blockers are unchanged: the matching kernel signing<br>
+key and sufficient kernel build capacity, the complete release-signed five-RPM<br>
+Surface set and real pinned Fedora 44 bootc image, an approved governed SSH<br>
+recovery key artifact, canonical Pro 6 access/deployment/MOK/reboot, all twelve<br>
+direct Pro 6 observations and recovery proofs, cross-epic audio/visual proof,<br>
+and then the same revision/package/record path on the hash-bound Pro 5.</p>

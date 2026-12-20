@@ -1,0 +1,171 @@
+<h1 id="event-routing-the-mesh-native-alertmanager-operator-locked-2026-06-30">Event Routing — the mesh-native Alertmanager (operator-locked 2026-06-30)</h1>
+<p>Locked via a 25-question <code>/plan</code> survey (EC-Q1..25). The "Event Chooser" routes<br>
+<strong>every mesh event</strong> to notifications / sounds / other receivers. OSS studied:<br>
+<strong>Prometheus Alertmanager</strong> (routing tree, grouping, silence, inhibition,<br>
+receivers), <strong>rsyslog/syslog-ng</strong> (normalized ingestion + property routing),<br>
+<strong>ntfy</strong> (pub-sub push; mde-bus already brokers ntfy-style), <strong>Apprise</strong><br>
+(pluggable receiver abstraction), <strong>systemd-journald</strong> (structured records).</p>
+<h2 id="identity">Identity</h2>
+<p>A <strong>mesh-native Alertmanager</strong>: a leader-coordinated <code>mackesd</code> <strong>event-router<br>
+worker</strong> over <code>mde-bus</code> + the events plane — NOT an external daemon (§6<br>
+mesh-tooling-first, §1 no-fixed-center). It is the SINGLE ingest for all events.</p>
+<h2 id="locks-ec-q">Locks (EC-Q#)</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Shape = routing layer (match → receivers) + grouping/silence/inhibition</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Build native on mde-bus, modeled on Alertmanager + Apprise + syslog</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Event awareness = <strong>auto-discover</strong> live bus/events-plane topics into a catalog</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Routing model = <strong>Alertmanager routing tree</strong> (nested match-blocks, inheritance + <code>continue</code>)</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Receivers (full set day-one): in-app (toast/hub), sound, email, webhook, ntfy-push, log, OS-native, <strong>KDE Connect</strong> (phone alerting via the mesh's existing KDE-Connect host) — behind a pluggable receiver trait (Apprise-style)</td>
+</tr>
+<tr>
+<td>6</td>
+<td>Sounds = per-severity defaults + per-rule override; built-in set + custom file</td>
+</tr>
+<tr>
+<td>7</td>
+<td>Notification types a route can target: toast · hub-only(silent) · persistent-banner · OS-native · phone-push (any combination)</td>
+</tr>
+<tr>
+<td>8</td>
+<td>Out-of-box = sensible severity default tree: critical→toast+sound+persist, warning→toast, info→silent hub-log</td>
+</tr>
+<tr>
+<td>9</td>
+<td>Grouping = yes, by source/type within a window</td>
+</tr>
+<tr>
+<td>10</td>
+<td>Silences <strong>and</strong> inhibition both</td>
+</tr>
+<tr>
+<td>11</td>
+<td>Rule scope = <strong>mesh-wide single policy</strong> (leader-owned, replicated; one-state doctrine §9)</td>
+</tr>
+<tr>
+<td>12</td>
+<td>Chooser UI = a dedicated Workbench <strong>"Event Routing"</strong> panel (Monitoring/System)</td>
+</tr>
+<tr>
+<td>13</td>
+<td>Event record = <strong>full syslog-shaped</strong>: source-node · severity · facility(=topic) · message · labels(map) · ts · id · raw-original</td>
+</tr>
+<tr>
+<td>14</td>
+<td>Catalog UI = live catalog (type · last-seen · rate · sample), searchable; click → build a route</td>
+</tr>
+<tr>
+<td>15</td>
+<td>Testing = synthetic test event + dry-run "what matches" preview (no real delivery)</td>
+</tr>
+<tr>
+<td>16</td>
+<td>Audit = full routing-decision log to the hash-chain events plane (§8)</td>
+</tr>
+<tr>
+<td>17</td>
+<td>Receiver creds = leader-managed <strong>sealed mesh secret store</strong> (XCP-7/EFF-21), set via the chooser, never plaintext</td>
+</tr>
+<tr>
+<td>18</td>
+<td>Throttle = per-receiver rate cap + the grouping window</td>
+</tr>
+<tr>
+<td>19</td>
+<td>Persistent banner = sticky in the Hub header until acked; one-at-a-time, highest severity wins</td>
+</tr>
+<tr>
+<td>20</td>
+<td>OS-native = route through the existing Cosmic/FDO host (notifyd / org.freedesktop.Notifications), §2</td>
+</tr>
+<tr>
+<td>21</td>
+<td>Receiver failure = retry+backoff → dead-letter to the in-app Hub → audit (nothing silently lost)</td>
+</tr>
+<tr>
+<td>22</td>
+<td>Editor = <strong>form-based rule builder + live tree preview</strong> (Carbon forms, no hand-edited config)</td>
+</tr>
+<tr>
+<td>23</td>
+<td>Severity = event's declared value + a normalization mapping table (by topic/source) filling gaps; default info</td>
+</tr>
+<tr>
+<td>24</td>
+<td>DND/mute = global suppression ABOVE routing: suppresses interruptive receivers (toast/sound/push/banner) but ALWAYS keeps the hub-log + audit; per-source mute drops that source's interruptive receivers</td>
+</tr>
+<tr>
+<td>25</td>
+<td>Rollout = <strong>big-bang replace</strong>: the router is the single ingest; today's events→AlertItem→Hub becomes the built-in default in-app route (no behavior regression)</td>
+</tr>
+</tbody>
+</table>
+<h2 id="architecture">Architecture</h2>
+<ul>
+<li><strong><code>mackesd</code> event-router worker</strong> (leader-elected; the mesh-wide routing policy<br>
+  lives in etcd, replicated): subscribes to ALL mde-bus / events-plane topics →<br>
+  normalizes each to the syslog-shaped <code>EventRecord</code> → evaluates the <strong>routing<br>
+  tree</strong> (match by node/severity/topic/labels; inheritance; <code>continue</code>) →<br>
+  applies <strong>grouping</strong> (coalesce by source/type in a window), <strong>silences</strong><br>
+  (time-boxed mutes), <strong>inhibition</strong> (suppress X while Y fires), <strong>per-receiver<br>
+  throttle</strong> → dispatches to matched <strong>receivers</strong> via a pluggable<br>
+<code>Receiver</code> trait. Every decision (matched routes · receivers fired/failed ·<br>
+  silences/inhibitions applied) appends to the hash-chain events plane.</li>
+<li><strong>Receivers</strong> (the pluggable set): <code>in_app</code> (publishes to the notify plane →<br>
+  toast/hub/persistent-banner per the notification-type flags), <code>sound</code> (the<br>
+  per-severity/per-rule sound), <code>os_native</code> (→ the FDO/Cosmic host), <code>email</code><br>
+  (SMTP, sealed creds), <code>webhook</code> (sealed token), <code>ntfy_push</code> (sealed auth),<br>
+<code>log</code>. Failures retry+backoff then dead-letter to <code>in_app</code>.</li>
+<li><strong>Event catalog</strong> (auto-discovered): the worker records each distinct event<br>
+  type it sees (last-seen, rate, a sample) into a queryable catalog the panel<br>
+  reads — this is "aware of ALL events".</li>
+<li><strong>Workbench "Event Routing" panel</strong>: catalog browser · routing-tree form<br>
+  builder + live preview · receiver config (creds via the secret store) ·<br>
+  silences/inhibition manager · synthetic-test/dry-run. CLI parity via <code>mde-bus</code><br>
+  typed verbs (§9 every-surface-CLI-parity).</li>
+<li><strong>DND/mute</strong> (from the Hub) is a suppression layer the worker consults before<br>
+  dispatching interruptive receivers; the hub-log + audit always happen.</li>
+</ul>
+<h2 id="acceptance-runtime-observable-7">Acceptance (runtime-observable, §7)</h2>
+<ul>
+<li>A real mde-bus event flows through the worker, matches the default tree, and<br>
+  fires its receivers (verified live: an <code>info</code> lands silent-in-hub, a <code>critical</code><br>
+  toasts + sounds + persists).</li>
+<li>The catalog lists event types actually seen on the bus with live last-seen/rate.</li>
+<li>A route authored in the panel form changes delivery for the next matching event<br>
+  (dry-run preview matched it first); a silence suppresses it for its window; an<br>
+  inhibition suppresses children while the parent fires.</li>
+<li>A failing webhook/email receiver retries, then dead-letters to the Hub, and the<br>
+  failure + every routing decision appear in the hash-chain audit.</li>
+<li>Receiver secrets never appear in config/logs/<code>ps</code> (sealed-store test).</li>
+<li>DND suppresses the toast/sound but the event still appears in the Hub + audit.</li>
+</ul>
+<h2 id="out-of-scope-do-not-build-yet">Out of scope (do NOT build yet)</h2>
+<p>External Alertmanager/PagerDuty integration; ML/anomaly event synthesis; a<br>
+cross-mesh (federated) routing exchange; per-user (vs per-node-operator) routing.</p>
+<h2 id="worklist">Worklist</h2>
+<p>Lift as <code>### EVENT-ROUTING</code> in <code>docs/WORKLIST.md</code> — worker + record/normalize +<br>
+catalog + routing-tree eval + each receiver + silences/inhibition + the panel +<br>
+the default-tree migration, each a user-story task with the acceptance bullets<br>
+above. The Notification Hub redesign (<code>docs/design/notification-hub-redesign.md</code>)<br>
+is the in-app receiver's surface; the two epics integrate at the <code>in_app</code> receiver.</p>

@@ -1,0 +1,248 @@
+<h1 id="lighthouse-hero-focus-on-lighthouses-design">LIGHTHOUSE — Hero focus on lighthouses (design)</h1>
+<blockquote>
+<p><strong>HISTORICAL / SUPERSEDED (2026-07-19):</strong> frames the lighthouse around the <code>lizardfs-master</code>/shadow SPOF and the retired iced/<code>mde-workbench</code> shell. <strong>LizardFS is removed</strong> — the live substrate is <strong>etcd</strong> (coordination) + <strong>Syncthing</strong> (files); see <a href="substrate-v2.md"><code>substrate-v2.md</code></a>. The live desktop is the egui-native shell <code>mde-shell-egui</code> (<a href="quasar-vdi-desktop.md"><code>quasar-vdi-desktop.md</code></a>). Retained as a historical design record.</p>
+</blockquote>
+<p><strong>Status:</strong> locked via 25-Q operator survey, 2026-06-18.<br>
+<strong>Trigger:</strong> Operator — "Hero Focus on Lighthouses throughout the system. ALWAYS use Carbon. New Feature: add, at the bottom of the Notifications Hub, an area focused on lighthouse health. Each lighthouse a square icon, animated like a lighthouse (circling beam), Carbon Green = healthy, Red = unhealthy. Clicking takes the operator to a dedicated 'Lighthouses' tab under Mesh in the Workbench."</p>
+<p>The lighthouses are the relay/anchor nodes of the Nebula overlay (today: the<br>
+two DigitalOcean nodes — <code>45.55.33.179</code>, <code>159.65.183.51</code>). This<br>
+epic gives them a first-class, animated presence in the desktop and a dedicated<br>
+operations tab.</p>
+<blockquote>
+<p><strong>Note (post-SUBSTRATE-6):</strong> this design predates the substrate split and treats<br>
+the lighthouse "master/shadow" as the <strong><code>lizardfs-master</code></strong> SPOF + a promotable<br>
+shadow. <strong>LizardFS is removed.</strong> A lighthouse's "core service" health is now<br>
+<strong>nebula up + its etcd member healthy</strong> (coordination quorum), and files sync via<br>
+Syncthing with no master. Read the <code>lizardfs-master</code> health-input + the<br>
+master/shadow badge / "promote shadow → master" action below as their etcd<br>
+equivalents (etcd quorum / leadership-lease holder); there is no LizardFS master<br>
+to promote.</p>
+</blockquote>
+<h2 id="locked-decisions">Locked decisions</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Question</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Identify lighthouses</td>
+<td><strong>Directory descriptor role</strong> — the <code>role</code> field in each peer's QNM-Shared directory JSON (<code>role == lighthouse</code>). Fleet-consistent, already replicated.</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Health data source</td>
+<td><strong><code>mesh-status.json</code> snapshot</strong> — reuse the existing replicated presence + service-health snapshot (≈30 s); no new probes.</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Unhealthy (red) condition</td>
+<td><strong>Offline OR a core lighthouse service down</strong> (nebula / etcd member health — was <code>lizardfs-master</code> pre-SUBSTRATE-6). Catches the coordination SPOF, not just presence.</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Hero scope (where else)</td>
+<td><strong>Broad</strong> — Hub section + Workbench tab + bash welcome Network Overview + a panel applet/indicator + reuse the PLANES hero line-art + <strong>wallpaper</strong>. (Hub + tab are this epic's core; the others are follow-on hero surfaces, see §Hero-scope.)</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Hub placement</td>
+<td><strong>Pinned footer</strong> — always visible at the Hub bottom, below Music/SIP, like the Music playback bar.</td>
+</tr>
+<tr>
+<td>6</td>
+<td>Square layout</td>
+<td><strong>Square + detail per item</strong> (beacon left, name/IP/status).</td>
+</tr>
+<tr>
+<td>7</td>
+<td>Which / overflow</td>
+<td><strong>All <code>role==lighthouse</code> nodes, horizontal scroll</strong> — the pinned footer is a horizontally-scrollable strip of square+detail cards (reconciles 5+6+7: fixed-height footer, scrolls sideways as lighthouse count grows).</td>
+</tr>
+<tr>
+<td>8</td>
+<td>Section header</td>
+<td><strong>"Lighthouses" label + a Carbon beacon hero glyph</strong> + live healthy/total count.</td>
+</tr>
+<tr>
+<td>9</td>
+<td>Square icon</td>
+<td><strong>Abstract rotating beacon</strong> (a light source, not a building).</td>
+</tr>
+<tr>
+<td>10</td>
+<td>Animation</td>
+<td><strong>Rotating conic beam sweep</strong> — a wedge of light sweeping 360° around the square.</td>
+</tr>
+<tr>
+<td>11</td>
+<td>Animation cadence</td>
+<td><strong>Healthy = slow sweep; unhealthy = fast strobe.</strong></td>
+</tr>
+<tr>
+<td>12</td>
+<td>Frame model</td>
+<td><strong>Discrete stepped rotation</strong> (≈12 positions) — cheap, still reads as circling; advanced by an iced <code>time</code> subscription, paused when the footer isn't visible.</td>
+</tr>
+<tr>
+<td>13</td>
+<td>Healthy color</td>
+<td><strong>Dedicated Carbon Green 50 token</strong> — add <code>green_50</code> (or <code>beacon_healthy</code>) to <code>mde-theme</code> with a backing palette test (§4).</td>
+</tr>
+<tr>
+<td>14</td>
+<td>Unhealthy color</td>
+<td><strong><code>mde-theme</code> <code>danger</code> token</strong> (Carbon Red).</td>
+</tr>
+<tr>
+<td>15</td>
+<td>Health states</td>
+<td><strong>Strictly binary green/red</strong> (per operator). No-data folds to red.</td>
+</tr>
+<tr>
+<td>16</td>
+<td>Row detail</td>
+<td><strong>Name + overlay IP + status word.</strong></td>
+</tr>
+<tr>
+<td>17</td>
+<td>Open mechanism</td>
+<td><strong>Bus deep-link, spawn-if-needed</strong> — publish a deep-link (e.g. <code>event/workbench/open</code> with <code>{panel:"lighthouses", focus:&lt;id&gt;}</code>); a running Workbench switches tabs, else <code>mde-workbench</code> is spawned at that panel. No duplicate windows.</td>
+</tr>
+<tr>
+<td>18</td>
+<td>Tab position</td>
+<td><strong>Right after Peers</strong> in the Mesh group.</td>
+</tr>
+<tr>
+<td>19</td>
+<td>Click target</td>
+<td><strong>Whole row</strong> opens the tab.</td>
+</tr>
+<tr>
+<td>20</td>
+<td>Per-lighthouse focus</td>
+<td><strong>Open the tab, focus/scroll to the clicked lighthouse</strong> (others still listed).</td>
+</tr>
+<tr>
+<td>21</td>
+<td>Tab content</td>
+<td><strong>Full card</strong> — overlay + public IP, handshake state, peers-connected count, uptime, CA/cert expiry, role, core service status.</td>
+</tr>
+<tr>
+<td>22</td>
+<td>Master/shadow</td>
+<td><strong>Yes — leader/follower badge + failover-readiness</strong> (which anchor holds the etcd leadership lease + is quorum healthy — was the <code>lizardfs-master</code> SPOF pre-SUBSTRATE-6).</td>
+</tr>
+<tr>
+<td>23</td>
+<td>Tab actions</td>
+<td><strong>Full ops</strong> — restart services, open SSH/remote, promote-shadow-to-master; <strong>each confirmed</strong> before acting.</td>
+</tr>
+<tr>
+<td>24</td>
+<td>Tab refresh</td>
+<td><strong>Bus subscription (push)</strong> — update in real time as health records land.</td>
+</tr>
+<tr>
+<td>25</td>
+<td>Tab hero</td>
+<td><strong>Hero line-art band + a row of animated beacons</strong> across the top, summarizing fleet lighthouse health.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="architecture">Architecture</h2>
+<h3 id="shared-lighthouse-model-mde-theme-a-small-shared-helper">Shared lighthouse model (<code>mde-theme</code> + a small shared helper)</h3>
+<ul>
+<li><strong>Carbon token:</strong> add <code>green_50</code> to the <code>mde-theme</code> palette (Carbon Green 50)<br>
+  with a palette test asserting its RGBA (§4 — no raw hex outside <code>mde-theme</code>).<br>
+  The beacon's healthy color reads this token; unhealthy reads <code>danger</code>.</li>
+<li><strong>Lighthouse discovery + health</strong> is derived from the data the Hub and<br>
+  shell already consume:</li>
+<li>lighthouse set = directory descriptors where <code>role == lighthouse</code>;</li>
+<li>per-lighthouse health = the <code>mesh-status.json</code>/snapshot presence + service<br>
+    flags → green iff online AND nebula up AND (for an anchor) its etcd member is<br>
+    quorum-healthy (was <code>lizardfs-master</code> up pre-SUBSTRATE-6); else red.</li>
+<li>A pure <code>fn lighthouse_health(node) -&gt; Beacon{healthy: bool, ...}</code> so it is<br>
+    unit-testable and shared by the Hub footer, the applet, and the tab.</li>
+</ul>
+<h3 id="notification-hub-footer-mde-workbench-mde-notify-center-bin">Notification Hub footer (<code>mde-workbench</code> <code>mde-notify-center</code> bin)</h3>
+<ul>
+<li>A new <strong>pinned footer</strong> section (below Music/SIP), a horizontally-scrollable<br>
+  strip of lighthouse cards. Header: beacon glyph + "Lighthouses" + <code>N/M</code>.</li>
+<li>Each card: the <strong>animated conic-beam beacon square</strong> + name + overlay IP +<br>
+  status word.</li>
+<li>Animation: an iced <code>time</code> subscription advances a discrete <code>beam_step</code><br>
+  (mod 12); healthy steps slowly, unhealthy strobes; the subscription is<br>
+<strong>inactive when the footer/Hub isn't shown</strong> (no idle CPU).</li>
+<li>Whole-card press → publish the <code>event/workbench/open</code> deep-link with<br>
+<code>focus=&lt;lighthouse id&gt;</code>.</li>
+</ul>
+<h3 id="workbench-lighthouses-tab-mde-workbench">Workbench "Lighthouses" tab (<code>mde-workbench</code>)</h3>
+<ul>
+<li>New <code>Panel::new("lighthouses", "Lighthouses")</code> registered in the <strong>Mesh</strong><br>
+  group <strong>immediately after <code>peers</code></strong> (<code>model.rs</code>).</li>
+<li>Hero band (PLANES Nebula/Lighthouse line-art via <code>panel_chrome::hero_band</code>)</li>
+<li>a row of the same animated beacons.</li>
+<li>Per lighthouse: a <strong>full card</strong> (overlay+public IP, handshake, peers, uptime,<br>
+  cert expiry, master/shadow badge, failover readiness, core services).</li>
+<li><strong>Bus subscription</strong> for push refresh.</li>
+<li><strong>Full ops</strong> actions, each behind a confirm: restart services (over the<br>
+  overlay), open SSH/remote, promote shadow → master.</li>
+<li>Honors the deep-link <code>focus</code> (scroll/highlight the clicked lighthouse).</li>
+</ul>
+<h3 id="deep-link-plumbing">Deep-link plumbing</h3>
+<ul>
+<li>The Hub and Workbench share an <code>event/workbench/open</code> lane (<code>{panel, focus}</code>).<br>
+  Workbench subscribes; on receipt it selects the panel (and focus). If no<br>
+  Workbench is running, the Hub falls back to spawning<br>
+<code>mde-workbench --panel lighthouses [--focus &lt;id&gt;]</code>.</li>
+</ul>
+<h3 id="hero-scope-follow-ons-lock-4-broad">Hero-scope follow-ons (lock 4 — broad)</h3>
+<p>Core of this epic = Hub footer + Workbench tab. The remaining hero surfaces are<br>
+carried as their own tasks so the core can ship first:<br>
+- <strong>Bash welcome Network Overview</strong> — highlight lighthouses in the ASCII<br>
+  diagram (beacon marker + master/shadow + health) (<code>mesh-welcome.py</code>).<br>
+- <strong>Panel applet/indicator</strong> — a small lighthouse-health indicator on the<br>
+  Cosmic panel (worst-of green/red across lighthouses).<br>
+- <strong>Wallpaper</strong> — a lighthouse hero motif in the mesh wallpaper.<br>
+- <strong>Service hero art reuse</strong> — the PLANES Nebula/Lighthouse line-art as the tab<br>
+  banner (already in lock 25).</p>
+<h2 id="acceptance-high-level-per-task-bullets-in-the-worklist">Acceptance (high level; per-task bullets in the worklist)</h2>
+<ul>
+<li>The Hub shows a pinned, always-visible Lighthouses footer with one animated<br>
+  beacon per <code>role==lighthouse</code> node, green when healthy / red when a lighthouse<br>
+  is offline or a core service is down, horizontally scrollable.</li>
+<li>The healthy beam sweeps slowly; an unhealthy beam strobes.</li>
+<li>Clicking a lighthouse opens the Workbench Lighthouses tab (spawning it if<br>
+  needed) focused on that lighthouse.</li>
+<li>The Lighthouses tab lists every lighthouse as a full card with master/shadow +<br>
+  failover status, refreshes via bus push, and offers confirmed restart / SSH /<br>
+  promote-shadow ops.</li>
+<li>All colors come from <code>mde-theme</code> tokens (the new <code>green_50</code> + <code>danger</code>), with<br>
+  a palette test (§4). No raw hex outside <code>mde-theme</code>.</li>
+</ul>
+<h2 id="risks-notes">Risks / notes</h2>
+<ul>
+<li><strong>Carbon Green 50 token</strong> is a §4-governed change — must land with a palette<br>
+  test, not a raw literal in the applet/panel.</li>
+<li><strong>Animation cost</strong> on the low-RAM shadow lighthouse (~948 MB): the discrete<br>
+  stepped model + "pause when hidden" keeps it cheap; verify on that node.</li>
+<li><strong>promote-shadow-to-master</strong> was destructive (<code>lizardfs-master</code> failover) — with<br>
+  LizardFS removed (SUBSTRATE-6), the analogue is moving the etcd leadership lease /<br>
+  reseating an anchor; still confirm-gate it and treat as the riskiest action.</li>
+<li><strong>"Strictly binary" + no-data→red</strong> can flash red on a stale snapshot at<br>
+  startup; mitigate by treating "no snapshot yet" as red only after the first<br>
+  successful read, otherwise neutral until data arrives.</li>
+</ul>
+<h2 id="out-of-scope">Out of scope</h2>
+<ul>
+<li>Auto-failover (the tab offers a <em>manual, confirmed</em> promote; automatic leader<br>
+  failover is the existing QNM leader-election concern, not this epic).</li>
+<li>Adding/removing lighthouses (provisioning) — this epic visualizes + operates<br>
+  existing lighthouses.</li>
+</ul>

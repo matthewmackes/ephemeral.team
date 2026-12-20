@@ -1,0 +1,50 @@
+<h1 id="wl-func-021-typed-source-aware-playback-progress-2026-08-06">WL-FUNC-021 — typed source-aware playback progress (2026-08-06)</h1>
+<p>Status: implementation slice complete; WL-FUNC-021 remains <code>Remaining</code> because<br>
+automatic final progress writes on every pause/stop/transfer/close, live<br>
+provider acceptance, target/DLNA proof, GUI-worker removal, and direct-DRM<br>
+proof remain open.</p>
+<h2 id="invariant">Invariant</h2>
+<p>Playback progress is a bounded typed daemon mutation. The provider mutation is<br>
+made only through the retained selected source variant and its matching<br>
+admitted client; arbitrary source identities and unsupported content kinds fail<br>
+closed. Progress is never stored in the UI or sent as a raw provider command.</p>
+<h2 id="implementation">Implementation</h2>
+<ul>
+<li><code>crates/services/mde-musicd/src/domain.rs</code> admits the versioned <code>scrobble</code><br>
+  workspace action and requires both a content identity and finite <code>position_ms</code>.</li>
+<li><code>crates/services/mde-musicd/src/airsonic.rs</code> adds the bounded Subsonic<br>
+<code>scrobble</code> endpoint call with the daemon's millisecond position.</li>
+<li><code>crates/services/mde-musicd/src/bus_responder.rs</code> resolves Music, Episode,<br>
+  Chapter, and Audiobook progress through the retained catalog and matching<br>
+  admitted provider client, preserving legacy primary-writer compatibility.</li>
+<li>The hostile regression gives the non-selected provider a failure response and<br>
+  the selected provider success, then submits an unadmitted source identity and<br>
+  proves refusal before provider I/O.</li>
+</ul>
+<h2 id="farm-verification">Farm verification</h2>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.90 MCNF_BUILD_SLOT=func021-scrobble-focused-r1 \
+  install-helpers/xcp-build.sh cargo test -p mde-musicd --lib \
+  bus_responder::tests::typed_scrobble_uses_the_selected_admitted_provider \
+  -- --nocapture
+
+MCNF_BUILD_HOST=172.20.0.130 MCNF_BUILD_SLOT=func021-scrobble-full-r1 \
+  install-helpers/xcp-build.sh cargo test -p mde-musicd -- --nocapture
+</code></pre>
+<ul>
+<li><code>.90</code> focused regression: <strong>1 passed, 0 failed</strong>; 160 tests filtered out.</li>
+<li>BigBoy <code>.130</code> full daemon suite: <strong>161 passed, 0 failed</strong>; doctests: <strong>0<br>
+  passed, 0 failed</strong>.</li>
+<li><code>.50</code> package-scoped <code>cargo fmt -p mde-musicd -- --check</code>: passed.</li>
+<li>Local <code>git diff --check</code> for the touched Music files passed; no unrelated<br>
+  formatter rewrite was applied.</li>
+</ul>
+<h2 id="source-hashes">Source hashes</h2>
+<pre><code class="language-text">af67bd5aa618fa23f1b214c04bb1822900a0f64fa2fe5c8937f45f136cd68b76  crates/services/mde-musicd/src/bus_responder.rs
+fa748f5293fdd9f6a23ca8bda53c3af83aa5a117fcca47627165d928c48b7f29  crates/services/mde-musicd/src/airsonic.rs
+0ab23ed9e3f1e56dc1fcf5e3f7c08892fb1ae5b7e8edaf000403d18608d63053  crates/services/mde-musicd/src/domain.rs
+</code></pre>
+<h2 id="open-acceptance">Open acceptance</h2>
+<p>This proves an explicit typed progress write with fixture-backed provider<br>
+selection, not automatic progress finalization on every transport/close event,<br>
+cross-catalog provider outage behavior, audible playback, or live seat proof.<br>
+Those remain required before WL-FUNC-021 closes.</p>

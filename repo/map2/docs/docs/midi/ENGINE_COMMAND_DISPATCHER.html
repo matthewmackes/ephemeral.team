@@ -1,0 +1,391 @@
+<h1 id="engine-command-dispatcher">Engine-Command Dispatcher</h1>
+<p><strong>Last updated:</strong> 2026-05-07<br>
+<strong>Owner:</strong> T2459-H Outer Loop 2<br>
+<strong>Source:</strong> <a href="../../app/services/engine_command_dispatcher.py"><code>app/services/engine_command_dispatcher.py</code></a>, <a href="../../app/services/engine_command_handlers.py"><code>app/services/engine_command_handlers.py</code></a><br>
+<strong>Tests:</strong> <a href="../../tests/test_engine_command_dispatcher_t2459h.py"><code>tests/test_engine_command_dispatcher_t2459h.py</code></a>, <a href="../../tests/test_engine_command_handlers_t2459h.py"><code>tests/test_engine_command_handlers_t2459h.py</code></a>, <a href="../../tests/test_meloaudio_engine_command_integration_t2459h.py"><code>tests/test_meloaudio_engine_command_integration_t2459h.py</code></a></p>
+<p>This module is the consumer side of the controller-host's<br>
+<code>engine_command</code> IPC frame. It receives <code>engine.setValue(target,
+value, action)</code> calls produced by vendor mapping JS scripts running<br>
+in the host's QuickJS runtime, routes them to typed handlers, and<br>
+actuates the side effect on the audio-engine surface.</p>
+<hr>
+<h2 id="1-where-this-fits-in-the-controller-host-pipeline">1. Where this fits in the controller-host pipeline</h2>
+<pre><code>┌─────────────────────┐    raw MIDI/HID     ┌────────────────────┐
+│ Physical device     │   ──────────────►   │ controller-host    │
+│ (Commander, MK1, …) │                     │ (libremidi I/O)    │
+└─────────────────────┘                     └─────────┬──────────┘
+                                                      │  matches a
+                                                      │  registered
+                                                      ▼  vendor mapping?
+                                          ┌──────────────────────┐
+                                          │ Vendor mapping JS    │
+                                          │ (QuickJS sandbox)    │
+                                          └─────────┬────────────┘
+                                                    │  emits via
+                                                    ▼
+                                          ┌──────────────────────┐
+                                          │ engine_command frame │
+                                          │ (IPC → backend UDS)  │
+                                          └─────────┬────────────┘
+                                                    │
+                                                    │ MidiHostClient.subscribe()
+                                                    │ .on_engine_command(...)
+                                                    ▼
+                            ┌───────────────────────────────────────────┐
+                            │  EngineCommandDispatcher.dispatch(frame)  │
+                            │  ┌─────────────────────────────────────┐  │
+                            │  │ exact-match registry                │  │
+                            │  │  &quot;audio.snapshot.recall&quot;            │  │
+                            │  │  &quot;audio.master.volume&quot;              │  │
+                            │  │  &quot;audio.transport.tap_tempo&quot;        │  │
+                            │  └─────────────────────────────────────┘  │
+                            │  ┌─────────────────────────────────────┐  │
+                            │  │ pattern-match registry              │  │
+                            │  │  &quot;audio.chain.*.bypass&quot;             │  │
+                            │  └─────────────────────────────────────┘  │
+                            └───────────────────────┬───────────────────┘
+                                                    │
+                                                    ▼
+                                  HandlerHooks.set_chain_bypass(...)
+                                  HandlerHooks.recall_snapshot(...)
+                                  HandlerHooks.set_master_volume(...)
+                                  HandlerHooks.tap_tempo(...)
+</code></pre>
+<hr>
+<h2 id="2-wire-up">2. Wire-up</h2>
+<p>The dispatcher is created once at backend startup:</p>
+<pre><code class="language-python">from app.services.engine_command_dispatcher import EngineCommandDispatcher
+from app.services.engine_command_handlers import HandlerHooks, register_default_handlers
+from app.services.midi_host_client import MidiHostClient
+
+dispatcher = EngineCommandDispatcher()
+register_default_handlers(
+    dispatcher,
+    hooks=HandlerHooks(
+        set_chain_bypass=lambda chain_id, bypass: chain_service.set_chain_bypass(chain_id, bypass),
+        recall_snapshot=lambda snapshot_id: snapshot_runtime_service.recall(snapshot_id),
+        set_master_volume=lambda volume: audio_engine.set_master_volume(volume),
+        tap_tempo=lambda timestamp_ns: transport.tap_tempo(timestamp_ns),
+    ),
+)
+
+midi_host = MidiHostClient(socket_path=config.controller_host_socket)
+sub = midi_host.subscribe()
+sub.on_engine_command(dispatcher.dispatch)
+sub.start()
+</code></pre>
+<p>When <code>hooks=None</code> (the default for unit tests) handlers are<br>
+side-effect-free no-ops that increment dispatcher counters but don't<br>
+touch any service. This lets the dispatch path land before audio-engine<br>
+APIs are stable, without forcing CI to mock real services.</p>
+<hr>
+<h2 id="3-frame-contract">3. Frame contract</h2>
+<p><code>EngineCommand</code> (defined in <a href="../../app/schemas/controller_host.py"><code>app/schemas/controller_host.py</code></a>):</p>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Required</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>type</code></td>
+<td>yes</td>
+<td>Always <code>"engine_command"</code>. Other types are dropped with a log entry.</td>
+</tr>
+<tr>
+<td><code>msg_id</code></td>
+<td>yes</td>
+<td>Host-assigned, opaque. Used in logs for correlation.</td>
+</tr>
+<tr>
+<td><code>schema_version</code></td>
+<td>yes</td>
+<td>Currently <code>1</code>.</td>
+</tr>
+<tr>
+<td><code>controller_key</code></td>
+<td>yes</td>
+<td>Identifies which controller mapping produced the command.</td>
+</tr>
+<tr>
+<td><code>target</code></td>
+<td>yes</td>
+<td>Dotted action ID — <code>audio.chain.5.bypass</code>, <code>audio.snapshot.recall</code>, …</td>
+</tr>
+<tr>
+<td><code>action</code></td>
+<td>yes</td>
+<td><code>"set"</code> / <code>"toggle"</code> / <code>"increment"</code> / <code>"decrement"</code> / …</td>
+</tr>
+<tr>
+<td><code>value</code></td>
+<td>optional</td>
+<td>Numeric payload. Coerced to <code>float</code> or kept <code>None</code>.</td>
+</tr>
+<tr>
+<td><code>args</code></td>
+<td>optional</td>
+<td>List of mixed types. Used for tap-tempo timestamps + future targets.</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="4-routing-semantics">4. Routing semantics</h2>
+<h3 id="41-exact-match-o1">4.1 Exact match (O(1))</h3>
+<p>Register a target string verbatim:</p>
+<pre><code class="language-python">dispatcher.register(&quot;audio.snapshot.recall&quot;, handler)
+</code></pre>
+<p>Re-registering an existing exact target overwrites the previous<br>
+handler and emits a <code>WARNING</code> log entry. This is intentional — tests<br>
+need to swap in fakes — but in production it indicates a wiring bug.</p>
+<h3 id="42-pattern-match-single-segment-glob">4.2 Pattern match (single-segment glob)</h3>
+<p>Patterns use <code>*</code> to match a single dotted segment:</p>
+<pre><code class="language-python">dispatcher.register_pattern(&quot;audio.chain.*.bypass&quot;, handler)
+</code></pre>
+<p>Matched segments are passed to the handler as <code>ctx.params</code> (a <code>list[str]</code>):</p>
+<pre><code class="language-python">def handler(ctx):
+    chain_id = int(ctx.params[0])  # for &quot;audio.chain.5.bypass&quot; → &quot;5&quot;
+</code></pre>
+<p>When a target could match multiple patterns, the <strong>first registered<br>
+pattern wins</strong>. Register specific patterns before catch-alls.</p>
+<h3 id="43-match-precedence">4.3 Match precedence</h3>
+<ol>
+<li>Exact match (O(1) dictionary lookup).</li>
+<li>Pattern match (linear scan, registration order).</li>
+<li>Unmatched → log at <code>INFO</code>, increment <code>unmatched_count</code>. No exception.</li>
+</ol>
+<hr>
+<h2 id="5-action-semantics-for-the-four-canonical-handlers">5. Action semantics for the four canonical handlers</h2>
+<h3 id="51-audiochainnbypass-pattern-handler">5.1 <code>audio.chain.&lt;N&gt;.bypass</code> — pattern handler</h3>
+<table>
+<thead>
+<tr>
+<th>Action</th>
+<th><code>value</code></th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>set</code></td>
+<td>truthy</td>
+<td>Bypass the chain (set bypass=True).</td>
+</tr>
+<tr>
+<td><code>set</code></td>
+<td>0 or none</td>
+<td>Un-bypass.</td>
+</tr>
+<tr>
+<td><code>toggle</code></td>
+<td>ignored</td>
+<td>Flip bypass (first toggle without state defaults to True).</td>
+</tr>
+<tr>
+<td>anything else</td>
+<td>-</td>
+<td>Logged + dropped.</td>
+</tr>
+</tbody>
+</table>
+<p>The handler tracks per-chain bypass state internally so consecutive<br>
+<code>toggle</code> actions alternate correctly without depending on the audio<br>
+engine echoing state back. The engine's actual value remains<br>
+authoritative if it diverges (e.g. UI-driven bypass).</p>
+<h3 id="52-audiosnapshotrecall-exact-handler">5.2 <code>audio.snapshot.recall</code> — exact handler</h3>
+<table>
+<thead>
+<tr>
+<th>Action</th>
+<th><code>value</code></th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>set</code></td>
+<td>int</td>
+<td>Recall snapshot <code>int(value)</code>.</td>
+</tr>
+<tr>
+<td><code>set</code></td>
+<td>none</td>
+<td>Logged + dropped.</td>
+</tr>
+<tr>
+<td>anything else</td>
+<td>-</td>
+<td>Logged + ignored. Recall is set-only.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="53-audiomastervolume-exact-handler">5.3 <code>audio.master.volume</code> — exact handler</h3>
+<table>
+<thead>
+<tr>
+<th>Action</th>
+<th><code>value</code></th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>set</code></td>
+<td>float</td>
+<td>Clamp <code>[0.0, 1.0]</code> and forward.</td>
+</tr>
+<tr>
+<td><code>increment</code></td>
+<td>float</td>
+<td>Add <code>value</code> (default 0.05) to current, clamp.</td>
+</tr>
+<tr>
+<td><code>decrement</code></td>
+<td>float</td>
+<td>Subtract <code>value</code> (default 0.05) from current, clamp.</td>
+</tr>
+<tr>
+<td>anything else</td>
+<td>-</td>
+<td>Logged + dropped.</td>
+</tr>
+</tbody>
+</table>
+<p>The handler tracks last-known volume so increment/decrement work<br>
+without engine echo. Audio engine's value is authoritative if they<br>
+diverge.</p>
+<h3 id="54-audiotransporttap_tempo-exact-handler">5.4 <code>audio.transport.tap_tempo</code> — exact handler</h3>
+<table>
+<thead>
+<tr>
+<th>Source</th>
+<th>Behavior</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>args[0]</code> is int</td>
+<td>Pass as <code>timestamp_ns</code> to the transport.</td>
+</tr>
+<tr>
+<td><code>args[0]</code> missing/non-int</td>
+<td>Pass <code>None</code> — transport uses arrival time.</td>
+</tr>
+</tbody>
+</table>
+<p>Action and value are ignored — every invocation is one tap.</p>
+<hr>
+<h2 id="6-error-handling">6. Error handling</h2>
+<p>Handlers run <strong>synchronously on the UDS reader thread</strong> (see<br>
+<a href="../../app/services/midi_host_client.py"><code>MidiEventSubscription._run</code></a>).<br>
+A misbehaving handler must not kill the reader, or the entire mapping<br>
+path goes silent.</p>
+<p>The dispatcher wraps every handler call in <code>try/except</code>:</p>
+<ul>
+<li><strong>Handler exception</strong> → logs at <code>ERROR</code> with traceback, increments<br>
+<code>dispatcher.errored_count</code>, optionally calls the constructor's<br>
+<code>on_error(target, exc)</code> hook, and continues.</li>
+<li><strong><code>on_error</code> hook itself raises</strong> → swallowed; logger captures the<br>
+  secondary failure. We are explicitly defensive: the reader keeps<br>
+  running.</li>
+</ul>
+<hr>
+<h2 id="7-observability">7. Observability</h2>
+<p>Three integer counters exposed on the dispatcher instance:</p>
+<table>
+<thead>
+<tr>
+<th>Counter</th>
+<th>Increments when</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>dispatched_count</code></td>
+<td>Handler ran without raising.</td>
+</tr>
+<tr>
+<td><code>unmatched_count</code></td>
+<td>Frame valid but no handler registered for <code>target</code>.</td>
+</tr>
+<tr>
+<td><code>errored_count</code></td>
+<td>Handler raised an exception.</td>
+</tr>
+</tbody>
+</table>
+<p>Reset with <code>dispatcher.reset_stats()</code>. Log lines around dispatch:</p>
+<ul>
+<li><strong>Match miss</strong> → <code>INFO</code> (kept low so experimental targets are quiet).</li>
+<li><strong>Bad frame</strong> (non-engine_command type, missing target) → <code>WARNING</code>.</li>
+<li><strong>Handler crash</strong> → <code>ERROR</code> with full traceback.</li>
+<li><strong>Re-registration</strong> → <code>WARNING</code> once at <code>register()</code> time.</li>
+</ul>
+<hr>
+<h2 id="8-adding-a-new-target">8. Adding a new target</h2>
+<ol>
+<li>Open <a href="../../app/services/engine_command_handlers.py"><code>app/services/engine_command_handlers.py</code></a>.</li>
+<li>Add a new optional callable to <code>HandlerHooks</code>:<br>
+<code>python
+   set_my_thing: Optional[Callable[[int], None]] = None</code></li>
+<li>Write a <code>_make_my_thing_handler(hooks)</code> factory next to the others.</li>
+<li>Call it from <code>register_default_handlers</code>:<br>
+<code>python
+   dispatcher.register("audio.my.thing", _make_my_thing_handler(actual_hooks))</code></li>
+<li>Add tests under<br>
+<a href="../../tests/test_engine_command_handlers_t2459h.py"><code>tests/test_engine_command_handlers_t2459h.py</code></a><br>
+   covering: success path, missing-value, unknown action, no-hook<br>
+   fallback.</li>
+<li>Document the new target in §5 above.</li>
+</ol>
+<p>For pattern targets, use <code>register_pattern</code> and document the<br>
+<code>ctx.params</code> contract for handler authors.</p>
+<hr>
+<h2 id="9-open-questions-future-work">9. Open questions / future work</h2>
+<ul>
+<li><strong>Cluster fan-out</strong>: today the dispatcher is local to one backend<br>
+  process. Cluster-wide engine commands (e.g. an Audio Node receiving a<br>
+  command from a remote Management Node's mapping script) need a<br>
+  separate fan-out tier — likely on top of the existing<br>
+<code>PlatformEventBus</code>. Not blocking for the H3-CFG ship.</li>
+<li><strong>Async handlers</strong>: handlers are sync-only because the reader thread<br>
+  is sync. Heavy actuation (e.g. snapshot recall that hits the DB)<br>
+  should queue to an asyncio task. The dispatcher itself stays<br>
+  thread-safe; the <em>adapter</em> between sync handler and async work is<br>
+  per-handler.</li>
+<li><strong>Coverage of the rest of the audio surface</strong>: chain.bypass +<br>
+  snapshot.recall + master.volume + tap_tempo are the four MVP<br>
+  targets. Plugin-level targets (<code>audio.chain.&lt;N&gt;.plugin.&lt;URI&gt;.bypass</code>,<br>
+  parameter writes, etc.) follow the same pattern; the seam is open.</li>
+</ul>
+<hr>
+<h2 id="10-test-counts-as-of-2026-05-07">10. Test counts (as of 2026-05-07)</h2>
+<table>
+<thead>
+<tr>
+<th>Suite</th>
+<th>Count</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>tests/test_engine_command_dispatcher_t2459h.py</code></td>
+<td>16</td>
+</tr>
+<tr>
+<td><code>tests/test_engine_command_handlers_t2459h.py</code></td>
+<td>18</td>
+</tr>
+<tr>
+<td><code>tests/test_meloaudio_engine_command_integration_t2459h.py</code></td>
+<td>6</td>
+</tr>
+<tr>
+<td><strong>Total</strong></td>
+<td><strong>40</strong></td>
+</tr>
+</tbody>
+</table>

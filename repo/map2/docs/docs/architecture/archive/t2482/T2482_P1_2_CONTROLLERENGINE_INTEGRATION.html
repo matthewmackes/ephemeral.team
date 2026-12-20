@@ -1,0 +1,237 @@
+<h1 id="t2482-p12-mixxx-controllerengine-integration-gap-analysis-design">T2482-P1.2 — Mixxx ControllerEngine integration (gap analysis + design)</h1>
+<p><strong>Status:</strong> Design (iter 39, 2026-04-30) — implementation deferred to dedicated work cycle.<br>
+<strong>Owns:</strong> T2459-H2 (subsumed under T2482 epic; see Project Worklist).<br>
+<strong>Depends on:</strong> <a href="T2482_P1_1_LIBREMIDI_FOUNDATION.md"><code>T2482_P1_1_LIBREMIDI_FOUNDATION.md</code></a>.<br>
+<strong>Related:</strong> <a href="MIDI_SERVICES.md"><code>MIDI_SERVICES.md</code></a>, <a href="CONTROLLER_LAYER.md"><code>CONTROLLER_LAYER.md</code></a>.</p>
+<hr>
+<h2 id="1-why-this-exists">1. Why this exists</h2>
+<p>P1.1 lands the libremidi foundation + SPSC shm event ring — <strong>physical MIDI bytes get into the controller-host process</strong>. P1.2 lands what happens next: those bytes are dispatched through a <strong>Mixxx-pattern ControllerEngine</strong> (a <code>Map2MappingEngine</code> instance per controller) that runs the device-pack JS logic to translate hardware events into engine actions.</p>
+<p>Without P1.2, P1.1 only gives us a faster pipe — the dispatch is still in Python land. P1.2 is what closes the loop and lets us retire <code>app/services/midi_hub/</code> entirely.</p>
+<hr>
+<h2 id="2-whats-already-in-place-audit-2026-04-30">2. What's already in place (audit, 2026-04-30)</h2>
+<p>This is more advanced than the worklist implies. <code>juce-engine/Source/ControllerHost/</code> already has:</p>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>Lines</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>MappingEngine/Map2MappingEngine.{h,cpp}</code></td>
+<td>165 + 241</td>
+<td>Surface complete: <code>MappingControlSpec</code>, <code>MappingDescriptorSpec</code>, <code>OutboundShortMidi</code>, <code>OutboundSysExMidi</code>, <code>loadDescriptor()</code>, <code>planDispatch()</code>, <code>dispatch()</code>, <code>drainShortMidi()</code>, <code>drainSysExMidi()</code>.</td>
+</tr>
+<tr>
+<td><code>MappingEngine/ControlObjectBridge.{h,cpp}</code></td>
+<td>(header) + 165</td>
+<td>Mixxx alias-table bridge present (translates <code>[ChannelN]</code>/<code>group_key</code> Mixxx targets into MAP2 engine targets).</td>
+</tr>
+<tr>
+<td><code>QuickJSEngine.{h,cpp}</code></td>
+<td>(header) + 162</td>
+<td>QuickJS embedded; <code>engine.*</code> host surface installed via <code>EngineApiBindings</code>.</td>
+</tr>
+<tr>
+<td><code>EngineApiBindings.{h,cpp}</code></td>
+<td>(sized)</td>
+<td><code>engine.setValue</code> / <code>getValue</code> / <code>trigger</code> / <code>log*</code> — already wired.</td>
+</tr>
+<tr>
+<td><code>Midi/Map2MidiBackend.{h,cpp}</code></td>
+<td>(sized)</td>
+<td>Backend wrapping libremidi; pulls events from libremidi callbacks into a queue.</td>
+</tr>
+<tr>
+<td><code>Midi/LibremidiAdapter.{h,cpp}</code></td>
+<td>(sized)</td>
+<td>libremidi adapter. <strong>Already vendored.</strong> This rewrites the P1.1 plan: §5 P1.1.a is partially done.</td>
+</tr>
+<tr>
+<td><code>EventRing/ShmEventRing.{h,cpp}</code></td>
+<td>(sized)</td>
+<td>SPSC shm event ring. <strong>Already implemented.</strong> P1.1 §3 is partially done.</td>
+</tr>
+<tr>
+<td><code>Hid/Map2HidController.{h,cpp}</code></td>
+<td>(sized)</td>
+<td>HID controller surface (separate from MIDI; Mixxx-style HID device support).</td>
+</tr>
+<tr>
+<td><code>Bulk/Map2BulkController.{h,cpp}</code></td>
+<td>(sized)</td>
+<td>Bulk-transfer USB controller surface.</td>
+</tr>
+<tr>
+<td><code>Hub/ClusterGateway.{h,cpp}</code></td>
+<td>(sized)</td>
+<td>Cluster master/slave gateway scaffold (T2459-H6/H7).</td>
+</tr>
+<tr>
+<td><code>IpcMessages.h</code></td>
+<td>(sized)</td>
+<td>UDS protocol envelope definitions (Python ↔ host).</td>
+</tr>
+<tr>
+<td><code>main.cpp</code></td>
+<td>1012</td>
+<td>Process entry point with main loop (line 59 references "T2459-H2" as the proper request dispatcher).</td>
+</tr>
+</tbody>
+</table>
+<p>Python side:<br>
+- <code>app/services/controller_host_service.py</code> (408 lines) — Python's interface to the daemon.<br>
+- <code>app/schemas/controller_host.py</code> — IPC schemas.<br>
+- pytest suites: <code>test_controller_host_{ipc_schema,service,quickjs,failure_injection,main_loop_t2459h3,main_loop_t2459h3_slice5,main_loop_t2459h3_slice6,ump_roundtrip_t2459h5}.py</code> — 8 test files exercising the host's main loop, QuickJS bridge, IPC envelope, and failure modes.</p>
+<p><strong>Implication:</strong> the worklist line "P1.2 — Mixxx ControllerEngine (planned)" overstates what's missing. The infrastructure is there; the gap is <strong>integration glue + the B5 fixture golden-test pass</strong>, not the engine itself.</p>
+<hr>
+<h2 id="3-gap-analysis-whats-actually-missing">3. Gap analysis — what's actually missing</h2>
+<p>The integration gap, in priority order:</p>
+<h3 id="gap-a-the-request-dispatcher-in-maincpp59-isnt-done">Gap A — the request dispatcher in main.cpp:59 isn't done</h3>
+<p><code>main.cpp</code> line 59 explicitly references "T2459-H2" as the place where IPC requests should be routed to <code>Map2MappingEngine::loadDescriptor()</code> / <code>dispatch()</code>. Today the main loop accepts MAPPING_ACTIVATE envelopes but doesn't fully wire them through to the mapping engine. The daemon can hold a Map2MappingEngine but doesn't yet <strong>drive it</strong> from incoming hardware events.</p>
+<h3 id="gap-b-the-libremidi-mappingengine-path-isnt-wired-end-to-end">Gap B — the libremidi → MappingEngine path isn't wired end-to-end</h3>
+<p><code>Map2MidiBackend</code> produces events; <code>Map2MappingEngine::planDispatch()</code> consumes events. The plumbing <strong>between</strong> them — the per-event "look up which controller_key this came from, planDispatch, dispatch, drain outbound" loop — is the H2 deliverable. Currently the dispatch happens in Python land via <code>app/services/midi_hub/router.py</code>.</p>
+<h3 id="gap-c-outbound-midi-back-loop">Gap C — outbound MIDI back-loop</h3>
+<p><code>drainShortMidi()</code> / <code>drainSysExMidi()</code> enqueue outbound bytes. The path from "drain queue" → "send to libremidi output port" needs a writer thread inside <code>Map2MidiBackend</code>. The plumbing exists in skeleton; the connecting code does not.</p>
+<h3 id="gap-d-the-b5-fixture-round-trip-mixxx-xml-mappingdescriptorspec-js-exec-outbound">Gap D — the B5 fixture round-trip (Mixxx XML → MappingDescriptorSpec → JS exec → outbound)</h3>
+<p>The Mixxx XML-import code (<code>device-packs/_mixx-imports/</code> + the Python <code>mixxx_import</code> service) emits something close to <code>MappingDescriptorSpec</code>; the conversion to the C++ wire form needs auditing for fidelity. The B5 golden-test pass should:<br>
+1. Take a real Mixxx XML mapping (e.g., the imported NI Maschine MK1 mapping).<br>
+2. Convert it to <code>MappingDescriptorSpec</code> Python-side.<br>
+3. Send via IPC to the host.<br>
+4. Inject a known sequence of MIDI events.<br>
+5. Capture outbound + verify byte-identical match with a recorded Mixxx baseline run.</p>
+<h3 id="gap-e-hot-reload-per-controller-isolation">Gap E — hot-reload + per-controller isolation</h3>
+<p>Today QuickJS is a single engine instance per host process. The H2 contract calls for <strong>per-controller isolation</strong> (one bad mapping doesn't poison sibling controllers) + <strong>hot-reload</strong> (operator edits a device-pack JS file → host re-compiles + swaps without dropping the controller). The header-level surface supports this; the implementation needs a per-controller QuickJS context (or, more pragmatically, a per-controller global namespace inside one shared QuickJS context with strict isolation).</p>
+<h3 id="gap-f-ipc-schema-completeness-for-the-operator-surface">Gap F — IPC schema completeness for the operator surface</h3>
+<p>The schemas in <code>app/schemas/controller_host.py</code> cover MAPPING_ACTIVATE; they need:<br>
+- <code>MAPPING_DEACTIVATE(controller_key)</code> — operator unloads a mapping.<br>
+- <code>MAPPING_RELOAD(controller_key, descriptor)</code> — hot-reload entry point.<br>
+- <code>EVENT_FEEDBACK(controller_key, ...)</code> — host-to-Python pushback when a JS exception occurs in a mapping (so the UI can surface it).<br>
+- <code>CONTROLLER_LIST</code> / <code>CONTROLLER_STATUS(controller_key)</code> — operator UI introspection.</p>
+<h3 id="gap-g-xmlspec-converter-living-in-python-is-duplicated-by-the-c-xml-reader">Gap G — XML→Spec converter living in Python is duplicated by the C++ XML reader</h3>
+<p>The CONTROLLER_LAYER.md mentions a Mixxx XML reader. There are now two paths to a <code>MappingDescriptorSpec</code>: Python-side conversion (via <code>device-packs</code> already imported from Mixxx XML) and a hypothetical C++-side reader. <strong>Decision</strong> for P1.2: keep the conversion Python-side. The host accepts <code>MappingDescriptorSpec</code> over IPC and never reads XML directly. This is cleaner: Python owns the device-pack format (YAML+JS), and the Mixxx XML import is a one-shot offline conversion (the <code>_mixx-imports/</code> corpus already exists). Removes a deserializer from the audio-adjacent process.</p>
+<hr>
+<h2 id="4-proposed-p12-phases-4-sub-phases">4. Proposed P1.2 phases (4 sub-phases)</h2>
+<h3 id="p12a-wire-the-request-dispatcher-in-maincpp-3-days">P1.2.a — wire the request dispatcher in main.cpp (3 days)</h3>
+<ul>
+<li>Implement the routing in <code>main.cpp</code> for MAPPING_ACTIVATE/DEACTIVATE/RELOAD envelopes → <code>Map2MappingEngine::loadDescriptor()</code> / <code>clear()</code>.</li>
+<li>Add a per-controller registry (controller_key → loaded descriptor + libremidi port handle).</li>
+<li>pytest: <code>tests/test_controller_host_main_loop_t2459h3*</code> already covers the main loop framework — extend with a slice for MAPPING_ACTIVATE → loadDescriptor verification.</li>
+</ul>
+<h3 id="p12b-wire-libremidi-mappingengine-end-to-end-1-week">P1.2.b — wire libremidi → MappingEngine end-to-end (1 week)</h3>
+<ul>
+<li>In <code>Map2MidiBackend</code>, on each inbound event: look up controller_key from the libremidi port_id, call <code>mapping_engine.planDispatch()</code>, then <code>mapping_engine.dispatch()</code>, then drain outbound + write back to libremidi.</li>
+<li>Drain interval: synchronous in the inbound thread for MIDI events (latency-critical); the engine queue drain remains async on the IPC writer for log + <code>engine.setValue</code> actions.</li>
+<li>Soak test: 1-hour synthetic event injector, verify steady-state CPU &lt; 5% on the controller-host core.</li>
+</ul>
+<h3 id="p12c-outbound-midi-back-loop-3-days">P1.2.c — outbound MIDI back-loop (3 days)</h3>
+<ul>
+<li>Writer side of <code>Map2MidiBackend</code> reads from <code>mapping_engine.drainShortMidi()</code> / <code>drainSysExMidi()</code> and sends via libremidi output ports.</li>
+<li>The drain happens in the same loop iteration as inbound dispatch (low-latency outbound feedback for LED echo etc.).</li>
+<li>Test: round-trip a <code>midi.sendShortMsg(0xB0, 64, 127)</code> from a mapping JS through to a libremidi output port, capture via virtual ALSA seq port, assert byte-identical.</li>
+</ul>
+<h3 id="p12d-b5-fixture-golden-test-pass-1-week">P1.2.d — B5 fixture golden-test pass (1 week)</h3>
+<ul>
+<li>Pick the canonical golden fixture (NI Maschine MK1 — already imported from Mixxx).</li>
+<li>Capture a "ground truth" run from a vanilla Mixxx with the same mapping (one-time offline; checked-in as a fixture).</li>
+<li>Write <code>tests/test_controller_host_mixxx_b5_golden.py</code> that:<br>
+  1. Loads the descriptor.<br>
+  2. Replays the recorded MIDI input sequence through the host.<br>
+  3. Captures <code>engine.setValue</code> calls + outbound MIDI.<br>
+  4. Asserts byte-equal match with the ground truth.</li>
+<li>A failing test = either a regression in the JS engine OR a divergence from Mixxx's ControllerEngine semantics. Either way it's a real bug; treat the assertion as a hard gate.</li>
+</ul>
+<h3 id="p12e-operator-surface-ipc-per-controller-isolation-1-week-can-run-parallel-with-d">P1.2.e — operator surface IPC + per-controller isolation (1 week, can run parallel with d)</h3>
+<ul>
+<li>Implement Gap F schemas (<code>MAPPING_DEACTIVATE</code>, <code>MAPPING_RELOAD</code>, <code>EVENT_FEEDBACK</code>, <code>CONTROLLER_LIST</code>, <code>CONTROLLER_STATUS</code>).</li>
+<li>Per-controller isolation: namespaces on the QuickJS global so <code>controller_a.IntelFX</code> and <code>controller_b.IntelFX</code> don't collide. Either via separate global objects or by injecting controller-key prefixes on <code>var X = X || {}</code> declarations at descriptor-load time. Decision pending; both work, the former is cleaner, the latter is faster.</li>
+<li>Hot-reload: on <code>MAPPING_RELOAD</code>, drop the prior controller's namespace + reinstall — no need to re-create the QuickJS context.</li>
+</ul>
+<hr>
+<h2 id="5-definition-of-done">5. Definition of Done</h2>
+<p>P1.2 is <code>[✓] Done</code> when <strong>every</strong> gate passes:</p>
+<ol>
+<li><strong>Request dispatcher routes every IPC envelope</strong> — <code>main.cpp</code> line 59 TODO removed; MAPPING_ACTIVATE/DEACTIVATE/RELOAD all wired.</li>
+<li><strong>End-to-end inbound path live</strong> — physical MIDI in → libremidi → Map2MidiBackend → Map2MappingEngine.dispatch → engine.setValue applied to MAP2 audio engine. Verified on at least 2 device-packs (one MIDI-only e.g. MPX-1 via JS port from iter 35, one HID e.g. Maschine MK1).</li>
+<li><strong>Outbound back-loop live</strong> — JS <code>midi.sendShortMsg()</code> reaches a real output port. Verified via the iter 35 MPX-1 <code>bypass_feedback()</code> round-trip.</li>
+<li><strong>B5 golden-test green</strong> — <code>tests/test_controller_host_mixxx_b5_golden.py</code> passes byte-equal against the recorded Mixxx ground truth.</li>
+<li><strong>Per-controller isolation verified</strong> — load 2 mappings with conflicting global names; assert no cross-contamination.</li>
+<li><strong>Hot-reload works in-band</strong> — operator-triggered reload drops + reinstalls without dropping the controller's port handle.</li>
+<li><strong><code>app/services/midi_hub/router.py</code> routing logic deleted</strong> — the controller-host owns dispatch; the Python router is dead code.</li>
+<li><strong>Latency p99 &lt; 200 µs</strong> — inbound MIDI byte → engine.setValue applied. Logged in <code>docs/fit-for-purpose-evidence/&lt;YYYYMMDD&gt;/</code>.</li>
+<li><strong>Dual-pushed</strong> — every commit on origin + gitlab.</li>
+</ol>
+<hr>
+<h2 id="6-risks-mitigations">6. Risks + mitigations</h2>
+<table>
+<thead>
+<tr>
+<th>Risk</th>
+<th>Likelihood</th>
+<th>Mitigation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Mixxx XML format drift across versions causes B5 fixture brittleness</td>
+<td>low</td>
+<td>The XML imports are checked-in (offline, one-shot conversion). Mixxx upstream changes don't affect the imported descriptors — they're frozen.</td>
+</tr>
+<tr>
+<td>QuickJS lacks features Mixxx ControllerEngine relies on (e.g., <code>print</code> global, certain ES2017 features)</td>
+<td>medium</td>
+<td>Existing QuickJSEngine + EngineApiBindings already shim the gaps; B5 golden test is the catch-all that surfaces missing shims.</td>
+</tr>
+<tr>
+<td>Per-controller isolation via shared QuickJS context has subtle bugs (one mapping leaks globals)</td>
+<td>medium</td>
+<td>Wrap descriptor scripts in IIFE during load (<code>(function() { ... })()</code>). Validates isolation without a per-controller context.</td>
+</tr>
+<tr>
+<td>Outbound back-loop adds latency to inbound dispatch loop</td>
+<td>low</td>
+<td>Drain is bounded per iteration (max N events per pass); spillover left for next iteration. Measured under P1.2.b soak.</td>
+</tr>
+<tr>
+<td>The hot-reload code path is rarely exercised → bugs in production</td>
+<td>medium</td>
+<td>Add a <code>MAPPING_RELOAD</code> invocation to the smoke test on every controller-host startup; if it fails, daemon refuses to start.</td>
+</tr>
+<tr>
+<td>The 8 existing pytest suites assume current main_loop semantics; adding routing logic breaks them</td>
+<td>medium</td>
+<td>The slice tests (<code>*_slice5.py</code>, <code>*_slice6.py</code>) suggest an incremental pattern — each P1.2 phase ships its own slice, additive not replacing.</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="7-open-questions-to-resolve-before-p12a-starts">7. Open questions (to resolve before P1.2.a starts)</h2>
+<ol>
+<li><strong>fast_path control opt-in surface.</strong> <code>MappingControlSpec.fast_path</code> is in the wire form. The C++-side bypass (CONTROLLER_LAYER.md §4 line 119) needs a registration call from <code>loadDescriptor</code> into <code>Map2MidiController::dispatch()</code>. Does the existing <code>Map2MidiController</code> (still in <code>juce-engine/Source/Map2MidiController.cpp</code>?) survive in P1.2 form, or does the controller-host fully subsume it? Decision needed; leans toward "subsume" since the audio engine should not link libremidi or QuickJS.</li>
+<li><strong>HID parity.</strong> P1.2 description lists MIDI but <code>Map2HidController</code> exists with the same shape. Should HID dispatch also flow through <code>Map2MappingEngine</code>, or stay in its own engine? The Mixxx pattern uses <strong>one</strong> ControllerEngine for both; recommend the same — single QuickJSEngine + shared <code>engine.*</code> surface. Confirm before coding.</li>
+<li><strong>EVENT_FEEDBACK push frequency.</strong> Each JS exception pushes an envelope to Python. Bound the rate (e.g., max 10/sec/controller) so a runaway buggy mapping can't flood the IPC writer. Suggest token-bucket on the host side.</li>
+<li><strong>Mixxx XML reader retirement.</strong> If the C++ XML reader still exists in <code>juce-engine/Source/ControllerHost/</code>, P1.2 should delete it (Gap G) — Python owns conversion. Verify nothing else links it before deletion.</li>
+</ol>
+<hr>
+<h2 id="8-cross-references">8. Cross-references</h2>
+<ul>
+<li>T2482-P1.1 (<a href="T2482_P1_1_LIBREMIDI_FOUNDATION.md"><code>T2482_P1_1_LIBREMIDI_FOUNDATION.md</code></a>): the libremidi I/O foundation P1.2 builds on. P1.1 audit revealed the LibremidiAdapter is already vendored — accelerate P1.1 timeline.</li>
+<li>T2482-P1.5 (iters 35-37): MPX-1, IntelFX, GCP SysEx parsers already ported to JS in device-packs. P1.2.b can verify the ports with real hardware.</li>
+<li><code>juce-engine/Source/ControllerHost/MappingEngine/Map2MappingEngine.{h,cpp}</code> — the engine class P1.2 wires up.</li>
+<li><code>app/services/controller_host_service.py</code> — Python's IPC client.</li>
+<li><code>tests/test_controller_host_*</code> — 8 existing test files that the P1.2 slices extend (additive pattern; preserve existing semantics).</li>
+<li><code>device-packs/_mixx-imports/</code> — the imported Mixxx mappings used as B5 fixtures.</li>
+</ul>
+<hr>
+<h2 id="9-iter-39-outcome">9. Iter-39 outcome</h2>
+<p>This document is <strong>gap analysis</strong>, not new design — the heavy architectural decisions are in <code>CONTROLLER_LAYER.md</code> and the existing <code>Map2MappingEngine.h</code> already encodes the contract. The contribution here is:</p>
+<ol>
+<li>Inventory of what exists (§2) — corrects a worklist understatement.</li>
+<li>Concrete gap list (§3) — 7 enumerated gaps with specific files/lines.</li>
+<li>5-phase implementation plan (§4) sized for ~3 weeks of focused work.</li>
+<li>Hard DoD gates (§5) including a B5 golden-test as the integration proof.</li>
+<li>Risk register (§6) and 4 open questions (§7) to lock down before code starts.</li>
+</ol>
+<p>P1.2 implementation is <strong>not started</strong> as part of iter 39 — design only. Proceed to iter 40 (SHIP loop 4 roll-up) and queue P1.2 implementation as a dedicated work cycle after the SHIP loop closes.</p>

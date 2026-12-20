@@ -1,0 +1,140 @@
+<h1 id="t2482-ship-loop-10-iter-97-mididevices-region-audit">T2482 SHIP loop 10 / iter 97 — <code>/midi/devices</code> region audit</h1>
+<p><strong>Date:</strong> 2026-05-01 (iter 97).<br>
+<strong>Scope locks:</strong> the iter-98 DataTable column set and the iter-99 detail-pane stub surface.<br>
+<strong>Cross-ref:</strong> <code>docs/architecture/T2482_LOOP10_PHASE3_PLAN.md</code> (iter 91 plan).</p>
+<hr>
+<h2 id="1-existing-per-device-editor-surfaces-the-peer-set">1. Existing per-device editor surfaces (the "PEER" set)</h2>
+<p>These are the per-device pages that currently live at top-level routes. <code>/midi/devices</code> does <strong>not</strong> replace them — it lists them, surfaces their canonical bindings count, and links into them.</p>
+<table>
+<thead>
+<tr>
+<th>Route</th>
+<th>Page file</th>
+<th>Backend client</th>
+<th>What it owns</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>/maschine</code></td>
+<td><code>web/src/app/pages/MaschinePage.tsx</code></td>
+<td><code>web/src/map2/clients/maschine.ts</code></td>
+<td>NI Maschine MK1 daemon: connection, encoder map, firmware, HID traffic, LCD sim, LED preview, ops console, transport</td>
+</tr>
+<tr>
+<td><code>/mcu</code></td>
+<td><code>web/src/app/pages/McuPage.tsx</code></td>
+<td><code>web/src/map2/clients/mcu.ts</code></td>
+<td>Mackie Control Universal projection daemon</td>
+</tr>
+<tr>
+<td><code>/launch-control</code></td>
+<td><code>web/src/app/pages/LaunchControlPage.tsx</code></td>
+<td><code>web/src/map2/clients/launchControl.ts</code></td>
+<td>Novation Launch Control projection daemon</td>
+</tr>
+<tr>
+<td><code>/midi-commander</code></td>
+<td><code>web/src/app/pages/MidiCommanderPage.tsx</code></td>
+<td><code>web/src/map2/clients/midiCommander.ts</code></td>
+<td>MIDI Commander projection daemon</td>
+</tr>
+<tr>
+<td><code>/maschine/midi-map</code></td>
+<td><code>web/src/app/pages/MaschineMidiMapPage.tsx</code></td>
+<td>embedded in MaschinePage</td>
+<td>Maschine encoder→MIDI mapping authoring surface</td>
+</tr>
+<tr>
+<td><code>/mpx1/*</code></td>
+<td>(8 views, including <code>/mpx1/perform</code>, <code>/mpx1/flow</code>)</td>
+<td><code>app/services/mpx1_service.py</code></td>
+<td>Lexicon MPX-1 SysEx librarian</td>
+</tr>
+<tr>
+<td><code>/intelfx</code></td>
+<td>(existing)</td>
+<td><code>app/services/intelfx_service.py</code></td>
+<td>IntelFX MIDI bridge</td>
+</tr>
+<tr>
+<td><code>/ground-control-pro</code></td>
+<td><code>web/src/app/pages/GroundControlProPage.tsx</code></td>
+<td><code>app/services/ground_control_pro/</code></td>
+<td>Ground Control Pro daemon</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Conclusion:</strong> the per-device editor set is <strong>wide</strong> (8+ surfaces). Each is its own daemon with its own projection, mapping, and transport state. <code>/midi/devices</code> is therefore an <strong>index + cross-link</strong> surface, not an authoring surface. Each row points at the canonical per-device editor route.</p>
+<h2 id="2-canonical-bindings-shape-for-device_pack-consumer">2. Canonical bindings shape for <code>device_pack</code> consumer</h2>
+<p>From <code>app/services/midi/projections/device_pack.py:1-40</code>:</p>
+<ul>
+<li><code>consumer_type = "device_pack"</code> represents factory-supplied per-pack DEFAULT bindings.</li>
+<li><code>consumer_id = device-pack profile_key</code> (e.g., <code>"native-instruments/maschine-mk1.midi"</code>).</li>
+<li>Defaults live in <code>device-packs/&lt;vendor&gt;/profiles/&lt;model&gt;.midi.yaml</code>.</li>
+</ul>
+<p>Each binding row carries: <code>binding_id</code>, <code>consumer_type</code>, <code>consumer_id</code>, <code>source_type</code>, <code>target_type</code>, <code>device_id?</code>, <code>scope</code>, <code>scope_id?</code>, <code>enabled</code>. The iter-98 DataTable rolls these up by <code>consumer_id</code> (one row per device-pack profile) and counts the bindings per row.</p>
+<h2 id="3-locked-iter-98-datatable-columns">3. Locked iter-98 DataTable columns</h2>
+<table>
+<thead>
+<tr>
+<th>Column</th>
+<th>Type</th>
+<th>Source</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Device</code></td>
+<td>string</td>
+<td><code>consumer_id</code> split on <code>/</code> → vendor + model display</td>
+</tr>
+<tr>
+<td><code>Vendor</code></td>
+<td>string</td>
+<td>first segment of <code>consumer_id</code></td>
+</tr>
+<tr>
+<td><code>Profile</code></td>
+<td>string</td>
+<td>last segment of <code>consumer_id</code> (e.g., <code>maschine-mk1.midi</code>)</td>
+</tr>
+<tr>
+<td><code>Bindings</code></td>
+<td>number</td>
+<td>count of <code>device_pack</code> rows matching this <code>consumer_id</code></td>
+</tr>
+<tr>
+<td><code>Enabled</code></td>
+<td>tag (green/gray)</td>
+<td>true if any binding row in the group has <code>enabled=true</code></td>
+</tr>
+<tr>
+<td><code>Editor</code></td>
+<td>link</td>
+<td>per-device route (see §1 mapping table) — fall back to <code>/midi/devices/{consumer_id}</code> if no per-device editor exists</td>
+</tr>
+</tbody>
+</table>
+<p>The <code>Editor</code> link is computed client-side from a static map keyed by the vendor + model substring. Profiles with no known editor route (e.g., a fresh device-pack imported via Mixxx) point at the iter-99 generic detail stub.</p>
+<h2 id="4-locked-iter-99-detail-pane-stub-scope">4. Locked iter-99 detail-pane stub scope</h2>
+<p><code>/midi/devices/:profile_key</code> — Carbon <code>&lt;Section&gt;</code> + <code>&lt;Layer&gt;</code> shell with:</p>
+<ul>
+<li><strong>Header:</strong> vendor + model + <code>&lt;Tag&gt;</code> for <code>enabled</code>/<code>disabled</code>.</li>
+<li><strong>Bindings list:</strong> Carbon <code>&lt;DataTable&gt;</code> of every binding row matching the profile (no per-row editing in iter 99 — that's iter 100+ scope).</li>
+<li><strong>Cross-link banner:</strong> if a per-device editor route is known, render an <code>&lt;InlineNotification kind="info"&gt;</code> with a link to the canonical editor route.</li>
+<li><strong>No mutation surface in iter 99.</strong> Read-only audit/inspection. Iter 100+ adds the enable/disable toggle + per-row override authoring.</li>
+</ul>
+<h2 id="5-routing-reservation">5. Routing reservation</h2>
+<p><code>web/src/app/App.tsx</code> already mounts <code>/midi/*</code> (iter 92). The iter-95 overview lives at <code>/midi/overview</code>. Iter 98 + 99 add:</p>
+<pre><code class="language-tsx">&lt;Route path=&quot;devices&quot; element={&lt;MidiServicesDevicesPage /&gt;} /&gt;
+&lt;Route path=&quot;devices/:profileKey&quot; element={&lt;MidiServicesDevicePage /&gt;} /&gt;
+</code></pre>
+<p>Inside the existing <code>&lt;Route path="/midi/*" element={&lt;MidiServicesShell /&gt;}&gt;</code> block, immediately after the <code>overview</code> route declaration.</p>
+<h2 id="6-cross-references">6. Cross-references</h2>
+<ul>
+<li>iter 91 plan: <code>docs/architecture/T2482_LOOP10_PHASE3_PLAN.md</code></li>
+<li>canonical projection: <code>app/services/midi/projections/device_pack.py:1-40</code></li>
+<li>per-device pages enumerated in §1</li>
+<li>Carbon DataTable usage pattern reference: <code>web/src/app/components/MidiHub/*</code> (existing tables)</li>
+</ul>

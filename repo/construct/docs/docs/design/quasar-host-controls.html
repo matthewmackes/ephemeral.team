@@ -1,0 +1,191 @@
+<h1 id="construct-host-controls-bluetooth-mixer-displays-power-hotkeys-e12-15e12-19">Construct Host Controls — Bluetooth · Mixer · Displays · Power · Hotkeys (E12-15..E12-19)</h1>
+<blockquote>
+<p><strong>Status: LOCKED 2026-07-01</strong> — 14-question operator survey (this session), one<br>
+question at a time per <code>/plan</code>. The host shell owns the DRM seat with no<br>
+compositor and no settings daemon, so every "system control" a desktop OS takes<br>
+for granted has no owner in Construct until this epic. These are <strong>seat services</strong>:<br>
+they belong to the one egui shell (§4/§5) and to <code>mackesd</code> (§9), never to a<br>
+per-app or per-desktop layer.</p>
+</blockquote>
+<h2 id="the-locks">The locks</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Fork</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>State ownership</td>
+<td><strong>Split</strong>: the shell acts on hardware <strong>directly, in-process</strong> (PipeWire/BlueZ/DRM/backlight — zero-latency sliders + keys); a thin <code>mackesd</code> <strong><code>host_state</code> worker mirrors</strong> status to Bus topics for Workbench planes + remote peers. Typed Bus verbs carry every <em>remote</em> control action.</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Audio stack</td>
+<td><strong>PipeWire + WirePlumber</strong> baked into the image; existing ALSA users (<code>mde-voice-hud</code> SIP, <code>mde-musicd</code>) ride the <code>pipewire-alsa</code> shim unchanged.</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Placement</td>
+<td><strong><code>Surface::System</code></strong> (dock) owns ALL interaction; the <strong>chrome bar gets read-only iconic status: Signal · Bluetooth · Volume</strong>. No chrome-embedded controls.</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Mixer</td>
+<td><strong>DAW-authentic full mixer</strong>: channel strips (fader + VU meter + mute + solo) + a master strip. Strips cover <strong>the local host session (musicd/voice/apps) · every local VM session · mesh-remote volume streams</strong> (other peers' strips rendered from their <code>host_state</code> mirror, controlled via typed verbs).</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Bluetooth</td>
+<td><strong>Full pairing manager</strong> (adapter on/off, scan, pair w/ PIN-passkey dialogs, trust, connect, forget, auto-reconnect at seat start) <strong>+ Android-style proximity announce</strong>: a nearby pairable device raises a one-tap "Found X — Pair?" popup. <em>Honest scope: BlueZ discoverable/pairable advertisement, not Google Fast Pair (proprietary).</em></td>
+</tr>
+<tr>
+<td>6</td>
+<td>Displays + Power</td>
+<td><strong>Full multi-head</strong>: enumerate all connectors, enable/disable, mode (res/refresh) per output, relative arrangement — plus a <strong>Power &amp; Battery</strong> section with <strong>multi-battery support</strong> (UPower: internal batteries, UPSes, <strong>BT peripheral batteries</strong>).</td>
+</tr>
+<tr>
+<td>7</td>
+<td>Persistence</td>
+<td><strong>Hybrid</strong>: hardware-bound state stays node-local (BT link keys, per-connector mode); <strong>preferences roam per-peer</strong> in mesh state (mixer levels, display <em>arrangement intent</em> keyed by the replug-stable EDID <code>MonitorId</code> from <code>session_roaming</code>).</td>
+</tr>
+<tr>
+<td>8</td>
+<td>Key policy</td>
+<td><strong>XF86 keys are host-first, always</strong> (XF86Audio<em>/MonBrightness</em>/Bluetooth/power); everything else reaches the focused guest unless prefixed by the <strong>leader chord</strong> (the Esc-chord pattern generalized).</td>
+</tr>
+<tr>
+<td>9</td>
+<td>Hotkeys</td>
+<td><strong>Fixed compiled-in table.</strong> No bindings UI, no hotkey roaming. Actions are <strong>typed verbs only</strong> (§9 — no shell-exec): volume/mute, brightness, BT toggle, session switch, monitor-focus switch, return-to-chrome, lock, surface launch, per-strip mute.</td>
+</tr>
+<tr>
+<td>10</td>
+<td>Mesh reach</td>
+<td><strong>Full remote control</strong>: every peer's BT/display/power/audio is visible in the Workbench (free via the <code>host_state</code> mirror) AND controllable via typed verbs — with the safety interlocks below.</td>
+</tr>
+<tr>
+<td>11</td>
+<td>OSD</td>
+<td><strong>Rich OSD</strong>: hotkey actions flash an egui overlay over anything fullscreen — icon + level bar + device/strip name + context (which strip moved), Motion-table fade.</td>
+</tr>
+<tr>
+<td>12</td>
+<td>Power actions</td>
+<td><strong>Everything</strong>: local lock/suspend/reboot/poweroff (logind D-Bus, confirm-gated) + the same as remote typed verbs (confirm handshake) + <strong>per-VM power rows</strong> that <strong>reuse the Instances panel's broker verbs</strong> (§6 glue — one implementation, two views).</td>
+</tr>
+<tr>
+<td>13</td>
+<td>Brightness</td>
+<td><strong>sysfs backlight + DDC/CI</strong> (i2c-dev) per-output sliders; a DDC-refusing monitor shows an honest "not controllable" state, never a dead slider.</td>
+</tr>
+<tr>
+<td>14</td>
+<td>Epic identity</td>
+<td><strong>Folded into E12 as E12-15..E12-19</strong>, drained in the current loop alongside the E12 remainder.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="architecture">Architecture</h2>
+<pre><code>mde-shell-egui                             mackesd
+┌──────────────────────────────┐           ┌──────────────────────────────┐
+│ chrome icons (RO): 📶 ᛒ 🔊    │           │ host_state worker            │
+│ Surface::System              │  publish  │  · mirrors seat snapshot →   │
+│  ├ Mixer (DAW strips)        │──────────▶│    state/host/&lt;node&gt;/*       │
+│  ├ Bluetooth                 │   Bus     │  · executes remote verbs:    │
+│  ├ Displays (+arrange)       │◀──────────│    action/host/&lt;node&gt;/*      │
+│  ├ Power &amp; Battery           │  remote   │    (allowlist + interlocks)  │
+│  └ (hotkey table, read-only) │  verbs    └──────────────────────────────┘
+│ rich OSD overlay             │
+│ hotkey dispatch (libinput)   │           crates/desktop/mde-seat (new)
+└──────────────┬───────────────┘           · PipeWire graph client (mixer)
+               │ direct, in-process        · BlueZ zbus client (+agent)
+               ▼                           · UPower zbus client
+   PipeWire · BlueZ · logind ·             · logind client
+   UPower · DRM/KMS · backlight ·          · DRM modeset + backlight + DDC/CI
+   DDC/CI (i2c-dev)                        · injectable transports, typed errors
+</code></pre>
+<ul>
+<li><strong><code>mde-seat</code></strong> (new, <code>crates/desktop/</code>) is the hardware-access library — every<br>
+  client injectable + typed-error'd so the whole epic is testable headless<br>
+  (the mde-kvm <code>ChTransport</code> pattern). The shell consumes it directly (Lock 1);<br>
+  the <code>host_state</code> worker consumes the <em>same crate</em> for its mirror — one<br>
+  implementation of each protocol client.</li>
+<li><strong>§2 compliance</strong>: BlueZ/UPower/logind are D-Bus — the <strong>FDO-interop exception</strong><br>
+  covers all three (they are FDO/standard system services; no MDE-private bus<br>
+  names). PipeWire uses its own native protocol (not D-Bus).</li>
+<li><strong>§6 tiers</strong>: <code>mde-seat</code> + the System surface live in desktop-shell;<br>
+<code>host_state</code> lives in platform-services; nothing in mesh-substrate grows a<br>
+  desktop dep. Dependencies point inward only.</li>
+<li><strong>§9</strong>: remote actions are <strong>typed verbs + signed job bundles only</strong> — the verb<br>
+  set IS the allowlist; there is no generic "run this on the peer".</li>
+</ul>
+<h2 id="safety-interlocks-lock-10s-blast-radius-extends-8-doc-duty">Safety interlocks (Lock 10's blast radius, extends §8 doc duty)</h2>
+<ol>
+<li><strong>Never black the last console</strong>: a display verb that would disable a peer's<br>
+   only active connector is refused with a typed error (local AND remote).</li>
+<li><strong>Leader-aware power</strong>: reboot/poweroff on the current etcd leader warns and<br>
+   requires the explicit confirm flag on the verb.</li>
+<li><strong>Remote confirm handshake</strong>: destructive remote verbs (poweroff, reboot,<br>
+   forget-BT-device) are two-phase: propose → typed confirm within a TTL.</li>
+<li><strong>Honest gating</strong>: every backend probe failure (no PipeWire, no adapter, DDC<br>
+   refused, no backlight) renders as a typed "not available/controllable" state —<br>
+   never a fake control (§7).</li>
+</ol>
+<h2 id="the-units-lifted-to-worklist-as-e12-15e12-19">The units (lifted to WORKLIST as E12-15..E12-19)</h2>
+<ul>
+<li><strong>E12-15 — <code>mde-seat</code> foundation + <code>Surface::System</code> + chrome status icons.</strong><br>
+  The crate skeleton (typed clients, injectable transports), the System surface<br>
+  mounted in the dock, the three read-only chrome icons fed by a seat snapshot.</li>
+<li><strong>E12-16 — the DAW mixer.</strong> PipeWire graph client; strip model<br>
+  (host/VM/mesh-remote); fader/meter/mute/solo/master; <code>host_state</code> audio mirror</li>
+<li><code>action/host/audio</code> verbs so remote strips are live; volume OSD.</li>
+<li><strong>E12-17 — Bluetooth manager.</strong> BlueZ client + pairing agent (PIN/passkey<br>
+  dialogs), scan/pair/trust/connect/forget, proximity-announce popups,<br>
+  auto-reconnect at seat start, BT chrome icon, remote BT verbs.</li>
+<li><strong>E12-18 — Displays + Power.</strong> Multi-CRTC drive in the <code>mde-egui</code> DRM runner<br>
+  (the deepest engineering item — unlocks E12-10's per-monitor-VM demo);<br>
+  enable/mode/arrange UI; backlight + DDC/CI brightness; EDID-keyed roaming<br>
+  arrangement prefs; UPower battery telemetry (multi + peripherals); power<br>
+  actions local + remote; per-VM power rows reusing Instances verbs.</li>
+<li><strong>E12-19 — Hotkeys + OSD + <code>host_state</code> worker + packaging.</strong> The fixed key<br>
+  table (XF86 host-first + leader chord) dispatching typed actions; the rich OSD<br>
+  overlay; the <code>host_state</code> mirror worker + remote-verb allowlist/interlocks;<br>
+  pipewire/wireplumber/bluez/upower (+i2c tooling) into the RPM requires and the<br>
+  bootc Containerfile.</li>
+</ul>
+<p><strong>Serialization note</strong>: E12-15 lands first (it owns the dock/<code>main.rs</code> wiring —<br>
+the same-file trap); E12-16/17/18 then parallelize on its base (each owns its own<br>
+panel module); E12-19 last (it touches the shell input path + packaging).</p>
+<h2 id="acceptance-epic-level-each-runtime-observable">Acceptance (epic-level, each runtime-observable)</h2>
+<ol>
+<li>A BT keyboard pairs from the System panel (PIN dialog on the DRM seat), types<br>
+   into a VM session, and reconnects by itself after a reboot.</li>
+<li>A nearby pairable speaker raises the announce popup; one tap pairs + routes<br>
+   audio to it; its battery % appears in Power.</li>
+<li>The mixer shows live strips for musicd + a running VM session + a remote<br>
+   peer's stream; each fader/mute/solo acts; the master meter moves; a remote<br>
+   strip's fader controls the other node (verified on the second machine).</li>
+<li>Two monitors: arranged in the panel, different VMs on each (with E12-10),<br>
+   per-output brightness works (backlight on the panel, DDC on the external),<br>
+   arrangement re-applies EDID-keyed after replug and roams to a second<br>
+   workstation.</li>
+<li>XF86 volume/brightness keys act with the rich OSD over a fullscreen guest;<br>
+   every other key reaches the guest; the leader chord switches sessions/locks.</li>
+<li>Disabling a peer's only console is refused typed; rebooting the etcd leader<br>
+   demands the confirm flag; all remote verbs refuse outside the allowlist.</li>
+</ol>
+<h2 id="risks-out-of-scope">Risks / out of scope</h2>
+<ul>
+<li><strong>Risks</strong>: DDC/CI flakiness (mitigated by honest not-controllable states);<br>
+  PipeWire on the bootc image (+~15 MB, two more services in the preset);<br>
+  multi-CRTC DRM complexity (atomic modeset across CRTCs; single-GPU assumption<br>
+  for v1); BT agent UX on a bare seat (dialogs must render over any surface);<br>
+  pipewire-rs / zbus version pins vs the 1.94 toolchain.</li>
+<li><strong>Out of scope (explicit)</strong>: configurable hotkeys (Lock 9), Google Fast Pair<br>
+  proper, per-app EQ/effects, a11y (deferred per §4), Wayland anything, network<br>
+  config (CONNECT owns the boundary; the Signal icon is read-only status).</li>
+</ul>

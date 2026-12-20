@@ -1,0 +1,188 @@
+<h1 id="advanced-tsn-evaluation-2026-03-23">Advanced TSN Evaluation - 2026-03-23</h1>
+<h2 id="scope">Scope</h2>
+<p>This document closes <code>T372</code>, <code>T373</code>, and <code>T374</code> by evaluating whether MAP2 should implement three optional TSN features beyond its current AVB baseline:</p>
+<ul>
+<li>IEEE 802.1Qbv (Time-Aware Shaper / TAS)</li>
+<li>IEEE 802.1Qbu (Frame Preemption)</li>
+<li>IEEE 802.1CB (Frame Replication and Elimination for Reliability / FRER)</li>
+</ul>
+<p>The evaluation uses:</p>
+<ul>
+<li>Official IEEE 802.1 public project pages</li>
+<li>Official Linux kernel documentation</li>
+<li>Official Intel ECI TSN guidance</li>
+<li>A local audit of the current MAP2 host</li>
+</ul>
+<h2 id="current-map2-baseline">Current MAP2 Baseline</h2>
+<p>The IEEE 802.1 TSN Task Group identifies the AVB standards set as IEEE 802.1AS, 802.1Qat, 802.1Qav, and 802.1BA. In practice, that means MAP2's current CBS-first AVB posture is aligned with the baseline AVB stack, while 802.1Qbv, 802.1Qbu, and 802.1CB are optional TSN extensions rather than core AVB requirements.</p>
+<p>Relevant standard intent:</p>
+<ul>
+<li>IEEE 802.1Qav defines the Credit Based Shaper for bounded-latency, loss-sensitive AV traffic and explicitly targets mixed bridged LAN environments.</li>
+<li>IEEE 802.1Qbv adds time-aware queue draining for scheduled traffic and explicitly positions CBS as the better fit for arbitrary, non-engineered networks.</li>
+<li>IEEE 802.1Qbu exists to reduce latency for scheduled, time-critical traffic by allowing non-time-critical frames to be preempted.</li>
+<li>IEEE 802.1CB adds redundancy by replicating frames on redundant paths and eliminating duplicates at the receiving side.</li>
+</ul>
+<h2 id="local-host-audit">Local Host Audit</h2>
+<p>The current host exposes:</p>
+<ul>
+<li><code>enp11s0</code>: Intel I210 (<code>8086:1533</code>), driver <code>igb</code>, 4 combined queues</li>
+<li><code>enp0s25</code>: Intel I217-LM (<code>8086:153a</code>), driver <code>e1000e</code></li>
+</ul>
+<p>Key findings:</p>
+<ul>
+<li><code>tc qdisc add dev enp11s0 root taprio help</code> succeeds, so the local <code>tc</code> userspace understands TAPRIO syntax.</li>
+<li><code>ethtool -l enp11s0</code> reports 4 combined queues, which is enough to model a small traffic-class schedule.</li>
+<li><code>ethtool --show-mm enp11s0</code> and <code>ethtool --show-mm enp0s25</code> both return <code>Operation not supported</code>, so MAC Merge / frame-preemption capability is not currently exposed by either NIC path on this host.</li>
+</ul>
+<p>Audit commands used:</p>
+<pre><code class="language-bash">ip -br link
+lspci -nn | rg -i 'ethernet|network'
+ethtool -i enp11s0
+ethtool -i enp0s25
+ethtool -l enp11s0
+ethtool --show-mm enp11s0
+ethtool --show-mm enp0s25
+tc qdisc add dev enp11s0 root taprio help
+</code></pre>
+<h2 id="t372-ieee-8021qbv-time-aware-shaper-tas">T372 - IEEE 802.1Qbv (Time-Aware Shaper / TAS)</h2>
+<h3 id="what-the-standard-is-for">What the standard is for</h3>
+<p>IEEE describes 802.1Qbv as "Enhancements for Scheduled Traffic" and says it enables bridges and end stations to schedule frame transmission from 802.1AS time. The same page explicitly says it allows simultaneous support for scheduled traffic, CBS traffic, and other bridged traffic, and that CBS "works well in arbitrary networks" while scheduled traffic is aimed at "engineered LAN" deployments.</p>
+<p>That distinction matters for MAP2: audio-only AVB on a controlled but not centrally scheduled network is exactly the case where CBS remains the default fit unless a measured latency requirement proves otherwise.</p>
+<h3 id="feasibility-on-current-hardware">Feasibility on current hardware</h3>
+<p>Intel's ECI TSN documentation says only certain controllers provide the time sync, time-aware scheduling, and LaunchTime capabilities needed for TSN scheduling, and it names Tiger Lake, Elkhart Lake, I225, and I210-class controllers. That is materially different from broad fleet support because the current host has only one TSN-oriented NIC in that class (<code>enp11s0</code> / I210), while the second interface is an I217-LM.</p>
+<p>Intel's same guide also says:</p>
+<ul>
+<li>I210 LaunchTime can be used with TAPRIO assisted mode to emulate EST behavior.</li>
+<li>I210 traffic-shaping hardware offload is limited to queues 0 and 1.</li>
+</ul>
+<p>Conclusion: there is narrow feasibility for lab work on I210-based hosts, but not enough evidence to treat TAS as a generally available MAP2 feature across mixed endpoint hardware.</p>
+<h3 id="recommendation">Recommendation</h3>
+<p>Recommendation: <code>DEFER</code>.</p>
+<p>Rationale:</p>
+<ul>
+<li>MAP2 already targets the AVB baseline that relies on 802.1Qav/CBS rather than centrally engineered schedules.</li>
+<li>802.1Qbv adds operational complexity: schedule design, gate control validation, and switch interoperability.</li>
+<li>Current host evidence supports only a partial path: one I210-capable interface plus TAPRIO tooling, not broad dual-NIC or fleet-wide readiness.</li>
+</ul>
+<p>Revisit 802.1Qbv only if one of these becomes true:</p>
+<ul>
+<li>Measured worst-case audio latency or jitter misses a documented requirement under CBS.</li>
+<li>MAP2 must share a converged TSN network with scheduled industrial/control traffic.</li>
+<li>The deployment fleet is standardized on I210/I225/TGL-class endpoints and validated switch GCL support.</li>
+</ul>
+<p>If revisited, start with a lab-only TAPRIO assisted-mode prototype on the I210 path instead of enabling TAS as a default deployment feature.</p>
+<h2 id="t373-ieee-8021qbu-frame-preemption">T373 - IEEE 802.1Qbu (Frame Preemption)</h2>
+<h3 id="what-the-standard-is-for_1">What the standard is for</h3>
+<p>IEEE describes 802.1Qbu as "Frame Preemption" and says it lets a transmitter suspend a non-time-critical frame so one or more time-critical frames can be sent first, then resume the preempted frame. The same page says preemption is only enabled when both link partners have the capability, and that its purpose is reduced latency for scheduled, time-critical traffic.</p>
+<p>That makes 802.1Qbu closely tied to scheduled-traffic use cases rather than baseline CBS-only AVB audio transport.</p>
+<h3 id="feasibility-on-current-hardware_1">Feasibility on current hardware</h3>
+<p>Linux exposes MAC Merge management through the ethtool netlink interface (<code>MM_GET</code> / <code>MM_SET</code>), which is the control surface used to inspect whether preemptible-frame support is operational.</p>
+<p>Intel's ECI guidance narrows what is actually usable today:</p>
+<ul>
+<li>Official frame-preemption examples are shown on newer I225/I226/TGL/ADL-class controller paths rather than on I210.</li>
+<li>Linux exposes the MAC Merge control surface through ethtool, so a host that cannot report MM state is not ready for confident Qbu bring-up.</li>
+</ul>
+<p>On the current host, both NIC paths reject <code>ethtool --show-mm</code> with <code>Operation not supported</code>. That means frame-preemption support is not merely unconfigured here; it is not exposed as a usable MAC Merge management path on this machine.</p>
+<h3 id="recommendation_1">Recommendation</h3>
+<p>Recommendation: <code>DEFER</code>.</p>
+<p>Rationale:</p>
+<ul>
+<li>The standard primarily reduces serialization latency for scheduled time-critical traffic.</li>
+<li>MAP2's current AVB scope is audio-first and CBS-first, not TAS-first.</li>
+<li>Current host evidence does not prove an operational MAC Merge path on either installed NIC.</li>
+</ul>
+<p>Revisit 802.1Qbu only if MAP2 first adopts 802.1Qbv/TAS on hardware that proves end-to-end MAC Merge support, or if mixed scheduled/best-effort traffic measurements show unavoidable serialization delay that CBS alone cannot absorb.</p>
+<h2 id="t374-ieee-8021cb-frame-replication-and-elimination-for-reliability-frer">T374 - IEEE 802.1CB (Frame Replication and Elimination for Reliability / FRER)</h2>
+<h3 id="what-the-standard-is-for_2">What the standard is for</h3>
+<p>IEEE describes 802.1CB as the standard for frame replication and elimination for reliability. Its public project page says it provides:</p>
+<ul>
+<li>identification and replication of frames for redundant transmission</li>
+<li>identification of duplicate frames</li>
+<li>elimination of duplicate frames</li>
+</ul>
+<p>The same page also states that this can be done in end stations and relay nodes such as bridges or routers.</p>
+<p>In other words, 802.1CB is about hitless redundant delivery over disjoint paths, not ordinary interface preference or restart-based failover.</p>
+<h3 id="current-map2-posture">Current MAP2 posture</h3>
+<p>MAP2 already carries some failover metadata:</p>
+<ul>
+<li><code>app/config.py</code></li>
+<li><code>app/routes/avb.py</code></li>
+<li><code>app/services/avb/avb_service.py</code></li>
+</ul>
+<p>However, current code only stores and reports <code>failover_policy</code> and <code>failover_interfaces</code>. The AVB service does not replicate traffic onto redundant paths or eliminate duplicates on receive. So the current feature should be described as interface-selection metadata, not FRER.</p>
+<h3 id="feasibility-and-deployment-assessment">Feasibility and deployment assessment</h3>
+<p>FRER would require all of the following:</p>
+<ul>
+<li>dual physical paths or dual fabrics</li>
+<li>switch support for the intended redundancy design</li>
+<li>endpoint replication and sequence recovery logic</li>
+<li>operational validation that duplicate elimination does not break stream timing</li>
+</ul>
+<p>Local audit only shows one TSN-oriented endpoint NIC (I210) plus one older I217-LM. That is not enough to claim deployable FRER readiness.</p>
+<p>Inference from the official-source review: I did not find a generic Linux-kernel or Intel-ECI end-station implementation path for 802.1CB in the sources reviewed. That is not proof that Linux support cannot exist, but it is enough to treat FRER support on current MAP2 target hardware as unproven and hardware-program-specific rather than generally available.</p>
+<h3 id="recommendation_2">Recommendation</h3>
+<p>Recommendation: <code>DEFER AS A SEPARATE HARDWARE-FIRST PROGRAM</code>.</p>
+<p>Rationale:</p>
+<ul>
+<li>Audio-only MAP2 deployments on a single AVB fabric do not automatically justify FRER complexity.</li>
+<li>True 802.1CB work would require dual-path architecture, switch qualification, and new endpoint logic beyond the current metadata-only failover fields.</li>
+<li>Presenting <code>failover_interfaces</code> as if it were seamless redundancy would overstate current capability.</li>
+</ul>
+<p>Near-term posture:</p>
+<ul>
+<li>Keep <code>failover_interfaces</code> and <code>failover_policy</code> as best-effort operator metadata only.</li>
+<li>Do not market or document them as hitless redundancy.</li>
+<li>Start a separate FRER program only if target deployments require seamless AVB survivability across path failures.</li>
+</ul>
+<h2 id="decision-summary">Decision Summary</h2>
+<table>
+<thead>
+<tr>
+<th>Task</th>
+<th>Standard</th>
+<th>Current value to MAP2</th>
+<th>Current host feasibility</th>
+<th>Recommendation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>T372</code></td>
+<td>IEEE 802.1Qbv / TAS</td>
+<td>Moderate only for engineered mixed-criticality TSN networks</td>
+<td>Partial on I210 path, not fleet-wide</td>
+<td><code>DEFER</code></td>
+</tr>
+<tr>
+<td><code>T373</code></td>
+<td>IEEE 802.1Qbu / Frame Preemption</td>
+<td>Low for current CBS-first audio-only scope</td>
+<td>Not proven on current host (<code>--show-mm</code> unsupported)</td>
+<td><code>DEFER</code></td>
+</tr>
+<tr>
+<td><code>T374</code></td>
+<td>IEEE 802.1CB / FRER</td>
+<td>High only when seamless redundancy is a real deployment requirement</td>
+<td>Unproven; requires separate endpoint + switch program</td>
+<td><code>DEFER AS SEPARATE HARDWARE PROGRAM</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="sources">Sources</h2>
+<ul>
+<li>IEEE 802.1 TSN Task Group: AVB standards list and TSN project taxonomy<br>
+  https://1.ieee802.org/tsn/</li>
+<li>IEEE 802.1Qav public page<br>
+  https://www.ieee802.org/1/pages/802.1av.html</li>
+<li>IEEE 802.1Qbv public page<br>
+  https://www.ieee802.org/1/pages/802.1bv.html</li>
+<li>IEEE 802.1Qbu public page<br>
+  https://www.ieee802.org/1/pages/802.1bu.html</li>
+<li>IEEE 802.1CB public page<br>
+  https://1.ieee802.org/tsn/802-1cb/</li>
+<li>Linux kernel ethtool netlink documentation (MAC Merge / frame preemption controls)<br>
+  https://docs.kernel.org/6.17/networking/ethtool-netlink.html</li>
+<li>Intel ECI TSN reference software overview<br>
+  https://eci.intel.com/docs/2.6/components/tsnrefsw.html</li>
+</ul>

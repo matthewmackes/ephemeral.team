@@ -1,0 +1,231 @@
+<h1 id="t2523-maschine-mk1-looper-integration">T2523 — Maschine MK1 ↔ Looper Integration</h1>
+<p><strong>Status:</strong> Shipped (cycles 17-21 of extended Continue run, 2026-05-14)<br>
+<strong>Epic:</strong> Bridges the T2512 multi-track Looper service to the MK1's<br>
+transport zone + dual LCDs.</p>
+<p>This doc captures the end-to-end picture of what the operator gets,<br>
+the code surface, and what's intentionally deferred.</p>
+<hr>
+<h2 id="what-the-operator-sees">What the operator sees</h2>
+<h3 id="on-the-mk1-hardware">On the MK1 hardware</h3>
+<p>The five transport buttons (Play, Stop, Rec, Restart, Erase) drive<br>
+the looper's state machine on Track 0:</p>
+<table>
+<thead>
+<tr>
+<th>Button</th>
+<th>Looper verb</th>
+<th>Mixxx-style semantics</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Rec</td>
+<td><code>record(track)</code></td>
+<td>EMPTY → RECORDING → PLAYING → OVERDUBBING</td>
+</tr>
+<tr>
+<td>Play</td>
+<td><code>play_track(track)</code></td>
+<td>Resume / re-trigger playback</td>
+</tr>
+<tr>
+<td>Stop</td>
+<td><code>stop_track(track)</code></td>
+<td>STOPPED, preserves content</td>
+</tr>
+<tr>
+<td>Restart</td>
+<td><code>restart_track(t)</code></td>
+<td>Jump playhead back to loop start</td>
+</tr>
+<tr>
+<td>Erase</td>
+<td><code>clear(track)</code></td>
+<td>Drop all content (long-press confirm in GUI)</td>
+</tr>
+</tbody>
+</table>
+<p>A write-locked track silently rejects mutating verbs — the daemon<br>
+swallows <code>LooperServiceError("track_locked")</code> to a debug log so the<br>
+operator hears no audio change rather than a daemon crash.</p>
+<h3 id="on-the-mk1-dual-lcds">On the MK1 dual LCDs</h3>
+<p><code>MaschineLCDRenderService.render(context="looper")</code> composes both<br>
+panels via <code>_Canvas</code> primitives (no JSON profile needed):</p>
+<ul>
+<li><strong>Left LCD</strong> — four-track loop-status grid:</li>
+<li>One row per track 0-3 (padded if service returns fewer)</li>
+<li>State glyph: <code>REC</code> / <code>OVR</code> / <code>PLAY</code> / <code>STOP</code> / <code>----</code> (empty)</li>
+<li>Layer counter (L0..LN)</li>
+<li>
+<p>Playhead position bar — hollow rect for the loop, fill portion<br>
+    proportional to <code>playhead_frames / loop_length_frames</code></p>
+</li>
+<li>
+<p><strong>Right LCD</strong> — master controls:</p>
+</li>
+<li>Active track count (N/4)</li>
+<li>Master gain (signed dB)</li>
+<li>Mute label</li>
+<li>Tempo (BPM from <code>SnapshotTempoService</code>, or <code>----</code>)</li>
+<li>Sync-master track (<code>T&lt;n&gt;</code> or <code>---</code>)</li>
+</ul>
+<p>Returned payload includes the full LooperService <code>to_payload()</code> dict<br>
+in a top-level <code>looper</code> field so GUI consumers can do their own<br>
+typography while sharing the exact same state the physical MK1<br>
+renders. <strong>Single source of truth</strong> for both surfaces (locked<br>
+decision Q6).</p>
+<h3 id="in-the-react-performance-tab">In the React Performance tab</h3>
+<p><code>web/src/app/components/Maschine/MaschineLooperSection.tsx</code> mounts<br>
+between the Step Sequencer and Quad Morph zone (locked decision Q4):</p>
+<ul>
+<li>Header strip: Live/Stale/Connecting tag, active-track count,<br>
+  master dB + mute, BPM, sync-master track.</li>
+<li>4-track grid mirrors the LCD render context with Carbon tones<br>
+  (red=recording, magenta=overdubbing, green=playing, cyan=stopped,<br>
+  warm-gray=empty), layer count, optional LOCK tag, playhead<br>
+  progress bar.</li>
+<li>Transport buttons (Rec/Play/Stop/Restart/Erase) dispatch into<br>
+<code>looperApi.{record,play,stop,restart,clear}</code> against Track 0.</li>
+<li>Transient flash (200 ms) on the matching button when a physical<br>
+<code>transport_press</code> HID event lands; motion-reduce safe.</li>
+</ul>
+<p>State source is the new <code>useLooperLiveStatus</code> hook (T2523-D) which<br>
+subscribes to the existing T2512-WS <code>looper:status</code> topic and keeps<br>
+a 2 s safety-net HTTP refresh for pure playhead motion.</p>
+<hr>
+<h2 id="code-surface">Code surface</h2>
+<h3 id="backend">Backend</h3>
+<ul>
+<li><code>app/services/looper_service.py</code> — added three transport verbs:</li>
+<li><code>play_track(track)</code></li>
+<li><code>restart_track(track)</code></li>
+<li><code>toggle_quantize(track)</code> (delegates to <code>set_quantize_division</code>)</li>
+<li><code>app/routes/looper.py</code> — three new HTTP routes:</li>
+<li><code>POST /api/v1/looper/track/{t}/play</code></li>
+<li><code>POST /api/v1/looper/track/{t}/restart</code></li>
+<li><code>POST /api/v1/looper/track/{t}/toggle-quantize</code></li>
+<li><code>app/services/maschine/maschine_mk1_daemon.py</code>:</li>
+<li>Imports <code>LooperService</code> + <code>get_looper_service</code></li>
+<li>New <code>_LOOPER_ACTIVE_TRACK = 0</code> constant (v1 pin)</li>
+<li>New <code>_dispatch_looper_transport(action)</code> method routes a<br>
+<code>transport_press</code> into the local looper service; called from<br>
+<code>_dispatch_transport_action</code> after the existing<br>
+<code>/api/transport/{action}</code> HTTP POST</li>
+<li><code>app/services/maschine_lcd_service.py</code>:</li>
+<li>New <code>_collect_looper_state()</code> reads LooperService payload</li>
+<li>New <code>_render_looper_left()</code> + <code>_render_looper_right()</code> compose<br>
+    both panels via <code>_Canvas</code> primitives</li>
+<li>New <code>_render_looper()</code> returns the looper render context, called<br>
+    from <code>render()</code> when <code>context == "looper"</code></li>
+</ul>
+<h3 id="frontend">Frontend</h3>
+<ul>
+<li><code>web/src/map2/clients/looper.ts</code> — added <code>play</code>, <code>restart</code>,<br>
+<code>toggleQuantize</code> methods</li>
+<li><code>web/src/app/components/Maschine/MaschineLooperSection.tsx</code><br>
+  (new) — Performance-tab looper section</li>
+<li><code>web/src/app/hooks/useLooperLiveStatus.ts</code> (new) — reusable WS<br>
+  subscription hook</li>
+<li><code>web/src/app/components/Maschine/MaschinePerformanceTab.tsx</code> —<br>
+  mounts <code>MaschineLooperSection</code> between StepSequencer and QuadMorph</li>
+<li><code>web/src/app/pages/MaschinePage.css</code> — section styles + flash<br>
+  keyframes + motion-reduce override</li>
+</ul>
+<h3 id="device-packs">Device packs</h3>
+<ul>
+<li><code>device-packs/_schema/...</code> and existing<br>
+<code>_generic/midi-learn-looper/scripts/looper.js</code> already provided<br>
+  the canonical mapping shape. Drive-by fix in cycle 17:<br>
+  three profiles (<code>boss/fs-7-looper</code>,<br>
+<code>meloaudio/midi-commander-looper</code>, and<br>
+<code>meloaudio/midi-commander-looper-4track</code>) had<br>
+<code>scripts: ['../../_generic/.../looper.js']</code> paths that resolved<br>
+  one level above the repo root. Corrected to <code>../_generic/...</code> so<br>
+  the <code>test_midi_profile_script_references_resolve</code> gate passes.</li>
+</ul>
+<hr>
+<h2 id="test-surface">Test surface</h2>
+<table>
+<thead>
+<tr>
+<th>Suite</th>
+<th style="text-align: right;">Cases</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>tests/test_looper_service.py</code> (T2523 additions)</td>
+<td style="text-align: right;">+9</td>
+</tr>
+<tr>
+<td><code>tests/test_looper_routes.py</code> (T2523 additions)</td>
+<td style="text-align: right;">+6</td>
+</tr>
+<tr>
+<td><code>tests/test_maschine_mk1_looper_transport_t2523.py</code></td>
+<td style="text-align: right;">11</td>
+</tr>
+<tr>
+<td><code>tests/test_maschine_lcd_service.py</code> (T2523 additions)</td>
+<td style="text-align: right;">+3</td>
+</tr>
+<tr>
+<td><code>web/.../MaschineLooperSection.test.tsx</code></td>
+<td style="text-align: right;">10</td>
+</tr>
+<tr>
+<td><code>web/.../useLooperLiveStatus.test.tsx</code></td>
+<td style="text-align: right;">8</td>
+</tr>
+</tbody>
+</table>
+<p>All green at cycle-21 close.</p>
+<hr>
+<h2 id="deferred-out-of-scope">Deferred / out-of-scope</h2>
+<p>T2523 intentionally ships the bridge layer only. The following items<br>
+are filed as follow-on slices and <strong>not</strong> required for the epic's<br>
+"Done" gate:</p>
+<ul>
+<li>
+<p><strong>NoteRepeat → quantize toggle.</strong> The locked decision lists NoteRepeat<br>
+  as one of the 7 in-scope buttons, but the MK1 NoteRepeat button is<br>
+  busy with menu-activate semantics (<code>maschine_mk1_daemon.py</code> line<br>
+  ~1317). A SHIFT+NoteRepeat combo would free the primary path; filed<br>
+  as <code>T2523-NR</code> follow-on.</p>
+</li>
+<li>
+<p><strong>Tap Tempo.</strong> The MK1 has no dedicated tap-tempo button — Tempo<br>
+  lives on an encoder in the encoder zone, not the transport zone.<br>
+  An encoder-zone slice would route Tempo encoder press into the<br>
+  snapshot-tempo-service tap path; filed as <code>T2523-TT</code> follow-on.</p>
+</li>
+<li>
+<p><strong>Multi-track active-track selection.</strong> V1 pins active track to 0<br>
+  (<code>_LOOPER_ACTIVE_TRACK = 0</code>). SHIFT+Group A/B/C/D would cycle the<br>
+  active track; filed as <code>T2523-MT</code> follow-on.</p>
+</li>
+<li>
+<p><strong>Long-press confirm for Erase.</strong> Per locked decision Q2 the erase<br>
+  press should have a long-press confirm. V1 commits the clear<br>
+  immediately on press — the operator's long-press confirm flow lives<br>
+  in the GUI today (the Erase button is visually flagged danger and<br>
+  produces an immediate clear). A daemon-side long-press detection<br>
+  slice can land later; filed as <code>T2523-EC</code> follow-on.</p>
+</li>
+<li>
+<p><strong>C++ RT engine bindings</strong> (<code>looper_play</code>, <code>looper_restart</code>).<br>
+  These are part of the existing T2511 RT engine slice that's deferred<br>
+  pending operator RT-safety review. Until they land, the service-<br>
+  layer verbs record activity + broadcast WS frames so the controller<br>
+  UX is testable end-to-end against the deferred engine slice. No<br>
+  audio is missed once T2511 lands — the bindings hook in without<br>
+  any change at the service / route / daemon layer.</p>
+</li>
+<li>
+<p><strong>Tab-style switching for the Maschine LCD.</strong> Right now<br>
+<code>context="looper"</code> is set explicitly by the daemon / API caller.<br>
+  An operator button-cycle to flip the LCD between <code>audio_grid</code> and<br>
+<code>looper</code> is a UX slice independent of the transport wiring; the<br>
+  current pattern matches every other Maschine LCD context.</p>
+</li>
+</ul>

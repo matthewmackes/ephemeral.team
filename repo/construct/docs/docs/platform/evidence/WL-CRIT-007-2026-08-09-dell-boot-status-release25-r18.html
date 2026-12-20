@@ -1,0 +1,100 @@
+<h1 id="wl-crit-007-dell-truthful-pre-construct-boot-status-release-25">WL-CRIT-007 — Dell truthful pre-Construct boot status, release 25</h1>
+<p>Date: 2026-08-09</p>
+<h2 id="reported-failure-and-before-state">Reported failure and before-state</h2>
+<p>Dell (<code>172.20.146.225</code>, overlay <code>10.42.0.4</code>) was reachable again after an<br>
+operator-reported hang. Its first measured boot on<br>
+<code>magic-mesh-12.1.6-21.x86_64</code> spent more than a minute at a blinking cursor<br>
+before the Construct splash. <code>systemd-analyze time</code> reported:</p>
+<pre><code class="language-text">firmware 6.085s + loader 8.793s + kernel 1.020s + initrd 3.864s
+userspace 1min 43.457s; total 2min 3.220s
+multi-user.target reached after 1min 36.122s
+</code></pre>
+<p>The live critical chain proved that <code>mde-shell-egui.service</code> explicitly waited<br>
+for <code>mackesd.target</code>, which did not converge until about 1min 34s. The two<br>
+retired host-Browser policy units still installed from an older package added<br>
+44.344s (<code>mde-web-preview-selinux.service</code>) and 33.648s<br>
+(<code>mde-web-cef-selinux.service</code>). The kernel command line included <code>rhgb quiet</code>,<br>
+so Plymouth covered unit/start-job progress during this interval.</p>
+<p>The installed release also had an unrelated stale Browser VM launch failure<br>
+(<code>Display 'dbus' is not available</code>), failed peer-recovery/Syncthing state, and<br>
+only one of four managed peers connected. Those observations are not claimed<br>
+as causes of the pre-splash blank interval and are retained as separate live<br>
+recovery gates.</p>
+<h2 id="corrected-forward-package-contract">Corrected-forward package contract</h2>
+<p>Release 25 removes only the shell's ordering dependency on <code>mackesd.target</code>;<br>
+the target remains a <code>Wants=</code> dependency, and typed panels retain their honest<br>
+loading/empty states while daemon groups converge. Its post-install transaction<br>
+removes <code>rhgb</code>, adds <code>systemd.show_status=1 rd.systemd.show_status=1</code> to every<br>
+installed kernel, and disables/removes the two named retired SELinux units and<br>
+helpers. Kernel chatter remains quiet while systemd reports real boot work,<br>
+then the DRM shell replaces tty status with the Construct splash as soon as its<br>
+own prerequisites are ready.</p>
+<p>Source commit: <code>339678bb3f766d810646bf0e3ef9e4ebbc892fbc</code>.</p>
+<p>Focused contract gate on BigBoy (<code>172.20.0.130</code>, slot <code>boot-status-r90</code>):</p>
+<pre><code class="language-text">install-helpers/test-boot-status-upgrade.sh
+</code></pre>
+<p>Result: PASS. A subsequent <code>systemd-analyze verify</code> parsed the unit and reported<br>
+only that <code>/usr/bin/mackesd</code> and <code>/usr/bin/mde-shell-egui</code> are not installed on<br>
+that generic farm VM; it did not report a unit ordering or syntax error.</p>
+<h2 id="native-fedora-44-build-and-dell-deployment">Native Fedora 44 build and Dell deployment</h2>
+<p>The dedicated native Fedora 44 builder (<code>172.20.0.131</code>, BigBoy) was started<br>
+after confirming the normal <code>.130</code> VM had no active build. Its first start was<br>
+network-dark; a forced guest reboot recovered it. A direct XCP RFB capture<br>
+proved Fedora was at tty1 with <code>172.20.0.131</code> before SSH became reachable. The<br>
+builder was revalidated at Rust 1.94.0, 10 CPUs, 23 GiB RAM, and mpv 2.5.0.</p>
+<p>The clean detached <code>339678bb</code> workspace produced:</p>
+<pre><code class="language-text">magic-mesh-12.1.6-25.x86_64.rpm
+size: 90,417,907 bytes (86.2 MiB; 90 MiB gate passed)
+SHA-256: ad89fbc660886e767c364bbcc10b0ff81d1c4611914faf1ed8351f648de10543
+</code></pre>
+<p>The complete RPM payload gate passed. Its native requirements include<br>
+<code>libavcodec.so.62</code>, <code>libavformat.so.62</code>, <code>libavutil.so.60</code>,<br>
+<code>libswresample.so.6</code>, and <code>libswscale.so.9</code>, matching Fedora 44 rather than the<br>
+incompatible Fedora 42 epoch.</p>
+<p>The exact staged hash matched on Dell. The installed warning helper published<br>
+the red <code>AI-GENERATED-ALERT</code> and held its required five-second window before a<br>
+separate <code>rpm -Uvh --test</code>, which passed. The real transaction then installed<br>
+<code>magic-mesh-12.1.6-25.x86_64</code>. A second visible warning and five-second wait<br>
+preceded the reboot.</p>
+<p>Post-install inspection before reboot proved:</p>
+<ul>
+<li><code>mde-shell-egui.service</code> has <code>Wants=mackesd.target</code> and no<br>
+<code>After=mackesd.target</code>;</li>
+<li>all three installed kernel entries lack <code>rhgb</code> and include<br>
+<code>systemd.show_status=1 rd.systemd.show_status=1</code>;</li>
+<li>both retired host-Browser SELinux units and files are absent; and</li>
+<li>Construct, <code>mackesd.target</code>, and Nebula were active.</li>
+</ul>
+<h2 id="live-reboot-result">Live reboot result</h2>
+<p>Dell left ping at 16:57:25 and returned at 16:58:06 (41 seconds); SSH returned<br>
+at 16:58:15. The boot ID changed from<br>
+<code>0cb8eff4-2ffe-4d4f-b8ec-a65440243615</code> to<br>
+<code>575294f6-c914-4e45-bfb4-e1dd574b2334</code>. The live command line is:</p>
+<pre><code class="language-text">BOOT_IMAGE=(hd0,gpt1)/vmlinuz-7.1.4-204.fc44.x86_64 root=/dev/mapper/fedora-root ro rd.lvm.lv=fedora/root quiet systemd.show_status=1 rd.systemd.show_status=1
+</code></pre>
+<p>There is no <code>rhgb</code>; systemd status is explicitly enabled for the initrd and<br>
+host manager. The post-boot timing is:</p>
+<pre><code class="language-text">firmware 6.216s + loader 8.794s + kernel 1.071s + initrd 5.171s
+userspace 57.818s; total 1min 19.072s
+multi-user.target reached after 52.724s in userspace
+mde-shell-egui active at 28.434277s
+mackesd.target active at 58.966270s
+</code></pre>
+<p>The shell therefore painted without waiting roughly 30.5 seconds for the full<br>
+mesh target and became active about 66 seconds earlier than the old 1min34s<br>
+dependency chain. Total boot improved by 44.148 seconds (2min3.220s to<br>
+1min19.072s). Its live journal records shell start at 25.664s, active at<br>
+28.434s, seat milestone at 33.802s, surfaces/mesh snapshot at 44.02s, and splash<br>
+handoff at 44.280s. <code>NRestarts=0</code>; the grouped daemon target converged with no<br>
+remaining jobs. Installed binary hashes are:</p>
+<pre><code class="language-text">829c01a02f29108a814ad2a4bd6e756d6dcfc55e998c5889b6af7648f539c75f  /usr/bin/mde-shell-egui
+613e9c51a919e1929b026166d3f7531d08e67d740d0f20019eb9dcec8660dc57  /usr/bin/mackesd
+</code></pre>
+<p>Syncthing and peer recovery are active after reboot, correcting their release<br>
+21 failed state. No camera or pre-DRM framebuffer capture was available on the<br>
+physical Dell, so visible text is proved by the exact live kernel status<br>
+contract rather than a photographed frame.</p>
+<p>The retained <code>browser-vm</code> still fails autostart independently with<br>
+<code>Display 'dbus' is not available</code>. Release 25 does not claim that separate<br>
+Workloads/Browser VM correction; the domain remains shut off and no RDP-ready<br>
+claim is made from this boot evidence.</p>

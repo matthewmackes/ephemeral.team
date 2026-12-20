@@ -1,0 +1,40 @@
+<h1 id="wl-func-021-mdns-provider-generation-recovery-r493">WL-FUNC-021 — mDNS provider generation recovery (r493)</h1>
+<p>Date: 2026-08-13</p>
+<h2 id="acceptance-gap">Acceptance gap</h2>
+<p>The media-source worker recovered from a missing or replaced Bus, but its mDNS<br>
+browse generation was opened only once. If that daemon/channel disconnected,<br>
+the worker kept every endpoint learned by the dead generation marked reachable<br>
+and never rebuilt discovery. A lost Jellyfin-class provider could therefore<br>
+remain selectable indefinitely even though the discovery authority that would<br>
+expire it no longer existed.</p>
+<h2 id="implementation">Implementation</h2>
+<p><code>crates/mesh/mackesd/src/workers/media_sources.rs</code> now distinguishes an empty<br>
+browse receiver from a disconnected generation. On disconnect it:</p>
+<ol>
+<li>revokes all endpoints learned from that generation before publication;</li>
+<li>publishes the resulting fail-closed fold while mesh-registry and gateway<br>
+   lanes remain available; and</li>
+<li>starts a fresh mDNS daemon/browser generation without restarting the worker.</li>
+</ol>
+<p>The regression shuts down a real <code>mdns_sd::ServiceDaemon</code>, observes the closed<br>
+receiver, and proves the stale provider is removed before retry state is<br>
+published.</p>
+<h2 id="farm-gates">Farm gates</h2>
+<ul>
+<li><code>172.20.0.196</code>, slot <code>func021-mdns-generation-recovery-r493</code>:<br>
+<code>cargo test -p mackesd --features async-services --lib workers::media_sources::tests::disconnected_mdns_generation_revokes_stale_provider_before_retry -- --exact --nocapture</code><br>
+  passed 1/1 (4,933 filtered out).</li>
+<li><code>172.20.0.170</code>, slot <code>func021-mdns-generation-fmt-r493</code>:<br>
+<code>rustfmt --edition 2021 --check crates/mesh/mackesd/src/workers/media_sources.rs</code><br>
+  passed.</li>
+<li><code>172.20.0.90</code>, slot <code>func021-mdns-generation-clippy-r493b</code>:<br>
+<code>cargo clippy -p mackesd --features async-services --lib -- -D warnings</code><br>
+  passed.</li>
+</ul>
+<p>An earlier <code>.50</code> clippy invocation was interrupted without a diagnostic when<br>
+farm capacity opened elsewhere; the exact strict gate above supersedes it.</p>
+<h2 id="remaining-epic-acceptance">Remaining epic acceptance</h2>
+<p>This closes one provider-loss/recovery defect. FUNC-021 still requires the<br>
+deferred post-release physical renderer, audible provider-loss continuation,<br>
+authenticated mutation/rotation, cast, handoff, package, and multi-seat live<br>
+proof recorded by the canonical worklist.</p>

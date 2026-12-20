@@ -1,0 +1,136 @@
+<h1 id="map2-configuration-authority-model">MAP2 Configuration Authority Model</h1>
+<h2 id="decision">Decision</h2>
+<p>MAP2 uses a plane-based authority model for configuration and state.</p>
+<p>Do not force one file or one database to own every kind of truth. Instead, assign one authority per plane and keep boundaries explicit.</p>
+<h2 id="authority-planes">Authority Planes</h2>
+<h3 id="1-etcmap2-host-desired-configuration">1. <code>/etc/map2</code> = Host Desired Configuration</h3>
+<p>Use <code>/etc/map2</code> for machine-scoped desired configuration and generated host artifacts required before, during, or immediately after service startup.</p>
+<p>Examples:</p>
+<ul>
+<li>deployment mode inputs</li>
+<li>systemd environment files</li>
+<li>TLS paths and host-local certificates</li>
+<li>system-level feature flags</li>
+<li>generated host config fragments consumed by services</li>
+</ul>
+<p>Rules:</p>
+<ul>
+<li>If a value must exist before a user session starts, it belongs here.</li>
+<li>If a value affects systemd, boot, service launch, or host role, it belongs here.</li>
+<li>Files here may be generated, but the generating path must be explicit.</li>
+<li>Do not treat <code>/etc/map2</code> as a dump for mutable runtime telemetry.</li>
+</ul>
+<h3 id="2-varlibmap2-durable-service-and-cluster-state">2. <code>/var/lib/map2</code> = Durable Service And Cluster State</h3>
+<p>Use <code>/var/lib/map2</code> for service-managed durable state.</p>
+<p>Examples:</p>
+<ul>
+<li>cluster registry databases</li>
+<li>event logs</li>
+<li>service-owned backups</li>
+<li>replicated inventories</li>
+<li>content repositories and staging trees</li>
+</ul>
+<p>Rules:</p>
+<ul>
+<li>Data here is durable state, not operator-edited desired config.</li>
+<li>Services may migrate or compact it.</li>
+<li>Humans may inspect it, but new features should not require routine manual editing here.</li>
+</ul>
+<h3 id="3-map2-user-operator-and-session-scoped-state">3. <code>~/.map2</code> = User, Operator, And Session-Scoped State</h3>
+<p>Use <code>~/.map2</code> for per-user preferences, local operator state, user-owned content, and compatibility shims that are not cluster-wide authority.</p>
+<p>Examples:</p>
+<ul>
+<li>UI preferences</li>
+<li>user-scoped local content</li>
+<li>cached state</li>
+<li>per-user feature settings</li>
+</ul>
+<p>Rules:</p>
+<ul>
+<li>Treat this plane as user-scoped, not host-scoped.</li>
+<li>Do not promote <code>~/.map2</code> files into cluster or host authority unless there is an explicit migration.</li>
+<li>A value in <code>~/.map2</code> must not silently override host-critical behavior unless the contract says it can.</li>
+</ul>
+<h3 id="4-external-or-runtime-systems-observed-live-state">4. External Or Runtime Systems = Observed Live State</h3>
+<p>Some truths are not static config and should stay outside the file-based authority planes.</p>
+<p>Examples:</p>
+<ul>
+<li><code>/proc/cmdline</code></li>
+<li>PipeWire graph, <code>pw-metadata</code>, <code>wpctl</code>, <code>pw-dump</code></li>
+<li>realtime engine observations</li>
+<li>network discovery state</li>
+<li>etcd control-plane authority</li>
+<li>Raft leadership and log state</li>
+</ul>
+<p>Rules:</p>
+<ul>
+<li>Treat these as observed or control-plane state, not static config.</li>
+<li>Do not copy them into <code>/etc/map2</code>, <code>/var/lib/map2</code>, or <code>~/.map2</code> and then pretend the copy is authoritative.</li>
+<li>If a projection is needed for UX or recovery, label it as a projection or cache.</li>
+</ul>
+<h2 id="core-rules">Core Rules</h2>
+<h3 id="one-concept-one-authority">One Concept, One Authority</h3>
+<p>A single concept must have one declared authority plane.</p>
+<p>Allowed:</p>
+<ul>
+<li>one authority</li>
+<li>zero or more generated projections</li>
+<li>zero or more caches</li>
+</ul>
+<p>Not allowed:</p>
+<ul>
+<li>parallel hand-edited stores with no declared owner</li>
+<li>route-local truth that competes with shared authority</li>
+<li>turning observed runtime state into fake static truth</li>
+</ul>
+<h3 id="generated-projections-must-be-explicit">Generated Projections Must Be Explicit</h3>
+<p>If a concept appears in more than one place, future work must document:</p>
+<ul>
+<li>canonical owner</li>
+<li>generated or compatibility projections</li>
+<li>reconciliation path</li>
+<li>startup consumer path</li>
+</ul>
+<p>Generated files should say they are generated where practical.</p>
+<h3 id="new-work-must-declare-its-plane">New Work Must Declare Its Plane</h3>
+<p>When adding a new configuration or persistent state field, decide first:</p>
+<ol>
+<li>Is this host desired config?</li>
+<li>Is this durable service state?</li>
+<li>Is this user-scoped state?</li>
+<li>Is this observed live state or external authority?</li>
+</ol>
+<p>If that answer is unclear, the design is not ready.</p>
+<h2 id="current-transitional-exception">Current Transitional Exception</h2>
+<h3 id="deployment-mode">Deployment Mode</h3>
+<p>Deployment mode is currently mirrored across multiple stores for compatibility and boot/runtime integration:</p>
+<ul>
+<li><code>/etc/guitarfx-mode.conf</code></li>
+<li><code>/etc/map2/environment</code></li>
+<li><code>~/.map2/deployment.json</code></li>
+<li>active backend systemd mode drop-ins</li>
+</ul>
+<p>Current rule:</p>
+<ul>
+<li><code>map2-mode.sh</code> is the reconciliation entrypoint.</li>
+<li>Future work must not add a new deployment-mode store.</li>
+<li>If deployment-mode storage is refactored later, that work must reduce mirrors rather than increase them.</li>
+</ul>
+<h2 id="relationship-to-control-plane-authority">Relationship To Control-Plane Authority</h2>
+<p>This plane model does not replace the dedicated live/control-plane authority model already used for audio state.</p>
+<p>Use both rules together:</p>
+<ul>
+<li>static host config belongs in <code>/etc/map2</code></li>
+<li>durable local state belongs in <code>/var/lib/map2</code></li>
+<li>user/session state belongs in <code>~/.map2</code></li>
+<li>live cluster authority belongs in the proper control plane, such as etcd or Raft-backed services</li>
+</ul>
+<p>Do not collapse these into a single storage mechanism unless there is a strong operational reason and the affected plane boundaries are still preserved.</p>
+<h2 id="guidance-for-future-changes">Guidance For Future Changes</h2>
+<ul>
+<li>Prefer reducing ambiguous mirrors over adding new ones.</li>
+<li>Prefer typed loaders over ad hoc file reads.</li>
+<li>Prefer generated compatibility artifacts over dual-write hand maintenance.</li>
+<li>Prefer explicit authority/projection language in docs, APIs, and code comments.</li>
+<li>If a change introduces a new dependency, service, installer path, or runtime assumption, update the corresponding installer and environment artifacts in the same task.</li>
+</ul>

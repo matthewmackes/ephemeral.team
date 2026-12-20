@@ -1,0 +1,286 @@
+<pre>&quot;&quot;&quot;
+Configuration Distribution API Routes
+
+Handles configuration management endpoints:
+- Push configuration to nodes
+- Query configuration
+- Trigger manual sync
+- Rollback configuration
+&quot;&quot;&quot;
+
+from datetime import datetime
+from pathlib import Path
+import shutil
+import tempfile
+from fastapi import APIRouter, HTTPException, UploadFile, File, Request
+from pydantic import BaseModel
+from typing import Dict, Any, Optional
+import io
+import tarfile
+import json
+import yaml
+
+from app.services.cluster.config_distributor import get_config_distributor
+
+router = APIRouter(prefix=&quot;/api/cluster/config&quot;, tags=[&quot;config&quot;])
+
+
+class ConfigRequest(BaseModel):
+    &quot;&quot;&quot;Configuration query request.&quot;&quot;&quot;
+    key: Optional[str] = None
+
+
+class ConfigResponse(BaseModel):
+    &quot;&quot;&quot;Configuration response.&quot;&quot;&quot;
+    status: str
+    config: Dict[str, Any]
+
+
+class SyncRequest(BaseModel):
+    &quot;&quot;&quot;Manual sync request.&quot;&quot;&quot;
+    force: bool = False
+
+
+@router.get(&quot;/&quot;)
+async def get_config(key: Optional[str] = None):
+    &quot;&quot;&quot;
+    Get configuration values.
+    
+    Query Parameters:
+        key: Optional specific config key to retrieve
+    &quot;&quot;&quot;
+    try:
+        distributor = get_config_distributor()
+        config = distributor.get_config(key)
+        
+        return {
+            &quot;status&quot;: &quot;ok&quot;,
+            &quot;timestamp&quot;: datetime.utcnow().isoformat(),
+            &quot;key&quot;: key,
+            &quot;config&quot;: config,
+            &quot;commit&quot;: distributor.current_commit,
+        }
+    
+    except Exception as e:
+        raise HTTPException(500, f&quot;Failed to get config: {e}&quot;)
+
+
+def _validate_config_tree(config_path: Path) -&gt; bool:
+    &quot;&quot;&quot;Validate YAML/JSON config files in a directory tree.&quot;&quot;&quot;
+    config_files = list(config_path.glob(&quot;**/*.yaml&quot;)) + \
+                  list(config_path.glob(&quot;**/*.yml&quot;)) + \
+                  list(config_path.glob(&quot;**/*.json&quot;))
+
+    # Must contain at least one recognized config file.
+    if not config_files:
+        return False
+
+    for config_file in config_files:
+        try:
+            if config_file.suffix in [&quot;.yaml&quot;, &quot;.yml&quot;]:
+                with open(config_file, &quot;r&quot;, encoding=&quot;utf-8&quot;) as f:
+                    yaml.safe_load(f)
+            elif config_file.suffix == &quot;.json&quot;:
+                with open(config_file, &quot;r&quot;, encoding=&quot;utf-8&quot;) as f:
+                    json.load(f)
+        except Exception:
+            return False
+    return True
+
+
+@router.post(&quot;/push&quot;)
+async def push_config(request: Request, file: Optional[UploadFile] = File(None)):
+    &quot;&quot;&quot;
+    Receive configuration push from another node.
+    
+    Expects tarball with configuration files.
+    &quot;&quot;&quot;
+    try:
+        distributor = get_config_distributor()
+
+        # Support both multipart upload (`file`) and raw body (octet-stream)
+        if file is not None:
+            content = await file.read()
+        else:
+            content = await request.body()
+        if not content:
+            raise HTTPException(400, &quot;Empty config payload&quot;)
+
+        local_path = distributor.local_path
+        local_path.parent.mkdir(parents=True, exist_ok=True)
+
+        with tempfile.TemporaryDirectory(prefix=&quot;map2_config_push_&quot;) as tmpdir:
+            extract_root = Path(tmpdir) / &quot;extract&quot;
+            extract_root.mkdir(parents=True, exist_ok=True)
+
+            tar_buffer = io.BytesIO(content)
+            with tarfile.open(fileobj=tar_buffer, mode=&quot;r:gz&quot;) as tar:
+                # Validate members before extracting (path traversal prevention + link checks)
+                dest = extract_root.resolve()
+                for member in tar.getmembers():
+                    member_path = (dest / member.name).resolve()
+                    if not str(member_path).startswith(str(dest)):
+                        raise HTTPException(400, f&quot;Illegal path in archive: {member.name}&quot;)
+                    if member.issym() or member.islnk():
+                        raise HTTPException(400, f&quot;Links are not allowed in archive: {member.name}&quot;)
+                tar.extractall(path=extract_root)
+
+            # Validate extracted configuration
+            if not _validate_config_tree(extract_root):
+                raise HTTPException(400, &quot;Configuration validation failed&quot;)
+
+            # Stage new config in same parent for atomic rename
+            staging_path = local_path.parent / f&quot;.config_staging_{datetime.utcnow().strftime(&#x27;%Y%m%d%H%M%S%f&#x27;)}&quot;
+            shutil.copytree(extract_root, staging_path, dirs_exist_ok=True)
+
+            # Validate staged config once more before swap
+            if not _validate_config_tree(staging_path):
+                shutil.rmtree(staging_path, ignore_errors=True)
+                raise HTTPException(400, &quot;Staged configuration validation failed&quot;)
+
+            backup_path = local_path.parent / f&quot;.config_backup_{datetime.utcnow().strftime(&#x27;%Y%m%d%H%M%S%f&#x27;)}&quot;
+            did_backup = False
+            try:
+                if local_path.exists():
+                    local_path.rename(backup_path)
+                    did_backup = True
+                staging_path.rename(local_path)
+                if did_backup:
+                    shutil.rmtree(backup_path, ignore_errors=True)
+            except Exception:
+                # Roll back if swap failed
+                if local_path.exists():
+                    shutil.rmtree(local_path, ignore_errors=True)
+                if did_backup and backup_path.exists():
+                    backup_path.rename(local_path)
+                shutil.rmtree(staging_path, ignore_errors=True)
+                raise
+
+        # Update commit/checksum metadata after successful apply
+        try:
+            distributor.current_commit = await distributor._get_current_commit()
+        except Exception:
+            # Keep previous commit if this is not a git checkout
+            pass
+        distributor.last_sync = datetime.utcnow().isoformat()
+        
+        return {
+            &quot;status&quot;: &quot;ok&quot;,
+            &quot;message&quot;: &quot;Configuration received and applied&quot;,
+            &quot;size_bytes&quot;: len(content),
+        }
+    
+    except Exception as e:
+        raise HTTPException(500, f&quot;Config push failed: {e}&quot;)
+
+
+@router.post(&quot;/sync&quot;)
+async def trigger_sync(request: SyncRequest):
+    &quot;&quot;&quot;
+    Manually trigger configuration synchronization.
+    
+    Parameters:
+        force: Force re-sync even if no changes detected
+    &quot;&quot;&quot;
+    try:
+        distributor = get_config_distributor()
+        
+        # Trigger git pull
+        await distributor._git_pull()
+        
+        # Check for changes
+        new_commit = await distributor._get_current_commit()
+        
+        if new_commit != distributor.current_commit or request.force:
+            # Validate and distribute
+            is_valid = await distributor._validate_config()
+            if not is_valid:
+                raise HTTPException(400, &quot;Configuration validation failed&quot;)
+            
+            success = await distributor._distribute_config()
+            if not success:
+                raise HTTPException(500, &quot;Configuration distribution failed&quot;)
+            
+            distributor.current_commit = new_commit
+            distributor.last_sync = datetime.utcnow().isoformat()
+        
+        return {
+            &quot;status&quot;: &quot;ok&quot;,
+            &quot;message&quot;: &quot;Configuration synchronized&quot;,
+            &quot;commit&quot;: distributor.current_commit,
+        }
+    
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(500, f&quot;Sync failed: {e}&quot;)
+
+
+@router.post(&quot;/rollback&quot;)
+async def rollback_config(commit: Optional[str] = None):
+    &quot;&quot;&quot;
+    Rollback configuration to a previous commit.
+    
+    Parameters:
+        commit: Commit SHA to rollback to (defaults to previous)
+    &quot;&quot;&quot;
+    try:
+        distributor = get_config_distributor()
+        
+        if not commit:
+            # Rollback to previous commit
+            result = await distributor._run_command([
+                &quot;git&quot;, &quot;-C&quot;, str(distributor.local_path), &quot;rev-parse&quot;, &quot;HEAD~1&quot;
+            ], check=False)
+            
+            if result.returncode != 0:
+                raise HTTPException(400, &quot;No previous commit to rollback to&quot;)
+            
+            commit = result.stdout.strip()
+        
+        # Checkout commit
+        await distributor._git_checkout(commit)
+        
+        # Validate config
+        is_valid = await distributor._validate_config()
+        if not is_valid:
+            raise HTTPException(400, &quot;Rollback config is invalid&quot;)
+        
+        # Distribute
+        success = await distributor._distribute_config()
+        if not success:
+            raise HTTPException(500, &quot;Rollback distribution failed&quot;)
+        
+        distributor.current_commit = commit
+        distributor.last_sync = datetime.utcnow().isoformat()
+        
+        return {
+            &quot;status&quot;: &quot;ok&quot;,
+            &quot;message&quot;: &quot;Configuration rolled back&quot;,
+            &quot;commit&quot;: commit,
+        }
+    
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(500, f&quot;Rollback failed: {e}&quot;)
+
+
+@router.get(&quot;/status&quot;)
+async def get_config_status():
+    &quot;&quot;&quot;Get current configuration distribution status.&quot;&quot;&quot;
+    try:
+        distributor = get_config_distributor()
+        
+        return {
+            &quot;status&quot;: &quot;ok&quot;,
+            &quot;timestamp&quot;: datetime.utcnow().isoformat(),
+            &quot;current_commit&quot;: distributor.current_commit,
+            &quot;git_repo&quot;: distributor.git_repo,
+            &quot;is_syncing&quot;: distributor.is_running,
+            &quot;last_sync&quot;: distributor.last_sync,
+        }
+    
+    except Exception as e:
+        raise HTTPException(500, f&quot;Failed to get status: {e}&quot;)
+</pre>

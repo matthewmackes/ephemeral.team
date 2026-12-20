@@ -1,0 +1,374 @@
+<p align="center">
+  <img src="assets/brand/logo-lockup.png" alt="Construct — Software Studio: MDE" width="340">
+</p>
+
+<h1 id="construct">Construct</h1>
+<p>Repository and package lineage: MCNF / magic-mesh.</p>
+<p><strong>A secure, no-fixed-center workgroup mesh — and an egui-native, DRM-native<br>
+thin-client VDI desktop OS — on stock Fedora.</strong></p>
+<p>Construct turns a small workgroup of machines into one private, encrypted mesh with<br>
+<strong>no central server</strong>: any node can author fleet policy, every node enforces it<br>
+itself, and the whole thing runs over a <a href="https://github.com/slackhq/nebula">Nebula</a><br>
+overlay with <a href="https://etcd.io/">etcd</a> for coordination and<br>
+<a href="https://syncthing.net/">Syncthing</a> replicating the shared disk.</p>
+<p>On top of that mesh sits the <strong>desktop</strong>. Since the <strong>E12 "Construct" pivot</strong>, MCNF<br>
+is <strong>not</strong> a general desktop with a compositor and native apps. It is a single<br>
+<strong>egui shell that owns the DRM/KMS seat directly</strong> — a winit-less smithay<br>
+DRM/GBM + libinput runner, <strong>no Wayland compositor</strong>. The desktop you actually<br>
+<em>use</em> is a <strong>VM</strong>: a full OS guest (Windows/Ubuntu/…) brokered over the mesh and<br>
+rendered egui-native (ironrdp/VNC/Spice → an egui texture). A browser, office<br>
+suite, or game runs <strong>inside a guest</strong>, never on the host. The mesh-control and<br>
+personal surfaces (Workbench, Files, Music, Media, Voice, Browser, Terminal,<br>
+Editor, Bookmarks, Mesh View, Chat) are <strong>panels inside the one shell</strong>.</p>
+<blockquote>
+<p>Split out of the <a href="https://github.com/matthewmackes/MackesWorkstation">MackesWorkstation</a><br>
+monorepo (the labwc/Windows-era <em>MackesDE</em> desktop, now end-of-life) by the<br>
+<strong>E11 "MCNF" pivot</strong>, then re-based onto the egui/DRM/VDI stack by <strong>E12<br>
+"Construct"</strong>. The design docs for the current stack live in<br>
+<a href="docs/design/"><code>docs/design/</code></a>.</p>
+</blockquote>
+<hr>
+<h2 id="layers-of-abstraction">Layers of abstraction</h2>
+<p>The dependency graph is <strong>three lint-gated tiers</strong>; dependencies point only<br>
+inward (shell → services → mesh, never outward), so the substrate stays<br>
+headless-capable (<code>AI_GOVERNANCE.md</code> §6).</p>
+<pre><code>┌──────────────────────────────────────────────────────────────────────────────┐
+│  DESKTOP-SHELL TIER  —  one egui shell that owns the DRM/KMS seat (no compositor)│
+│     mde-shell-egui  (chrome bar · the five-plane Workbench · surface panels)     │
+│     surfaces: mde-{files,music,media,voice,term,editor,bookmarks,panel}-egui     │
+│     VDI clients: mde-vdi-{rdp,vnc,spice}   ·   Browser: browser-vm Chromium guest │
+│     harness + look: mde-egui (eframe/wgpu + DRM/GBM/libinput) · mde-theme (brand) │
+└───────────────┬────────────────────────────────────────────────────────────── ┘
+                │ talks over the Bus, renders live state — never an authority
+┌───────────────▼──────────────────────────────────────────────────────────────┐
+│  PLATFORM-SERVICES TIER                                                         │
+│     mackesd      — the supervised control-plane daemon: role-gated workers      │
+│                    (session-broker · vm-lifecycle · cloud · container ·          │
+│                     reconcile · Nebula CA · enrollment · chat · healthz/metrics) │
+│     mde-bus      — file-backed pub/sub + RPC (action/&lt;prefix&gt;/&lt;verb&gt; → reply/&lt;ulid&gt;)│
+│     magic-fleet  — the no-fixed-center desired-state engine (ansible-backed)     │
+└───────────────┬────────────────────────────────────────────────────────────── ┘
+                │ rides
+┌───────────────▼──────────────────────────────────────────────────────────────┐
+│  MESH-SUBSTRATE TIER  (the locked foundation — §1–§3)                           │
+│     Nebula encrypted overlay   — the wire (Ed25519 identity, AES-256-GCM)       │
+│     etcd + Syncthing           — coordination + the replicated disk             │
+│     CA / own KDC (RSA-4096)     — machine identity;  rustls everywhere, no OpenSSL │
+└────────────────────────────────────────────────────────────────────────────── ┘
+
+         no fixed center: every node is author + enforcer + relay-eligible
+</code></pre>
+<p>An outward dependency edge (substrate → services, or services → shell) is a CI<br>
+failure. Everything above the Bus is replaceable UI; everything below it runs<br>
+headless on a Lighthouse with no desktop at all.</p>
+<hr>
+<h2 id="roles-delivery">Roles &amp; delivery</h2>
+<p><strong>One immutable bootc/ostree image for every role.</strong> The byte-identical stack<br>
+(egui-DRM shell + libvirt/QEMU-KVM + OVN + ironrdp/VNC/Spice + <code>mackesd</code> +<br>
+Podman + Nebula, plus the seat services — PipeWire/WirePlumber · BlueZ · UPower ·<br>
+UDisks2 + the fs toolchain) is baked in; <strong>role is a configuration flag, not a<br>
+build</strong>. There are <strong>two roles</strong>, and a box is re-roled without a reinstall:</p>
+<table>
+<thead>
+<tr>
+<th>Role</th>
+<th>What it is</th>
+<th>Typical host</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Lighthouse</strong> (rank 0)</td>
+<td>The thin always-on relay + Nebula CA/signer + leader control plane. No media or file-sharing duties; no local display.</td>
+<td>a VPS / always-on box</td>
+</tr>
+<tr>
+<td><strong>Workstation</strong> (rank 1)</td>
+<td>The full Construct egui thin client — brokers &amp; displays VM desktops, runs libvirt/QEMU-KVM + Podman.</td>
+<td>a daily-driver laptop</td>
+</tr>
+</tbody>
+</table>
+<p>A <strong>headless machine is a Workstation without a local display</strong> (daemon stack<br>
+only, no egui seat, serving VMs/containers to the mesh). "Headless" is a<br>
+capability, not a role. <em>(The pre-E12 Lighthouse/Server/Workstation and the<br>
+XCP-NG role folded into these two — an external XCP-ng host can be </em><em>adopted</em><em><br>
+day-2 but is never produced by our installer.)</em></p>
+<hr>
+<h2 id="functionality">Functionality</h2>
+<h3 id="the-five-planes">The five planes</h3>
+<p>The Workbench's mesh IA is <strong>five scope-first planes</strong>, ordered by blast radius<br>
+from the local host outward, with the <strong>Peers directory as the Front Door</strong><br>
+(<code>AI_GOVERNANCE.md</code> §9; source doc <code>docs/design/planes.md</code>):</p>
+<table>
+<thead>
+<tr>
+<th>Plane</th>
+<th>What it hosts</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>This Node</strong></td>
+<td>This host — hardware, the local desktop seat, node-local services + health</td>
+</tr>
+<tr>
+<td><strong>Cloud</strong></td>
+<td>Provider-neutral Workloads for local libvirt VMs, Podman/Quadlet services, images, networks, configuration, and lifecycle through typed mesh verbs</td>
+</tr>
+<tr>
+<td><strong>Network</strong></td>
+<td>The Nebula overlay — lighthouses, routes, reachability, nmstate desired-state</td>
+</tr>
+<tr>
+<td><strong>Fleet</strong></td>
+<td>Every peer and the VM desktops they serve — a live rollup + per-node KVM reality</td>
+</tr>
+<tr>
+<td><strong>Provisioning</strong></td>
+<td>Golden images, node enrollment, and bringing new peers online</td>
+</tr>
+</tbody>
+</table>
+<p>Locks: <strong>no RBAC</strong> (a valid mesh cert is the authorization) · <strong>the elected<br>
+leader only coordinates</strong> (etcd + Syncthing; the control plane is a plane, not a<br>
+place) · <strong>remote execution is typed Bus verbs + signed job bundles only</strong> (no<br>
+raw shell) · <strong>one-state doctrine</strong> (etcd + TOML/YAML on Syncthing + typed<br>
+<code>mackesd</code> Bus verbs; GUIs render, CLI parity).</p>
+<h3 id="the-cloud-cloud-plane">The cloud (Cloud plane)</h3>
+<p>Construct Cloud is a provider-neutral <strong>Workloads</strong> plane. The shell emits typed<br>
+<code>action/cloud/*</code> requests; <code>mackesd</code> validates placement and authority, renders<br>
+OpenTofu for provisioning, and runs Ansible for configuration. The current local<br>
+backend is <strong>libvirt/QEMU-KVM</strong> for VMs, NetworkManager/nmstate for networks,<br>
+Podman + Quadlet for service containers, and bootc + osbuild/image-builder for<br>
+images. Desired state and Tofu state remain mesh-coordinated through etcd, while<br>
+secrets resolve through <code>mde-seal</code>. The retired OpenStack control plane is not a<br>
+supported adapter. See <a href="docs/help/cloud-self-service.md"><code>docs/help/cloud-self-service.md</code></a>.</p>
+<h3 id="vm-desktops-vdi">VM desktops (VDI)</h3>
+<p>A Workstation <strong>brokers and displays full OS desktops</strong> that run either <strong>locally<br>
+on libvirt/QEMU-KVM through the Workloads plane</strong> or <strong>remotely on any mesh<br>
+peer</strong> (a headless Workstation serving desktops over the same stack), rendered egui-native over<br>
+Nebula. A "session" is a fullscreen VM desktop; sessions <strong>roam</strong> per-peer via<br>
+etcd/Syncthing. <strong>VM desktop guests are first-class mesh members</strong> — each<br>
+dual-homed (its own Nebula cert + a LAN NIC), default-deny inbound.</p>
+<h3 id="services-surfaces">Services &amp; surfaces</h3>
+<ul>
+<li><strong>Files</strong> — <code>mde-files-egui</code>: a mesh file manager with <strong>Send-to-peer</strong> over<br>
+  the Syncthing-replicated volume (+ automatic sshfs mesh access).</li>
+<li><strong>Music / media</strong> — <code>mde-music-egui</code> + Navidrome on an explicitly provisioned non-lighthouse media host<br>
+  (Subsonic-API, DO Spaces object store); <code>mde-media-egui</code> + <code>mde-media-core</code><br>
+  (libmpv) for local playback; an <code>mde-jellyfin</code> client.</li>
+<li><strong>Telephony / voice</strong> — <code>mde-voice-egui</code> / <code>mde-voice-hud</code> / Communications<br>
+  Calls: the Construct softphone path and Calls surface.</li>
+<li><strong>Browser</strong> — a dedicated <code>browser-vm</code> Desktop VM running Chromium/Sway. The<br>
+  shell owns only the connection boundary; Sunshine/Moonlight is preferred,<br>
+  RDP is the explicit alternate, and the guest owns browser chrome, pages,<br>
+  media, and audio. The old host Browser stack is preserved in the standalone<br>
+<a href="https://github.com/matthewmackes/magic-mesh-browser-stack"><code>magic-mesh-browser-stack</code></a><br>
+  repository.</li>
+<li><strong>Terminal / editor / bookmarks</strong> — <code>mde-term-egui</code> (VT + tmux-first),<br>
+<code>mde-editor-egui</code>, <code>mde-bookmarks-egui</code> (a mesh-replicated CRDT bookmark tree).</li>
+<li><strong>Device sync</strong> — <code>mde-kdc-host</code>: a native KDE-Connect host (pair, ring,<br>
+  notifications, clipboard, file send, remote input) over mutual-TLS.</li>
+<li><strong>Notifications = Mesh Chat</strong> — the one notification surface is an <strong>ICQ-style<br>
+  mesh chat</strong> (<code>mde-chat</code>): every host (local, remote, and VM guest) is a roster<br>
+  contact, and its system alerts + clipboard copies arrive as signed messages<br>
+  from that contact. This subsumes the retired standalone Notifications and<br>
+  Clipboard surfaces.</li>
+<li><strong>Remote access &amp; discovery</strong> — unified SSH/RDP/VNC/Spice per peer; a <code>.mesh</code><br>
+  DNS domain and a peer service directory (the Front Door).</li>
+</ul>
+<h3 id="fleet-controls">Fleet controls</h3>
+<p>No-fixed-center desired-state automation (<code>magic-fleet</code>): any node authors a<br>
+desired-state revision (<code>push-revision</code>); it lands in the Syncthing-replicated<br>
+revision log and every peer <strong>elects the head and converges itself</strong><br>
+(<code>reconcile</code>) — no push-SSH, no controller. Jobs/playbooks (ansible-backed,<br>
+tag/role/peer targeted); drift detection → audit → remediation; node lifecycle<br>
+(<code>role-pin</code> upgrade-only fail-closed, <code>take-leadership</code>, <code>wake-peer</code>, <code>upgrade</code>,<br>
+<code>decommission</code> = cert-revoke + evict).</p>
+<h3 id="security">Security</h3>
+<p>Maximum-crypto by lock (<code>AI_GOVERNANCE.md</code> §3); the trust model is <strong>flat trust</strong><br>
+within a small workgroup, an accepted, documented trade-off (see<br>
+<a href="DISCLAIMER.md"><code>DISCLAIMER.md</code></a>):</p>
+<ul>
+<li><strong>Identity &amp; enrollment</strong> — Ed25519 node identity; single-use, token-scoped CSR<br>
+  enrollment under the active CA epoch; <code>reenroll</code>.</li>
+<li><strong>CA lifecycle</strong> — mint / <strong>rotate</strong> (epoch bump + auto re-sign) / <code>sign-csr</code> /<br>
+  encrypted off-cluster export+import; <strong>real revocation</strong> (Nebula blocklist<br>
+  refuses revoked tunnels).</li>
+<li><strong>Crypto floor</strong> — AES-256-GCM / ChaCha20-Poly1305 session, RSA-4096 KDC<br>
+  identity, rustls everywhere; <strong>no OpenSSL</strong> (cargo-deny-banned).</li>
+<li><strong>Blast radius</strong> — flat trust means a valid cert reaches every peer + service,<br>
+  and enrolled VM guests (including Windows) are full peers; that radius is<br>
+  documented for operators. Local libvirt and Podman workloads are not silently<br>
+  enrolled or granted flat-mesh trust.</li>
+</ul>
+<h3 id="reporting-observability">Reporting &amp; observability</h3>
+<p><code>healthz</code> (node-health buckets, worker liveness, a <code>ready</code> verdict), a Prometheus<br>
+textfile exporter, a <strong>hash-chained tamper-evident audit trail</strong><br>
+(<code>mackesd audit-log</code> / <code>audit-verify</code>), configurable <code>[[alert_hooks]]</code> plus<br>
+severity-mapped journal alerts, and <code>meshctl doctor</code> / <code>fleet status</code> /<br>
+<code>test {connectivity,dns,firewall}</code>.</p>
+<hr>
+<h2 id="whats-here">What's here</h2>
+<p>One workspace of <strong>~40 crates</strong>, grouped by tier. The former host Browser<br>
+engine/helper workspaces are preserved and built separately in the public<br>
+<a href="https://github.com/matthewmackes/magic-mesh-browser-stack"><code>magic-mesh-browser-stack</code></a><br>
+repository; this repository contains only the typed VM route and guest image<br>
+contract:</p>
+<table>
+<thead>
+<tr>
+<th>Group</th>
+<th>Representative crates</th>
+<th>Role</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>platform</code></td>
+<td><code>mde-bus</code>, <code>mde-role</code>, <code>mde-role-chooser</code></td>
+<td>the pub/sub + RPC backbone · the 2-role model · the first-run role chooser</td>
+</tr>
+<tr>
+<td><code>mesh</code></td>
+<td><code>mackesd</code> (+ <code>meshctl</code>), <code>mackes-{config,mesh-types,nebula-https-tunnel,transport,xcp}</code>, <code>mde-enroll</code>, <code>magic-fleet</code></td>
+<td>the supervised control-plane daemon, the covert TCP/443 tunnel, transport/types/config, enrollment, and the no-fixed-center fleet engine</td>
+</tr>
+<tr>
+<td><code>services</code></td>
+<td><code>mde-files</code>, <code>mde-musicd</code>, <code>mde-voice-{hud,config}</code>, <code>mde-chat</code>, <code>mde-adblock</code>, <code>mde-bookmarks</code></td>
+<td>mesh file transport · music daemon · voice/SIP · the mesh-chat model · ad-filter · bookmark CRDT</td>
+</tr>
+<tr>
+<td><code>desktop</code></td>
+<td><code>mde-shell-egui</code>, <code>mde-{files,music,media,voice,term,editor,bookmarks,panel}-egui</code>, <code>mde-vdi-{rdp,vnc,spice}</code>, <code>mde-mesh-view</code>, <code>mde-seat</code>, <code>mde-media-core</code>, <code>mde-jellyfin</code></td>
+<td>the one egui/DRM shell + its surfaces · the VDI clients · seat hardware access</td>
+</tr>
+<tr>
+<td><code>shared</code></td>
+<td><code>mde-egui</code>, <code>mde-theme</code>, <code>mde-disclaimer</code></td>
+<td>the egui/DRM harness + shared <code>Style</code> · the <code>brand</code> module (QBRAND) · the runtime accept gate</td>
+</tr>
+<tr>
+<td><code>kdc</code></td>
+<td><code>mde-kdc-host</code>, <code>mde-kdc-proto</code></td>
+<td>the KDE-Connect host + wire protocol</td>
+</tr>
+</tbody>
+</table>
+<p>Full map + mechanisms in <a href="docs/architecture.md"><code>docs/architecture.md</code></a>; the<br>
+canonical member list is <code>Cargo.toml</code>.</p>
+<h2 id="architecture-locks">Architecture locks</h2>
+<p>The load-bearing identity (full detail in <a href="AI_GOVERNANCE.md"><code>AI_GOVERNANCE.md</code></a>):</p>
+<ul>
+<li><strong>Mesh:</strong> Nebula encrypted overlay · <strong>no fixed center</strong> · etcd + Syncthing<br>
+  substrate.</li>
+<li><strong>Toolkit:</strong> <strong>egui-native</strong> — one egui shell on eframe/wgpu that <strong>owns the<br>
+  DRM/KMS seat directly, no Wayland compositor</strong> (§4).</li>
+<li><strong>Bus, not D-Bus:</strong> surfaces and <code>mackesd</code> talk over <code>mde-bus</code>; FDO interop<br>
+  (<code>org.freedesktop.*</code>, <code>org.mpris.*</code>) only.</li>
+<li><strong>Security:</strong> maximum crypto — Ed25519 / AES-256-GCM / ChaCha20-Poly1305 /<br>
+  RSA-4096 KDC identity; rustls, never OpenSSL.</li>
+<li><strong>Look:</strong> the single source of look is the shared <strong><code>Style</code>/<code>Visuals</code> module</strong><br>
+  in <code>mde-egui</code>, with branding in <code>mde-theme::brand</code> (QBRAND) — the one look<br>
+  discipline across the whole platform (§4).</li>
+<li><strong>Boundary:</strong> three layered tiers, dependencies point only inward (gated).</li>
+<li><strong>Envelope:</strong> designed for a <strong>workgroup-scale flat-trust</strong> deployment (§8) —<br>
+  not a zero-trust / hyperscale product. Cloud compute nodes scale further; the<br>
+  control plane stays workgroup-small.</li>
+</ul>
+<h2 id="naming">Naming</h2>
+<p>The product wears several deliberate names; this is the scheme, so the<br>
+multi-name reality reads as intentional rather than accidental:</p>
+<ul>
+<li><strong>MCNF</strong> (<em>Mackes Cosmic Nebula Fedora</em>) — the heritage / governance name, used<br>
+  in <code>AI_GOVERNANCE.md</code> and this repo's front-door docs.</li>
+<li><strong>magic-mesh</strong> — the infra/mesh name and the stable identifier for the package,<br>
+  dnf repo, release tags (<code>magic-mesh-v&lt;version&gt;</code>), and <code>org.magicmesh.*</code> IDs.</li>
+<li><strong>Construct</strong> — the visible product name shown in About, splash, Browser<br>
+  chrome, packaging entries, and other user-facing surfaces. The 12.x desktop<br>
+  codename is now aligned with the same Construct identity.<br>
+<code>magic-mesh</code> remains the package, repo, release-tag, and infrastructure<br>
+  identifier.</li>
+<li>Crate prefixes: <code>mde-*</code> (desktop / surfaces), <code>mackes-*</code> / <code>mackesd</code><br>
+  (mesh control plane), <code>magic-*</code> (fleet / infra).</li>
+</ul>
+<h2 id="build">Build</h2>
+<p>Heavy build/test/gate work runs on the <strong>IaC-managed Fedora build farm</strong>, not<br>
+locally, via <code>install-helpers/xcp-build.sh</code> (e.g.<br>
+<code>./install-helpers/xcp-build.sh cargo build -p mde-shell-egui</code>); the single<br>
+heaviest job (a full <code>cargo --workspace</code> build, the biggest egui crate<br>
+<code>mde-shell-egui</code>, or the RPM cut) routes to the high-capacity node. The<br>
+<strong>canonical build environment</strong> (the dev host, the farm, reproduce-from-scratch,<br>
+and every gotcha) is <a href="docs/BUILD-ENVIRONMENT.md"><code>docs/BUILD-ENVIRONMENT.md</code></a>.</p>
+<blockquote>
+<p>On the EL9 dev host, gcc 11.5 rejects <code>mold</code>, so link with<br>
+<code>RUSTFLAGS="-C link-arg=-fuse-ld=gold"</code>; <code>opus-devel</code> comes from CRB. The egui<br>
+shell is DRM-native (<code>run_drm</code>) and does not require Wayland to run.</p>
+</blockquote>
+<p>Prerequisites, the serial-<code>mackesd</code> test rule, and the lint/deny/coverage gates:<br>
+<a href="CONTRIBUTING.md"><code>CONTRIBUTING.md</code></a>. Packaging is one signed <code>magic-mesh</code> RPM<br>
+plus the immutable Browser VM image and guest contract; the extracted host<br>
+Browser repository is built independently. The install-time role chooser picks<br>
+Lighthouse / Workstation. Cut via <code>/release</code> (operator-gated).</p>
+<h2 id="documentation">Documentation</h2>
+<table>
+<thead>
+<tr>
+<th>For</th>
+<th>Read</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Building / the dev environment</td>
+<td><a href="docs/BUILD-ENVIRONMENT.md"><code>docs/BUILD-ENVIRONMENT.md</code></a></td>
+</tr>
+<tr>
+<td>The build farm + IaC</td>
+<td><a href="docs/farm.md"><code>docs/farm.md</code></a> · <a href="infra/"><code>infra/</code></a></td>
+</tr>
+<tr>
+<td>Understanding the system</td>
+<td><a href="docs/architecture.md"><code>docs/architecture.md</code></a></td>
+</tr>
+<tr>
+<td>Running a mesh, day-2</td>
+<td><a href="ADMIN.md"><code>ADMIN.md</code></a></td>
+</tr>
+<tr>
+<td>Installing</td>
+<td><a href="docs/help/install.md"><code>docs/help/install.md</code></a></td>
+</tr>
+<tr>
+<td>Per-role setup</td>
+<td><a href="docs/help/node-setup.md"><code>docs/help/node-setup.md</code></a></td>
+</tr>
+<tr>
+<td>Running your own cloud VMs</td>
+<td><a href="docs/help/cloud-self-service.md"><code>docs/help/cloud-self-service.md</code></a></td>
+</tr>
+<tr>
+<td>When it breaks</td>
+<td><a href="docs/help/troubleshooting.md"><code>docs/help/troubleshooting.md</code></a></td>
+</tr>
+<tr>
+<td>Losing a lighthouse</td>
+<td><a href="docs/help/mesh-recovery.md"><code>docs/help/mesh-recovery.md</code></a></td>
+</tr>
+<tr>
+<td>Contributing</td>
+<td><a href="CONTRIBUTING.md"><code>CONTRIBUTING.md</code></a></td>
+</tr>
+<tr>
+<td>What's supported</td>
+<td><a href="SUPPORT.md"><code>SUPPORT.md</code></a></td>
+</tr>
+<tr>
+<td>The rules of the repo</td>
+<td><a href="AI_GOVERNANCE.md"><code>AI_GOVERNANCE.md</code></a></td>
+</tr>
+</tbody>
+</table>
+<p>GPL-3.0-or-later. See <a href="DISCLAIMER.md"><code>DISCLAIMER.md</code></a>.</p>

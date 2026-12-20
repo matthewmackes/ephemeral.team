@@ -1,0 +1,37 @@
+<h1 id="wl-func-021-remmina-peer-probe-cpu-audit-2026-08-06">WL-FUNC-021 — Remmina peer-probe CPU audit (2026-08-06)</h1>
+<h2 id="finding">Finding</h2>
+<p><code>RemminaSyncWorker</code> performed three synchronous <code>TcpStream::connect_timeout</code><br>
+probes per peer on every 60-second tick. The probes were already isolated with<br>
+<code>tokio::task::spawn_blocking</code>, so they did not block the async executor, but a<br>
+slow pass could make Tokio's default missed-tick behavior replay the next<br>
+cadences immediately. Permanently unavailable peers were also reprobed at the<br>
+full cadence, creating avoidable common-seat network/syscall churn.</p>
+<h2 id="source-mitigation">Source mitigation</h2>
+<p><code>crates/mesh/mackesd/src/workers/remmina_sync.rs</code> now:</p>
+<ul>
+<li>sets the interval to <code>MissedTickBehavior::Delay</code>, preventing a slow blocking<br>
+  pass from producing a burst of immediate follow-up passes;</li>
+<li>retains probe results per peer and skips network I/O until that peer's bounded<br>
+  retry deadline;</li>
+<li>retries an all-closed peer at 60/120/240/480/900 seconds, capped at 900<br>
+  seconds, while any open protocol resets the peer to the normal 60-second<br>
+  cadence;</li>
+<li>prunes cache entries for peers that leave the registry; and</li>
+<li>keeps the existing <code>spawn_blocking</code> boundary and serial worker execution.</li>
+</ul>
+<p>This preserves eventual discovery of a peer that returns while avoiding a<br>
+fixed-cadence retry storm. A peer with a live protocol is still refreshed every<br>
+60 seconds, and the honest negative result remains available between retries.</p>
+<h2 id="verification">Verification</h2>
+<p>The focused unit coverage adds a regression for the failure ladder, its 900<br>
+second ceiling, and success reset.</p>
+<p>Farm <code>.50</code>, slot <code>remmina-cpu-audit-r1</code>:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.50 MCNF_BUILD_SLOT=remmina-cpu-audit-r1 \
+./install-helpers/xcp-build.sh cargo test -p mackesd \
+workers::remmina_sync::tests:: --features async-services --locked -- --nocapture
+</code></pre>
+<p>Result: <strong>12 passed, 0 failed</strong>, 4,383 filtered out. Compilation completed<br>
+successfully; unrelated pre-existing warnings were emitted elsewhere in the<br>
+dirty <code>mackesd</code> crate. The disposable farm slot was removed after completion.</p>
+<p>Live post-install CPU proof remains open and is not claimed by this source<br>
+audit.</p>

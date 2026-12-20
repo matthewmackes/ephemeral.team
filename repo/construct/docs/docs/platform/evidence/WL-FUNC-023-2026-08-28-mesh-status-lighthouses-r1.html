@@ -1,0 +1,49 @@
+<h1 id="wl-func-023-mesh-status-lighthouse-rows-from-static_host_map-2026-08-28">WL-FUNC-023 — mesh-status lighthouse rows from static_host_map (2026-08-28)</h1>
+<p>Source heal for Health honesty on seats where overlay ping to <code>10.42.0.1</code>–<code>.3</code><br>
+succeeds but <code>/run/mde/mesh-status.json</code> <code>nodes[]</code> listed only workstations.<br>
+<code>production_admitted</code> unchanged. No live-seat mutation. <code>mackesd</code> / desktop<br>
+crates were not touched. Dest, token, and mesh-id were not invented.</p>
+<h2 id="bug">Bug</h2>
+<p><code>node_grade</code> counts <code>reachable_lighthouses</code> from <code>nodes[]</code> rows with<br>
+<code>role == "lighthouse"</code> and presence not <code>offline</code>/<code>unreachable</code>. The snapshot<br>
+already parsed lighthouse overlay IPs into <code>network.lighthouse_ips</code> from<br>
+nebula <code>static_host_map</code> KEYS (<code>NET_LHIPS</code>), but <code>nodes[]</code> was filled only<br>
+from etcd peers or Syncthing <code>shell-status.json</code> under <code>/mnt/mesh-storage</code>.<br>
+When that path is an unmounted leftover directory, lighthouse shell-status<br>
+never appears, so Health reports <code>lighthouse-unreachable</code> /<br>
+<code>reachable_lighthouses: 0</code> while overlay ICMP to the same IPs works.</p>
+<h2 id="source-change-install-helpersmesh-status-snapshotsh">Source change (<code>install-helpers/mesh-status-snapshot.sh</code>)</h2>
+<p>After workstation aggregation, the snapshot injects one <code>nodes[]</code> row per<br>
+<code>NET_LHIPS</code> overlay IP (static_host_map keys only — public ip:port VALUES<br>
+are not used, and no IP is invented):</p>
+<pre><code class="language-json">{
+  &quot;hostname&quot;: &quot;10.42.0.1&quot;,
+  &quot;overlay_ip&quot;: &quot;10.42.0.1&quot;,
+  &quot;role&quot;: &quot;lighthouse&quot;,
+  &quot;presence&quot;: &quot;online&quot;,
+  &quot;last_seen_ms&quot;: 1787900000000,
+  &quot;version&quot;: null,
+  &quot;services&quot;: {}
+}
+</code></pre>
+<ul>
+<li><strong>hostname</strong> is the overlay IP when no existing peer row carries that<br>
+  address. An existing etcd/fs row with the same overlay IP is retagged<br>
+<code>role=lighthouse</code> instead of duplicated (hostname/services/version kept).</li>
+<li><strong>presence</strong> is <code>online</code> when <code>ping -c1 -W1</code> (bound to the nebula iface<br>
+  when known) to that overlay IP succeeds; otherwise <code>unreachable</code>.</li>
+<li>Workstation rows from etcd/fs stay. Injection does not require<br>
+<code>/mnt/mesh-storage</code>. Empty <code>NET_LHIPS</code> adds nothing.</li>
+</ul>
+<h2 id="verification-local-bash-no-cargo">Verification (local bash; no cargo)</h2>
+<pre><code class="language-text">bash -n install-helpers/mesh-status-snapshot.sh
+install-helpers/mesh-status-snapshot.sh --self-test
+</code></pre>
+<p>Both passed. <code>--self-test</code> proves: keys <code>10.42.0.1,10.42.0.2,10.42.0.3</code> from a<br>
+fixture <code>static_host_map</code> (VALUES <code>203.0.113.10</code> / <code>198.51.100.2</code> / <code>192.0.2.3</code><br>
+are not leaked); a stub ping maps <code>.1</code>/<code>.3</code> → <code>online</code> and <code>.2</code> →<br>
+<code>unreachable</code>; workstation aggregation is kept; a same-IP server row is<br>
+retagged not duplicated; empty <code>NET_LHIPS</code> invents no rows; aggregator<br>
+python compiles.</p>
+<p>This is source evidence only. Installed-seat Health after the helper is<br>
+packaged remains a live leftover; this note does not close <code>WL-FUNC-023</code>.</p>

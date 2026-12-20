@@ -1,0 +1,35 @@
+<h1 id="wl-func-016-mesh-expired-replay-cleanup-boundary-r17">WL-FUNC-016 mesh expired-replay cleanup boundary (r17)</h1>
+<ul>
+<li>Date: 2026-08-09</li>
+<li>Integrated base revision: <code>6fba280f9168dae2f430e6878b4b057c1c92e940</code> plus the scoped patch described here</li>
+<li>Production source: <code>crates/mesh/mackesd/src/workers/clipboard_sync/mesh.rs</code></li>
+<li>Production source SHA-256: <code>e4403c07b28e2b84dce008996f7cc85e0901ae26d8169e7ecf434335321e0747</code></li>
+</ul>
+<h2 id="defect-and-correction">Defect and correction</h2>
+<p>The mesh receiver derived its replay <code>previous</code> generation before invoking the<br>
+ledger's expiry cleanup. An expired source/session replay marker could therefore<br>
+continue participating in admission for one more receive attempt. In<br>
+particular, an expired hostile marker at a very high generation rejected a<br>
+fresh, valid generation reusing the same bounded source/session identity, even<br>
+though that marker no longer owned the replay lane.</p>
+<p><code>receive_frame</code> now removes expired replay markers immediately after peer<br>
+authentication and before deriving the prior generation. Only markers whose<br>
+own expiry is at or before the injected receive time are removed. Unexpired<br>
+high-water marks retain their existing fail-closed replay behavior, and the new<br>
+generation is still recorded only after the canonical collaboration-lane write<br>
+succeeds.</p>
+<h2 id="hostile-farm-regression">Hostile farm regression</h2>
+<p>Farm machine 9 build VM (<code>172.20.0.50</code>), slot<br>
+<code>clipboard-expired-replay-r1</code>:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.50 \
+MCNF_BUILD_SLOT=clipboard-expired-replay-r1 \
+install-helpers/xcp-build.sh \
+  cargo test -p mackesd --features async-services \
+  expired_hostile_generation_cannot_block_fresh_session_reuse -- --nocapture
+</code></pre>
+<p>Result: <strong>PASS</strong> — 1 passed, 0 failed, 0 ignored, 4,396 filtered out.</p>
+<p>The regression plants an expired <code>u64::MAX</code> marker in the exact source/session<br>
+lane, submits a valid generation 1 envelope, and proves the receiver forwards<br>
+exactly one canonical envelope and replaces the stale marker with generation 1.<br>
+The build emitted pre-existing warning classes outside this scoped correction;<br>
+there were no test failures or blockers.</p>

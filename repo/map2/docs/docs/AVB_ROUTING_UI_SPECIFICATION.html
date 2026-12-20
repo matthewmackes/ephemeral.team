@@ -1,0 +1,865 @@
+<h1 id="avb-routing-matrix-ui-specification">AVB Routing Matrix UI Specification</h1>
+<p><strong>Version:</strong> 1.0<br>
+<strong>Date:</strong> February 16, 2026<br>
+<strong>Project:</strong> MAP2 Audio Platform<br>
+<strong>Target:</strong> React + TypeScript + Material-UI Integration</p>
+<hr>
+<h2 id="executive-summary">Executive Summary</h2>
+<p>Build a <strong>professional AVB routing matrix interface</strong> for the MAP2 Audio Platform — a high-fidelity routing &amp; patching control surface for managing AVB/TSN audio stream connections across MAP2 nodes and third-party AVDECC devices.</p>
+<p>This interface will provide a virtualized routing grid capable of handling N-to-M talker-to-listener connections with <strong>full audit trail</strong>, <strong>scene management</strong>, <strong>SRP admission control integration</strong>, and <strong>real-time status monitoring</strong>.</p>
+<hr>
+<h2 id="integration-with-map2-backend">🎯 Integration with MAP2 Backend</h2>
+<h3 id="existing-backend-apis-fastapi">Existing Backend APIs (FastAPI)</h3>
+<p>The routing UI will consume these existing endpoints:</p>
+<h4 id="1-endpoint-discovery">1. <strong>Endpoint Discovery</strong></h4>
+<pre><code>GET /api/avb/router/endpoints?direction={talker|listener}
+</code></pre>
+<p>Returns <code>AudioEndpoint</code> objects with:<br>
+- <code>endpoint_id</code>, <code>entity_id</code>, <code>unique_id</code><br>
+- <code>direction</code> (talker/listener)<br>
+- <code>device_type</code> (map2/avdecc)<br>
+- <code>device_name</code>, <code>channels</code>, <code>sample_rate</code>, <code>format</code><br>
+- <code>mac_address</code>, <code>node_address</code>, <code>available</code>, <code>last_seen</code></p>
+<h4 id="2-connection-management">2. <strong>Connection Management</strong></h4>
+<pre><code>POST /api/avb/router/connect
+Body: { talker_id, listener_id }
+Returns: { success, connection_id, srp_admission }
+
+POST /api/avb/router/disconnect
+Body: { talker_id, listener_id }
+Returns: { success, srp_release }
+</code></pre>
+<h4 id="3-routing-matrix">3. <strong>Routing Matrix</strong></h4>
+<pre><code>GET /api/avb/router/matrix
+</code></pre>
+<p>Returns full N×M matrix: <code>Dict[talker_id, Dict[listener_id, ConnectionState]]</code></p>
+<p>States: <code>disconnected</code>, <code>connecting</code>, <code>connected</code>, <code>disconnecting</code>, <code>error</code></p>
+<h4 id="4-active-connections">4. <strong>Active Connections</strong></h4>
+<pre><code>GET /api/avb/router/connections
+</code></pre>
+<p>Returns list of <code>StreamConnection</code> objects with:<br>
+- <code>connection_id</code>, <code>talker</code>, <code>listener</code>, <code>state</code><br>
+- <code>established_time</code>, <code>error_message</code><br>
+- <code>srp_reservation_id</code>, <code>srp_admission_id</code></p>
+<h4 id="5-statistics">5. <strong>Statistics</strong></h4>
+<pre><code>GET /api/avb/router/stats
+</code></pre>
+<p>Returns endpoint/connection counts by type and state</p>
+<h4 id="6-srp-admission-control-optional">6. <strong>SRP Admission Control</strong> (Optional)</h4>
+<pre><code>GET /api/avb/srp/status
+GET /api/avb/srp/admissions?decision=allowed|denied
+</code></pre>
+<hr>
+<h2 id="technical-stack">🧠 Technical Stack</h2>
+<h3 id="required-technologies">Required Technologies</h3>
+<ul>
+<li><strong>React 19</strong> (functional components, hooks)</li>
+<li><strong>TypeScript</strong> (strict mode)</li>
+<li><strong>Material-UI v6</strong> (<code>@mui/material</code> v6.5.0+)</li>
+<li><strong>react-window</strong> (<code>^1.8.11</code>) for virtualization</li>
+<li><strong>React Router</strong> (<code>react-router-dom</code> v6.28+) for navigation</li>
+<li><strong>react-query</strong> (<code>@tanstack/react-query</code> v5.59+) for data fetching</li>
+<li><strong>Reducer-based state machine</strong> (useReducer + Context)</li>
+</ul>
+<h3 id="architecture-principles">Architecture Principles</h3>
+<ol>
+<li><strong>Type Safety</strong>: All data models defined as TypeScript interfaces</li>
+<li><strong>Immutable State</strong>: Reducer pattern with immutable updates</li>
+<li><strong>Audit Trail</strong>: All user actions logged with timestamps</li>
+<li><strong>Real-time Updates</strong>: WebSocket integration for live endpoint/connection changes</li>
+<li><strong>Performance</strong>: Virtualization for 100+ endpoint matrices</li>
+<li><strong>Accessibility</strong>: ARIA labels, keyboard navigation</li>
+</ol>
+<hr>
+<h2 id="data-models-typescript-interfaces">📐 Data Models (TypeScript Interfaces)</h2>
+<h3 id="endpoint-model">Endpoint Model</h3>
+<pre><code class="language-typescript">interface Endpoint {
+  endpoint_id: string;           // &quot;entity_id:unique_id&quot;
+  entity_id: string;             // Hex string
+  unique_id: number;             // Stream index
+  direction: 'talker' | 'listener';
+  device_type: 'map2' | 'avdecc' | 'unknown';
+  device_name: string;
+  channels: number;
+  sample_rate: number;
+  format: string;                // &quot;24-bit PCM&quot;
+  mac_address: string | null;
+  node_address: string | null;   // &quot;http://192.168.1.10:8080&quot;
+  available: boolean;
+  last_seen: string;             // ISO timestamp
+
+  // UI-specific fields
+  tags: string[];                // User-defined tags
+  color: string;                 // User-assigned color
+  group: string;                 // Logical grouping
+  bank: number;                  // Banking for pagination
+  pinned: boolean;               // Pin to top
+  locked: boolean;               // Lock from changes
+}
+</code></pre>
+<h3 id="route-model">Route Model</h3>
+<pre><code class="language-typescript">interface Route {
+  id: string;                    // &quot;talker_id→listener_id&quot;
+  talker_id: string;
+  listener_id: string;
+  state: ConnectionState;
+  established_time: string | null;
+  error_message: string | null;
+  locked: boolean;               // UI lock
+  valid: boolean;                // Validation passed
+  messages: string[];            // Validation warnings
+  srp_reservation_id: string | null;
+  srp_admission_id: string | null;
+}
+
+type ConnectionState =
+  | 'disconnected'
+  | 'connecting'
+  | 'connected'
+  | 'disconnecting'
+  | 'error';
+</code></pre>
+<h3 id="scene-model">Scene Model</h3>
+<pre><code class="language-typescript">interface Scene {
+  id: string;                    // UUID
+  name: string;
+  description: string;
+  routes: Route[];               // Snapshot of routes
+  timestamp: string;             // ISO timestamp
+  tags: string[];
+}
+</code></pre>
+<h3 id="audit-log-entry">Audit Log Entry</h3>
+<pre><code class="language-typescript">interface AuditLogEntry {
+  id: string;
+  timestamp: string;
+  event_type: EventType;
+  actor: string;                 // User/system identifier
+  payload: Record&lt;string, any&gt;;  // Event-specific data
+  diff_summary: string;          // Human-readable summary
+  validation_outcome: 'success' | 'warning' | 'error';
+}
+
+type EventType =
+  | 'PATCH'
+  | 'UNPATCH'
+  | 'BATCH_PATCH'
+  | 'LOCK_ROUTE'
+  | 'UNLOCK_ROUTE'
+  | 'SAVE_SCENE'
+  | 'RECALL_SCENE'
+  | 'ENDPOINT_LABEL_CHANGE'
+  | 'ENDPOINT_TAG_CHANGE'
+  | 'ENTER_SAFE_MODE'
+  | 'APPLY_SAFE_CHANGES'
+  | 'DISCARD_SAFE_CHANGES';
+</code></pre>
+<hr>
+<h2 id="uiux-layout">🎨 UI/UX Layout</h2>
+<h3 id="main-layout-structure">Main Layout Structure</h3>
+<pre><code>┌─────────────────────────────────────────────────────────────┐
+│ Top Bar                                                       │
+│ [Search] [Filters] [Safe Patch] [Scenes ▼] [Undo/Redo]      │
+├──────────┬──────────────────────────────────┬────────────────┤
+│          │                                  │                │
+│  Left    │     Main Routing Grid            │  Right Panel   │
+│  Panel   │     (Virtualized)                │  (Inspector)   │
+│          │                                  │                │
+│  Inputs  │  T₁  T₂  T₃  T₄  T₅  T₆         │  Selected:     │
+│  - MAP2  │ ┌──┬──┬──┬──┬──┬──┐            │  Talker T₂     │
+│    T1    │L₁│  │●│  │  │  │  │            │  Name: [edit]  │
+│    T2    │ ├──┼──┼──┼──┼──┼──┤            │  Channels: 2   │
+│  - AVDECC│L₂│  │  │●│  │  │  │            │  Rate: 48kHz   │
+│    T3    │ ├──┼──┼──┼──┼──┼──┤            │  Tags: [...]   │
+│          │L₃│  │  │  │●│  │  │            │  Lock: [ ]     │
+│  Filter: │ └──┴──┴──┴──┴──┴──┘            │                │
+│  [All ▼] │                                  │  Connections:  │
+│          │  Legend:                         │  → L₁ ✓       │
+│  Bank:   │  ● = Connected                   │  → L₃ ✓       │
+│  [1-32]  │  ○ = Connecting                  │                │
+│          │                                  │  [Disconnect]  │
+└──────────┴──────────────────────────────────┴────────────────┘
+│ Bottom Panel (Collapsible)                                   │
+│ History: [15:32] Connected T₂→L₁  [15:31] Scene recalled... │
+└─────────────────────────────────────────────────────────────┘
+</code></pre>
+<h3 id="component-hierarchy">Component Hierarchy</h3>
+<pre><code>&lt;AvbRoutingApp&gt;
+  &lt;TopBar&gt;
+    &lt;SearchControl /&gt;
+    &lt;FilterControls /&gt;
+    &lt;SafePatchToggle /&gt;
+    &lt;SceneManager /&gt;
+    &lt;UndoRedoButtons /&gt;
+  &lt;/TopBar&gt;
+
+  &lt;MainLayout&gt;
+    &lt;LeftSidebar&gt;
+      &lt;EndpointList direction=&quot;talker&quot; /&gt;
+      &lt;BankingControls /&gt;
+      &lt;FilterPanel /&gt;
+    &lt;/LeftSidebar&gt;
+
+    &lt;RoutingGrid&gt;
+      &lt;VirtualizedMatrix&gt;
+        {/* react-window FixedSizeGrid */}
+        &lt;MatrixCell /&gt;
+      &lt;/VirtualizedMatrix&gt;
+    &lt;/RoutingGrid&gt;
+
+    &lt;RightPanel&gt;
+      &lt;InspectorPanel /&gt;
+      &lt;ConnectionDetails /&gt;
+      &lt;ValidationMessages /&gt;
+    &lt;/RightPanel&gt;
+  &lt;/MainLayout&gt;
+
+  &lt;BottomPanel collapsible&gt;
+    &lt;HistoryTimeline /&gt;
+    &lt;AuditLog /&gt;
+  &lt;/BottomPanel&gt;
+
+  &lt;Dialogs&gt;
+    &lt;SceneRecallDialog /&gt;
+    &lt;BatchPatchDialog /&gt;
+    &lt;ValidationWarningDialog /&gt;
+  &lt;/Dialogs&gt;
+&lt;/AvbRoutingApp&gt;
+</code></pre>
+<hr>
+<h2 id="feature-requirements-10-pro-grade-features">✨ Feature Requirements (10 Pro-Grade Features)</h2>
+<h3 id="1-scenes-salvos">1. <strong>Scenes / Salvos</strong></h3>
+<ul>
+<li><strong>Save</strong>: Capture current routing state with metadata</li>
+<li><strong>Recall</strong>: Restore saved routing configuration</li>
+<li><strong>Diff Preview</strong>: Show changes before applying (visual diff)</li>
+<li><strong>API Integration</strong>: Store scenes in backend (future: database)</li>
+</ul>
+<p><strong>UI Mockup:</strong></p>
+<pre><code>[Scenes ▼]
+  ├─ Default Mix
+  ├─ Studio Setup
+  ├─ Live Performance ★
+  └─ [+ New Scene...]
+
+On Recall:
+┌────────────────────────────────┐
+│ Recall Scene: &quot;Live Performance&quot;│
+│                                 │
+│ Changes:                        │
+│  + Connect T₁→L₁                │
+│  + Connect T₂→L₃                │
+│  - Disconnect T₃→L₂             │
+│                                 │
+│  [Cancel]  [Apply]              │
+└────────────────────────────────┘
+</code></pre>
+<h3 id="2-safe-patch-mode">2. <strong>Safe Patch Mode</strong></h3>
+<ul>
+<li><strong>Toggle</strong>: Enable staging mode (all changes pending)</li>
+<li><strong>Visual</strong>: Highlight pending changes in grid (yellow border)</li>
+<li><strong>Actions</strong>: Apply all / Discard all</li>
+<li><strong>State</strong>: Separate <code>liveRoutes</code> vs <code>pendingRoutes</code></li>
+</ul>
+<p><strong>State Diagram:</strong></p>
+<pre><code>Normal Mode ───[Enable Safe Patch]──→ Safe Mode
+                                       │
+                                       │ User patches...
+                                       ↓
+                               Pending Changes
+                                     ╱   ╲
+                            [Apply]       [Discard]
+                              ↓              ↓
+                         Apply + Exit     Revert + Exit
+</code></pre>
+<h3 id="3-destructive-patch-confirmation">3. <strong>Destructive Patch Confirmation</strong></h3>
+<ul>
+<li><strong>Trigger</strong>: When patching would break existing connection</li>
+<li><strong>Dialog</strong>: "Disconnect T₁→L₂ to connect T₃→L₂?"</li>
+<li><strong>Options</strong>: Confirm / Cancel / Lock current route</li>
+</ul>
+<p><strong>Example:</strong></p>
+<pre><code>┌────────────────────────────────┐
+│ ⚠️  Confirm Destructive Patch   │
+│                                 │
+│ This action will disconnect:    │
+│  • Talker &quot;MAP2-Main&quot; → L₂      │
+│                                 │
+│ To make room for:               │
+│  • Talker &quot;AVDECC-Mixer&quot; → L₂   │
+│                                 │
+│ [ ] Lock existing route         │
+│                                 │
+│  [Cancel]  [Confirm]            │
+└────────────────────────────────┘
+</code></pre>
+<h3 id="4-route-locking-protection">4. <strong>Route Locking &amp; Protection</strong></h3>
+<ul>
+<li><strong>Per-Route Lock</strong>: Prevent accidental disconnection</li>
+<li><strong>Group Lock</strong>: Lock all routes in a group (e.g., "Monitor Bus")</li>
+<li><strong>Visual</strong>: Lock icon overlay on matrix cell</li>
+</ul>
+<p><strong>Implementation:</strong></p>
+<pre><code class="language-typescript">interface RouteLock {
+  route_id: string;
+  locked: boolean;
+  reason: string;      // &quot;Critical monitor mix&quot;
+  locked_by: string;   // User
+  locked_at: string;   // Timestamp
+}
+</code></pre>
+<h3 id="5-search-filters-pin-favorites">5. <strong>Search / Filters / Pin Favorites</strong></h3>
+<ul>
+<li><strong>Search</strong>: Real-time filter by name/tag/type</li>
+<li><strong>Filters</strong>:</li>
+<li>Device type (MAP2/AVDECC)</li>
+<li>Sample rate (48k/96k)</li>
+<li>Channel count (stereo/mono)</li>
+<li>Availability (online/offline)</li>
+<li><strong>Pinning</strong>: Pin frequently-used endpoints to top</li>
+</ul>
+<p><strong>Filter Panel:</strong></p>
+<pre><code>┌──────────────────┐
+│ Filters          │
+├──────────────────┤
+│ Device Type:     │
+│ ☑ MAP2           │
+│ ☑ AVDECC         │
+│ ☐ Unknown        │
+│                  │
+│ Sample Rate:     │
+│ ☑ 48 kHz         │
+│ ☐ 96 kHz         │
+│                  │
+│ Status:          │
+│ ☑ Available      │
+│ ☐ Offline        │
+│                  │
+│ [Reset Filters]  │
+└──────────────────┘
+</code></pre>
+<h3 id="6-endpoint-labels-colors">6. <strong>Endpoint Labels &amp; Colors</strong></h3>
+<ul>
+<li><strong>Rename</strong>: User-friendly names (instead of entity IDs)</li>
+<li><strong>Tags</strong>: Apply searchable tags ("Studio", "Live", "Monitor")</li>
+<li><strong>Colors</strong>: Visual grouping via color coding</li>
+</ul>
+<p><strong>Stored Locally:</strong></p>
+<pre><code class="language-typescript">// localStorage: avb_endpoint_metadata
+{
+  &quot;001122fffe334455:0&quot;: {
+    &quot;label&quot;: &quot;Studio Main L/R&quot;,
+    &quot;tags&quot;: [&quot;studio&quot;, &quot;main&quot;],
+    &quot;color&quot;: &quot;#FF5722&quot;,
+    &quot;group&quot;: &quot;Studio Mix&quot;
+  }
+}
+</code></pre>
+<h3 id="7-channel-banking-grouping">7. <strong>Channel Banking &amp; Grouping</strong></h3>
+<ul>
+<li><strong>Banking</strong>: Paginate large matrices (32 endpoints per bank)</li>
+<li><strong>Grouping</strong>: Collapsible groups (MAP2 nodes, AVDECC devices)</li>
+</ul>
+<p><strong>Banking UI:</strong></p>
+<pre><code>Talkers: [◀ Bank 1-32 | 33-64 ▶]
+Listeners: [◀ Bank 1-16 ▶]
+</code></pre>
+<h3 id="8-validation-constraint-engine">8. <strong>Validation / Constraint Engine</strong></h3>
+<ul>
+<li><strong>Pre-Connection Checks</strong>:</li>
+<li>Sample rate mismatch warning</li>
+<li>Channel count mismatch warning</li>
+<li>SRP admission availability</li>
+<li>Clock domain compatibility</li>
+</ul>
+<p><strong>Validation Result:</strong></p>
+<pre><code class="language-typescript">interface ValidationResult {
+  valid: boolean;
+  warnings: ValidationWarning[];
+  errors: ValidationError[];
+}
+
+interface ValidationWarning {
+  code: 'SAMPLE_RATE_MISMATCH' | 'CHANNEL_MISMATCH';
+  message: string;
+  severity: 'warning' | 'error';
+}
+</code></pre>
+<h3 id="9-signal-status-indicators">9. <strong>Signal Status Indicators</strong></h3>
+<ul>
+<li><strong>Endpoint Status</strong>:</li>
+<li>🟢 Available &amp; streaming</li>
+<li>🟡 Available but no signal</li>
+<li>🔴 Offline</li>
+<li><strong>Connection Status</strong>:</li>
+<li>Clock sync status (PTP)</li>
+<li>SRP reservation state</li>
+<li>Link up/down</li>
+</ul>
+<p><strong>Matrix Cell with Status:</strong></p>
+<pre><code>┌──────┐
+│  ●   │  ← Connected
+│  🟢  │  ← Signal present
+└──────┘
+</code></pre>
+<h3 id="10-undo-redo-history-panel">10. <strong>Undo / Redo + History Panel</strong></h3>
+<ul>
+<li><strong>Undo/Redo Stack</strong>: Navigate routing changes</li>
+<li><strong>Keyboard Shortcuts</strong>: <code>Cmd/Ctrl+Z</code>, <code>Cmd/Ctrl+Shift+Z</code></li>
+<li><strong>History Timeline</strong>: Chronological list with rollback</li>
+</ul>
+<p><strong>History Panel:</strong></p>
+<pre><code>15:34:12 - Connected T₂→L₁ (Safe Patch Applied)
+15:33:45 - Disconnected T₁→L₃
+15:32:10 - Recalled Scene &quot;Live Performance&quot;
+         ↑ [Rollback to here]
+</code></pre>
+<hr>
+<h2 id="state-management-architecture">🧩 State Management Architecture</h2>
+<h3 id="reducer-based-state-machine">Reducer-Based State Machine</h3>
+<pre><code class="language-typescript">interface RoutingState {
+  // Data
+  endpoints: Record&lt;string, Endpoint&gt;;
+  liveRoutes: Record&lt;string, Route&gt;;
+  pendingRoutes: Record&lt;string, Route&gt;;  // Safe patch staging
+  scenes: Record&lt;string, Scene&gt;;
+
+  // UI State
+  selection: {
+    selectedEndpoints: string[];
+    selectedRoutes: string[];
+  };
+  filters: FilterState;
+  search: string;
+  bank: { talkers: number; listeners: number };
+  safePatchMode: boolean;
+
+  // History
+  history: HistoryState;
+  auditLog: AuditLogEntry[];
+}
+
+interface FilterState {
+  deviceTypes: ('map2' | 'avdecc')[];
+  sampleRates: number[];
+  availableOnly: boolean;
+}
+
+interface HistoryState {
+  past: RoutingState[];
+  future: RoutingState[];
+}
+</code></pre>
+<h3 id="action-types">Action Types</h3>
+<pre><code class="language-typescript">type RoutingAction =
+  // Connection actions
+  | { type: 'PATCH'; payload: { talker_id: string; listener_id: string } }
+  | { type: 'UNPATCH'; payload: { route_id: string } }
+  | { type: 'BATCH_PATCH'; payload: PatchOperation[] }
+
+  // Locking
+  | { type: 'LOCK_ROUTE'; payload: { route_id: string; reason: string } }
+  | { type: 'UNLOCK_ROUTE'; payload: { route_id: string } }
+
+  // Safe Patch
+  | { type: 'ENTER_SAFE_MODE' }
+  | { type: 'APPLY_SAFE_CHANGES' }
+  | { type: 'DISCARD_SAFE_CHANGES' }
+
+  // Scenes
+  | { type: 'SAVE_SCENE'; payload: { name: string; description: string } }
+  | { type: 'RECALL_SCENE'; payload: { scene_id: string } }
+
+  // UI
+  | { type: 'SET_FILTERS'; payload: Partial&lt;FilterState&gt; }
+  | { type: 'SET_SEARCH'; payload: string }
+  | { type: 'SET_BANK'; payload: { talkers?: number; listeners?: number } }
+  | { type: 'SELECT_ENDPOINT'; payload: string }
+
+  // History
+  | { type: 'UNDO' }
+  | { type: 'REDO' }
+
+  // Data sync
+  | { type: 'ENDPOINTS_UPDATED'; payload: Endpoint[] }
+  | { type: 'CONNECTIONS_UPDATED'; payload: Route[] }
+  | { type: 'STATUS_UPDATE'; payload: { endpoint_id: string; available: boolean } };
+</code></pre>
+<h3 id="reducer-implementation">Reducer Implementation</h3>
+<pre><code class="language-typescript">function routingReducer(
+  state: RoutingState,
+  action: RoutingAction
+): RoutingState {
+  switch (action.type) {
+    case 'PATCH': {
+      const { talker_id, listener_id } = action.payload;
+      const route_id = `${talker_id}→${listener_id}`;
+
+      // Create pending route in safe mode
+      if (state.safePatchMode) {
+        return {
+          ...state,
+          pendingRoutes: {
+            ...state.pendingRoutes,
+            [route_id]: createRoute(talker_id, listener_id, 'connecting'),
+          },
+          auditLog: [
+            ...state.auditLog,
+            createAuditEntry('PATCH', action.payload, 'Staged connection'),
+          ],
+        };
+      }
+
+      // Direct patch in normal mode (call API)
+      return state; // API call handled in side effect
+    }
+
+    case 'UNDO': {
+      if (state.history.past.length === 0) return state;
+
+      const previous = state.history.past[state.history.past.length - 1];
+      const newPast = state.history.past.slice(0, -1);
+
+      return {
+        ...previous,
+        history: {
+          past: newPast,
+          future: [state, ...state.history.future],
+        },
+      };
+    }
+
+    // ... other cases
+  }
+}
+</code></pre>
+<hr>
+<h2 id="virtualization-strategy-react-window">🎯 Virtualization Strategy (react-window)</h2>
+<h3 id="grid-virtualization">Grid Virtualization</h3>
+<p>Use <code>FixedSizeGrid</code> for optimal performance with large matrices:</p>
+<pre><code class="language-typescript">import { FixedSizeGrid } from 'react-window';
+
+const RoutingGrid: React.FC = () =&gt; {
+  const talkers = useFilteredTalkers();
+  const listeners = useFilteredListeners();
+
+  const Cell = ({ columnIndex, rowIndex, style }: GridChildComponentProps) =&gt; {
+    const talker = talkers[columnIndex];
+    const listener = listeners[rowIndex];
+    const route = useRoute(talker.endpoint_id, listener.endpoint_id);
+
+    return (
+      &lt;div style={style}&gt;
+        &lt;MatrixCell
+          talker={talker}
+          listener={listener}
+          route={route}
+          onClick={() =&gt; handlePatch(talker, listener)}
+        /&gt;
+      &lt;/div&gt;
+    );
+  };
+
+  return (
+    &lt;FixedSizeGrid
+      columnCount={talkers.length}
+      columnWidth={60}
+      height={600}
+      rowCount={listeners.length}
+      rowHeight={40}
+      width={800}
+    &gt;
+      {Cell}
+    &lt;/FixedSizeGrid&gt;
+  );
+};
+</code></pre>
+<h3 id="sticky-headers">Sticky Headers</h3>
+<p>Overlay sticky headers for talker/listener labels:</p>
+<pre><code class="language-tsx">&lt;div style={{ position: 'relative' }}&gt;
+  {/* Sticky talker header */}
+  &lt;div style={{ position: 'sticky', top: 0, zIndex: 10 }}&gt;
+    {talkers.map(t =&gt; &lt;TalkerHeader key={t.endpoint_id} {...t} /&gt;)}
+  &lt;/div&gt;
+
+  {/* Sticky listener column */}
+  &lt;div style={{ position: 'absolute', left: 0, zIndex: 5 }}&gt;
+    {listeners.map(l =&gt; &lt;ListenerHeader key={l.endpoint_id} {...l} /&gt;)}
+  &lt;/div&gt;
+
+  {/* Virtualized grid */}
+  &lt;FixedSizeGrid ... /&gt;
+&lt;/div&gt;
+</code></pre>
+<h3 id="performance-targets">Performance Targets</h3>
+<ul>
+<li><strong>Initial Render</strong>: &lt; 500ms for 100×100 matrix</li>
+<li><strong>Interaction</strong>: &lt; 16ms per frame (60 FPS)</li>
+<li><strong>Scroll</strong>: Smooth at 100+ endpoints</li>
+<li><strong>Memory</strong>: &lt; 200MB for 1000 endpoints</li>
+</ul>
+<hr>
+<h2 id="real-time-updates-websocket-integration">📡 Real-Time Updates (WebSocket Integration)</h2>
+<h3 id="websocket-events">WebSocket Events</h3>
+<p>Subscribe to backend WebSocket for live updates:</p>
+<pre><code class="language-typescript">// Existing MAP2 WebSocket at ws://localhost:8080/ws
+const wsEvents = {
+  'avb.endpoint.discovered': (endpoint: Endpoint) =&gt; {
+    dispatch({ type: 'ENDPOINTS_UPDATED', payload: [endpoint] });
+  },
+
+  'avb.endpoint.lost': (endpoint_id: string) =&gt; {
+    dispatch({
+      type: 'STATUS_UPDATE',
+      payload: { endpoint_id, available: false },
+    });
+  },
+
+  'avb.connection.established': (route: Route) =&gt; {
+    dispatch({ type: 'CONNECTIONS_UPDATED', payload: [route] });
+  },
+
+  'avb.connection.failed': (route: Route) =&gt; {
+    // Show error toast
+    showError(`Connection failed: ${route.error_message}`);
+  },
+};
+</code></pre>
+<hr>
+<h2 id="implementation-checkpoints-for-chatgpt-codex">🧪 Implementation Checkpoints (for ChatGPT Codex)</h2>
+<h3 id="phase-1-foundation">Phase 1: Foundation</h3>
+<ul>
+<li>[ ] Setup routing module structure</li>
+<li>[ ] Define TypeScript interfaces (Endpoint, Route, Scene)</li>
+<li>[ ] Create routing reducer with basic actions</li>
+<li>[ ] Implement routing context provider</li>
+</ul>
+<h3 id="phase-2-data-layer">Phase 2: Data Layer</h3>
+<ul>
+<li>[ ] Create API client for AVB endpoints</li>
+<li>[ ] Implement react-query hooks (useEndpoints, useConnections)</li>
+<li>[ ] Add WebSocket integration for live updates</li>
+<li>[ ] Write validation engine</li>
+</ul>
+<h3 id="phase-3-core-ui">Phase 3: Core UI</h3>
+<ul>
+<li>[ ] Build virtualized routing grid (react-window)</li>
+<li>[ ] Implement matrix cell component</li>
+<li>[ ] Add sticky headers (talkers/listeners)</li>
+<li>[ ] Create endpoint list sidebar</li>
+</ul>
+<h3 id="phase-4-interaction">Phase 4: Interaction</h3>
+<ul>
+<li>[ ] Click-to-patch functionality</li>
+<li>[ ] Drag-to-select for batch operations</li>
+<li>[ ] Keyboard navigation (arrow keys, tab)</li>
+<li>[ ] Copy/paste routing patterns</li>
+</ul>
+<h3 id="phase-5-professional-features">Phase 5: Professional Features</h3>
+<ul>
+<li>[ ] Safe patch mode (staging)</li>
+<li>[ ] Scene management (save/recall/diff)</li>
+<li>[ ] Route locking</li>
+<li>[ ] Destructive patch confirmation</li>
+<li>[ ] Undo/redo with history panel</li>
+</ul>
+<h3 id="phase-6-ux-polish">Phase 6: UX Polish</h3>
+<ul>
+<li>[ ] Search and filtering</li>
+<li>[ ] Endpoint labels/colors/tags</li>
+<li>[ ] Banking/grouping</li>
+<li>[ ] Signal status indicators</li>
+<li>[ ] Validation warnings UI</li>
+</ul>
+<h3 id="phase-7-testing-docs">Phase 7: Testing &amp; Docs</h3>
+<ul>
+<li>[ ] Unit tests for reducer</li>
+<li>[ ] Integration tests for API client</li>
+<li>[ ] E2E tests for critical flows</li>
+<li>[ ] Component documentation</li>
+<li>[ ] User guide</li>
+</ul>
+<hr>
+<h2 id="code-comments-guidelines-for-codex">📝 Code Comments Guidelines (for Codex)</h2>
+<p>All code must include:</p>
+<ol>
+<li><strong>Architecture Comments</strong></li>
+</ol>
+<pre><code class="language-typescript">/**
+ * Routing Matrix State Machine
+ *
+ * Architecture:
+ * - Reducer manages all routing state (endpoints, routes, scenes)
+ * - Safe patch mode stages changes in `pendingRoutes`
+ * - History tracked via `past`/`future` stacks for undo/redo
+ * - Audit log captures all user actions with timestamps
+ *
+ * State Flow:
+ *   User Action → Reducer → State Update → API Call (side effect)
+ *                                        ↓
+ *                              WebSocket Update → State Sync
+ */
+</code></pre>
+<ol start="2">
+<li><strong>Feature Comments</strong></li>
+</ol>
+<pre><code class="language-typescript">/**
+ * Safe Patch Mode
+ *
+ * When enabled:
+ * 1. All patch/unpatch actions go to `pendingRoutes`
+ * 2. Grid shows pending changes with visual indicators
+ * 3. User can preview changes before applying
+ * 4. Apply: merges pending → live, calls batch API
+ * 5. Discard: clears pendingRoutes
+ */
+</code></pre>
+<ol start="3">
+<li><strong>Complex Logic</strong></li>
+</ol>
+<pre><code class="language-typescript">// Check if patch would break existing connection (destructive)
+const isDestructivePatch = (talker_id: string, listener_id: string): boolean =&gt; {
+  // A patch is destructive if the listener is already connected
+  // to a different talker
+  const existingRoute = Object.values(liveRoutes).find(
+    r =&gt; r.listener_id === listener_id &amp;&amp; r.talker_id !== talker_id
+  );
+  return existingRoute?.state === 'connected';
+};
+</code></pre>
+<hr>
+<h2 id="deliverables">🚀 Deliverables</h2>
+<h3 id="1-complete-react-application">1. <strong>Complete React Application</strong></h3>
+<p>File structure:</p>
+<pre><code>web/src/app/components/AvbRouting/
+├── index.tsx                    # Main export
+├── AvbRoutingApp.tsx            # Root component
+├── context/
+│   ├── RoutingContext.tsx       # Context + Provider
+│   └── routingReducer.ts        # State machine
+├── hooks/
+│   ├── useAvbApi.ts             # API client
+│   ├── useRoutingMatrix.ts      # Matrix state hook
+│   └── useWebSocketSync.ts      # WS integration
+├── components/
+│   ├── RoutingGrid/
+│   │   ├── VirtualizedMatrix.tsx
+│   │   ├── MatrixCell.tsx
+│   │   └── StickyHeaders.tsx
+│   ├── TopBar/
+│   │   ├── SearchControl.tsx
+│   │   ├── FilterPanel.tsx
+│   │   ├── SafePatchToggle.tsx
+│   │   └── SceneManager.tsx
+│   ├── Sidebar/
+│   │   ├── EndpointList.tsx
+│   │   └── BankingControls.tsx
+│   ├── Inspector/
+│   │   ├── InspectorPanel.tsx
+│   │   └── ConnectionDetails.tsx
+│   └── Dialogs/
+│       ├── SceneRecallDialog.tsx
+│       ├── DestructivePatchConfirm.tsx
+│       └── BatchPatchDialog.tsx
+└── utils/
+    ├── validation.ts            # Constraint engine
+    ├── auditLog.ts              # Audit utilities
+    └── storage.ts               # LocalStorage wrapper
+</code></pre>
+<h3 id="2-integration-with-map2-routes">2. <strong>Integration with MAP2 Routes</strong></h3>
+<p>Add route to <code>web/src/app/App.tsx</code>:</p>
+<pre><code class="language-tsx">&lt;Route path=&quot;/avb-routing&quot; element={&lt;AvbRoutingApp /&gt;} /&gt;
+</code></pre>
+<h3 id="3-documentation">3. <strong>Documentation</strong></h3>
+<ul>
+<li>Component API docs</li>
+<li>State machine documentation</li>
+<li>User guide with screenshots</li>
+<li>Integration guide for backend devs</li>
+</ul>
+<hr>
+<h2 id="example-usage-scenarios">🎓 Example Usage Scenarios</h2>
+<h3 id="scenario-1-basic-patch">Scenario 1: Basic Patch</h3>
+<pre><code>1. User clicks cell (T₂, L₁)
+2. Validation runs (sample rate OK)
+3. API call: POST /api/avb/router/connect
+4. State updates: route state = 'connecting'
+5. WebSocket: connection established
+6. State updates: route state = 'connected'
+7. UI: cell shows ● (connected)
+8. Audit log: &quot;15:32 - Connected T₂→L₁&quot;
+</code></pre>
+<h3 id="scenario-2-scene-recall">Scenario 2: Scene Recall</h3>
+<pre><code>1. User: Scenes → &quot;Live Performance&quot;
+2. UI: Show diff dialog
+   - Changes: +3 new, -2 removed
+3. User: Click &quot;Apply&quot;
+4. Batch API calls (connect/disconnect)
+5. Progress bar shows 60% complete...
+6. All routes applied
+7. Audit log: &quot;Scene recalled: Live Performance&quot;
+</code></pre>
+<h3 id="scenario-3-safe-patch-workflow">Scenario 3: Safe Patch Workflow</h3>
+<pre><code>1. User: Enable Safe Patch
+2. User: Patch T₁→L₁, T₂→L₃
+3. UI: Yellow borders on pending cells
+4. Inspector: &quot;2 pending changes&quot;
+5. User: Click &quot;Apply&quot;
+6. Batch API call
+7. Exit safe mode
+8. Audit log: &quot;Safe Patch Applied (2 routes)&quot;
+</code></pre>
+<hr>
+<h2 id="technical-notes">🔧 Technical Notes</h2>
+<h3 id="browser-compatibility">Browser Compatibility</h3>
+<ul>
+<li>Modern browsers (Chrome 120+, Firefox 120+, Safari 17+)</li>
+<li>WebSocket support required</li>
+<li>LocalStorage for user preferences</li>
+</ul>
+<h3 id="accessibility">Accessibility</h3>
+<ul>
+<li>ARIA labels on all interactive elements</li>
+<li>Keyboard navigation: Tab, Arrow keys, Enter</li>
+<li>Screen reader support for matrix state</li>
+<li>High contrast mode support</li>
+</ul>
+<h3 id="security">Security</h3>
+<ul>
+<li>CORS headers for API calls</li>
+<li>WebSocket authentication (use MAP2's existing auth)</li>
+<li>XSS prevention via React sanitization</li>
+</ul>
+<h3 id="performance-monitoring">Performance Monitoring</h3>
+<pre><code class="language-typescript">// Track render performance
+import { unstable_trace as trace } from 'react';
+
+trace('RoutingGrid.render', performance.now(), () =&gt; {
+  // Render logic
+});
+</code></pre>
+<hr>
+<h2 id="success-criteria">📋 Success Criteria</h2>
+<ol>
+<li>✅ <strong>Functional</strong>: All 10 pro features implemented</li>
+<li>✅ <strong>Performance</strong>: 100×100 matrix renders &lt; 500ms</li>
+<li>✅ <strong>Reliable</strong>: No crashes with 1000+ endpoints</li>
+<li>✅ <strong>Auditable</strong>: Full history of all routing changes</li>
+<li>✅ <strong>Testable</strong>: 80%+ code coverage</li>
+<li>✅ <strong>Documented</strong>: All components + state machine explained</li>
+<li>✅ <strong>Accessible</strong>: WCAG 2.1 AA compliance</li>
+<li>✅ <strong>Integrated</strong>: Works with MAP2 backend APIs</li>
+</ol>
+<hr>
+<h2 id="future-enhancements-phase-2">🎯 Future Enhancements (Phase 2)</h2>
+<ul>
+<li><strong>Multi-user collaboration</strong>: Real-time cursor positions</li>
+<li><strong>Remote control</strong>: MIDI/OSC control surface</li>
+<li><strong>Analytics</strong>: Connection uptime, failure rates</li>
+<li><strong>Advanced filtering</strong>: Regex search, saved filters</li>
+<li><strong>Templates</strong>: Pre-configured routing templates</li>
+<li><strong>Export/Import</strong>: Routing configurations as JSON</li>
+</ul>
+<hr>
+<p><strong>END OF SPECIFICATION</strong></p>
+<p>This document provides the complete blueprint for implementing a professional AVB routing matrix UI for the MAP2 Audio Platform. All requirements are designed to integrate seamlessly with the existing FastAPI backend and React frontend architecture.</p>

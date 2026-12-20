@@ -1,0 +1,149 @@
+<h1 id="fedora-44-surface-stack-provenance">Fedora 44 Surface stack provenance</h1>
+<p><code>surface-stack.f44.json</code> is the fail-closed input contract for the five<br>
+Surface-specific packages in the one Workstation bootc image. It intentionally<br>
+records <code>blocked</code>/<code>unavailable</code>: no Fedora 44 repository or immutable package<br>
+evidence is currently asserted.</p>
+<p><code>surface-build-inputs.f44.json</code> is the earlier producer-side lock. It binds the<br>
+official linux-surface Fedora 43 packaging refs selected for the Fedora 44<br>
+rebuild, the Fedora kernel-ark input, the upstream libwacom tarball, the<br>
+project-owned DEV-SNAPSHOT Surface MOK certificate, and a digest-pinned Fedora<br>
+44 builder image. It does<br>
+not claim that any RPM has been built or signed. Validate it or fetch the full<br>
+hash-checked source set into a new non-overwritten directory with:</p>
+<pre><code class="language-sh">install-helpers/fetch-surface-build-inputs.sh --self-test
+install-helpers/fetch-surface-build-inputs.sh
+install-helpers/fetch-surface-build-inputs.sh --output /path/to/new-source-bundle
+</code></pre>
+<p>The governed Fedora 44 userspace producer supports <code>iptsd</code>,<br>
+<code>libwacom-surface</code>, <code>surface-control</code>, and <code>surface-secureboot</code>. It consumes<br>
+only a newly fetched bundle, uses the digest-pinned Fedora builder, emits the<br>
+package's exact unsigned binary/source RPM set, and records hashes, the resolved<br>
+build-environment RPM inventory, and a build manifest in a new output<br>
+directory:</p>
+<pre><code class="language-sh">install-helpers/build-surface-userspace-f44.sh \
+  --inputs /verified/input/path --output /new/rpm/path --package PACKAGE
+</code></pre>
+<p>Unsigned output is build evidence, not a deployable release artifact. The<br>
+separate kernel producer uses the same source bundle and a locked certificate,<br>
+keeps its key-bearing build phase offline, and emits only binary RPMs plus an<br>
+explicit signing manifest:</p>
+<pre><code class="language-sh">install-helpers/build-surface-kernel-f44.sh \
+  --inputs /verified/input/path --output /new/kernel/path \
+  --private-key /operator-only/MOK.key \
+  --certificate /verified/input/path/mcnf-dev-snapshot-surface.cer
+</code></pre>
+<p>That output still does not assert the module signer and none of the producer<br>
+RPMs carry the project release signature. Release signing and final provenance<br>
+remain separate governed steps.</p>
+<p>The builder image and Surface sources are immutable, but the upstream package<br>
+helper currently resolves Fedora build dependencies from the live Fedora 44<br>
+repositories. The result is therefore bounded and hash-recorded, not a claim of<br>
+a hermetic or bit-for-bit reproducible build. Promotion must retain the emitted<br>
+artifact hashes and build-environment inventory and still pass the separate RPM<br>
+signature/provenance verifier.</p>
+<p>The fetch step is deliberately separate from RPM construction and signing. The<br>
+kernel producer prevents its private key from entering the source bundle,<br>
+published SRPMs, output directory, or networked dependency phase. Final RPMs<br>
+additionally require the project release signing key. Neither secret belongs in<br>
+this repository or the finalization process.</p>
+<h2 id="preparing-and-publishing-a-release-candidate">Preparing and publishing a release candidate</h2>
+<p>RPM-header signing and release publication are separate operator-only stages.<br>
+First copy <strong>every</strong> RPM from all five new producer output directories into one<br>
+otherwise empty staging directory, then prepare that exact set:</p>
+<pre><code class="language-sh">install-helpers/sign-release.sh --prepare-rpms /new/prepared-rpms/*.rpm
+</code></pre>
+<p>This is the only mutating stage: it parses the complete RPM set before changing<br>
+the first file, embeds the project RPM signature, verifies each result, and<br>
+emits no <code>SHA256SUMS</code>, detached release signature, or provenance. It accepts<br>
+only non-symlink regular RPMs from one directory and<br>
+must run on the authorized release-signing machine. Do not pass private<br>
+material to the finalizer. With the prepared directory containing exactly<br>
+those RPMs and no release outputs, emit a new candidate directory:</p>
+<pre><code class="language-sh">install-helpers/finalize-surface-stack.py \
+  --kernel-output /new/kernel/path \
+  --iptsd-output /new/iptsd/path \
+  --libwacom-output /new/libwacom/path \
+  --surface-control-output /new/surface-control/path \
+  --surface-secureboot-output /new/surface-secureboot/path \
+  --source-bundle /verified/input/path \
+  --signed-dir /new/prepared-rpms \
+  --release-key /public/RPM-GPG-KEY-magic-mesh \
+  --certificate /verified/input/path/mcnf-dev-snapshot-surface.cer \
+  --bootc-base quay.io/fedora/fedora-bootc:44@sha256:EXACT_64_HEX_DIGEST \
+  --output /new/surface-stack-candidate
+</code></pre>
+<p>The helper rejects extra, missing, unsigned, renamed, or payload-changed RPMs;<br>
+checks every producer and source checksum; verifies each RPM against the exact<br>
+primary/signing-subkey fingerprints admitted by the public key; inspects every<br>
+kernel module signer; matches the module key, kernel build certificate, and<br>
+certificate packaged by<br>
+<code>surface-secureboot</code>; and runs <code>verify-surface-stack.sh</code> before atomically<br>
+publishing <code>surface-stack.f44.json</code>, <code>surface-stack.install.lock</code>, and the exact<br>
+ready artifact set. It does not update the tracked contract automatically.<br>
+Review and promotion of that candidate remain operator actions.</p>
+<p>Next place the exact candidate artifacts being released, the SBOM, gate<br>
+manifest, CI/farm status, and any required live/topology inputs in one new<br>
+publication directory. Generate schema-5 evidence over the already prepared,<br>
+immutable artifact bytes; the full command must name every governed gate input:</p>
+<pre><code class="language-sh">install-helpers/release-evidence.sh write \
+  --out /new/publication/release-evidence.json \
+  --source-commit FULL_GIT_COMMIT \
+  --artifact /new/publication/ARTIFACT.rpm \
+  --check github-required=pass \
+  --farm-job FARM_JOB_ID --farm-slot FARM_HOST/FARM_SLOT \
+  --sbom rpm=pass \
+  --sbom-manifest /new/publication/sbom.json \
+  --gate-manifest /new/publication/release-gate-matrix.json \
+  --ci-gate-status /new/publication/ci-gate-status.json \
+  --topology-evidence /new/publication/six-node-topology.json \
+  --vdi-evidence /new/publication/vdi-live-proof.json \
+  --fedora-target fedora-44=pass \
+  --live-gate six-node-acceptance=pass \
+  --preview-verdict pass --production-verdict pass
+</code></pre>
+<p>Finally publish the evidence-bound bundle. Before creating any output or<br>
+invoking GPG, this stage requires every <code>.rpm</code> artifact to have a verifiable<br>
+embedded signature. It never rewrites an RPM; it validates the exact<br>
+post-preparation bytes and emits the only<br>
+<code>PROVENANCE.json</code>, <code>SHA256SUMS</code>, and <code>SHA256SUMS.asc</code> release outputs:</p>
+<pre><code class="language-sh">install-helpers/sign-release.sh \
+  --evidence /new/publication/release-evidence.json \
+  /new/publication/ARTIFACT.rpm
+</code></pre>
+<p>Supplying artifacts to <code>sign-release.sh</code> without either <code>--prepare-rpms</code> or<br>
+<code>--evidence</code> is refused.</p>
+<p>Run the focused refusal fixtures with:</p>
+<pre><code class="language-sh">install-helpers/finalize-surface-stack.py --self-test
+</code></pre>
+<p>The ready state authorizes a local, offline artifact bundle under<br>
+<code>packaging/surface/artifacts/</code>. Every ready contract must bind all of the<br>
+following:</p>
+<ul>
+<li>the exact <code>quay.io/fedora/fedora-bootc:44@sha256:...</code> base image digest;</li>
+<li>one local signing-key filename, its SHA-256, primary fingerprint, and the<br>
+  exact signing-capable primary/subkey fingerprints admitted for RPMs;</li>
+<li>local source-archive filename, upstream HTTPS URL, immutable commit or<br>
+<code>refs/tags/...</code> ref, measured archive SHA-256, and SPDX license expression;</li>
+<li>exact local RPM filename, NEVRA, whole-file SHA-256, and full RPM signing-key<br>
+  fingerprint;</li>
+<li>for <code>kernel-surface</code> and <code>surface-secureboot</code>, the kernel/module signer string<br>
+  and DER certificate SHA-256. Userspace/data packages explicitly declare that<br>
+  kernel-module signing is not applicable and must not carry signer data.</li>
+</ul>
+<p>Do not replace <code>null</code> with guessed values. Obtain the source archive, RPMs,<br>
+repository signing key, installed kernel/module signer, signing certificate,<br>
+and digest-pinned Fedora 44 bootc base from the governed build/publish lane.<br>
+Place only those key/RPM/source artifacts in <code>artifacts/</code>, calculate their exact<br>
+values, then change every row to <code>ready</code>. Partial readiness is refused.</p>
+<p>For a ready contract, the verifier hashes every local file, queries every RPM's<br>
+NEVRA, verifies every signature against only the pinned local key, rejects extra<br>
+artifacts, and emits the short-lived install lock consumed by the Containerfile.<br>
+The image installs those exact RPM paths; it never imports a network key or<br>
+resolves Surface package names from a repository.</p>
+<p>Validate the contract and hostile fixtures:</p>
+<pre><code class="language-sh">install-helpers/verify-surface-stack.sh --self-test
+install-helpers/verify-surface-stack.sh
+</code></pre>
+<p>The second command currently exits <code>3</code> and prints <code>BLOCKED</code>; exit <code>0</code> means the<br>
+complete pinned manifest passed. Exit <code>1</code> means malformed or contradictory<br>
+evidence, and exit <code>2</code> is a verifier usage/runtime prerequisite error.</p>

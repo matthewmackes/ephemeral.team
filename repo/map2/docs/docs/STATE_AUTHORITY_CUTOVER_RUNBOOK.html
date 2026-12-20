@@ -1,0 +1,65 @@
+<h1 id="state-authority-cutover-runbook">State Authority Cutover Runbook</h1>
+<p><code>T778-subB</code> closes the database side of the MAP2 State Authority cutover by making three points explicit:</p>
+<ol>
+<li>Fresh-start qualification must run against a new SQLite file, not the live production database.</li>
+<li>The canonical snapshot payload is the graph document stored in <code>snapshots.document</code>.</li>
+<li>Several <code>snapshot_*</code> tables still exist on fresh-start databases, but they are now compatibility projections rather than the intended source of truth.</li>
+</ol>
+<h2 id="fresh-start-reset-path">Fresh-Start Reset Path</h2>
+<p>Use a brand-new database path for cutover verification. Do not run the audit against the production <code>data/map2.db</code> file.</p>
+<pre><code class="language-bash">export MAP2_DATABASE_PATH=/tmp/map2-state-authority-cutover.db
+python3 scripts/run_t778_state_authority_cutover_audit.py \
+  --output-dir /tmp/t778-state-authority-cutover-audit
+</code></pre>
+<p>The audit creates the fresh-start database, inspects the resulting schema, and emits:</p>
+<ul>
+<li><code>t778-state-authority-cutover-report.json</code></li>
+<li><code>T778_STATE_AUTHORITY_CUTOVER_REPORT.md</code></li>
+</ul>
+<h2 id="table-classification">Table Classification</h2>
+<p>Core State Authority tables:</p>
+<ul>
+<li><code>snapshots</code></li>
+<li><code>snapshot_revisions</code></li>
+<li><code>state_authority_assets</code></li>
+</ul>
+<p>Compatibility-only snapshot projection tables:</p>
+<ul>
+<li><code>snapshot_chains</code></li>
+<li><code>snapshot_channels</code></li>
+<li><code>snapshot_chain_plugins</code></li>
+<li><code>snapshot_loop_insertions</code></li>
+<li><code>snapshot_routing</code></li>
+<li><code>snapshot_midi_maps</code></li>
+</ul>
+<p>Operational snapshot/runtime tables:</p>
+<ul>
+<li><code>snapshot_deployments</code></li>
+<li><code>snapshot_deployment_history</code></li>
+<li><code>snapshot_node_live_state</code></li>
+<li><code>snapshot_activation_events</code></li>
+</ul>
+<p>Retired tables that must stay absent:</p>
+<ul>
+<li><code>snapshot_session_notes</code></li>
+</ul>
+<h2 id="cutover-contract">Cutover Contract</h2>
+<ul>
+<li><code>SnapshotService.get_snapshot()</code> should rebuild detail from <code>snapshots.document</code> whenever a valid State Authority document is present.</li>
+<li>Compatibility mutation routes that still write <code>snapshot_*</code> rows must immediately re-sync <code>snapshots.document</code> after each mutation.</li>
+<li>Fresh-start audits should treat the compatibility projection tables as blockers for full relational-table retirement, but not as blockers for document-authority qualification.</li>
+</ul>
+<h2 id="validation-gate">Validation Gate</h2>
+<p>Run the focused State Authority workflow tests plus the fresh-start audit regression:</p>
+<pre><code class="language-bash">pytest -q \
+  tests/test_state_authority_snapshot_workflows.py \
+  tests/test_t778_state_authority_cutover_audit.py \
+  tests/test_t778_state_authority_qualification_runner.py
+</code></pre>
+<p>The cutover is qualified when:</p>
+<ul>
+<li>The document-backed workflow tests pass.</li>
+<li>The audit reports all core tables present.</li>
+<li><code>snapshot_session_notes</code> stays absent.</li>
+<li>The audit explicitly lists the remaining compatibility projection tables as the only blockers for full table retirement.</li>
+</ul>

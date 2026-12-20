@@ -1,0 +1,39 @@
+<h1 id="wl-func-020-s1-android-catalog-side-effect-retry-boundary-r6">WL-FUNC-020 S1 — Android catalog side-effect retry boundary (r6)</h1>
+<p>Date: 2026-08-09</p>
+<p>Base revision: <code>adf9d147</code></p>
+<h2 id="boundary-corrected">Boundary corrected</h2>
+<p>The Android catalog importer previously advanced its in-memory Bus cursor before<br>
+the admitted catalog was durably stored and published. A transient state-storage<br>
+or Bus publication failure therefore acknowledged the signed import while its<br>
+governed effects were incomplete, preventing another attempt until the daemon<br>
+restarted.</p>
+<p>The importer now acknowledges each row according to its disposition:</p>
+<ul>
+<li>missing, oversized, malformed, untrusted, and stale rows are terminally<br>
+  refused and acknowledged;</li>
+<li>an admitted row is acknowledged only after both durable last-good storage and<br>
+  catalog-state publication succeed;</li>
+<li>a failed governed side effect leaves the row unacknowledged, so the next poll<br>
+  retries the same signed revision without producing a duplicate publication.</li>
+</ul>
+<p>The hostile regression places a regular file where the catalog state directory<br>
+must be, proves the persistence pass fails without advancing the cursor, repairs<br>
+the path, and proves the same queued import publishes exactly once on retry.</p>
+<h2 id="focused-farm-verification">Focused farm verification</h2>
+<p>Host: machine 9, <code>172.20.0.50</code></p>
+<p>Slot: <code>android-catalog-retry-s1-r6</code></p>
+<p>Command:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.50 MCNF_BUILD_SLOT=android-catalog-retry-s1-r6 install-helpers/xcp-build.sh cargo test -p mackesd --lib workers::android_catalog::tests::transient_side_effect_failure_keeps_signed_import_retryable -- --exact --nocapture
+</code></pre>
+<p>Result:</p>
+<pre><code class="language-text">running 1 test
+test workers::android_catalog::tests::transient_side_effect_failure_keeps_signed_import_retryable ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4395 filtered out
+</code></pre>
+<p>A preliminary short-name <code>--exact</code> invocation compiled successfully but matched<br>
+zero tests; it is not counted as verification. No broad suite, package build, or<br>
+live-seat action was run.</p>
+<h2 id="scope-and-remaining-work">Scope and remaining work</h2>
+<p>This closes one importer restart/idempotency boundary within WL-FUNC-020 S1. It<br>
+does not claim Android release packaging, nested-KVM execution, remote-session<br>
+attachment, or live Cuttlefish acceptance.</p>

@@ -1,0 +1,210 @@
+<h1 id="mcnf-workbench-control-surface-redesign-ctrlsurf">MCNF Workbench — Control Surface redesign (CTRLSURF)</h1>
+<blockquote>
+<p><strong>HISTORICAL / SUPERSEDED IN PART (2026-07-19):</strong> the Control-Surface <em>concepts</em> (Command Watchfloor, compact↔expand, unified search/ladder/catalog/pin store) carry forward, but this doc targets the retired <code>mde-workbench</code> crate. The live desktop is the egui-native, DRM-native shell <code>mde-shell-egui</code> — see <a href="quasar-vdi-desktop.md"><code>quasar-vdi-desktop.md</code></a>. The <code>mde-workbench</code> crate paths and <code>cargo test -p mde-workbench</code> DoD below are stale.</p>
+</blockquote>
+<p><strong>Status:</strong> locked 2026-06-29 via the operator design tour + two synthesis<br>
+workflows (the 10-paradigm control-surface design <code>wf_13ac8b02</code>, and the nav<br>
+taxonomy rethink <code>wf_f45a892b</code>) + a convergence survey. Supersedes the ad-hoc<br>
+Front Door shell and the partially-shipped NAV-1<br>
+(<code>docs/design/workbench-nav-grouping.md</code>).</p>
+<h2 id="problem-from-the-investigation">Problem (from the investigation)</h2>
+<p>The Front Door (<code>crates/workbench/mde-workbench/src/panels/front_door.rs</code>,<br>
+~10.4k lines) and the 58-panel nav grew four structural drifts:</p>
+<ol>
+<li><strong>Triplicated input + duplicated relevance.</strong> Three separate search inputs<br>
+   (<code>right_pane</code> 5513, <code>fullscreen_view</code> 5323, <code>launcher_view</code> 4404) and <strong>two</strong><br>
+   relevance ladders (<code>search::score_match</code> 1206 + <code>launcher::fuzzy_score</code> 1629)<br>
+   over <strong>two</strong> disjoint catalogs (4 hardcoded launcher tiles 2905-2908 + the<br>
+   live <code>action/apps/*</code> aggregate).</li>
+<li><strong>Compact/expand is unmodeled.</strong> <code>Mode</code> (Panel/FullScreen) is an <em>in-window<br>
+   content swap</em> (<code>mode_toggle</code> 5739), not a real window resize — so the<br>
+   operator's "open compact like Win10 Start, expand arrow to full screen"<br>
+   decision has nowhere to live.</li>
+<li><strong>Keyboard nav is launcher-only.</strong> <code>launcher_key_subscription</code> (3258) is<br>
+   registered only while the launcher overlay is open; the home/tile grid has no<br>
+   arrow-key story.</li>
+<li><strong>Two stacked left navs + icon-less tiles.</strong> The Front Door renders its own<br>
+<code>rail()</code> (5390: Pinned/Surfaces) <em>inside</em> the content, beside the main<br>
+<code>sidebar.rs</code>; the canvas <code>TileGrid</code> (7943) draws flat rects with <strong>no app<br>
+   icons</strong> and a loading-skeleton that blanks even the static launcher tiles.</li>
+</ol>
+<p>Plus the nav itself: 3 SHOUTING labels (<code>OTHER NODES</code>, <code>MESH: PROVISIONING</code>,<br>
+<code>MESH: VIRTUAL WORKLOADS</code>), a two-way "provisioning" collision, a 14-panel Mesh<br>
+group, and flat (no sub-group) rendering.</p>
+<h2 id="locks-survey-answers">Locks (survey answers)</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Headline paradigm</td>
+<td><strong>Command Watchfloor</strong> — a unified intent line fused to a status-first ambient board (synthesis of Command Cockpit + WATCHFLOOR)</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Compact surface (default)</td>
+<td>The <strong>new</strong> command line + ~5 ambient status rows, keyboard-native, latency-masked</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Expand surface (full screen)</td>
+<td>The <strong>familiar Win10 two-pane rail + grid</strong>, refined (keep + fix the tile grid; do NOT retire the canvas)</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Compact↔Expand</td>
+<td>A real <code>CompactExpand</code> <strong>window-size</strong> enum wired to an actual resize via the expand arrow — replaces the in-window <code>mode_toggle</code></td>
+</tr>
+<tr>
+<td>5</td>
+<td>First slice (M2)</td>
+<td>Unified ladder module + compact popup <strong>+</strong> the Expand "what changed" activity rail</td>
+</tr>
+<tr>
+<td>6</td>
+<td>Nav taxonomy</td>
+<td><strong>Folded in</strong> — the scope-first hybrid relabel + sub-groups (below)</td>
+</tr>
+<tr>
+<td>7</td>
+<td>Unification</td>
+<td>One search line, one verb-aware ladder, one catalog, one pin store (favorites/groups) across BOTH modes</td>
+</tr>
+<tr>
+<td>8</td>
+<td>Keyboard</td>
+<td>Promote <code>launcher_key_subscription</code> (3258) to the whole home (Up/Down highlight, Enter commit, Esc back-scope-then-close, Tab/Ctrl+1..5)</td>
+</tr>
+<tr>
+<td>9</td>
+<td>Honest metrics</td>
+<td>Keep the <code>FrontDoorData</code>/<code>TileKey</code>/<code>mod project</code> backbone (no fake values, §7); status rows + tiles read the existing bus paths</td>
+</tr>
+<tr>
+<td>10</td>
+<td>Density</td>
+<td><strong>Subtle</strong> — remove the worst dead space (redundant triple titles, empty output bands); overall Carbon breathing room kept</td>
+</tr>
+<tr>
+<td>11</td>
+<td>Lists</td>
+<td><strong>Zebra striping</strong> everywhere — lift the <code>mde-notify-center</code> idiom into a shared <code>striped_list</code> helper; route list/table panels through it</td>
+</tr>
+<tr>
+<td>12</td>
+<td>Icon</td>
+<td>New mesh-native Workbench icon (concept A "Mesh Control" glyph + matching launcher tile) replacing the generic Carbon tools glyph</td>
+</tr>
+<tr>
+<td>13</td>
+<td>Rollout</td>
+<td>Phased + feature-flagged, additive per phase, validation gate between phases (5-second status test; live-verify, not just green tests)</td>
+</tr>
+</tbody>
+</table>
+<h2 id="architecture">Architecture</h2>
+<ul>
+<li><strong>Compact mode</strong> (default, Win10-Start-sized window): the Command Watchfloor —<br>
+  one always-focused command line over ~5 ambient status rows projected from<br>
+<code>FrontDoorData::read</code> (842) via <code>mod project</code> (969-1092). Cache-first +<br>
+  bounded <code>APPS_*_TIMEOUT</code> + the <code>responded</code> mesh-down flag + generation-guarded<br>
+  Copilot streaming <strong>below</strong> the instant local hits — latency-masked by<br>
+  construction, no Bus read on the hot path.</li>
+<li><strong>Expand mode</strong> (full screen via the expand arrow → real resize): the familiar<br>
+  two-pane <strong>rail + tile grid</strong>, refined — the <em>single universal sidebar</em> (the<br>
+  Front Door rail's Pinned/Surfaces fold into <code>sidebar.rs</code>), the tile grid kept<br>
+  but <strong>fixed</strong> (real icons, the loading-skeleton no longer blanks static<br>
+  launcher tiles), plus a "what changed" activity rail driven by the peers<br>
+  directory-changed push + the 15s <code>poll_subscription</code> (3246).</li>
+<li><strong>Shared spine</strong> (both modes): the unified verb-aware relevance ladder (merging<br>
+<code>score_match</code> + <code>fuzzy_score</code>, seeded from the existing score tests 9102-9169),<br>
+  one catalog, one pin store (<code>action/apps/favorites</code>), the <code>CompactExpand</code><br>
+  window-size enum augmenting <code>Mode</code> (373), and whole-home keyboard nav.</li>
+</ul>
+<h2 id="nav-taxonomy-folded-in-scope-first-hybrid">Nav taxonomy (folded in — scope-first hybrid)</h2>
+<p>Blast-radius ordering with two functional cross-cuts kept whole (Monitoring,<br>
+System). Sub-group headers added to <code>model.rs</code> (the model has none today).</p>
+<pre><code>Overview      Home  (+ operator-pinnable &quot;most used&quot; strip)
+This Node     ▸ Hardware &amp; Desktop   ▸ Network
+Mesh          ▸ Fabric  ▸ Shared Resources  ▸ Services  ▸ Local Network  ▸ Join the Mesh
+Fleet         ▸ Roster  ▸ Orchestration  ▸ Node Templates
+Datacenter    New Virtual Machine · Datacenter        (highest blast radius, last)
+Monitoring    (unified)
+System        ▸ Configuration  ▸ Maintenance  ▸ Preferences &amp; Help
+</code></pre>
+<p>Plain-language renames (selection): <code>OTHER NODES→Fleet</code>, <code>MESH: PROVISIONING→
+Mesh ▸ Join the Mesh</code>, <code>MESH: VIRTUAL WORKLOADS→dissolved (Fleet ▸ Node
+Templates + Datacenter)</code>, <code>Mesh Services→Mesh Connection</code>, <code>New Mesh→Create a
+Mesh</code>, <code>Mesh Pending→Join Requests</code>, <code>Mesh Federation→Linked Meshes</code>, <code>Mesh
+Storage→Shared Storage</code>, <code>All Services→Service Directory</code>, <code>SIP Gateway→Voice
+Gateway</code>, <code>VM Spawner→New Virtual Machine</code>, <code>Config→Apply Configuration</code>,<br>
+<code>Health→Health Check</code>, <code>Resources→Resource Usage</code>. Rule (from the verb lens):<br>
+<strong>kill "provisioning" as a label</strong> — enroll / create / run-a-VM are different<br>
+verbs.</p>
+<h2 id="phased-migration-no-workflow-breaks">Phased migration (no workflow breaks)</h2>
+<ul>
+<li><strong>Phase 0</strong> (no behavior change): land the unified ladder + parser behind a<br>
+  feature flag; existing <code>view()</code> (4337), the 4 hardcoded tiles, both ladders<br>
+  stay live.</li>
+<li><strong>Phase 1</strong>: add the command line + ambient status rows as the Compact right<br>
+  pane, reusing <code>FrontDoorData</code>; keep the existing grid reachable.</li>
+<li><strong>Phase 2</strong>: promote keyboard nav across the home (additive, no removals).</li>
+<li><strong>Phase 3</strong>: make favorites/groups the single pin store, surfaced as frecency<br>
+  top candidates; keep the static rail in parallel, A/B against regulars' deck.</li>
+<li><strong>Phase 4</strong>: the <code>CompactExpand</code> window-size enum + wire the expand arrow to a<br>
+  real resize; retire the in-window <code>mode_toggle</code>.</li>
+<li><strong>Phase 5</strong>: fold the Front Door rail into the one universal sidebar; apply the<br>
+  nav taxonomy + sub-group headers; ship zebra striping + the subtle density<br>
+  pass + the new icon. (Tile grid stays — Expand is the familiar rail+grid.)</li>
+</ul>
+<h2 id="acceptance-runtime-observable">Acceptance (runtime-observable)</h2>
+<ul>
+<li>One search input and one relevance ladder serve both modes (the 3 inputs / 2<br>
+  ladders are gone); unit-tested ladder reproduces the seeded score tests.</li>
+<li>The expand arrow performs a real window resize between a compact and a<br>
+  full-screen size (not an in-window swap); state survives reopen.</li>
+<li>Up/Down/Enter/Esc/Tab/Ctrl+1..5 drive the home with the launcher closed.</li>
+<li>Compact never reads the Bus synchronously on keypress (cache-first; ~120ms<br>
+  debounced async preview); mesh-down shows the <code>responded=false</code> state, not a<br>
+  hang.</li>
+<li>The left nav renders one universal sidebar (no second in-content rail) with the<br>
+  scope-first sections + sub-group headers, plain-language labels, no SHOUTING.</li>
+<li>Tiles show real icons; the loading skeleton never blanks a static launcher<br>
+  tile; lists render zebra-striped via the shared helper.</li>
+<li><code>cargo test -p mde-workbench</code> green; renders through <code>mde-theme</code> Carbon tokens<br>
+  (§4); farm-built.</li>
+</ul>
+<h2 id="out-of-scope-do-not-build-yet">Out of scope (do NOT build yet)</h2>
+<p>The full 2D watchfloor canvas-cursor board; inline destructive verbs (kill/<br>
+uninstall) in the fast keyboard flow until a confirm/undo gate exists; any<br>
+AI/Copilot in the hot path beyond the existing below-the-fold streaming card;<br>
+Cosmic-panel-hosted dropdown chrome until the window-size state machine is<br>
+proven; the orthogonal paradigms (Spatial Mesh Map, Radial/HUD,<br>
+Conversational-first, Notebook/Runbook, Tiling wall).</p>
+<h2 id="first-tickets-lift-to-docsworklistmd-as-ctrlsurf">First tickets (lift to <code>docs/WORKLIST.md</code> as <code>### CTRLSURF</code>)</h2>
+<ul>
+<li><strong>CTRLSURF-1</strong> — unified verb-aware relevance ladder as a standalone unit-tested<br>
+  module (merge <code>score_match</code> + <code>fuzzy_score</code>, seed from tests 9102-9169).</li>
+<li><strong>CTRLSURF-2</strong> — the Compact popup: one command line + ~5 ambient status rows<br>
+  from <code>FrontDoorData</code>/<code>mod project</code>, cache-first, async-preview, never a sync<br>
+  Bus read.</li>
+<li><strong>CTRLSURF-3</strong> — promote <code>launcher_key_subscription</code> to the whole home.</li>
+<li><strong>CTRLSURF-4</strong> — the Expand "what changed" activity rail (peers-directory push +<br>
+  15s poll).</li>
+<li><strong>CTRLSURF-5</strong> — <code>CompactExpand</code> window-size enum + expand-arrow real resize.</li>
+<li><strong>CTRLSURF-6</strong> — one universal sidebar (fold the Front Door rail in) + the nav<br>
+  taxonomy + sub-group headers + plain-language relabel.</li>
+<li><strong>CTRLSURF-7</strong> — shared <code>striped_list</code> (zebra) helper + route list/table panels.</li>
+<li><strong>CTRLSURF-8</strong> — subtle density pass (drop triple titles, flex fixed-height<br>
+  output boxes) + the new Workbench icon.</li>
+</ul>
+<h2 id="source">Source</h2>
+<p>10-paradigm investigation/matrix/roadmap: workflow <code>wf_13ac8b02</code> (transcript in<br>
+the session subagents dir). Nav taxonomy: <code>wf_f45a892b</code>. Both are captured here;<br>
+the full agent outputs remain in the task output files.</p>

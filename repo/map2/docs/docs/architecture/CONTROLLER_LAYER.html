@@ -1,0 +1,465 @@
+<h1 id="map2-controller-mapping-device-pack-subsystem-architecture">MAP2 Controller / Mapping / Device-Pack Subsystem — Architecture</h1>
+<p><strong>Status:</strong> Authoritative · <strong>Worklist anchor:</strong> <code>T2459</code> (T800-equivalent epic) · <strong>First written:</strong> 2026-04-26</p>
+<p>This document is the locked-decisions reference for MAP2's controller, mapping, and device-pack subsystem. It is written so that any contributor — pack author, JUCE engineer, frontend engineer, or future maintainer — can ship a vendor pack or extend the engine API without re-litigating architectural questions.</p>
+<hr>
+<h2 id="1-charter">1. Charter</h2>
+<p>The subsystem is the platform's single home for:</p>
+<ol>
+<li><strong>Device profiles</strong> — capability descriptors for every supported audio interface, MIDI controller, HID device, and bulk USB device.</li>
+<li><strong>Mapping execution</strong> — runtime that translates hardware events (MIDI, HID, bulk) into MAP2 audio-engine actions, using either declarative YAML rows or QuickJS scripts.</li>
+<li><strong>GUI authoring</strong> — Carbon node-graph editor as the primary mapping authoring surface, with hand-written QuickJS as an explicit escape hatch.</li>
+<li><strong>Mixxx interoperability</strong> — bidirectional XML/JS round-trip with upstream Mixxx mapping format, plus a full mirror of upstream <code>mixxx/res/controllers/</code> shipped under <code>device-packs/_mixx-imports/</code>.</li>
+<li><strong>Vendor-range coverage</strong> — packs for the EDIROL UA range, Hotone product range, and a clear path to onboarding any manufacturer's product line as a YAML+TSX pack.</li>
+<li><strong>Latency measurement</strong> — <code>scripts/measure_loopback_ir.py</code> (numpy chirp + cross-correlation) replacing <code>jack_iodelay</code>, wired to a "Measure latency" button on every device panel.</li>
+</ol>
+<p>The subsystem does <strong>not</strong> own:</p>
+<ul>
+<li>The audio engine's processing graph (<code>Map2AudioEngine</code>, chains, routing, plugins) — those remain in <code>juce-engine/Source/</code>.</li>
+<li>The snapshot/preset system — <code>app/services/snapshot/</code> continues to own recallable rig state.</li>
+<li>The MIDI Hub event-list service — <code>app/services/midi_hub/</code> continues to own cluster MIDI distribution. The controller subsystem is upstream of the hub: it surfaces hardware events that <em>can</em> feed the hub, but it's the operator's choice (per binding) whether a given hardware event goes to the engine, to the hub, or both.</li>
+</ul>
+<hr>
+<h2 id="2-pattern-reference-mixxx-srccontrollers">2. Pattern reference: Mixxx <code>src/controllers/</code></h2>
+<p>The Mixxx project (https://github.com/mixxxdj/mixxx, GPLv2-or-later) has spent ~15 years building exactly the controller / mapping / preset architecture MAP2 needs. The patterns below are adopted as architectural inspiration and rewritten in MAP2's own stack. <strong>No Mixxx C++ source is copied.</strong> The Mixxx mapping-file corpus (<code>res/controllers/</code>) <em>is</em> imported, in a clearly-labeled directory with full attribution and license preservation — see Section 8.</p>
+<h3 id="21-adopted-patterns">2.1 Adopted patterns</h3>
+<table>
+<thead>
+<tr>
+<th>Mixxx pattern</th>
+<th>MAP2 equivalent</th>
+<th>MAP2 location</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Abstract <code>Controller</code> base (<code>src/controllers/controller.h:30</code>)</td>
+<td><code>Map2Controller</code> (JUCE <code>ChangeBroadcaster</code>, no QObject)</td>
+<td><code>juce-engine/Source/Controllers/Map2Controller.{h,cpp}</code></td>
+</tr>
+<tr>
+<td><code>MidiController</code> / <code>HidController</code> / <code>BulkController</code> subclasses</td>
+<td><code>Map2MidiController</code>, <code>Map2HidController</code>, <code>Map2BulkController</code></td>
+<td><code>juce-engine/Source/Controllers/{Midi,Hid,Bulk}/</code></td>
+</tr>
+<tr>
+<td>Per-protocol <code>ControllerEnumerator</code></td>
+<td>One enumerator per backend</td>
+<td><code>juce-engine/Source/Controllers/Enumerators/</code></td>
+</tr>
+<tr>
+<td><code>ControllerScriptEngineLegacy</code> + <code>engine.*</code> injected globals (<code>controllerscriptenginelegacy.cpp:340-347</code>)</td>
+<td><code>Map2ScriptEngine</code> with <strong>QuickJS</strong></td>
+<td><code>juce-engine/Source/ControllerHost/QuickJSEngine.{h,cpp}</code></td>
+</tr>
+<tr>
+<td><code>ControllerScriptInterfaceLegacy</code> Q_INVOKABLE API (<code>controllerscriptinterfacelegacy.h:58-99</code>)</td>
+<td><code>EngineApiBindings</code> C++ class</td>
+<td><code>juce-engine/Source/ControllerHost/EngineApiBindings.{h,cpp}</code></td>
+</tr>
+<tr>
+<td><code>LegacyControllerMappingFileHandler</code> (XML reader, 683 lines)</td>
+<td><code>MappingFileHandler</code> (Python YAML) + <code>MixxxXmlReader</code> (C++)</td>
+<td><code>app/services/controllers/mapping_file_handler.py</code> + <code>juce-engine/Source/ControllerHost/MixxxXmlReader.{h,cpp}</code></td>
+</tr>
+<tr>
+<td><code>res/controllers/&lt;vendor&gt;-&lt;model&gt;.midi.xml</code> library</td>
+<td><code>device-packs/&lt;vendor&gt;/profiles/&lt;model&gt;.{audio,midi,hid}.yaml</code> + <code>&lt;model&gt;-scripts.js</code></td>
+<td><code>device-packs/</code> (top-level)</td>
+</tr>
+<tr>
+<td><code>dlgcontrollerlearning.{cpp,ui}</code> learn wizard (549 lines)</td>
+<td><code>&lt;MidiLearnWizard/&gt;</code> Carbon component on <code>/devices/&lt;id&gt;/learn</code></td>
+<td><code>web/src/app/components/Devices/MidiLearnWizard/</code></td>
+</tr>
+<tr>
+<td><code>learningutils.cpp</code> heuristic classifier (325 lines)</td>
+<td><code>learning_utils.py</code></td>
+<td><code>app/services/controllers/learning_utils.py</code></td>
+</tr>
+<tr>
+<td><code>common-hid-packet-parser.js</code> (2243 lines, GPLv2)</td>
+<td>Imported verbatim under <code>_mixx-imports/_runtime/</code> AND a MAP2-authored AGPLv3 rewrite at <code>device-packs/_runtime/common-hid-parser.js</code> for native packs</td>
+<td>both</td>
+</tr>
+<tr>
+<td><code>midi-components-0.0.js</code> (Button/Deck/Component framework, GPLv2)</td>
+<td>Imported verbatim under <code>_mixx-imports/_runtime/</code> AND a MAP2-authored AGPLv3 rewrite at <code>device-packs/_runtime/map2-components.js</code> for native packs</td>
+<td>both</td>
+</tr>
+<tr>
+<td>Capability descriptor (Mixxx has none — implicit in JS)</td>
+<td><strong>MAP2 invents this.</strong> YAML schema at <code>device-packs/_schema/audio-profile.schema.yaml</code> and friends</td>
+<td><code>device-packs/_schema/</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="22-patterns-explicitly-not-adopted">2.2 Patterns explicitly <strong>not</strong> adopted</h3>
+<ul>
+<li><strong>QML controller screens</strong> (Mixxx's Traktor S4 MK3-style onboard screens). Out of scope for v1; would require Qt or a JUCE-rendered-to-USB-display layer. Vendors with onboard screens get a vendor-override TSX component instead, rendering on the host computer.</li>
+<li><strong>Mixxx legacy XML schema as the sole authoring format.</strong> MAP2 uses YAML for native packs (more readable, schema-validates with jsonschema, comments survive). Mixxx XML is fully supported as an <em>import/export</em> format; it is not the canonical authoring path on MAP2.</li>
+<li><strong>Mixxx's <code>[ChannelN]</code> deck model.</strong> MAP2 has chains, not decks. The bridge layer (Section 6.4) maps Mixxx ControlObject names (<code>[Channel1].volume</code>) to MAP2 engine targets (<code>audio.chain.1.volume</code>). Mixxx mappings expecting deck features MAP2 doesn't have (scratch on a beatgrid, AutoDJ, beatsync) fail soft per binding.</li>
+</ul>
+<hr>
+<h2 id="3-process-model">3. Process model</h2>
+<h3 id="31-two-processes">3.1 Two processes</h3>
+<p>The audio engine and the mapping-script runtime are <strong>separate processes</strong>:</p>
+<pre><code>┌─────────────────────────────────────────────────────────────────────────────┐
+│                          map2-backend.service                                │
+│                          (Python, FastAPI, port 8080)                        │
+│                                                                              │
+│  ┌──────────────────────────────────────────────────────────────────────┐  │
+│  │ app/services/controller_host_service.py                              │  │
+│  │ supervises both child processes; exposes /api/devices,               │  │
+│  │ /api/devices/&lt;id&gt;/profile, /api/devices/&lt;id&gt;/measure-latency, ...    │  │
+│  └────────┬──────────────────────────────────────────┬──────────────────┘  │
+│           │ Unix socket                              │ Existing JUCE bridge│
+│           │ /run/map2/controller-host.sock           │                     │
+└───────────┼─────────────────────────────────────────┼─────────────────────┘
+            │                                          │
+            ▼                                          ▼
+┌──────────────────────────────────┐    ┌──────────────────────────────────┐
+│  map2-controller-host (NEW)      │    │  juce-engine binary               │
+│  juce-engine/build/              │    │  juce-engine/build/               │
+│  map2-controller-host            │    │  map2_juce_engine                 │
+│                                  │    │                                   │
+│  - QuickJS embedded              │    │  - Audio thread (CPUs 4,5)        │
+│  - Map2HidController             │    │  - Map2MidiController             │
+│  - Map2BulkController            │    │  - Fast-path MIDI bindings        │
+│  - Mapping JS execution          │    │  - Plugin host                    │
+│  - common-hid-parser.js          │    │  - Engine API surface             │
+│                                  │    │                                   │
+│  CPUs 0-3                        │    │  Audio: CPUs 4,5                  │
+│  Heap: 256 MB max                │    │  Other: CPUs 0-3                  │
+└──────────────────────────────────┘    └──────────────────────────────────┘
+</code></pre>
+<h3 id="32-crash-isolation-budget">3.2 Crash isolation budget</h3>
+<p>A buggy mapping JS can do three bad things; this architecture stops them at the process boundary:</p>
+<table>
+<thead>
+<tr>
+<th>Failure mode</th>
+<th>Behavior</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Infinite loop in JS</td>
+<td>Hangs <code>controller-host</code> only. Audio engine keeps audio running. Supervisor kills + restarts within 5 s.</td>
+</tr>
+<tr>
+<td><code>null</code> deref in QuickJS C bindings</td>
+<td><code>controller-host</code> crash. Audio uninterrupted. Supervisor restarts.</td>
+</tr>
+<tr>
+<td>JS allocates 2 GB</td>
+<td><code>controller-host</code> OOM. Supervisor restarts. Audio fine.</td>
+</tr>
+<tr>
+<td>JS spams <code>engine.setValue</code> 1M/s</td>
+<td>Backend's IPC layer rate-limits; <code>controller-host</code> stalls; engine never sees the storm.</td>
+</tr>
+<tr>
+<td>Bad YAML in a pack</td>
+<td>Pack-level isolation. <code>ProfileRegistry.load_packs()</code> logs and skips the broken pack. Backend boots without that pack. Other packs unaffected.</td>
+</tr>
+<tr>
+<td>QuickJS source has a parse error</td>
+<td>Mapping fails to load. Other mappings on same controller unaffected.</td>
+</tr>
+</tbody>
+</table>
+<p>The last row is the operationally important one: <strong>a broken vendor pack must never block backend boot.</strong> This is a hard requirement, mirroring CLAUDE.md's "AVB Install Defaults Drift" gotcha.</p>
+<h3 id="33-fast-path-c-exemption">3.3 Fast-path C++ exemption</h3>
+<p>Some control paths need sub-millisecond response — a guitarist's footswitch tapping tempo, a momentary effect bypass during a run. The architecture supports this via per-control opt-in:</p>
+<pre><code class="language-yaml"># device-packs/edirol-ua/profiles/ua-1000.midi.yaml
+controls:
+  - { status: 0xB0, midino: 64, action: bypass, target: audio.chain.1.bypass, fast_path: true }
+</code></pre>
+<p>A <code>fast_path: true</code> control is wired in C++ inside <code>Map2MidiController::dispatch()</code> directly to the engine target, bypassing the IPC round-trip and QuickJS execution. The path is <strong>explicit per-control opt-in only</strong> — arbitrary JS cannot be promoted to fast path. This keeps the audio engine's binary free of QuickJS while still meeting tight latency budgets where they matter.</p>
+<hr>
+<h2 id="4-vendor-pack-format">4. Vendor-pack format</h2>
+<h3 id="41-directory-layout">4.1 Directory layout</h3>
+<pre><code>device-packs/
+├── README.md                         operator + pack-author guide
+├── SCHEMA.md                         schema reference, examples
+├── _runtime/                         shared JS libraries (MAP2-authored, AGPLv3)
+│   ├── map2-components.js
+│   └── common-hid-parser.js
+├── _schema/                          JSON Schema files (Draft-07)
+│   ├── pack.schema.yaml
+│   ├── audio-profile.schema.yaml
+│   ├── midi-profile.schema.yaml
+│   └── hid-profile.schema.yaml
+├── _mixx-imports/                    GPLv2-or-later imports from upstream Mixxx
+│   ├── LICENSE.MIXX                  upstream license text + author credits
+│   ├── MANIFEST.yaml                 upstream commit hash + import date
+│   ├── res/controllers/              full mirror of mixxx/res/controllers/
+│   │   ├── Pioneer-DDJ-SX.midi.xml   &lt;-- read-only (Mixxx-authored)
+│   │   ├── Pioneer-DDJ-SX.midi.xml.MAP2.yaml   &lt;-- MAP2 sidecar, MAP2-mutable
+│   │   ├── Pioneer-DDJ-SX-scripts.js
+│   │   ├── ...
+│   │   └── (~290 files total)
+│   └── _runtime/                     GPLv2 versions of common-hid-packet-parser.js etc.
+├── _tests/
+│   └── fixture-pack/                 synthetic pack used by validation tests
+├── edirol-ua/                        vendor pack
+│   ├── pack.yaml                     vendor identity, family rules, shared metadata
+│   ├── shared/
+│   │   ├── identifier_rules.yaml     VID 0x0582, PID range, ALSA card-name regex
+│   │   ├── images/                   logo, family branding
+│   │   └── overrides/
+│   │       └── EdirolRBusPanel.tsx   shared override for any UA with R-BUS
+│   ├── profiles/
+│   │   ├── ua-25.audio.yaml
+│   │   ├── ua-25.midi.yaml
+│   │   ├── ua-101.audio.yaml
+│   │   ├── ua-1000.audio.yaml
+│   │   ├── ua-1000.midi.yaml
+│   │   └── ...                       (UA-25EX, UA-700, UA-1010)
+│   ├── scripts/
+│   │   └── ua-1000-scripts.js
+│   └── overrides/
+│       └── UA1000RBusRouter.tsx
+└── hotone/
+    ├── pack.yaml
+    ├── profiles/
+    │   ├── jogg.audio.yaml
+    │   ├── jogg.midi.yaml
+    │   └── ...                       (Ampero One, Ampero II Stage, Ampero Mini, Soul Press II)
+    ├── scripts/
+    │   └── jogg-scripts.js
+    └── overrides/
+        └── HotoneJoggExtras.tsx
+</code></pre>
+<h3 id="42-schema-excerpt-full-reference-in-device-packsschemamd">4.2 Schema (excerpt — full reference in <code>device-packs/SCHEMA.md</code>)</h3>
+<pre><code class="language-yaml"># device-packs/edirol-ua/profiles/ua-1000.audio.yaml
+schema_version: 1
+identity:
+  manufacturer: Edirol (Roland)
+  model: UA-1000
+  family: Edirol UA series
+  hardware_id: usb:0582:00ed
+  alsa_card_regex: '^UA1000\b'
+ports:
+  - id: aux0
+    kind: analog
+    direction: bidirectional
+    count: 1
+    sample_rates: [44100, 48000, 88200, 96000]
+    bit_depths: [24]
+    connectors: [trs_quarter_inch]
+    jack_node_pattern: 'EDIROL UA-1000 Pro'
+  # ... AUX1-AUX9 ...
+  - id: rbus_in
+    kind: digital
+    direction: input
+    count: 8
+    connectors: [rbus_db25]
+mixer_surfaces:
+  - id: front_panel_monitor
+    kind: hardware
+    description: 'Front-panel monitor mix; controlled physically, not via software.'
+on_device_dsp: []   # UA-1000 has no internal DSP processors
+control_surface:
+  - id: midi_din
+    kind: midi_din
+    direction: bidirectional
+    alsa_client_pattern: 'UA-1000 MIDI'
+routing_topology:
+  default_matrix: identity_10x10
+  allowed_routes: [identity, fan_out, monitor_send]
+loopback_ports:
+  playback: 'EDIROL UA-1000 Pro:playback_AUX0'
+  capture: 'EDIROL UA-1000 Pro:capture_AUX0'
+use_case_presets:
+  - id: 8ch_studio_recording
+    name: '8-channel studio recording'
+    ports_used: [aux0, aux1, aux2, aux3, aux4, aux5, aux6, aux7]
+    routing: identity
+metadata:
+  product_image_urls:
+    - 'https://www.roland.com/us/products/ua-1000/images/ua-1000_front.jpg'
+  datasheet_url: 'https://static.roland.com/assets/media/pdf/UA-1000_OM.pdf'
+  manual_url: 'https://www.roland.com/us/support/by_product/ua-1000/owners_manuals/'
+  vendor_support_url: 'https://www.roland.com/us/support/by_product/ua-1000/'
+</code></pre>
+<h3 id="43-vendor-override-tsx">4.3 Vendor-override TSX</h3>
+<p>A vendor pack may ship optional React components at <code>&lt;pack&gt;/overrides/&lt;Component&gt;.tsx</code>. They are lazy-imported by <code>&lt;DeviceProfilePanel/&gt;</code> and composed into the auto-rendered scaffold. Override components are subject to MAP2's Carbon conformance review (<code>docs/design/CARBON_CONTRIBUTION_REVIEW_CHECKLIST.md</code>); <code>npm --prefix web run build</code> covers them.</p>
+<hr>
+<h2 id="5-ipc-contract-backend-controller-host">5. IPC contract — backend ↔ controller-host</h2>
+<h3 id="51-transport">5.1 Transport</h3>
+<p>Unix-domain socket at <code>/run/map2/controller-host.sock</code>. Length-prefixed JSON frames (4-byte big-endian length, then UTF-8 JSON payload). Same primitive as the existing JUCE engine bridge — reused, not reinvented.</p>
+<h3 id="52-message-types">5.2 Message types</h3>
+<p><strong>Inbound (backend → host):</strong></p>
+<table>
+<thead>
+<tr>
+<th>Type</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>ScriptLoadRequest</code></td>
+<td>Load a mapping script + YAML descriptor for a controller</td>
+</tr>
+<tr>
+<td><code>MappingActivate</code></td>
+<td>Set the active mapping for a connected controller</td>
+</tr>
+<tr>
+<td><code>MidiSendRequest</code></td>
+<td>Send a MIDI message out via a controller (LED feedback, etc.)</td>
+</tr>
+<tr>
+<td><code>Shutdown</code></td>
+<td>Graceful shutdown</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Outbound (host → backend):</strong></p>
+<table>
+<thead>
+<tr>
+<th>Type</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>EngineCommand</code></td>
+<td>A JS <code>engine.setValue(...)</code> call to forward to the audio engine</td>
+</tr>
+<tr>
+<td><code>ControllerEvent</code></td>
+<td>A raw MIDI/HID event seen on a controller (used by the learn wizard)</td>
+</tr>
+<tr>
+<td><code>LogEvent</code></td>
+<td>A JS <code>engine.log(...)</code> line</td>
+</tr>
+<tr>
+<td><code>ScriptError</code></td>
+<td>A QuickJS exception caught in a mapping; includes file, line, stack</td>
+</tr>
+</tbody>
+</table>
+<h3 id="53-schema-sync">5.3 Schema sync</h3>
+<p>Python <code>TypedDict</code>s in <code>app/schemas/controller_host.py</code> and matching C++ <code>struct</code>s in <code>juce-engine/Source/ControllerHost/IpcMessages.h</code>. CI test <code>tests/test_controller_host_ipc_schema.py</code> parses both and fails if any field drifts. Mirrors the existing JUCE-engine schema-sync test.</p>
+<hr>
+<h2 id="6-mixxx-interoperability">6. Mixxx interoperability</h2>
+<h3 id="61-license-compatibility">6.1 License compatibility</h3>
+<p>MAP2 is <strong>AGPL-3.0-only</strong> (per <code>LICENSE</code> at repo root). Mixxx is <strong>GPLv2-or-later</strong>. The "or later" clause in Mixxx's license lets us treat upstream files as GPLv3, and GPLv3 is upward-compatible with AGPLv3.</p>
+<p><strong>The combined work complies.</strong> Mixxx imports go under <code>device-packs/_mixx-imports/</code> with:</p>
+<ol>
+<li>Upstream Mixxx copyright headers preserved verbatim in every file.</li>
+<li><code>device-packs/_mixx-imports/LICENSE.MIXX</code> reproducing GPLv2-or-later license text + Mixxx authorship credits.</li>
+<li><code>device-packs/_mixx-imports/MANIFEST.yaml</code> recording the upstream commit hash + import date.</li>
+<li>Root <code>LICENSE</code> updated with a one-line note that part of the work is third-party-sourced under GPLv2-or-later.</li>
+<li>CI test <code>tests/test_mixxx_imports_immutable.py</code> verifying no Mixxx-attributed file has been edited (only the sidecar <code>&lt;file&gt;.MAP2.yaml</code> files are MAP2-mutable).</li>
+</ol>
+<p>The license posture is non-negotiable. There is no "bypass" mode. The path above is the legitimate, audit-survivable, downstream-distributable path that gives MAP2 the entire 290-file Mixxx corpus.</p>
+<h3 id="62-import-mixxx-xmljs-map2">6.2 Import (Mixxx XML/JS → MAP2)</h3>
+<p><code>MixxxXmlReader</code> (C++, <code>juce-engine/Source/ControllerHost/MixxxXmlReader.{h,cpp}</code>, pugixml-backed) parses the upstream <code>&lt;info&gt;</code>, <code>&lt;controller&gt;</code>, <code>&lt;scriptfiles&gt;</code>, <code>&lt;controls&gt;</code>, <code>&lt;outputs&gt;</code> schema verbatim. Output is a <code>MappingDescriptor</code> that is identical in shape to what the YAML reader produces — both feed the same downstream pipeline.</p>
+<h3 id="63-export-map2-mixxx-xmljs">6.3 Export (MAP2 → Mixxx XML/JS)</h3>
+<p><code>mixxx_xml_writer.py</code> (<code>app/services/controllers/mixxx_xml_writer.py</code>) serializes a <code>MappingDescriptor</code> to upstream-compatible XML + an emitted <code>&lt;model&gt;-scripts.js</code>. The <code>&lt;MappingNodeGraphEditor/&gt;</code> GUI consumes this for the "Export to Mixxx format" action.</p>
+<h3 id="64-bridge-mixxx-controlobject-map2-engine-target">6.4 Bridge — Mixxx ControlObject → MAP2 engine target</h3>
+<p>Mixxx mappings refer to controls by ControlObject name: <code>[Channel1].volume</code>, <code>[EffectRack1_EffectUnit1_Effect1].parameter1</code>. MAP2 has no decks or effect racks in the Mixxx sense. The bridge layer translates:</p>
+<pre><code class="language-python"># app/services/controllers/mixxx_control_object_bridge.py
+WELL_KNOWN: dict[tuple[str, str], str] = {
+    ('[Channel1]', 'volume'): 'audio.chain.1.volume',
+    ('[Channel1]', 'pfl'):    'audio.chain.1.solo',
+    ('[Master]',   'volume'): 'audio.master.volume',
+    # ... ~150 well-known mappings ...
+}
+
+def resolve(group: str, key: str, alias_table: dict[str, str]) -&gt; str | None:
+    &quot;&quot;&quot;Returns a MAP2 engine target, or None if unmappable (binding fails soft).&quot;&quot;&quot;
+    if (group, key) in WELL_KNOWN:
+        return WELL_KNOWN[(group, key)]
+    if group in alias_table:
+        return f'{alias_table[group]}.{key}'
+    return None  # caller logs a warning and skips this binding
+</code></pre>
+<p>Per-pack alias tables live in <code>device-packs/_mixx-imports/res/controllers/&lt;file&gt;.MAP2.yaml</code>. When the operator imports a Mixxx mapping that uses <code>[Channel1]..[Channel4]</code>, the GUI prompts: "This Mixxx mapping expects 4 decks. Map them to which MAP2 chains?" The choices persist in the sidecar YAML.</p>
+<p>Bindings that touch unmapped Mixxx features (scratch, beatgrid, AutoDJ, sampler) <strong>fail soft</strong>: the binding is skipped at load time, a warning is logged. The hardware control still works for the bindings that <em>do</em> map. This is the right behavior — refusing to load any mapping that touches an unmapped feature would reject every interesting Mixxx mapping.</p>
+<h3 id="65-round-trip-test">6.5 Round-trip test</h3>
+<p><code>tests/test_mixxx_xml_round_trip.py</code> imports <code>Pioneer-CDJ-2000.midi.xml</code> (a simple Mixxx mapping), serializes it back with <code>mixxx_xml_writer</code>, re-parses the result, and asserts the in-memory <code>MappingDescriptor</code> is structurally equal to the first one. This is the contract: round-trip without lossy edits is a hard CI gate.</p>
+<hr>
+<h2 id="7-gui-mappingnodegrapheditor">7. GUI — <code>&lt;MappingNodeGraphEditor/&gt;</code></h2>
+<h3 id="71-authoring-model">7.1 Authoring model</h3>
+<p>Carbon node-graph editor on <code>/devices/&lt;id&gt;/mappings</code>, built on ReactFlow (already in MAP2's tech stack per <code>docs/CLAUDE.md</code>).</p>
+<ul>
+<li><strong>Left node column:</strong> MIDI/HID/bulk inputs from the connected controller (one node per <code>&lt;control&gt;</code> row in the YAML).</li>
+<li><strong>Right node column:</strong> MAP2 engine targets (one node per addressable parameter — <code>audio.chain.&lt;n&gt;.volume</code>, <code>audio.chain.&lt;n&gt;.bypass</code>, <code>audio.master.volume</code>, etc.).</li>
+<li><strong>Middle:</strong> drag-in logic nodes — latch, momentary, scaling, soft-takeover, mode-switch, encoder-acceleration, LED-output, multi-mode shift layer.</li>
+<li><strong>Imported Mixxx mappings:</strong> complex stateful JS lands as a single "Custom JS" passthrough node. Operators can refactor pieces out into the visual graph if they want, or leave it as JS forever.</li>
+</ul>
+<h3 id="72-persistence">7.2 Persistence</h3>
+<p>The graph serializes to <strong>both</strong> YAML+JS (for native packs) <strong>and</strong> Mixxx XML+JS (for export). Two emitters, one node-graph data model. This is the β1 round-trip contract.</p>
+<h3 id="73-js-escape-hatch">7.3 JS escape hatch</h3>
+<p>Any node in the graph may be a "Custom JS" node containing arbitrary QuickJS. JS nodes have inputs and outputs that connect to other graph nodes via well-defined types (number, boolean, MIDI message, HID report, void). Hand-writing JS is fully supported; the GUI is the <em>primary</em> authoring surface but not the <em>only</em> one.</p>
+<hr>
+<h2 id="8-build-deploy-integration">8. Build / deploy integration</h2>
+<h3 id="81-backend-startup">8.1 Backend startup</h3>
+<p><code>ProfileRegistry.load_packs()</code> walks <code>device-packs/</code> at backend startup. For each pack:</p>
+<ol>
+<li>Validate <code>pack.yaml</code> against <code>_schema/pack.schema.yaml</code>.</li>
+<li>For each <code>profiles/&lt;model&gt;.&lt;kind&gt;.yaml</code>, validate against the corresponding schema.</li>
+<li>For each <code>scripts/&lt;model&gt;-scripts.js</code>, parse with QuickJS to verify syntactic validity.</li>
+<li>For each <code>overrides/&lt;Component&gt;.tsx</code>, the file is compiled by Vite at frontend build time (no backend-side check needed).</li>
+<li><strong>Failure handling:</strong> any file that fails validation logs an error and the pack is marked <code>degraded</code> but <strong>the pack does not block backend boot</strong>. Other packs continue to load. The GUI surfaces a "Pack <name> degraded" indicator on the Devices page.</li>
+</ol>
+<h3 id="82-update-shorthand-claudemd-06">8.2 <code>update</code> shorthand (CLAUDE.md §0.6)</h3>
+<p>No changes. <code>npm --prefix web run build</code> already picks up YAML and TSX changes naturally. <code>python3 scripts/continuous_release.py --commit-message "..."</code> does the full release loop without any controller-subsystem-specific steps.</p>
+<h3 id="83-ci-gates-claudemd-08-definition-of-done">8.3 CI gates (CLAUDE.md §0.8 Definition of Done)</h3>
+<p>A T2459 commit is <strong>not Done</strong> until all of these pass:</p>
+<ol>
+<li><code>python3 -m pytest tests/test_device_packs_schema.py</code> — every shipped YAML validates.</li>
+<li><code>python3 -m pytest tests/test_controller_host_ipc_schema.py</code> — Python TypedDicts and C++ structs are field-aligned.</li>
+<li><code>python3 -m pytest tests/test_controller_host_quickjs.py</code> — QuickJS engine semantics covered.</li>
+<li><code>python3 -m pytest tests/test_map2_midi_controller.py</code> — synthesized-MIDI integration suite.</li>
+<li><code>python3 -m pytest tests/test_mixxx_mapping_load.py</code> — every file in <code>_mixx-imports/</code> parses without error.</li>
+<li><code>python3 -m pytest tests/test_controller_host_failure_injection.py</code> — IPC failure modes don't crash audio.</li>
+<li><code>npm --prefix web run typecheck</code> — including all override TSX files.</li>
+<li><code>npm --prefix web run build</code> — including all override TSX files; bundle hash changes when source changes.</li>
+<li><code>cmake --build juce-engine/build</code> — both <code>map2_juce_engine</code> and <code>map2-controller-host</code> link clean.</li>
+<li>Carbon conformance review on any new TSX per <code>docs/design/CARBON_CONTRIBUTION_REVIEW_CHECKLIST.md</code>.</li>
+</ol>
+<p>Beyond per-commit gates, every device-pack-touching commit also requires:</p>
+<ol start="11">
+<li><code>scripts/run_t2459_device_subsystem_hil_smoke.py</code> green on the bench (when bench access is available; gating CI with offline fixture-pack runs otherwise).</li>
+</ol>
+<h3 id="84-definition-of-done-specifically-for-the-epic">8.4 Definition of Done specifically for the epic</h3>
+<p>T2459 is closed only when:</p>
+<ul>
+<li>All 29 subtasks (T2459-A1 through T2459-F5) are <code>[✓] Done</code> with completion notes.</li>
+<li>UA-1000 panel renders, MIDI bridge controls a chain end-to-end, R-BUS override mounts, latency measurement shows physically plausible RTT.</li>
+<li>Hotone Jogg panel renders, onboard amp/cab override mounts, headphone use-case preset works, latency measurement reproduces ≈25 ms reading.</li>
+<li>Edirol UA range (6 SKU profiles) and Hotone product range (5 SKU profiles) ship validated.</li>
+<li>Mixxx import (~290 files) imported with attribution; CI mapping-load smoke green.</li>
+<li><code>&lt;MappingNodeGraphEditor/&gt;</code> round-trips Mixxx XML on at least 5 representative mappings.</li>
+<li>Path-c <code>scripts/measure_loopback_ir.py</code> exists and produces evidence.</li>
+</ul>
+<hr>
+<h2 id="9-open-questions-deferred-to-future-epics">9. Open questions (deferred to future epics)</h2>
+<p>These are intentionally <strong>not</strong> in T2459 scope. They are listed here so the architecture leaves room for them.</p>
+<ul>
+<li><strong>OSC controller protocol.</strong> Some pro audio gear (TouchOSC, Lemur, Reaper-style controllers) speaks OSC, not MIDI. Pattern would parallel <code>Map2MidiController</code>. Defer to a T-future-OSC epic.</li>
+<li><strong>Network MIDI (RTP-MIDI / IP-MIDI).</strong> Same story; same controller-host home; defer.</li>
+<li><strong>Onboard controller screens (Traktor S4 MK3 etc.).</strong> Mixxx renders QML to onboard USB displays. MAP2 would need either Qt or a JUCE-rendered-USB-display layer. Defer indefinitely.</li>
+<li><strong>Cluster-level controller routing.</strong> A controller plugged into one MAP2 node, driving a chain on a remote node. Pattern would route <code>EngineCommand</code> IPC through the existing cluster-proxy middleware. Defer.</li>
+</ul>
+<hr>
+<h2 id="10-cross-references">10. Cross-references</h2>
+<ul>
+<li><strong>Worklist:</strong> <code>docs/PROJECT_WORKLIST.md</code> T2459 epic + 29 subtasks.</li>
+<li><strong>Project rulebook:</strong> <code>docs/CLAUDE.md</code> (this doc cross-linked from "Critical System Rules").</li>
+<li><strong>Canonical Claude rulebook:</strong> <code>.gemini/instructions.md</code> (new "Device Packs" section added by T2459-A1).</li>
+<li><strong>Carbon conformance:</strong> <code>docs/design/CARBON_CONFORMANCE_STANDARD.md</code>, <code>docs/design/CARBON_CONTRIBUTION_REVIEW_CHECKLIST.md</code>.</li>
+<li><strong>Configuration authority:</strong> <code>docs/architecture/CONFIGURATION_AUTHORITY_MODEL.md</code> (controller-host config lives in <code>/etc/map2/controller-host.json</code> for host-scoped settings, <code>~/.map2/controller-aliases.yaml</code> for per-user Mixxx alias tables).</li>
+<li><strong>Bench evidence motivating path-c:</strong> <code>docs/fit-for-purpose-evidence/20260426/bench-execute-summary.md</code>, commit <code>1f079def</code>.</li>
+<li><strong>Memory:</strong> <code>/home/mm/.claude/projects/-home-mm-map2-audio/memory/project_t2459_controller_layer.md</code> (locked decisions snapshot).</li>
+</ul>
+<hr>
+<p><strong>End of document.</strong> Authoritative for T2459 implementation work. Edits go through the standard <code>update</code> shorthand and dual-push.</p>

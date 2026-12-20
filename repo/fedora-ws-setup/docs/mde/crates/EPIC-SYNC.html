@@ -1,0 +1,189 @@
+<h1 id="epic-sync-and-shared-store-s-series-write-back-to-airsonic-download-once-update-everywhere">EPIC: Sync and Shared Store (S-series): write back to Airsonic, download once, update everywhere</h1>
+<p>Opened <strong>2026-12-05</strong> from a 10-question interview with the owner. Build order set by the owner: audits (done), then the<br>
+type system + icons + status colours + Live TV guide +15%, then the Movies/TV/Music redesign; this epic follows the Podcasts and<br>
+Radio work already shipped and is built in the phases below.</p>
+<p><strong>Goal:</strong> everything the household does on any MDE-Leanback instance is recorded on the Airsonic server (and in one shared store<br>
+for what Airsonic cannot hold), and everything fetched from the web is fetched <strong>once</strong> and shared by every device.</p>
+<h2 id="1-decisions-owner-answers">1. Decisions (owner answers)</h2>
+<table>
+<thead>
+<tr>
+<th>Area</th>
+<th>Decision</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Listening data written back</td>
+<td>Scrobbles (play counts and history), now playing, stars (songs, albums, artists), star ratings 1-5; plus <strong>information about the track and artist saved back for future use where possible</strong></td>
+</tr>
+<tr>
+<td>Position and queue</td>
+<td>Resume positions as <strong>server bookmarks</strong>; the <strong>play queue</strong> (<code>savePlayQueue</code> / <code>getPlayQueue</code>); played/unplayed flags on podcast episodes; last-opened position in long lists</td>
+</tr>
+<tr>
+<td>Library edits from the TV</td>
+<td>Radio favourites as server stations; create and edit playlists; subscribe to podcasts on the server; <strong>delete played podcast episodes on the server</strong></td>
+</tr>
+<tr>
+<td>Generated playlists</td>
+<td>New playlists from <strong>cross-referencing listening habits and watch lists</strong></td>
+</tr>
+<tr>
+<td>YouTube and local first</td>
+<td>While a YouTube playlist plays, <strong>offer to create the same playlist from Airsonic music</strong>; <strong>cross-reference video and audio activity so local media is used first when available</strong>; save that activity or import the playlist from YouTube. A match above a strict threshold <strong>plays the local copy automatically and marks the YouTube item "in library"</strong>; close matches ask once; unmatched items play from YouTube</td>
+</tr>
+<tr>
+<td>Permission</td>
+<td><strong>Everything automatic.</strong> This replaces rule R-L6 ("writes are asked") of <code>mde-music/EPIC-LEANBACK-AUDIO.md</code> for these categories</td>
+</tr>
+<tr>
+<td>Where extra info lives</td>
+<td>A <strong>shared metadata store</strong> (bios, found art, chapters, lyrics, YouTube matches) <strong>plus tags for art and lyrics only</strong> (cover art and lyrics are also embedded in the audio files)</td>
+</tr>
+<tr>
+<td>Download once</td>
+<td>Artwork, logos, artist photos; podcast episodes; album tracks for offline play; metadata lookups (bios, chapters, lyrics, YouTube matches). <strong>Folded into the existing storage tasks, finished with them</strong> (W786 storage cap and auto-cleanup, W1027 offline albums, W1119 <code>/var/lib/mde-media</code>, W812 downloads not yet on the cap)</td>
+</tr>
+<tr>
+<td>Conflicts</td>
+<td><strong>Merge:</strong> furthest position wins, a star anywhere counts, played if played anywhere. Un-starring and "mark unplayed" are explicit actions and are propagated</td>
+</tr>
+<tr>
+<td>Timing</td>
+<td><strong>Immediately, with an offline outbox that retries</strong></td>
+</tr>
+<tr>
+<td>Profile</td>
+<td><strong>One shared household profile.</strong> <strong>Every MDE-Leanback instance on the network stays in sync with the others</strong> (the server is the hub)</td>
+</tr>
+</tbody>
+</table>
+<h2 id="2-rules">2. Rules</h2>
+<ul>
+<li><strong>R-S1 Outbox first.</strong> Every write is queued on disk before it is sent and removed only on success; a server that is down loses nothing.</li>
+<li><strong>R-S2 Merge, never overwrite.</strong> A sync never moves a position backwards, never removes a star, never clears a played flag unless the viewer asked.</li>
+<li><strong>R-S3 Fetch once.</strong> A lookup or download is keyed by what it is for (a stable id), done once, stored in the shared store, and reused.</li>
+<li><strong>R-S4 Deletes are guarded.</strong> Because writes are automatic, a server-side delete (played podcast episodes) happens only for an episode that is finished, not starred, and older than the retention period (default 7 days). The retention period is a setting.</li>
+<li><strong>R-S5 Honest limits.</strong> Airsonic's API has no free-form fields; anything it cannot hold goes to the shared store. Nothing is claimed as "saved to Airsonic" unless the server accepted it.</li>
+</ul>
+<h2 id="3-item-table">3. Item table</h2>
+<table>
+<thead>
+<tr>
+<th>ID</th>
+<th>Item</th>
+<th>Acceptance</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>S100</td>
+<td>Subsonic write API in <code>mde-music</code> backend: <code>scrobble</code> (now playing and submission), <code>star</code>/<code>unstar</code>, <code>setRating</code>, <code>createBookmark</code>/<code>getBookmarks</code>/<code>deleteBookmark</code>, <code>savePlayQueue</code>/<code>getPlayQueue</code></td>
+<td>Each call tested against the real server; errors returned, not swallowed</td>
+<td><strong>done 2026-12-05</strong>: <code>SubsonicBackend::{scrobble_at, set_rating, create_bookmark, bookmarks, delete_bookmark, save_play_queue, play_queue}</code> (star and un-star already existed); <code>cargo run -p mde-music --example sync_probe</code> runs them against the saved Airsonic and puts things back</td>
+</tr>
+<tr>
+<td>S101</td>
+<td>Outbox (<code>mde-media-core</code>): durable queue, retry with back-off, one worker, survives restart</td>
+<td>Kill the app mid-queue; nothing is lost or sent twice</td>
+<td><strong>done 2026-12-05</strong> (<code>mde-media-core::outbox</code>, unit-tested: on disk before returning, survives a restart, strict order, back-off, refused entries dropped, newer entry replaces an unsent one with the same key). Not yet connected to the apps</td>
+</tr>
+<tr>
+<td>S102</td>
+<td>Scrobbles and now playing from the set-top (tracks, podcast episodes, radio songs) at 30 s or half the length</td>
+<td>Plays appear in Airsonic "recently played"</td>
+<td><strong>partly done 2026-12-05</strong>: songs played from the Airsonic server send "now playing" at once and the play after 30 s (or half a short song) through the outbox (<code>sync.rs</code>, <code>HostMedia::sync_tick</code>). Radio songs and podcast episodes from publishers are not sent (they are not Airsonic items)</td>
+</tr>
+<tr>
+<td>S103</td>
+<td>Stars and ratings: Like key and 1-5 on the remote, shown on cards; existing stars shown</td>
+<td>Round trip with the web UI</td>
+<td><strong>partly done 2026-12-05</strong>: Yellow likes / un-likes the song playing and it reached the server and came back off (checked with <code>sync_probe --starred</code>); 1-5 ratings checked too: 4 on the TV showed as a 4-star rating on the server (then cleared)</td>
+</tr>
+<tr>
+<td>S104</td>
+<td>Resume sync: podcast and long-track positions as bookmarks; merge rule R-S2</td>
+<td>Stop on the TV, resume on another device at the same second</td>
+<td><strong>partly done</strong>: long songs (10 min+) save their place every 30 s through the outbox; reading it back to resume is built (2026-12-06): a long song (10 min+) that starts from the beginning seeks to the server's saved place if it is 30 s or more in and not within 30 s of the end (<code>resume_target</code>, unit-tested; not tried against a real long song and bookmark). Verified on the box: a queued bookmark was sent after a restart and showed on the server</td>
+</tr>
+<tr>
+<td>S105</td>
+<td>Play queue sync between instances</td>
+<td>A queue started on one instance continues on another</td>
+<td><strong>done 2026-12-05</strong> for the TV: the queue, the song on and the position are saved to the server every 30 s (and when a song starts); Music shows "Pick up where you left off" from the saved queue and OK carries on from there. Checked: after playing, <code>sync_probe --queue</code> shows the TV's 100-song queue at the right song and position; the card appeared and resumed the saved song. The desktop Music app does not read it yet</td>
+</tr>
+<tr>
+<td>S106</td>
+<td>Podcast state: played flags both ways; server-side download of each episode (<code>downloadPodcastEpisode</code>); play the server's copy; retention delete (R-S4)</td>
+<td>Episode downloaded once; second device does not touch the publisher</td>
+<td><strong>partly done 2026-12-06</strong>: guarded retention sweep every 6 h (see EPIC-CACHE; <code>sync_probe --retention-dry</code> read 33 episodes). Played flags (owner: shared store) are mirrored into the shared metadata store and merged from it (played anywhere counts, an explicit un-play wins; <code>merge_played</code>, tested); other devices only share them once that file is on a shared folder. Not yet: the download trigger from the TV, playing the server's copy</td>
+</tr>
+<tr>
+<td>S107</td>
+<td>Library edits from the TV: radio favourites as server stations (<code>createInternetRadioStation</code>), playlists (<code>createPlaylist</code>/<code>updatePlaylist</code>), podcast subscriptions (<code>createPodcastChannel</code>)</td>
+<td>Each change is visible in the Airsonic web UI</td>
+<td><strong>partly done 2026-12-06</strong>: Red on a radio station saves it as a server station (not for ones that already came from the server), and Red on an album/artist page saves it as a playlist ("<name> (MDE)"); both go through the outbox. Built; neither was sent to your server (no delete call to undo a test), so they are untried against it. Red on a podcast show (the shows row) subscribes your server to its feed (built; not sent to your server, since it would make the server download episodes). Not yet: editing a playlist</td>
+</tr>
+<tr>
+<td>S108</td>
+<td>Shared metadata store (one SQLite file served from the server host or shared folder) for bios, art found, chapters, lyrics, YouTube matches; all MDE apps read and write it</td>
+<td>A lookup done on one device is not repeated on another</td>
+<td><strong>partly done 2026-12-06</strong>: <code>mde-media-core::metastore</code> (SQLite, <code>(kind, key) -&gt; JSON</code>, expiry, remembered misses, <code>get_or_fetch</code>; tested incl. two connections on one file). Podcast chapters now use it (an episode is looked up once; checked on the box: the file was created and a lookup recorded). Bios, lyrics, artwork and YouTube matches do not yet, and it is not on a shared folder</td>
+</tr>
+<tr>
+<td>S109</td>
+<td>Embed cover art and lyrics into audio tags (art and lyrics only); safe write (temp file and rename; never on a file that is open or read-only)</td>
+<td><code>ffprobe</code> shows the art and lyrics; Airsonic rescans them</td>
+<td><strong>partly done 2026-12-06</strong> (owner: yes, with the off switch): <code>mde-media-core::tagwrite</code> adds art and lyrics only where the file has none, tags a copy then renames it over the original, skips read-only or just-changed files, and stops when the file <code>tag-writing-off</code> exists in the MDE data folder. Tested on a generated MP3. Not used by any app yet (the TV only streams and holds no files; the desktop Music app would call it)</td>
+</tr>
+<tr>
+<td>S110</td>
+<td>Shared artwork and logo cache across the TV, desktop Music and Video (one directory, one key scheme), under the storage cap</td>
+<td>One download per image across apps</td>
+<td><strong>partly done 2026-12-06</strong>: all three apps now use one folder, <code>~/.cache/mde/web-art</code> (<code>ImageCache::shared</code>), with the same key scheme, and still read each app's older folder (816 pictures on the TV box were found there, not re-fetched). Unit-tested; the TV box was checked to start and load pictures. The folder is kept within 600 MB at start-up, oldest pictures first (<code>ImageCache::trim</code>, unit-tested)</td>
+</tr>
+<tr>
+<td>S111</td>
+<td>YouTube to library matching: fuzzy artist+title+length; auto-play local above the threshold; mark "in library"; offer an Airsonic playlist from the YouTube one; import a YouTube playlist</td>
+<td>Playlist of 20 plays the local copy of those that match</td>
+<td><strong>partly done 2026-12-06</strong>: the matcher is built and tested (<code>mde-media-core::libmatch</code>: title, artist and length score; 0.90 and up plays local, 0.70 and up asks, under that plays YouTube; a length more than 10 s off never matches). Not yet connected to YouTube playback, the "in library" mark, or playlist import</td>
+</tr>
+<tr>
+<td>S112</td>
+<td>Generated playlists from listening habits and watch lists (cross-referenced across audio and video activity)</td>
+<td>Playlists appear on Home and in Airsonic with a plain "why" line</td>
+<td>todo</td>
+</tr>
+<tr>
+<td>S113</td>
+<td>Instance-to-instance sync: every MDE-Leanback on the network converges through the server (S100-S108)</td>
+<td>Two boxes show the same state within seconds</td>
+<td>todo</td>
+</tr>
+<tr>
+<td>S114</td>
+<td>Storage tasks finished with this epic: W786 cap and auto-cleanup, W1027 offline albums (badge, progress, limit), W812 downloads onto the cap, W1119 real Btrfs path</td>
+<td>The cap evicts the shared cache oldest-first</td>
+<td>todo</td>
+</tr>
+<tr>
+<td>S115</td>
+<td>Settings: write-back status (last sync, outbox size), retention period, "Guest, do not record" off by default</td>
+<td>Visible and correct</td>
+<td><strong>partly done 2026-12-05</strong>: Settings &gt; Storage shows "Sync with Airsonic" (the last thing it did; seen on screen 2026-12-06). Not yet: retention setting, guest switch</td>
+</tr>
+</tbody>
+</table>
+<h2 id="4-open-points-to-confirm-with-the-owner">4. Open points to confirm with the owner</h2>
+<ul>
+<li><strong>Deleting on the server is automatic</strong> (decision above), so R-S4 sets safe defaults (finished, not starred, 7 days). Say if the delay should be different or deletes should wait for a confirmation.</li>
+<li><strong>Writing tags into audio files (S109)</strong> changes the owner's files; only art and lyrics, and only by safe replace. A switch to turn it off is provided.</li>
+<li>The Airsonic login used is the shared <code>admin</code> account; a dedicated service account is safer for a TV.</li>
+</ul>
+<h2 id="5-notes-from-building-s100">5. Notes from building S100</h2>
+<ul>
+<li>The probe once overwrote the server's saved play queue: Airsonic refuses an empty <code>savePlayQueue</code> ("Current track is not included in play queue"), so a queue cannot be cleared through the API. The probe now leaves any saved queue alone and only tries one when none is saved.</li>
+<li>Airsonic keeps whatever <code>current</code> it had if none is sent, so a queue must always name a current track that is in the list.</li>
+</ul>

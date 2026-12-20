@@ -1,0 +1,26 @@
+<h1 id="wl-func-021-https-fallback-idle-cpu-audit-2026-08-07">WL-FUNC-021 — HTTPS fallback idle CPU audit (2026-08-07)</h1>
+<h2 id="finding">Finding</h2>
+<p>Read-only five-second per-thread samples on both approved seats identified a<br>
+single <code>tokio-rt-worker</code> as the dominant <code>mackesd</code> thread: 543 ticks on Dell<br>
+release 5 and 518 ticks on seat 15 release 4. Both daemons had roughly 50<br>
+runtime threads. Source inspection found the configured HTTPS UDP fallback<br>
+bridge draining its inbox on a 5 ms timer even when no fallback frame existed.</p>
+<h2 id="change">Change</h2>
+<p><code>crates/mesh/mackesd/src/workers/mesh_router.rs</code> now uses a bounded 50 ms<br>
+inbox-drain cadence. Normal mesh-router decisions remain on their existing<br>
+10-second cadence, and each drain still empties all queued frames; this reduces<br>
+idle fallback wakeups by 10x without changing packet admission or queue caps.</p>
+<h2 id="verification">Verification</h2>
+<p>Farm host <code>.50</code>, slot <code>mackesd-mesh-router-inbound-r1</code>, passed the focused<br>
+mesh-router lane: 26 tests passed, 0 failed (4369 filtered). The gate covers<br>
+router construction, path selection, HTTPS activation, owned-channel reader<br>
+delivery, shutdown, and cadence override.</p>
+<p>The rebuilt Fedora 44 release-5 RPM was installed on Dell <code>.225</code> and<br>
+<code>mackesd.service</code> was explicitly restarted. The installed package and process<br>
+executable matched the rebuilt artifact digest, with the process starting<br>
+after package installation and zero service restarts during observation.</p>
+<p>The 30-second read-only CPU proof (2-second samples) passed with<br>
+<code>max=385‰</code> and <code>mean=283‰</code> of one host CPU, below the declared <code>850‰</code>/<code>500‰</code><br>
+limits. The live-seat verifier also passed. The observation-only provider-loss<br>
+probe saw healthy provider/catalog/state for all 15 samples and refused because<br>
+no natural outage occurred; provider-loss continuity remains unproven.</p>

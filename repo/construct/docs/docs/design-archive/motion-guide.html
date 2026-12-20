@@ -1,0 +1,197 @@
+<blockquote>
+<p><strong>HISTORICAL / SUPERSEDED (2026-07-22):</strong> interface-paradigm design retired by the PLATFORM-INTERFACES standard (Apple-HIG-principled Construct + Car); see <a href="../design/platform-interfaces.md">docs/design/platform-interfaces.md</a>. Archived; do not implement from this document.</p>
+</blockquote>
+<h1 id="motion-contributor-guide-copy-paste-patterns">Motion contributor guide — copy-paste patterns</h1>
+<blockquote>
+<p><strong>HISTORICAL / SUPERSEDED (2026-07-19):</strong> copy-paste motion patterns for the retired iced/<code>mde-workbench</code> GUIs. The live desktop is the egui-native, DRM-native shell <code>mde-shell-egui</code>; motion now lives in the shared <code>mde-egui</code> <code>Motion</code> module — see <a href="quasar-vdi-desktop.md"><code>quasar-vdi-desktop.md</code></a> and <a href="motion-system.md"><code>motion-system.md</code></a>. The iced/workbench APIs below are stale.</p>
+</blockquote>
+<p><strong>Audience:</strong> anyone adding motion to an MCNF GUI (<code>mde-workbench</code>, <code>mde-files</code>,<br>
+<code>mde-music</code>, <code>mde-voice-hud</code>, the cosmic applets).<br>
+<strong>Companion:</strong> <a href="motion-system.md"><code>motion-system.md</code></a> is the locked <em>design</em> (the<br>
+8 epics + acceptance). This file is the <em>how-to</em> — the shipped helpers with a<br>
+short compiling snippet per pattern. Every snippet is mirrored by a real test in<br>
+<code>crates/shared/mde-theme/tests/motion_guide.rs</code> (run <code>cargo test -p mde-theme</code>),<br>
+so the examples here cannot silently rot.</p>
+<h2 id="the-one-rule">The one rule</h2>
+<p>All motion timing comes from <code>mde_theme</code> — never a bare <code>Duration::from_millis(..)</code><br>
+literal for an animation. The <code>install-helpers/lint-motion.sh</code> gate (CI, §4)<br>
+fails any binding that <em>reads as</em> animation timing (<code>*_STAGGER</code>/<code>*_FADE</code>/<code>*_TWEEN</code>/<br>
+… ) assigned a raw literal instead of a token. Source the duration from a<br>
+<code>Motion::*</code> preset or a <code>mde_theme::motion::list</code>/<code>icon</code> token; drive the tween<br>
+through <code>Animator</code>/<code>Tween::resolved</code>; let the helpers handle reduce-motion.</p>
+<p>A frame-tick <em>cadence</em> (<code>time::every(..)</code> repaint clock, e.g.<br>
+<code>const ANIM_TICK = Duration::from_millis(16)</code>), a network <code>*_TIMEOUT</code>, an input<br>
+<code>DEBOUNCE</code>, an RTP <code>*_INTERVAL</code> are <strong>not</strong> animation timing — name them with<br>
+those words and the lint leaves them alone.</p>
+<h2 id="the-primitives-at-a-glance">The primitives at a glance</h2>
+<table>
+<thead>
+<tr>
+<th>Need</th>
+<th>Use</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A named duration+easing</td>
+<td><code>mde_theme::motion::Motion::{hover, press, focus, panel_mount, dialog_mount, tooltip_fade, loading, refresh, success, error}</code></td>
+</tr>
+<tr>
+<td>Reduce-motion contract on a preset</td>
+<td><code>Motion::resolved(reduce_motion)</code></td>
+</tr>
+<tr>
+<td>A single-shot tween (reduce-motion-aware)</td>
+<td><code>mde_theme::animation::Tween::resolved(start, dur, reduce_motion)</code></td>
+</tr>
+<tr>
+<td>N tweens off one subscription</td>
+<td><code>mde_theme::animation::Animator</code> (<code>start</code>/<code>value</code>/<code>needs_tick</code>/<code>gc</code>)</td>
+</tr>
+<tr>
+<td>One-call enter/exit/hover render params</td>
+<td><code>fade_in</code> · <code>slide_in</code> · <code>crossfade</code> · <code>lift_on_hover</code></td>
+</tr>
+<tr>
+<td>List/menu stagger beat</td>
+<td><code>mde_theme::motion::list::{STAGGER_STEP_MS, STAGGER_CAP}</code></td>
+</tr>
+<tr>
+<td>Skeleton breathe (static under reduce-motion)</td>
+<td><code>mde_theme::animation::shimmer_alpha(phase, reduce_motion)</code></td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="pattern-1-hover-feedback-lift-press">Pattern 1 — hover feedback (lift / press)</h2>
+<p>A control rises on hover and depresses on press, sourced from the Carbon<br>
+<code>fast-01</code> tier. <strong>Under reduce-motion the transform is dropped</strong> — the state still<br>
+reads via a colour tint, the surface never moves.</p>
+<pre><code class="language-rust">use std::time::Instant;
+use mde_theme::animation::{lift_on_hover, RenderParams};
+use mde_theme::motion::PANEL_MOUNT_TRANSLATE_Y_PX;
+
+/// `start` = when the hover state last flipped; `hovered` = the target.
+fn hover_offset(start: Instant, now: Instant, hovered: bool, reduce_motion: bool) -&gt; RenderParams {
+    // Rise 2px on enter, settle on leave — collapses to &quot;no movement&quot; under
+    // reduce-motion. The duration is Motion::hover() inside the helper.
+    lift_on_hover(start, now, 2.0, hovered, reduce_motion)
+}
+
+// Hover never moves the surface under reduce-motion (Q32):
+let p = hover_offset(Instant::now(), Instant::now(), true, true);
+assert_eq!(p.translate_y, 0.0);
+let _ = PANEL_MOUNT_TRANSLATE_Y_PX; // the shared mount-rise token, if you need it
+</code></pre>
+<hr>
+<h2 id="pattern-2-list-grid-stagger">Pattern 2 — list / grid stagger</h2>
+<p>A freshly-loaded list reveals top-down: each row's slide-in starts a shared<br>
+<code>STAGGER_STEP_MS</code> beat later, capped at <code>STAGGER_CAP</code> so a long list still<br>
+finishes promptly. <strong>Never hand-roll the step</strong> — that is exactly the literal the<br>
+lint catches.</p>
+<pre><code class="language-rust">use std::time::{Duration, Instant};
+use mde_theme::animation::slide_in;
+use mde_theme::motion::list::{STAGGER_CAP, STAGGER_STEP_MS};
+
+/// The slide-in render params for row `i` of a list revealed at `start`.
+fn row_params(start: Instant, now: Instant, i: u32, reduce_motion: bool) {
+    // Cap the per-row delay so row 9 and row 900 share the last slot.
+    let step = Duration::from_millis(u64::from(STAGGER_STEP_MS));
+    let slot = i.min(STAGGER_CAP as u32);
+    let row_start = if reduce_motion {
+        start // no stagger under reduce-motion — every row reveals together
+    } else {
+        start + step * slot
+    };
+    let _ = slide_in(row_start, now, 6.0, reduce_motion);
+}
+
+row_params(Instant::now(), Instant::now(), 3, false);
+</code></pre>
+<hr>
+<h2 id="pattern-3-modal-panel-fade-enter-crossfade">Pattern 3 — modal / panel fade (enter + crossfade)</h2>
+<p>A dialog or panel fades in on mount; a content swap crossfades old→new. Both are<br>
+opacity-only (the iced fork has no opacity/transform widget — interpolate a<br>
+container/text colour alpha), so they are already reduce-motion-safe; the ≤80 ms<br>
+cap is the only change.</p>
+<pre><code class="language-rust">use std::time::Instant;
+use mde_theme::animation::{crossfade, fade_in};
+
+fn dialog_open(start: Instant, now: Instant, reduce_motion: bool) {
+    // 0 -&gt; 1 opacity over Motion::panel_mount() (≤80 ms under reduce-motion).
+    let params = fade_in(start, now, reduce_motion);
+    let _alpha = params.alpha; // apply to the dialog container's fill alpha
+}
+
+fn swap_content(start: Instant, now: Instant, reduce_motion: bool) {
+    // outgoing fades 1-&gt;0 while incoming fades 0-&gt;1 over the same window.
+    let (out, incoming) = crossfade(start, now, reduce_motion);
+    let _ = (out.alpha, incoming.alpha);
+}
+
+dialog_open(Instant::now(), Instant::now(), false);
+swap_content(Instant::now(), Instant::now(), false);
+</code></pre>
+<hr>
+<h2 id="pattern-4-many-animations-off-one-clock-animator">Pattern 4 — many animations off one clock (<code>Animator</code>)</h2>
+<p>When a surface has several concurrent tweens, hold ONE <code>Animator</code>: it keys tweens<br>
+by id, advances on a single subscription tick, and reports <code>needs_tick</code> so the<br>
+subscription stops at rest / while hidden (MOTION-PERF-1: zero idle wakeups). The<br>
+per-tween <code>reduce_motion</code> cap is applied for you in <code>Animator::start</code>.</p>
+<pre><code class="language-rust">use std::time::Instant;
+use mde_theme::animation::Animator;
+use mde_theme::motion::{Easing, Motion};
+
+let now = Instant::now();
+let mut anim = Animator::new();
+anim.start(&quot;panel&quot;, now, Motion::panel_mount(), /* reduce_motion */ false);
+anim.start(&quot;hover&quot;, now, Motion::hover(), false);
+
+// In view(): read the eased 0..=1 value for each id.
+let _v = anim.value(&quot;panel&quot;, now, Easing::EaseOut);
+
+// In subscription(): arm the per-frame clock ONLY while this is true.
+let _arm_tick = anim.needs_tick(now);
+
+// In update() each tick: drop settled tweens; when 0 remain, stop ticking.
+let _still_in_flight = anim.gc(now);
+</code></pre>
+<hr>
+<h2 id="pattern-5-reduce-motion-fallback-the-a11y-contract">Pattern 5 — reduce-motion fallback (the a11y contract)</h2>
+<p>Reduce-motion is honored by <em>routing through the helpers</em>, never by an <code>if</code> in<br>
+each view. The contract (Q32): every transition collapses to a ≤80 ms linear<br>
+crossfade, loops are dropped, and <strong>every loading/refresh state keeps a non-motion<br>
+cue</strong> (text/icon/static grey). The env knob is <code>MDE_REDUCE_MOTION=1</code>.</p>
+<pre><code class="language-rust">use std::time::{Duration, Instant};
+use mde_theme::animation::{shimmer_alpha, Tween};
+use mde_theme::motion::{Motion, REDUCE_MOTION_CAP_MS};
+
+// A preset resolves to the ≤80 ms linear, loop-dropped form:
+let reduced = Motion::loading().resolved(true);
+assert_eq!(reduced.duration, Duration::from_millis(REDUCE_MOTION_CAP_MS));
+assert!(!reduced.looping);
+
+// A raw-duration tween caps the same way:
+let tw = Tween::resolved(Instant::now(), Duration::from_millis(400), true);
+assert_eq!(tw.duration(), Duration::from_millis(REDUCE_MOTION_CAP_MS));
+
+// A skeleton becomes a STATIC mid-grey (no shimmer) — motion is never the only
+// cue; the placeholder structure itself communicates &quot;loading&quot;.
+assert_eq!(shimmer_alpha(0.0, true), shimmer_alpha(0.9, true));
+</code></pre>
+<p>To resolve the live preference (persisted a11y pref OR the <code>MDE_REDUCE_MOTION</code><br>
+env override), read it once where the GUI builds its theme and thread the <code>bool</code><br>
+into the helpers above — see <code>mde_theme::A11y::reduce_motion</code> /<br>
+<code>A11y::transition_duration_ms</code>.</p>
+<hr>
+<h2 id="where-the-live-consumers-are-read-these-for-full-examples">Where the live consumers are (read these for full examples)</h2>
+<ul>
+<li><code>crates/services/mde-music/src/motion.rs</code> — <code>Reveal</code> (staggered queue),<br>
+<code>Shimmer</code>, <code>MountReveal</code>, <code>button_feedback</code>.</li>
+<li><code>crates/services/mde-files/src/loading.rs</code> — skeleton-first paint +<br>
+  stale-while-refreshing dim/crossfade over <code>LoadState</code>.</li>
+<li><code>crates/workbench/mde-workbench/src/panels/datacenter.rs</code> — card-grid staggered<br>
+  reveal + hover + selection.</li>
+<li><code>crates/platform/mde-cosmic-applet/src/bin/mde-apps-applet.rs</code> /<br>
+<code>crates/services/mde-voice-hud/src/main.rs</code> — <code>Animator</code>-driven open/appear.</li>
+</ul>

@@ -1,0 +1,93 @@
+<h1 id="browser-native-grade-performance">Browser — native-grade performance</h1>
+<p><strong>Goal (operator, 2026-07-19):</strong> the platform web browser must match a native<br>
+Xorg/Wayland Chromium: <strong>perfect frame rate, smooth, perfect audio.</strong> The<br>
+canonical stress case is <strong>5 video tabs playing with no system impact.</strong></p>
+<p>Engine = CEF <strong>OSR (offscreen rendering), CPU-readback</strong> (<code>mde-web-cef</code>, publishes<br>
+BGRA8 into an <code>MWP1</code> shm channel). This doc is the bottleneck map + the phased plan<br>
++ how we <em>measure</em> the gap. Feature-completeness lives in<br>
+<code>browser-industry-grade-backlog.md</code>; this doc is strictly the <strong>performance axis</strong>,<br>
+which that backlog never addressed. Tracked as WL-PERF-003.</p>
+<p>Base branch: <code>agent/browser-enterprise-hardening</code> (the real seat browser, 137<br>
+browser commits ahead of origin/master). File:line citations below are against<br>
+that branch.</p>
+<h2 id="why-the-current-path-is-slow-verified-2026-07-19">Why the current path is slow (verified 2026-07-19)</h2>
+<p>The architecture reads every rendered frame back to CPU, ships it over shm,<br>
+reconverts it, and re-uploads it to the GPU — with three multipliers that make it<br>
+expensive:</p>
+<ol>
+<li><strong>No occlusion signal — the flagship blocker.</strong> There was <em>no</em> visibility<br>
+   message on <code>mde-web-wire</code>; every CEF helper paints at ~30 fps whether its tab is<br>
+   foreground or buried. <code>on_paint</code> publishes every frame; idle-suspend only fires<br>
+   after <strong>30 min</strong> and skips audible tabs. So N background video tabs = N ×<br>
+   (decode + readback + memcpy + socket) forever. <strong>This is the root cause of<br>
+   "5 video tabs tanks the system."</strong></li>
+<li><strong>Redundant frame copies.</strong> Per 1080p BGRA frame the old path did: shm→<code>Vec</code><br>
+   (mandatory seqlock snapshot), then <code>clone()</code>, then an in-place B↔R swap pass,<br>
+   then a <code>Color32</code> build — 3 full-frame allocations + 2 linear passes before the<br>
+   GPU. (<strong>Fixed</strong> — fused to one pass, see Phase 2.)</li>
+<li><strong>No dirty-rect.</strong> CEF hands <code>on_paint</code> the changed rectangles; they are<br>
+   ignored. The whole frame is always republished, reconverted, and re-uploaded<br>
+   even if one pixel changed.</li>
+<li><strong>Full-<code>Context</code> repaint.</strong> When media plays, the shell calls<br>
+<code>request_repaint_after(16ms)</code> on the whole egui <code>Context</code>, re-tessellating<br>
+   dock + taskbar + chrome every frame, not just the browser texture rect.</li>
+<li><strong>Audio is muted by irony.</strong> <code>get_audio_parameters</code> returns <code>1</code> to opt into<br>
+   CEF's PCM stream <em>only</em> to detect the audible bit for the 🔊 pip, then<br>
+<code>on_audio_stream_packet</code> discards every sample (a no-op). Opting in <strong>diverts<br>
+   audio away from the OS output</strong> → silence.</li>
+<li><strong>Software video decode only.</strong> <code>--ozone-platform=headless</code>, no<br>
+<code>VaapiVideoDecoder</code>. GPU is <em>not</em> disabled, but the headless ozone backend has<br>
+   no HW-decode path.</li>
+</ol>
+<h2 id="measurement-how-we-prove-native">Measurement — how we prove "native"</h2>
+<p>"Perfect frame rate" is unfalsifiable without instrumentation. <strong>Phase 0 builds an<br>
+env-gated metrics harness</strong> (idiom mirrors <code>MDE_CEF_TRACE_NAV</code>):</p>
+<ul>
+<li><code>MDE_WEB_PERF=1</code> → the shell logs, per second, per live tab: published-frame<br>
+  rate (from <code>PaintReady</code> seq deltas), convert time (shm→<code>ColorImage</code>), GPU-upload<br>
+  time, egui full-frame paint time, and dropped/coalesced frames.</li>
+<li>A headless bench in <code>mde-web-preview-client</code> (extends the <code>cef-verify</code> harness<br>
+  pattern) drives a known animated page and reports steady-state fps + p99<br>
+  frame-time with <strong>no shell</strong>, so we can A/B a change in ~15 s without a seat.</li>
+<li><strong>Targets:</strong> foreground tab sustains 60 fps at p99 ≤ 16.6 ms; each <em>hidden</em> tab<br>
+  drops to ≈0 published fps; 5 simultaneous video tabs (1 visible) keep total<br>
+  engine+shell CPU within a small multiple of one native Chromium tab. Baseline is<br>
+  captured <em>before</em> Phase 1 and re-measured after each phase.</li>
+</ul>
+<h2 id="phased-plan">Phased plan</h2>
+<p>Wire seam is frozen first and committed so parallel work branches from it; then<br>
+engine (<code>cef_browser/mod.rs</code>), shell (<code>web/mod.rs</code>), and client (<code>frame.rs</code>)<br>
+proceed in parallel on disjoint files (the proven collision-free partition).</p>
+<ul>
+<li><strong>Phase 0 — Instrumentation.</strong> The metrics above. Pure shell + client; no ABI.</li>
+<li><strong>Phase 1 — Occlusion signal (flagship).</strong> <code>ControlMsg::SetHidden { hidden }</code><br>
+  (wire tag <strong>38</strong>, <strong>frozen</strong>) → CEF <code>CefBrowserHost::WasHidden()</code> at vtable<br>
+<strong>offset 312</strong> (field 34, derived between <code>was_resized</code>=304 and <code>invalidate</code>=328;<br>
+  cross-check on-seat header at <code>/opt/mde/cef/include/capi/</code> before ship) → shell<br>
+  computes per-tab visibility (<code>hidden = !(surface_visible &amp;&amp; tab==active) &amp;&amp;
+  !pipped</code>) and sends the edge on every activation/deactivation, PiP change, and<br>
+  Browser-surface foreground change. Audible background tabs still hide (audio<br>
+  continues under <code>WasHidden</code>; this is exactly native <code>document.hidden</code> behavior).</li>
+<li><strong>Phase 2 — Frame path.</strong> (a) <strong>DONE:</strong> fuse the BGRA swizzle into the <code>Color32</code><br>
+  build (<code>frame.rs</code>, one pass, unit-tested). (b) Honor <code>on_paint</code> dirty rects:<br>
+  publish only changed regions and <code>set_partial</code> the texture sub-rect instead of a<br>
+  full re-upload. (c) Scope the repaint to the browser texture rect where egui<br>
+  allows, so playback stops re-tessellating unrelated panels.</li>
+<li><strong>Phase 3 — Native audio.</strong> Move the 🔊 audible bit to<br>
+<code>CefDisplayHandler::on_audio_state_changed</code> (extends the already-verified display<br>
+  block — low NULL-handler risk), return <code>0</code> from <code>get_audio_parameters</code> so CEF<br>
+  routes audio to the OS itself (native A/V sync), and verify the sandbox <code>/dev/snd</code><br>
+  ALSA bind carries output (add a PipeWire socket to <code>mde-web-sandbox</code> only if ALSA<br>
+  alone is insufficient). No PCM ever crosses the wire.</li>
+<li><strong>Phase 4 — HW decode (stretch / operator-gated).</strong> Requires a non-headless GL<br>
+  ozone backend + <code>--enable-features=VaapiVideoDecoder</code>; the shell owns the DRM<br>
+  seat, so this is an architecture call, not a flag flip. Shared boundary with<br>
+  WL-FUNC-001's GPU-decode line. Measure whether Phases 1-3 already hit the<br>
+  5-video target before spending here.</li>
+</ul>
+<h2 id="definition-of-done">Definition of done</h2>
+<p>Each phase: farm-green build + unit test + <code>0</code> style-leaks + committed. The overall<br>
+goal closes only on <strong>eyes-on-glass at seat .15/.138</strong>: 5 video tabs, 1 visible,<br>
+smooth 60 fps foreground, audible audio in sync, background tabs quiescent — with<br>
+the <code>MDE_WEB_PERF</code> numbers to back it. (Compiling ≠ shipping-correct; live-verify<br>
+per <code>deploy-shell-needs-drm-features</code>.)</p>

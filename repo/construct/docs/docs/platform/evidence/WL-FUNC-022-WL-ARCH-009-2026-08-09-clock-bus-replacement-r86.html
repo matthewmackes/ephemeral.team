@@ -1,0 +1,89 @@
+<h1 id="wl-func-022-wl-arch-009-clock-bus-replacement-recovery-r86">WL-FUNC-022 / WL-ARCH-009 — Clock Bus replacement recovery r86</h1>
+<p>Date: 2026-08-09</p>
+<h2 id="scope">Scope</h2>
+<ul>
+<li>Production and regression source: <code>crates/mesh/mackesd/src/workers/clock.rs</code></li>
+<li>Baseline commit inspected: <code>0e13c75e9077f1f0d0151032d8f9651508a81fce</code></li>
+<li>Verification host: machine194 build VM <code>mcnf-build-xen-194</code>, <code>172.20.0.170</code></li>
+<li>Isolated farm slot: <code>clock-bus-r86</code></li>
+<li>No worklist edit, commit, or push was made by this slice.</li>
+</ul>
+<h2 id="correctness-model">Correctness model</h2>
+<ul>
+<li>Every sweep fresh-resolves the configured/default Bus root, observes the live<br>
+<code>index.sqlite</code> device/inode before opening, opens a new <code>Persist</code>, and accepts<br>
+  the connection only when the path identity is unchanged after open. An absent<br>
+  late Bus is initialized with a discarded connection and then bracketed again.</li>
+<li>The opened connection, root, and identity form one <code>ClockBusTransaction</code>.<br>
+  Commands, audio statuses, and approved-peer state are all read from that one<br>
+  connection and the path identity is rechecked after the complete source stage,<br>
+  before and after durable Clock commits/audio acknowledgements, and after every<br>
+  Bus publication. A generation change fails the sweep instead of combining a<br>
+  retired read or write with current effects.</li>
+<li>Bus activation stages both transient input-lane tails and peer state before it<br>
+  mutates worker state. On same-path replacement, the retained command and audio<br>
+  tails become the new generation floors together; retry timestamps are cleared,<br>
+  the durable Clock authority/action cursor is committed, retained state is<br>
+  republished, and durable pending audio plus peer convergence are replayed. The<br>
+  active identity is installed only after all required work and a final identity<br>
+  check succeed. A failed activation restores the in-memory checkpoint.</li>
+<li>The SQLite Clock authority, request ledger, action cursor, and audio outbox are<br>
+  not reset during Bus activation. They remain the durable exactly-once/replay<br>
+  boundary. If a Bus swap follows a successful durable commit, the failed<br>
+  transaction is repaired by loading/republishing the durable winner during the<br>
+  next generation activation. If a swap follows an audio acknowledgement, its<br>
+  durable acknowledgement remains authoritative while the retained replacement<br>
+  status is skipped.</li>
+<li>Writes update <code>published_once</code>, audio retry timestamps, or peer retry timestamps<br>
+  only after the opened connection wrote successfully and the live path still<br>
+  names the same index. The next fresh-open sweep therefore detects even a swap<br>
+  immediately after a final check and activates the replacement without a daemon<br>
+  restart.</li>
+</ul>
+<h2 id="focused-hostile-verification">Focused hostile verification</h2>
+<p>The final source compiled as part of the exact test command. Results:</p>
+<ol>
+<li><code>workers::clock::tests::same_path_bus_replacement_skips_retained_lanes_and_consumes_forward_once</code><br>
+   - PASS: <code>1 passed; 0 failed; 4617 filtered out</code>.<br>
+   - A running worker first commits a schedule, then its Bus index is atomically<br>
+     replaced at the same path by an index retaining a valid command and valid<br>
+     audio status. Activation preserves revision 2 and the committed schedule,<br>
+     skips both retained rows, binds the replacement identity, consumes the first<br>
+     forward command and audio status once, reaches revision 3, and remains at<br>
+     revision 3 with one forward schedule and one acknowledgement call on the<br>
+     next sweep. The durable authority cursor equals the forward command ULID.</li>
+<li><code>workers::clock::tests::commit_and_publication_failures_retain_action_for_same_worker_retry</code><br>
+   - PASS: <code>1 passed; 0 failed; 4617 filtered out</code>.<br>
+   - Retains the r43 durable-commit and commit-success/publication-failure replay<br>
+     boundary under the transaction API.</li>
+<li><code>workers::clock::tests::audio_acknowledgement_failure_retains_status_for_same_worker_retry</code><br>
+   - PASS: <code>1 passed; 0 failed; 4617 filtered out</code>.<br>
+   - Retains the durable audio acknowledgement/cursor retry boundary.</li>
+<li><code>workers::clock::tests::late_bus_recovers_same_worker_and_observes_external_forward_command</code><br>
+   - PASS: <code>1 passed; 0 failed; 4617 filtered out</code>.<br>
+   - Retains late-Bus same-worker startup recovery and forward-command handling.</li>
+</ol>
+<p>Primary routed commands:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.170 MCNF_BUILD_SLOT=clock-bus-r86 install-helpers/xcp-build.sh cargo test -p mackesd --lib --features async-services workers::clock::tests::same_path_bus_replacement_skips_retained_lanes_and_consumes_forward_once -- --exact --nocapture
+MCNF_BUILD_HOST=172.20.0.170 MCNF_BUILD_SLOT=clock-bus-r86 install-helpers/xcp-build.sh cargo test -p mackesd --lib --features async-services workers::clock::tests::commit_and_publication_failures_retain_action_for_same_worker_retry -- --exact --nocapture
+</code></pre>
+<p>After the explicit routed sync, the two already-built exact r43 regressions and<br>
+scoped formatter were run directly in<br>
+<code>/home/mm/magic-mesh-farm-clock-bus-r86</code>. The final formatted source was then<br>
+recompiled and the new replacement regression rerun; it passed in 55.57 seconds.<br>
+<code>rustfmt --edition 2021 --check crates/mesh/mackesd/src/workers/clock.rs</code> and<br>
+<code>git diff --check -- crates/mesh/mackesd/src/workers/clock.rs</code> passed.</p>
+<h2 id="hashes-and-limits">Hashes and limits</h2>
+<ul>
+<li>Final <code>clock.rs</code> SHA-256, identical locally and on machine194:<br>
+<code>05f64ec271c4189866c86349949da5bdad6fcc511c76aa4a5bf92f36df25ee0d</code></li>
+<li>Owned <code>clock.rs</code> patch SHA-256:<br>
+<code>adf4f70fb0117c3079b048e269e31f6389ff5bda7180269442426c686a278db8</code></li>
+</ul>
+<p>The first cold farm compile encountered a concurrent incomplete<br>
+<code>node_availability.rs</code> edit; after its owner completed that shared edit, the<br>
+same r86 slot compiled the shared crate and all Clock gates above passed. There<br>
+is no remaining source or farm blocker for this slice.</p>
+<p>This is persisted-Bus and durable SQLite recovery evidence. It does not claim a<br>
+live ringing alarm, mde-musicd playback, PipeWire route, speaker, or other audio<br>
+hardware proof.</p>

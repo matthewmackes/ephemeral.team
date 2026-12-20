@@ -1,0 +1,914 @@
+<h1 id="map2-configuration-and-state-authority-audit">MAP2 Configuration and State Authority Audit</h1>
+<p><strong>Epic:</strong> T2431 — Configuration and State Authority plane consolidation<br>
+<strong>Subtask:</strong> T2431-A<br>
+<strong>Date:</strong> 2026-04-23<br>
+<strong>Status:</strong> Complete — feeds T2431-B through T2431-J</p>
+<p>This document inventories every configuration and state authority concept in MAP2, identifies the current authority plane, flags multi-authority drift risks, and provides the ranked risk list that informs the migration plan.</p>
+<hr>
+<h2 id="table-of-contents">Table of Contents</h2>
+<ol>
+<li><a href="#1-authority-plane-summary">Authority Plane Summary</a></li>
+<li><a href="#2-file-backed-configuration">File-Backed Configuration</a></li>
+<li><a href="#3-environment-variables">Environment Variables</a></li>
+<li><a href="#4-database-models-durable-state">Database Models (Durable State)</a></li>
+<li><a href="#5-state-authority-control-plane-etcd">State Authority Control Plane (etcd)</a></li>
+<li><a href="#6-snapshot-services">Snapshot Services</a></li>
+<li><a href="#7-deployment-mode-and-systemd">Deployment Mode and Systemd</a></li>
+<li><a href="#8-pipewire-and-juce-observed-state">PipeWire and JUCE Observed State</a></li>
+<li><a href="#9-runtime--in-memory-state">Runtime / In-Memory State</a></li>
+<li><a href="#10-multi-authority-drift-risks-ranked">Multi-Authority Drift Risks (Ranked)</a></li>
+<li><a href="#11-concepts-without-a-declared-plane">Concepts Without a Declared Plane</a></li>
+<li><a href="#12-subtask-links">Subtask Links</a></li>
+</ol>
+<hr>
+<h2 id="1-authority-plane-summary">1. Authority Plane Summary</h2>
+<table>
+<thead>
+<tr>
+<th>Plane</th>
+<th>Path</th>
+<th>Canonical Rule</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Host desired config</td>
+<td><code>/etc/map2/</code></td>
+<td>Machine-scoped; must exist before service start; affects systemd, boot, host role</td>
+</tr>
+<tr>
+<td>Durable service state</td>
+<td><code>/var/lib/map2/</code></td>
+<td>Service-managed; cluster registries, event logs, backups, replicated inventory</td>
+</tr>
+<tr>
+<td>User/operator state</td>
+<td><code>~/.map2/</code></td>
+<td>Per-user preferences, local content, compatibility shims; not cluster authority</td>
+</tr>
+<tr>
+<td>SQLite (primary DB)</td>
+<td><code>data/map2.db</code></td>
+<td>Durable structured state: plugins, chains, presets, snapshots, revisions, effects loops</td>
+</tr>
+<tr>
+<td>etcd control plane</td>
+<td><code>http://127.0.0.1:2379</code></td>
+<td>Audio state authority (committed, desired, observed) for clustered/multi-node operation</td>
+</tr>
+<tr>
+<td>PipeWire/JACK graph</td>
+<td>runtime metadata</td>
+<td>Observed hardware state; never authoritative for desired config</td>
+</tr>
+<tr>
+<td>JUCE C++ engine</td>
+<td>in-process ValueTree</td>
+<td>Live DSP parameter state; driven by State Authority, not a separate authority</td>
+</tr>
+</tbody>
+</table>
+<p>Reference: <code>docs/architecture/CONFIGURATION_AUTHORITY_MODEL.md</code></p>
+<hr>
+<h2 id="2-file-backed-configuration">2. File-Backed Configuration</h2>
+<h3 id="21-map2configjson-main-user-config">2.1 <code>~/.map2/config.json</code> — Main User Config</h3>
+<p><strong>Authority plane:</strong> User/operator (<code>~/.map2</code>)<br>
+<strong>Managed by:</strong> <code>app/config.py</code> → <code>ConfigManager</code> (singleton)<br>
+<strong>Schema defined in:</strong> <code>app/config_schema.py</code> → <code>CONFIG_SCHEMA</code><br>
+<strong>Backup:</strong> <code>~/.map2/config.backup.json</code> (auto on every save)</p>
+<p><strong>Sections and drift risks:</strong></p>
+<table>
+<thead>
+<tr>
+<th>Section prefix</th>
+<th>Keys</th>
+<th>Plane correctness</th>
+<th>Drift risk</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>app.*</code></td>
+<td>name, version, debug, log_level, node.display_label</td>
+<td>User pref — correct plane</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>audio.*</code></td>
+<td>sample_rate, buffer_size, backend (Tier A locked), channels, device, latency_compensation, clock_master</td>
+<td><strong>WRONG PLANE</strong> — Tier A locked values should be host config, not user config</td>
+<td><strong>HIGH</strong></td>
+</tr>
+<tr>
+<td><code>audio_state.*</code></td>
+<td>authority_backend, etcd_endpoints, etcd_namespace, timeouts, TLS</td>
+<td><strong>WRONG PLANE</strong> — cluster control-plane config must be host config, not per-user</td>
+<td><strong>HIGH</strong></td>
+</tr>
+<tr>
+<td><code>snapshots.*</code></td>
+<td>global_noise_gate, default devices</td>
+<td>Borderline — these are per-node defaults</td>
+<td>Medium</td>
+</tr>
+<tr>
+<td><code>midi.*</code></td>
+<td>enabled, learn_timeout, cc14_enabled, default_curve, cluster config</td>
+<td>MIDI cluster config should be host config</td>
+<td>Medium</td>
+</tr>
+<tr>
+<td><code>cluster.*</code></td>
+<td>proxy_enabled, proxy_timeout, max_connections</td>
+<td>Should be host config for cluster role</td>
+<td>Medium</td>
+</tr>
+<tr>
+<td><code>push_surface.*</code></td>
+<td>enabled, ports, profile</td>
+<td>User/operator — acceptable</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>lcd.*</code></td>
+<td>enabled, addresses, simulation, per-display settings</td>
+<td>User/operator — acceptable</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>backend.*</code></td>
+<td>host, port, workers, cors_origins</td>
+<td><strong>WRONG PLANE</strong> — service bind config is host config</td>
+<td>High</td>
+</tr>
+<tr>
+<td><code>database.*</code></td>
+<td>path, WAL mode, checkpoint interval</td>
+<td><strong>WRONG PLANE</strong> — service-level, not per-user</td>
+<td>High</td>
+</tr>
+<tr>
+<td><code>storage.*</code></td>
+<td>NAM/IR user dirs, extra paths</td>
+<td>User pref — correct plane</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>avb.*</code>, <code>spdif.*</code>, <code>clock_sync.*</code></td>
+<td>AVB/TSN network, S/PDIF mode, clock profile</td>
+<td><strong>WRONG PLANE</strong> — hardware transport config is host config</td>
+<td>High</td>
+</tr>
+<tr>
+<td><code>tesira.*</code></td>
+<td>device list, credentials, metering</td>
+<td>Operator — borderline; credentials must not be in user home</td>
+<td>Medium</td>
+</tr>
+<tr>
+<td><code>automation.*</code>, <code>plugins.*</code>, <code>preset_converter.*</code>, <code>websocket.*</code>, <code>monitoring.*</code>, <code>backup.*</code></td>
+<td>Various</td>
+<td>User/operator — mostly acceptable</td>
+<td>Low</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Verdict:</strong> <code>~/.map2/config.json</code> is too broad. It mixes user preferences (correct) with host-critical service config (wrong plane). The layered loader in T2431-D must prevent user-plane files from overriding host-critical keys.</p>
+<h3 id="22-etcmap2environment-systemd-environmentfile">2.2 <code>/etc/map2/environment</code> — Systemd EnvironmentFile</h3>
+<p><strong>Authority plane:</strong> Host desired config (<code>/etc/map2</code>)<br>
+<strong>Read by:</strong> <code>systemd/map2-backend.service</code> via <code>EnvironmentFile=-/etc/map2/environment</code><br>
+<strong>Current status:</strong> Referenced in service unit but may not exist on all installs (the <code>-</code> prefix makes it optional)<br>
+<strong>Content:</strong> Should contain <code>MAP2_*</code> env var overrides for host-critical settings</p>
+<p><strong>Drift risk:</strong> Medium — optional file means host-critical overrides may not be applied; no generation or checksum enforcement.</p>
+<h3 id="23-etcmap2modejson-deployment-mode">2.3 <code>/etc/map2/mode.json</code> — Deployment Mode</h3>
+<p><strong>Authority plane:</strong> Host desired config (intended — Q1 still pending lock)<br>
+<strong>Current status:</strong> Referenced in architecture docs and T2431 design decisions (Q1 pending), but no implementation yet<br>
+<strong>Competing sources:</strong> <code>~/.map2/deployment.json</code> (user-plane fallback), systemd mode drop-ins in <code>systemd/modes/</code>, <code>/etc/guitarfx-mode.conf</code> (legacy name)<br>
+<strong>Drift risk:</strong> <strong>CRITICAL</strong> — deployment mode is the highest-risk multi-authority concept. systemd, env, UI, and service policy can disagree.</p>
+<h3 id="24-map2device-hero-overridesidpng-device-hero-images">2.4 <code>~/.map2/device-hero-overrides/&lt;id&gt;.png</code> — Device Hero Images</h3>
+<p><strong>Authority plane:</strong> User/operator (<code>~/.map2</code>)<br>
+<strong>Managed by:</strong> <code>app/services/device_hero_image_service.py</code><br>
+<strong>Routes:</strong> <code>POST/GET/DELETE /api/devices/hero-images/{device_id}</code><br>
+<strong>Plane correctness:</strong> Correct — shared globally per install but user/operator preference<br>
+<strong>Drift risk:</strong> Low</p>
+<h3 id="25-map2lcd_presets-lcd-user-presets">2.5 <code>~/.map2/lcd_presets/</code> — LCD User Presets</h3>
+<p><strong>Authority plane:</strong> User/operator (<code>~/.map2</code>)<br>
+<strong>Managed by:</strong> <code>app/routes/lcd.py</code> (T2430-H)<br>
+<strong>Drift risk:</strong> Low — per-node, not replicated</p>
+<h3 id="26-map2snapshot_lcd_hooksidjson-lcd-snapshot-hooks">2.6 <code>~/.map2/snapshot_lcd_hooks/&lt;id&gt;.json</code> — LCD Snapshot Hooks</h3>
+<p><strong>Authority plane:</strong> User/operator (<code>~/.map2</code>)<br>
+<strong>Managed by:</strong> <code>app/services/lcd_hook_evaluator.py</code> (T2430-I)<br>
+<strong>Drift risk:</strong> Low — local override of snapshot surface behavior</p>
+<h3 id="27-localsharemap2-user-asset-directories">2.7 <code>~/.local/share/map2/</code> — User Asset Directories</h3>
+<p><strong>Authority plane:</strong> User/operator<br>
+<strong>Managed by:</strong> <code>app/paths.py</code> → <code>StoragePaths</code><br>
+<strong>Content:</strong> NAM models, cabinet IRs, reverb IRs, user IRs, SoundFont files<br>
+<strong>Override env vars:</strong> <code>MAP2_NAM_DIR</code>, <code>MAP2_IR_DIR</code><br>
+<strong>Override config keys:</strong> <code>storage.nam_user_dir</code>, <code>storage.ir_user_dir</code><br>
+<strong>Drift risk:</strong> Low — content directories, not config</p>
+<h3 id="28-varlibmap2-system-asset-directories">2.8 <code>/var/lib/map2/</code> — System Asset Directories</h3>
+<p><strong>Authority plane:</strong> Durable service state (<code>/var/lib/map2</code>)<br>
+<strong>Managed by:</strong> <code>app/paths.py</code> → <code>StoragePaths.ensure_system_directories()</code><br>
+<strong>Content:</strong> System NAM models, IR library downloads, system SoundFonts<br>
+<strong>Drift risk:</strong> Low — data directories</p>
+<hr>
+<h2 id="3-environment-variables">3. Environment Variables</h2>
+<p>All <code>MAP2_*</code> env vars are declared in <code>app/config_schema.py</code> with <code>env_var</code> metadata. They override the corresponding config file key at load time.</p>
+<p><strong>Tier A locked (cannot be changed at runtime):</strong><br>
+- <code>MAP2_SAMPLE_RATE</code> → <code>audio.sample_rate</code><br>
+- <code>MAP2_BUFFER_SIZE</code> → <code>audio.buffer_size</code><br>
+- <code>MAP2_AUDIO_BACKEND</code> → <code>audio.backend</code></p>
+<p><strong>Host-critical (should live in <code>/etc/map2/environment</code>, not only config.json):</strong><br>
+- <code>MAP2_HOST</code>, <code>MAP2_PORT</code>, <code>MAP2_DATABASE_PATH</code><br>
+- <code>MAP2_AUDIO_STATE_AUTHORITY_BACKEND</code>, <code>MAP2_AUDIO_STATE_ETCD_ENDPOINTS</code>, <code>MAP2_AUDIO_STATE_ETCD_NAMESPACE</code><br>
+- <code>MAP2_MIDI_CLUSTER_*</code> (12 cluster MIDI keys)<br>
+- <code>MAP2_CLUSTER_PROXY_*</code><br>
+- <code>MAP2_AVB_*</code>, <code>MAP2_AVDECC_*</code></p>
+<p><strong>User/operator (acceptable in config.json or session env):</strong><br>
+- <code>MAP2_DEBUG</code>, <code>MAP2_LOG_LEVEL</code><br>
+- <code>MAP2_ENABLE_LCD</code>, <code>MAP2_LCD_SIMULATION</code><br>
+- <code>MAP2_PUSH_SURFACE_ENABLED</code><br>
+- <code>MAP2_NAM_DIR</code>, <code>MAP2_IR_DIR</code><br>
+- <code>MAP2_PRESET_CONVERTER_VST2_LEGACY_ENABLED</code><br>
+- <code>MAP2_TESIRA_ENABLED</code>, <code>MAP2_TESIRA_DEVICES</code> (credentials must NOT be in env on shared hosts)</p>
+<p><strong>Full list (50 vars):</strong> see <code>app/config_schema.py</code> — every schema entry with <code>env_var</code> set.</p>
+<p><strong>Also set in systemd base unit directly (not via EnvironmentFile):</strong><br>
+- <code>MAP2_ENABLE_LCD=false</code><br>
+- <code>MAP2_LCD_SIMULATION=false</code><br>
+- <code>PIPEWIRE_LATENCY=64/48000</code><br>
+- <code>PIPEWIRE_FALLBACK_PLAYBACK_DEVICE</code><br>
+- <code>PIPEWIRE_FALLBACK_CAPTURE_DEVICE</code></p>
+<p><strong>Drift risk:</strong> Medium — same concept expressed in both systemd unit env block and config schema env_var; the systemd unit value wins (it runs before <code>_load()</code> merges file). Changes to the unit require <code>systemctl daemon-reload</code>.</p>
+<hr>
+<h2 id="4-database-models-durable-state">4. Database Models (Durable State)</h2>
+<p><strong>Database file:</strong> <code>data/map2.db</code> (default) — override via <code>MAP2_DATABASE_PATH</code> or <code>database.path</code><br>
+<strong>ORM:</strong> SQLAlchemy 2.x async + SQLite with WAL mode<br>
+<strong>Schema migration table:</strong> <code>schema_migrations</code> (8 applied migrations as of audit date)</p>
+<h3 id="41-plugin-catalog">4.1 Plugin Catalog</h3>
+<table>
+<thead>
+<tr>
+<th>Model</th>
+<th>Table</th>
+<th>Authority plane</th>
+<th>Content</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Plugin</td>
+<td>plugins</td>
+<td>Durable service state</td>
+<td>LV2 plugin metadata: URI, name, category, parameters JSON, user metadata (tags, favorite, hidden)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Drift risk:</strong> Low — populated by LV2 plugin scanner; stale if plugins installed outside service restart.</p>
+<h3 id="42-signal-chain-state">4.2 Signal Chain State</h3>
+<table>
+<thead>
+<tr>
+<th>Model</th>
+<th>Table</th>
+<th>Authority plane</th>
+<th>Content</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Chain</td>
+<td>chains</td>
+<td>Durable service state</td>
+<td>Signal chain: name, is_active, config JSON</td>
+</tr>
+<tr>
+<td>ChainPlugin</td>
+<td>chain_plugins</td>
+<td>Durable service state</td>
+<td>Plugin-in-chain junction: URI, position, bypass, NAM/IR loader state</td>
+</tr>
+<tr>
+<td>EffectsLoop</td>
+<td>effects_loops</td>
+<td>Durable service state</td>
+<td>Loop definition: channels, topology, Tesira binding, send/return endpoints, calibration status</td>
+</tr>
+<tr>
+<td>EffectsLoopInsertion</td>
+<td>effects_loop_insertions</td>
+<td>Durable service state</td>
+<td>Loop-in-chain binding: slot, blend, crossfade, band-split</td>
+</tr>
+<tr>
+<td>EffectsLoopCalibration</td>
+<td>effects_loop_calibrations</td>
+<td>Durable service state</td>
+<td>Latency calibration history per loop</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Drift risk:</strong> Medium — <code>Chain.is_active</code> and <code>EffectsLoop.state_actual</code> duplicate runtime state that should come from State Authority observations, not SQLite direct writes.</p>
+<h3 id="43-preset-state">4.3 Preset State</h3>
+<table>
+<thead>
+<tr>
+<th>Model</th>
+<th>Table</th>
+<th>Authority plane</th>
+<th>Content</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Preset</td>
+<td>presets</td>
+<td>User/operator</td>
+<td>Named snapshot of a chain's plugin state</td>
+</tr>
+<tr>
+<td>PluginPreset</td>
+<td>plugin_presets</td>
+<td>User/operator</td>
+<td>Per-plugin parameter preset</td>
+</tr>
+<tr>
+<td>CommunityPreset</td>
+<td>community_presets</td>
+<td>Durable service state</td>
+<td>Community-shared preset with moderation flags</td>
+</tr>
+<tr>
+<td>PresetRating</td>
+<td>preset_ratings</td>
+<td>Durable service state</td>
+<td>Anonymous rating per community preset</td>
+</tr>
+<tr>
+<td>PresetImportHistory</td>
+<td>preset_import_history</td>
+<td>Durable service state</td>
+<td>Import provenance tracking</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Drift risk:</strong> Low — these are content stores with clear ownership.</p>
+<h3 id="44-snapshot-state">4.4 Snapshot State</h3>
+<table>
+<thead>
+<tr>
+<th>Model</th>
+<th>Table</th>
+<th>Authority plane</th>
+<th>Content</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Snapshot</td>
+<td>snapshots</td>
+<td>Durable service state</td>
+<td>Unified snapshot root: name, tags, program_number, document JSONB (graph-native since T2425), controls_payload, live_state_payload, community fields</td>
+</tr>
+<tr>
+<td>SnapshotRevision</td>
+<td>snapshot_revisions</td>
+<td>Durable service state</td>
+<td>Full revision history: payload + document JSON per revision</td>
+</tr>
+<tr>
+<td>state_authority_assets</td>
+<td>state_authority_assets</td>
+<td>Durable service state</td>
+<td>Content-addressed asset hash registry (sha256 → path)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Drift risk:</strong> <strong>HIGH</strong> — <code>Snapshot.document</code> (SQLite JSONB) and etcd committed state are two representations of the same live audio rig intent. The reconciliation scheduler must keep them in sync. Any failure leaves them diverged with no automatic resolution beyond the 5s self-heal window.</p>
+<h3 id="45-systemconfig-keyvalue-escape-hatch">4.5 SystemConfig (Key/Value Escape Hatch)</h3>
+<p><strong>Model:</strong> <code>SystemConfig</code> (table: <code>system_config</code>)<br>
+<strong>Authority plane:</strong> NONE DECLARED — generic key/value table that predates the authority model<br>
+<strong>Content known to be stored:</strong> chain presets, touchscreen assignments, command-queue metadata, promoted_advanced_routes (Special Settings)<br>
+<strong>Used by:</strong> <code>app/routes/special_settings.py</code>, possibly other services<br>
+<strong>Drift risk:</strong> <strong>CRITICAL</strong> — violates the one-concept-one-authority rule. Adding keys here bypasses schema enforcement. T2431-G is the hard-cut retirement path.</p>
+<hr>
+<h2 id="5-state-authority-control-plane-etcd">5. State Authority Control Plane (etcd)</h2>
+<p><strong>Namespace:</strong> <code>/map2/audio-state/v1</code> (default; overridable via <code>MAP2_AUDIO_STATE_ETCD_NAMESPACE</code>)<br>
+<strong>Backend:</strong> <code>app/services/audio_state_authority.py</code> → <code>AudioStateEtcdConfig</code> + <code>EtcdV3JsonClient</code><br>
+<strong>Config keys:</strong> <code>audio_state.*</code> section in <code>app/config_schema.py</code></p>
+<h3 id="51-key-spaces">5.1 Key Spaces</h3>
+<table>
+<thead>
+<tr>
+<th>Key pattern</th>
+<th>Content</th>
+<th>Authority</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>/map2/audio-state/v1/committed</code></td>
+<td><code>AuthoritativeAudioState</code> — committed audio state with version, epoch, snapshot ref, desired intent, engine status</td>
+<td>etcd (sole authority)</td>
+</tr>
+<tr>
+<td><code>/map2/audio-state/v1/observed/&lt;node_id&gt;</code></td>
+<td><code>AudioStateObservation</code> — per-node observation with TTL lease</td>
+<td>etcd (sole authority)</td>
+</tr>
+</tbody>
+</table>
+<h3 id="52-routes-readwrite-paths">5.2 Routes (read/write paths)</h3>
+<table>
+<thead>
+<tr>
+<th>Route</th>
+<th>Direction</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET /api/audio/state/committed</code></td>
+<td>Read</td>
+<td>Fetch committed state</td>
+</tr>
+<tr>
+<td><code>PUT /api/audio/state/desired</code></td>
+<td>Write</td>
+<td>Submit desired state for reconciliation</td>
+</tr>
+<tr>
+<td><code>PUT /api/audio/state/observed/{node_id}</code></td>
+<td>Write</td>
+<td>Node submits its observation</td>
+</tr>
+<tr>
+<td><code>POST /api/audio/state/reconcile</code></td>
+<td>Write</td>
+<td>Trigger reconciliation</td>
+</tr>
+<tr>
+<td><code>POST /api/audio/state/snapshots/{snapshot_id}/activate</code></td>
+<td>Write</td>
+<td>Activate snapshot into audio state</td>
+</tr>
+<tr>
+<td><code>POST /api/audio/state/brain/sync</code></td>
+<td>Write</td>
+<td>Sync performance brain</td>
+</tr>
+</tbody>
+</table>
+<h3 id="53-single-node-requirement-gap">5.3 Single-Node Requirement Gap</h3>
+<p><strong>T2431-Q3:</strong> Single-node MAP2 must run without etcd. Currently <code>audio_state.authority_backend</code> defaults to <code>"etcd"</code>, which means a bare install fails to initialize State Authority. <strong>No single-node fallback backend exists yet.</strong> T2431-I must add one.</p>
+<p><strong>Drift risk:</strong> <strong>HIGH</strong> — single-node installs cannot use State Authority; they fall back to SQLite direct reads, creating a divergent execution path.</p>
+<hr>
+<h2 id="6-snapshot-services">6. Snapshot Services</h2>
+<p><strong>Directory:</strong> <code>app/services/snapshot/</code></p>
+<p>Seven sub-services introduced in T2425:</p>
+<table>
+<thead>
+<tr>
+<th>Service</th>
+<th>Responsibility</th>
+<th>Stores used</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>SnapshotCrudService</td>
+<td>create/read/update/delete/list/duplicate</td>
+<td>SQLite <code>snapshots</code> table</td>
+</tr>
+<tr>
+<td>SnapshotActivationService</td>
+<td>activate, live-snapshot, preflight, preload</td>
+<td>SQLite + etcd committed state</td>
+</tr>
+<tr>
+<td>SnapshotTopologyService</td>
+<td>graph document mutations</td>
+<td>SQLite <code>snapshot.document</code> JSONB</td>
+</tr>
+<tr>
+<td>SnapshotPortabilityService</td>
+<td>import/export/bundle/asset registry</td>
+<td>SQLite + <code>~/.map2/assets/</code> content-addressed store</td>
+</tr>
+<tr>
+<td>SnapshotRevisionService</td>
+<td>history, diff, rollback, auto-summary</td>
+<td>SQLite <code>snapshot_revisions</code> table</td>
+</tr>
+<tr>
+<td>SnapshotControlMapService</td>
+<td>unified control mapping CRUD</td>
+<td>SQLite <code>snapshot.controls_payload</code></td>
+</tr>
+<tr>
+<td>SnapshotCommunityService</td>
+<td>share/browse/rate/download/template</td>
+<td>SQLite <code>community_presets</code> + external community API</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Legacy flow_snapshots:</strong> search for <code>flow_snapshot</code> in routes/services to identify what still exists. T2431-H is the removal task. The preferred authority is <code>Snapshot.document</code> (graph-native JSONB since T2425-P1).</p>
+<hr>
+<h2 id="7-deployment-mode-and-systemd">7. Deployment Mode and Systemd</h2>
+<h3 id="71-current-multi-source-problem">7.1 Current Multi-Source Problem</h3>
+<p>Deployment mode is the single highest-risk multi-authority concept. It currently spans:</p>
+<table>
+<thead>
+<tr>
+<th>Source</th>
+<th>Path</th>
+<th>Written by</th>
+<th>Read by</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Legacy config</td>
+<td><code>/etc/guitarfx-mode.conf</code></td>
+<td><code>map2-mode.sh</code> (legacy)</td>
+<td>Unknown — may still be sourced</td>
+</tr>
+<tr>
+<td>Proposed authority</td>
+<td><code>/etc/map2/mode.json</code></td>
+<td>Proposed — not implemented</td>
+<td>Proposed service</td>
+</tr>
+<tr>
+<td>User fallback</td>
+<td><code>~/.map2/deployment.json</code></td>
+<td>Unknown</td>
+<td>Unknown</td>
+</tr>
+<tr>
+<td>Systemd env</td>
+<td><code>/etc/map2/environment</code></td>
+<td><code>map2-mode.sh</code> generates</td>
+<td>systemd EnvironmentFile</td>
+</tr>
+<tr>
+<td>Systemd drop-ins</td>
+<td><code>/etc/systemd/system/map2-backend.service.d/10-mode.conf</code></td>
+<td><code>map2-mode.sh</code> installs</td>
+<td>systemd</td>
+</tr>
+<tr>
+<td>Frontend</td>
+<td>via API</td>
+<td>UI store</td>
+<td>UI store</td>
+</tr>
+</tbody>
+</table>
+<p><strong>T2431-E</strong> resolves this after Q1 is locked. The proposed design: <code>/etc/map2/mode.json</code> is the sole authority; <code>map2-mode.sh</code> becomes a reconciler that generates projections (<code>/etc/map2/environment</code>, systemd drop-in) with authority headers (T2431-F).</p>
+<h3 id="72-systemd-drop-in-architecture">7.2 Systemd Drop-In Architecture</h3>
+<p><strong>Base unit:</strong> <code>/etc/systemd/system/map2-backend.service</code> (synced from <code>systemd/map2-backend.service</code>)<br>
+<strong>Drop-in:</strong> <code>10-mode.conf</code> — installed by <code>map2-mode.sh</code>; sets mode-specific overrides<br>
+<strong>Drop-in:</strong> <code>override.conf</code> — user-edited; re-asserts <code>PIPEWIRE_LATENCY</code>, <code>force-quantum</code>, <code>CPUAffinity</code></p>
+<p>Rules:<br>
+- <code>ExecStartPre</code> is <strong>additive</strong> across drop-ins<br>
+- <code>CPUAffinity</code> is <strong>last-write-wins</strong> (<code>override.conf</code> wins over <code>10-mode.conf</code>)</p>
+<p><strong>Drift risk:</strong> Medium — drop-ins are generated artifacts but managed by <code>map2-mode.sh</code> without checksum enforcement. T2431-F projection headers will fix this.</p>
+<h3 id="73-mode-files-in-systemdmodes">7.3 Mode Files in <code>systemd/modes/</code></h3>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>Mode</th>
+<th>Key overrides</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>all-in-one.conf</code></td>
+<td>Single-node</td>
+<td>All services on one host</td>
+</tr>
+<tr>
+<td><code>audio.conf</code></td>
+<td>Audio processing node</td>
+<td>Audio + JUCE only</td>
+</tr>
+<tr>
+<td><code>management.conf</code></td>
+<td>Management node</td>
+<td>No audio, cluster management only</td>
+</tr>
+</tbody>
+</table>
+<p>Applied by <code>install_on_new_host.sh --mode &lt;mode&gt;</code>.</p>
+<hr>
+<h2 id="8-pipewire-and-juce-observed-state">8. PipeWire and JUCE Observed State</h2>
+<h3 id="81-pipewire-metadata-clockforce-rate-clockforce-quantum">8.1 PipeWire Metadata (clock.force-rate, clock.force-quantum)</h3>
+<p><strong>Set by:</strong> <code>systemd/map2-backend.service</code> ExecStartPre via <code>pw-metadata</code><br>
+<strong>Read by:</strong> PipeWire graph runtime<br>
+<strong>Authority:</strong> This is <strong>not</strong> a config authority — it is a runtime command applied at service start. If PipeWire restarts independently, the command is not re-applied.<br>
+<strong>Do NOT set</strong> <code>clock.force-quantum</code> in <code>pipewire.conf.d</code> — it blocks runtime overrides.<br>
+<strong>Drift risk:</strong> Medium — PipeWire restart without map2-backend restart loses the quantum override.</p>
+<h3 id="82-juce-valuetree-in-process-dsp-state">8.2 JUCE ValueTree (In-Process DSP State)</h3>
+<p><strong>Authority:</strong> Driven by State Authority (T2425 graph-native); not an independent authority<br>
+<strong>Persistence:</strong> Serialized to/from <code>Snapshot.document</code> JSONB via C++ JSON↔ValueTree bridge<br>
+<strong>Drift risk:</strong> Low when State Authority is active; High in single-node mode without etcd (see T2431-I gap).</p>
+<hr>
+<h2 id="9-runtime-in-memory-state">9. Runtime / In-Memory State</h2>
+<table>
+<thead>
+<tr>
+<th>Concept</th>
+<th>Where</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Node health metrics</td>
+<td>In-process service (<code>node_health_service.py</code>)</td>
+<td>Not persisted; rebuilt from observations</td>
+</tr>
+<tr>
+<td>Node discovery</td>
+<td>mDNS + etcd observation leases (TTL)</td>
+<td>Stale after TTL expiry; lease renewal critical</td>
+</tr>
+<tr>
+<td>LCD morph evaluator state</td>
+<td><code>app/services/lcd_morph_evaluator.py</code> in-process</td>
+<td>Not persisted; reset on service restart</td>
+</tr>
+<tr>
+<td>Plugin scan cache</td>
+<td>SQLite <code>plugins</code> table</td>
+<td>Rebuilt by LV2 scanner on restart if stale</td>
+</tr>
+<tr>
+<td>MIDI learn state</td>
+<td>In-process</td>
+<td>Not persisted across restart</td>
+</tr>
+<tr>
+<td>Push Surface render state</td>
+<td>In-process</td>
+<td>Not persisted</td>
+</tr>
+<tr>
+<td>Web UI pin state</td>
+<td>Browser localStorage <code>map2.ui.settings</code></td>
+<td>Not server-side; per-browser</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="10-multi-authority-drift-risks-ranked">10. Multi-Authority Drift Risks (Ranked)</h2>
+<h3 id="critical">CRITICAL</h3>
+<ol>
+<li>
+<p><strong><code>SystemConfig</code> generic key/value table</strong> (<code>system_config</code>)<br>
+   - Stores: chain presets, touchscreen assignments, command-queue metadata, promoted_advanced_routes<br>
+   - Problem: No schema enforcement, any service can write any key; violates one-concept-one-authority<br>
+   - Fix: T2431-G — hard-cut into typed domain tables<br>
+   - Blocker: Requires inventory of every key in use before deletion</p>
+</li>
+<li>
+<p><strong>Deployment mode multi-source</strong><br>
+   - Stores: <code>/etc/guitarfx-mode.conf</code>, <code>~/.map2/deployment.json</code>, systemd drop-ins, <code>/etc/map2/environment</code><br>
+   - Problem: systemd, env, UI, and service policy can disagree with no reconciliation<br>
+   - Fix: T2431-E — single authority file + projection generator (depends on Q1 answer)</p>
+</li>
+<li>
+<p><strong>Snapshot draft (SQLite) vs. committed state (etcd)</strong><br>
+   - Problem: <code>Snapshot.document</code> in SQLite and etcd committed state represent the same live intent; reconciliation scheduler is the only bridge<br>
+   - Fix: State Authority reconciliation must be reliable and observable; T2431-J adds doctor/repair<br>
+   - Current mitigation: 5 s self-heal window in reconciliation scheduler</p>
+</li>
+</ol>
+<h3 id="high">HIGH</h3>
+<ol start="4">
+<li>
+<p><strong><code>audio.*</code> Tier A locked settings in user config file</strong><br>
+   - Current: <code>audio.sample_rate</code>, <code>audio.buffer_size</code>, <code>audio.backend</code> are locked in <code>ConfigManager</code> but still appear in <code>~/.map2/config.json</code><br>
+   - Problem: User editing the file bypasses the lock check at runtime but the value is loaded on restart; could cause latency regression<br>
+   - Fix: T2431-D layered loader — host-critical keys read only from <code>/etc/map2/config.d/</code>, never from user-plane file</p>
+</li>
+<li>
+<p><strong><code>audio_state.*</code> etcd cluster config in user config file</strong><br>
+   - Current: etcd endpoints, namespace, timeouts, TLS in <code>~/.map2/config.json</code><br>
+   - Problem: Changing etcd cluster members requires editing every node's user config manually; no audit trail<br>
+   - Fix: T2431-D — move to host-plane <code>/etc/map2/config.d/cluster.json</code></p>
+</li>
+<li>
+<p><strong>Single-node State Authority gap (no etcd fallback)</strong><br>
+   - Current: <code>audio_state.authority_backend</code> defaults to <code>"etcd"</code>; no local backend exists<br>
+   - Problem: Single-node installs cannot use State Authority; fall back to SQLite direct path with no reconciliation<br>
+   - Fix: T2431-I — single-node authority backend (file-backed or SQLite-backed committed/desired/observed contract)</p>
+</li>
+<li>
+<p><strong>Service bind config (<code>backend.*</code>, <code>database.*</code>) in user config</strong><br>
+   - Current: <code>backend.host</code>, <code>backend.port</code>, <code>database.path</code> in <code>~/.map2/config.json</code><br>
+   - Problem: User-plane file can change service bind address or database path with no host-admin review<br>
+   - Fix: T2431-D — restrict to host plane</p>
+</li>
+</ol>
+<h3 id="medium">MEDIUM</h3>
+<ol start="8">
+<li>
+<p><strong><code>flow_snapshots</code> authority overlap</strong><br>
+   - Current: Legacy <code>flow_snapshots</code> routes/service may still exist alongside <code>Snapshot.document</code> graph-native authority<br>
+   - Problem: Two competing representations of authored rig state<br>
+   - Fix: T2431-H — hard-cut removal (user confirmed Q4=remove)</p>
+</li>
+<li>
+<p><strong>MIDI cluster config spread across user config and env vars</strong><br>
+   - Current: 12 <code>midi.cluster.*</code> keys in <code>~/.map2/config.json</code>; same keys available as <code>MAP2_MIDI_CLUSTER_*</code> env vars; MIDI cluster network state is ephemeral mDNS + RTP-MIDI<br>
+   - Fix: T2431-D — move cluster MIDI config to host plane; separate from ephemeral discovery state</p>
+</li>
+<li>
+<p><strong>Effects loop <code>state_actual</code> and calibration drift</strong></p>
+<ul>
+<li>Current: <code>EffectsLoop.state_actual</code>, <code>EffectsLoop.measured_added_latency_ms</code>, <code>EffectsLoop.compensation_samples</code> stored in SQLite as authoritative</li>
+<li>Problem: These are observed state masquerading as desired config</li>
+<li>Fix: Observed state belongs in State Authority observations, not SQLite schema columns</li>
+</ul>
+</li>
+<li>
+<p><strong>Tesira credentials in user config</strong></p>
+<ul>
+<li>Current: <code>tesira.ssh_password</code>, <code>tesira.ssh_credentials</code>, <code>tesira.sagevue_api_token</code> in <code>~/.map2/config.json</code> (marked <code>sensitive=True</code>)</li>
+<li>Problem: Credentials in a per-user JSON file with no encryption; readable by any process with user access</li>
+<li>Fix: T2431-D — move to host-plane secrets store or env var injection from systemd credential management</li>
+</ul>
+</li>
+<li>
+<p><strong>PipeWire quantum lost on PipeWire restart</strong></p>
+<ul>
+<li>Current: Quantum/rate set once at service start via ExecStartPre <code>pw-metadata</code></li>
+<li>Problem: PipeWire daemon restart without map2-backend restart drops the override</li>
+<li>Fix: Monitor PipeWire session events and re-apply; or add PipeWire drop-in (but <code>force-quantum</code> in conf.d blocks runtime overrides — see gotcha)</li>
+</ul>
+</li>
+</ol>
+<h3 id="low">LOW</h3>
+<ol start="13">
+<li>
+<p><strong><code>/etc/map2/environment</code> EnvironmentFile is optional</strong></p>
+<ul>
+<li>Current: Systemd unit uses <code>EnvironmentFile=-/etc/map2/environment</code> (dash = optional)</li>
+<li>Problem: File may not exist on fresh installs; host-critical env vars silently missing</li>
+<li>Fix: T2431-E installer generates a baseline <code>/etc/map2/environment</code> with safe defaults</li>
+</ul>
+</li>
+<li>
+<p><strong>NAM/IR directory config in both env vars and config file</strong></p>
+<ul>
+<li><code>MAP2_NAM_DIR</code> / <code>MAP2_IR_DIR</code> and <code>storage.nam_user_dir</code> / <code>storage.ir_user_dir</code> — duplicate override paths</li>
+<li>Fix: T2431-B authority metadata on schema; T2431-D layered loader normalizes the precedence</li>
+</ul>
+</li>
+<li>
+<p><strong>Browser-only pin state (<code>map2.ui.settings</code> localStorage)</strong></p>
+<ul>
+<li>Current: Device pin state is browser-localStorage only (intentional per T2426 Q6)</li>
+<li>Problem: Per-browser, not per-operator or per-node; operator moving to a new browser loses pins</li>
+<li>Fix: Acceptable short-term; if cluster wants shared pin state, promote to <code>~/.map2/ui-settings.json</code> in a later task</li>
+</ul>
+</li>
+</ol>
+<hr>
+<h2 id="11-concepts-without-a-declared-plane">11. Concepts Without a Declared Plane</h2>
+<p>These concepts currently exist in the codebase but have no explicit plane declaration in schema or docs:</p>
+<table>
+<thead>
+<tr>
+<th>Concept</th>
+<th>Current home</th>
+<th>Correct plane</th>
+<th>Action</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Deployment mode authority</td>
+<td>Multiple files</td>
+<td><code>/etc/map2/mode.json</code> (pending Q1)</td>
+<td>T2431-E after Q1</td>
+</tr>
+<tr>
+<td>etcd cluster config</td>
+<td><code>~/.map2/config.json</code></td>
+<td><code>/etc/map2/config.d/cluster.json</code></td>
+<td>T2431-D</td>
+</tr>
+<tr>
+<td>Service bind host/port</td>
+<td><code>~/.map2/config.json</code></td>
+<td><code>/etc/map2/config.d/service.json</code></td>
+<td>T2431-D</td>
+</tr>
+<tr>
+<td>Database path</td>
+<td><code>~/.map2/config.json</code> + env var</td>
+<td><code>/etc/map2/config.d/service.json</code></td>
+<td>T2431-D</td>
+</tr>
+<tr>
+<td><code>SystemConfig</code> generic store</td>
+<td>SQLite <code>system_config</code></td>
+<td>Typed domain tables</td>
+<td>T2431-G</td>
+</tr>
+<tr>
+<td>Tesira credentials</td>
+<td><code>~/.map2/config.json</code></td>
+<td>systemd <code>LoadCredential</code> or <code>/etc/map2/secrets/</code></td>
+<td>T2431-D</td>
+</tr>
+<tr>
+<td>State Authority single-node fallback</td>
+<td>Not implemented</td>
+<td><code>/var/lib/map2/state-authority/</code></td>
+<td>T2431-I</td>
+</tr>
+<tr>
+<td>Generated projection checksum</td>
+<td>Not implemented</td>
+<td>Embedded header in generated files</td>
+<td>T2431-F</td>
+</tr>
+<tr>
+<td>Effects loop observed state</td>
+<td>SQLite columns</td>
+<td>State Authority observations</td>
+<td>T2431-G scope extension</td>
+</tr>
+<tr>
+<td>PipeWire quantum recovery</td>
+<td>None</td>
+<td>PipeWire session monitor</td>
+<td>Separate task</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="12-subtask-links">12. Subtask Links</h2>
+<table>
+<thead>
+<tr>
+<th>Subtask</th>
+<th>Depends on audit sections</th>
+<th>Priority</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>T2431-B: authority metadata in ConfigOption</td>
+<td>§2.1, §3, §11</td>
+<td>High — prerequisite for loader</td>
+</tr>
+<tr>
+<td>T2431-C: Map2Paths authority</td>
+<td>§2, §4, §7</td>
+<td>High — prerequisite for loader and installer</td>
+</tr>
+<tr>
+<td>T2431-D: layered config loader</td>
+<td>§2.1, §3, §10 risks 4-9, 11, 14</td>
+<td>High — fixes most drift</td>
+</tr>
+<tr>
+<td>T2431-E: deployment mode authority</td>
+<td>§7, §10 risk 2</td>
+<td>High (after Q1)</td>
+</tr>
+<tr>
+<td>T2431-F: projection header standard</td>
+<td>§7.2, §10 risk 13</td>
+<td>Low effort, high value</td>
+</tr>
+<tr>
+<td>T2431-G: SystemConfig hard-cut</td>
+<td>§4.5, §10 risk 1</td>
+<td>Critical</td>
+</tr>
+<tr>
+<td>T2431-H: flow_snapshots removal</td>
+<td>§6, §10 risk 8</td>
+<td>High</td>
+</tr>
+<tr>
+<td>T2431-I: single-node auth backend</td>
+<td>§5.3, §10 risk 6</td>
+<td>High</td>
+</tr>
+<tr>
+<td>T2431-J: authority doctor + rollback</td>
+<td>All drift risks</td>
+<td>Final gate</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<p><em>Authored by Claude Sonnet 4.6 for T2431-A, 2026-04-23.</em></p>

@@ -1,0 +1,75 @@
+<h1 id="wl-ux-013-s4-health-action-result-durability-r10">WL-UX-013 S4 health action result durability — r10</h1>
+<ul>
+<li>Date: 2026-08-09</li>
+<li>Base commit: <code>1c1c009f3ad9a8565e6e950084b6964084f5974b</code></li>
+<li>Farm host: machine 193 (<code>172.20.0.90</code>)</li>
+<li>Farm slot: <code>health-result-durability-r10</code></li>
+<li>Source SHA-256: <code>852872b45e409fe46f52eae4007a9b7c2b59f72d09bf721252263fd5dc8fb7b4</code></li>
+</ul>
+<h2 id="production-correction">Production correction</h2>
+<p><code>crates/mesh/mackesd/src/workers/node_grade.rs</code> no longer consumes an exact<br>
+health action before it can account for the terminal result. An authorized<br>
+mutation first writes an execution claim to the host-local root authority at<br>
+<code>/var/lib/mackesd/node-grade-action-results</code>; terminal results replace that<br>
+claim before the action cursor advances. A retained terminal result is<br>
+published without repeating remediation. A retained claim is converted to an<br>
+explicit failed/indeterminate typed result and is never executed again.</p>
+<p>The state root is local, not QNM-Shared. Production admits only a real<br>
+root-owned <code>0700</code> directory below the trusted <code>/var/lib/mackesd</code> boundary and<br>
+root-owned <code>0600</code> regular records. Symlinks, unsafe owner/mode, oversized<br>
+records, malformed source ULIDs, and unexpected entries fail closed. File data<br>
+is synced before rename, and the state-root directory is synced after claim or<br>
+terminal rename, stale-temp cleanup, and terminal deletion. The pending set is<br>
+bounded at 128 using a 129th-entry rejection; safe temporary records share that<br>
+bound and are removed durably. Write/sync/rename failures clean their exact<br>
+safe temporary record where possible.</p>
+<p>Target, condition, action, and expected snapshot generation authorization are<br>
+unchanged. Worker boot still starts the Bus action cursor at the retained tail,<br>
+after correcting any host-local durable result forward.</p>
+<h2 id="focused-farm-proof">Focused farm proof</h2>
+<p>The source was synced with:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.90 \
+MCNF_BUILD_SLOT=health-result-durability-r10 \
+install-helpers/xcp-build.sh sync
+</code></pre>
+<p>Each focused test then ran in<br>
+<code>/home/mm/magic-mesh-farm-health-result-durability-r10</code> with the corresponding<br>
+exact command:</p>
+<pre><code class="language-text">cargo test -p mackesd --features async-services --lib \
+  workers::node_grade::tests::terminal_result_storage_failure_recovers_without_repeating_mutation \
+  -- --exact --nocapture
+
+cargo test -p mackesd --features async-services --lib \
+  workers::node_grade::tests::result_publication_failure_replays_durable_result_without_repeating_mutation \
+  -- --exact --nocapture
+
+cargo test -p mackesd --features async-services --lib \
+  workers::node_grade::tests::local_action_journal_rejects_symlink_and_unsafe_owner_or_mode \
+  -- --exact --nocapture
+
+cargo test -p mackesd --features async-services --lib \
+  workers::node_grade::tests::local_action_journal_enforces_cap_and_cleans_bounded_safe_temp \
+  -- --exact --nocapture
+
+cargo test -p mackesd --features async-services --lib \
+  workers::node_grade::tests::applied_actions_emit_audited_results_with_refreshed_evidence \
+  -- --exact --nocapture
+</code></pre>
+<p>Final results:</p>
+<pre><code class="language-text">terminal_result_storage_failure_recovers_without_repeating_mutation ... ok
+result_publication_failure_replays_durable_result_without_repeating_mutation ... ok
+local_action_journal_rejects_symlink_and_unsafe_owner_or_mode ... ok
+local_action_journal_enforces_cap_and_cleans_bounded_safe_temp ... ok
+applied_actions_emit_audited_results_with_refreshed_evidence ... ok
+
+Each command: 1 passed; 0 failed; 0 ignored; 0 measured; 4402 filtered out
+</code></pre>
+<p>The exact source format check also passed on machine 193:</p>
+<pre><code class="language-text">rustfmt --edition 2021 --check crates/mesh/mackesd/src/workers/node_grade.rs
+</code></pre>
+<p>An unrelated concurrent dirty edit in <code>desktop_sources.rs</code> did not compile and<br>
+was outside this task's permitted scope. For the final focused commands only,<br>
+the farm copy of that one unrelated file was restored from committed HEAD after<br>
+sync; the local dirty file was never edited or reverted. The exact current<br>
+<code>node_grade.rs</code> above remained synced and is bound by its SHA-256.</p>
+<p>No broad or full tests were run. Scoped <code>git diff --check</code> passed.</p>

@@ -1,0 +1,45 @@
+<h1 id="wl-func-021-daemon-networkprovider-loss-engine-audit-2026-08-06">WL-FUNC-021 — daemon network/provider-loss engine audit (2026-08-06)</h1>
+<h2 id="scope">Scope</h2>
+<p>This note covers only <code>crates/services/mde-musicd/src/engine.rs</code>. The audit<br>
+followed the native decoder's HTTP stream, Symphonia packet-read handling, and<br>
+the ordered <code>PlaybackTrack</code> source-candidate policy.</p>
+<h2 id="concrete-improvement">Concrete improvement</h2>
+<p>The live/unseekable HTTP path previously copied the <code>reqwest</code> response into a<br>
+pipe and discarded the producer's <code>io::copy</code> result. A provider disconnect<br>
+could therefore reach Symphonia only as an apparent EOF, causing the daemon<br>
+to mark the source complete and advance without distinguishing normal stream<br>
+completion from network loss.</p>
+<p>The engine now keeps the <code>reqwest</code> response as the unseekable decoder source.<br>
+Packet reads treat only Symphonia <code>IoError</code> with<br>
+<code>std::io::ErrorKind::UnexpectedEof</code> as clean completion; other read errors are<br>
+returned to the candidate policy. The Opus path uses the same rule. Decoder<br>
+errors other than recoverable <code>DecodeError</code> are also surfaced.</p>
+<p>Fallback remains bounded: a next admitted source is tried only when the<br>
+failed source emitted no decoded frames for the logical queue track. If a<br>
+provider fails after audio has begun, the daemon does not replay that track<br>
+from byte zero; it preserves one queue boundary and advances, avoiding<br>
+duplicate audio.</p>
+<h2 id="focused-regression-coverage">Focused regression coverage</h2>
+<ul>
+<li><code>packet_read_only_treats_unexpected_eof_as_clean_completion</code> proves clean<br>
+  EOF, connection reset, and malformed packet errors are classified<br>
+  differently.</li>
+<li><code>fallback_is_bounded_to_failures_before_audio</code> proves partial playback does<br>
+  not trigger a from-zero fallback replay.</li>
+</ul>
+<h2 id="farm-verification">Farm verification</h2>
+<ul>
+<li><code>MCNF_BUILD_HOST=172.20.0.130 MCNF_BUILD_SLOT=musicd-network-loss-r2 install-helpers/xcp-build.sh cargo test -p mde-musicd engine -- --nocapture</code><br>
+  passed <strong>18/18</strong> engine-filtered tests; the remaining package tests were<br>
+  filtered by the command.</li>
+<li><code>MCNF_BUILD_HOST=172.20.0.90 MCNF_BUILD_SLOT=musicd-network-loss-fmt-r2 install-helpers/xcp-build.sh cargo fmt -p mde-musicd -- --check</code><br>
+  passed.</li>
+<li><code>git diff --check</code> passed.</li>
+</ul>
+<h2 id="remaining-boundary">Remaining boundary</h2>
+<p>This is not a claim of mid-track resume. After a loss following emitted audio,<br>
+the daemon advances rather than guessing a byte/time resume point. Resuming<br>
+the same provider stream would require an explicit seek/range contract and<br>
+stable source identity; that live recovery behavior remains open for a future<br>
+worklist slice. Initial provider failure still uses the existing fully cached<br>
+track fallback when one is available.</p>

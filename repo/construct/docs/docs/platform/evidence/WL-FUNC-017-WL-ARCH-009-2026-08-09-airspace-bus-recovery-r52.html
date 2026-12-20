@@ -1,0 +1,48 @@
+<h1 id="airspace-bus-publication-recovery-checkpoint-r52">Airspace Bus publication recovery checkpoint (R52)</h1>
+<p>Date: 2026-08-09<br>
+Worklist: <code>WL-FUNC-017</code>, <code>WL-ARCH-009</code></p>
+<h2 id="runtime-correction">Runtime correction</h2>
+<p><code>AirspaceWorker</code> now resolves an explicit or current user Bus root for each<br>
+publication and falls back to <code>mde_bus::SYSTEM_BUS_ROOT</code>. Publication returns an<br>
+error instead of swallowing unavailable storage or a failed write. The worker<br>
+retains the already-completed bounded MG90 survey and retries that exact snapshot<br>
+with shutdown-aware 10 ms to 2 s backoff; it does not repeat the external survey<br>
+or record an unpublished snapshot as success. The no-source projection follows<br>
+the same retry contract, so starting before the Bus exists no longer leaves its<br>
+latest-wins topic permanently absent.</p>
+<p>Survey freshness, stale-contact retraction, wire-size trimming, and explicit<br>
+offline/no-source semantics are unchanged. Bus publication is one durable topic<br>
+write; there is no cross-store transaction with the external MG90 survey.</p>
+<h2 id="focused-farm-verification">Focused farm verification</h2>
+<p>Host: machine 196 (<code>172.20.0.196</code>)<br>
+Slot: <code>airspace-bus-r52</code></p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.196 MCNF_BUILD_SLOT=airspace-bus-r52 \
+  install-helpers/xcp-build.sh cargo test -q -p mackesd \
+  --features async-services --lib \
+  workers::airspace::tests::worker_publishes_explicit_no_source_without_contacts \
+  -- --exact --nocapture
+# PASS: 1 passed; 0 failed; 4507 filtered out
+
+MCNF_BUILD_HOST=172.20.0.196 MCNF_BUILD_SLOT=airspace-bus-r52 \
+  install-helpers/xcp-build.sh cargo test -q -p mackesd \
+  --features async-services --lib \
+  workers::airspace::tests::failed_publication_retries_snapshot_without_reprobing \
+  -- --exact --nocapture
+# PASS: 1 passed; 0 failed; 4508 filtered out
+
+rustfmt --edition 2021 --check \
+  crates/mesh/mackesd/src/workers/airspace.rs
+# PASS after the one formatting-only line wrap recorded in the local source
+</code></pre>
+<p>The first test starts the no-source worker against a non-directory Bus root,<br>
+proves it remains supervised, then exposes a valid Bus and observes the typed<br>
+projection. The second counts external survey calls while publication is<br>
+blocked, proves the count remains one across retries, then observes publication<br>
+after storage recovery and prompt shutdown.</p>
+<p>Machine 196's safety preflight initially found no active Cargo/rustc process but<br>
+less than 8 GiB free. Four explicit abandoned Aug-4 farm slots were removed;<br>
+active slots and non-farm paths were not touched.</p>
+<p>Source SHA-256:<br>
+<code>b1a1a9ecb8e17fa5e1ee19073473fa04cbc3dce0c02badc836d75cf10702522e</code>.</p>
+<p>No broad suite, local Cargo command, live-seat claim, WORKLIST edit, commit, or<br>
+push was used for this checkpoint.</p>

@@ -1,0 +1,40 @@
+<h1 id="wl-func-021-media-serve-file-identity-2026-08-13">WL-FUNC-021 media serve file identity — 2026-08-13</h1>
+<ul>
+<li>Scope: <code>crates/mesh/mackesd/src/workers/media_server.rs</code>.</li>
+<li>Reachable gap: the mesh/DLNA scan admitted a regular file into the published<br>
+  manifest, but the HTTP <code>/media/&lt;id&gt;</code> route retained only its path. Replacing<br>
+  that path after the scan could make the authenticated media ID serve bytes<br>
+  from an inode that the manifest never admitted.</li>
+<li>Implementation: the serving map now binds each admitted path to its device,<br>
+  inode, size, modification time, and change time. The request path opens with<br>
+<code>O_NOFOLLOW</code>, compares the opened descriptor with that identity before the<br>
+  read, and re-attests it after the read. A replaced, symlinked, or concurrently<br>
+  changed file fails closed as unavailable; no replacement bytes are returned.</li>
+<li>Hostile regression: <code>route_rejects_media_replaced_after_manifest_admission</code><br>
+  scans a real media file, replaces its path with a symlink to private bytes,<br>
+  and proves the reachable HTTP route returns 404 without disclosing them.</li>
+</ul>
+<h2 id="farm-verification">Farm verification</h2>
+<ul>
+<li><code>.90</code>, workspace <code>func021-media-serve-identity-test-r497</code>:<br>
+<code>cargo test -p mackesd --features async-services --lib workers::media_server::tests::route_rejects_media_replaced_after_manifest_admission -- --exact --nocapture</code><br>
+  passed <strong>1/1</strong> with 4,943 filtered and exit 0. The initial wrapper connection<br>
+  exited 255 after printing the same green result; the exact warmed-workspace<br>
+  rerun supplied the clean process exit recorded here.</li>
+<li><code>.130</code>, workspace <code>func021-media-serve-identity-module-r497</code>:<br>
+<code>cargo test -p mackesd --features async-services --lib workers::media_server::tests -- --nocapture</code><br>
+  passed <strong>31/31</strong> with 4,913 filtered.</li>
+<li><code>.170</code>, workspace <code>func021-media-serve-identity-clippy-r497</code>:<br>
+<code>cargo clippy -p mackesd --features async-services --lib -- -D warnings</code><br>
+  passed.</li>
+<li><code>.170</code>, the same synchronized workspace:<br>
+<code>rustfmt --edition 2024 crates/mesh/mackesd/src/workers/media_server.rs</code><br>
+  followed by <code>rustfmt --edition 2024 --check crates/mesh/mackesd/src/workers/media_server.rs</code><br>
+  passed; the formatted authorized file was synchronized back before commit.</li>
+<li><code>git diff --check</code> passed.</li>
+</ul>
+<h2 id="remaining-acceptance">Remaining acceptance</h2>
+<p>This closes the post-scan local file-substitution boundary for the reachable<br>
+mesh/DLNA media server. WL-FUNC-021 still requires the deferred post-release<br>
+installed-package and physical renderer/provider-loss/cast/handoff/authentication<br>
+matrix; those live proofs are not inferred from this farm fixture.</p>

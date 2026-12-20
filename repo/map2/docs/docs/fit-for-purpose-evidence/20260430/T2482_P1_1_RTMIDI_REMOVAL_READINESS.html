@@ -1,0 +1,86 @@
+<h1 id="t2482-p11-gap-e-python-rtmidi-removal-readiness-assessment">T2482-P1.1 Gap E — python-rtmidi removal readiness assessment</h1>
+<p><strong>Date:</strong> 2026-04-30 (iter 50b)<br>
+<strong>Status:</strong> <strong>NOT READY</strong> — defer to a future loop.</p>
+<hr>
+<h2 id="why-deferred">Why deferred</h2>
+<p>Gap E in the iter-41 reality audit called for "remove python-rtmidi from<br>
+<code>requirements-backend-runtime.txt</code> + strip dead <code>import rtmidi</code> blocks from<br>
+the 5 services". Iters 46-49 ported all 5 consumers to dual-mode (env-gated<br>
+host path + rtmidi fallback) — but <strong>the production default for<br>
+<code>MAP2_USE_MIDI_HOST</code> remains OFF</strong>, so rtmidi is still the live path.</p>
+<p>Removing python-rtmidi today would force every consumer to take the host<br>
+path unconditionally, which is a behaviour change too large to bundle into<br>
+SHIP loop 5. It needs:<br>
+1. A separate audit / fit-for-purpose run with <code>MAP2_USE_MIDI_HOST=1</code> set as<br>
+   the systemd unit default + every consumer's pytest suite confirmed green<br>
+   under that mode.<br>
+2. A failure-mode review for "daemon down + no rtmidi fallback" — what does<br>
+   each consumer do when both paths fail? Today the rtmidi fallback masks<br>
+   that; making the host path mandatory exposes it.<br>
+3. The <code>installer-rpm</code> + the existing <code>python-rtmidi</code> package_manager<br>
+   reference (<code>app/services/package_manager.py</code>) need a coordinated update<br>
+   so the service starts without the dep listed.</p>
+<hr>
+<h2 id="files-still-importing-rtmidi-5-files-all-dual-mode">Files still importing rtmidi (5 files, all dual-mode)</h2>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>Mode</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>app/services/midi_hub/ports.py</code></td>
+<td>dual</td>
+<td>Iter 49 D.4 — host path live when env=1; rtmidi fallback for env=0.</td>
+</tr>
+<tr>
+<td><code>app/services/ground_control_pro/midi_transport.py</code></td>
+<td>dual</td>
+<td>Iter 46 D.1 — list_ports + send_sysex host-routed when env=1.</td>
+</tr>
+<tr>
+<td><code>app/services/maschine/maschine_mk1_daemon.py</code></td>
+<td>dual + virtual-port stub</td>
+<td>Iter 47 D.2 — short-message shadow-send through host; virtual-port creation stays rtmidi until P1.2 IPC extension.</td>
+</tr>
+<tr>
+<td><code>app/services/midi_sysex_bridge_base.py</code></td>
+<td>passive</td>
+<td>Test-only path; not yet covered by an env-gate (it's a base class for the simulator).</td>
+</tr>
+<tr>
+<td><code>app/services/midi_engine.py</code></td>
+<td>dual</td>
+<td>Iter 49 D.5 — host path for direct discovery; MidiHub-first tier inherits from D.4.</td>
+</tr>
+</tbody>
+</table>
+<p>Plus the rtmidi reference in <code>app/services/package_manager.py:109</code> (dependency-list builder).</p>
+<hr>
+<h2 id="path-to-gap-e">Path to Gap E</h2>
+<p><strong>Step 1</strong> (next loop): flip <code>MAP2_USE_MIDI_HOST=1</code> to default in<br>
+<code>systemd/map2-backend.service</code> (or a drop-in) and run every consumer's<br>
+pytest suite under both modes.</p>
+<p><strong>Step 2:</strong> add a <code>--strict-host-only</code> flag (or env var) that disables the<br>
+rtmidi fallback paths at runtime. This is the failure-mode test surface —<br>
+it forces consumers into an explicit host-required mode so we can verify<br>
+graceful behaviour when the daemon is unreachable.</p>
+<p><strong>Step 3:</strong> delete the <code>import rtmidi</code> blocks + <code>if RTMIDI_AVAILABLE:</code> /<br>
+<code>if rtmidi is None:</code> branches from the 5 files. Drop python-rtmidi from<br>
+<code>requirements-backend-runtime.txt</code>. Update <code>package_manager.py</code> and any<br>
+installer references.</p>
+<p><strong>Step 4:</strong> verify clean install from scratch (<code>pip install -r
+requirements-backend-runtime.txt</code> in a fresh venv) succeeds without<br>
+python-rtmidi.</p>
+<p><strong>Step 5:</strong> add a CI check that grep-fails on <code>import rtmidi</code> in <code>app/</code>.</p>
+<hr>
+<h2 id="conclusion-for-ship-loop-5">Conclusion for SHIP loop 5</h2>
+<p>Gap E correctly stays open after iter 50. The SHIP loop 5 roll-up reflects<br>
+this: 4 of 5 P1.1 gaps closed (A, B, C, D); E queued for a dedicated future<br>
+loop. P1.1 is <strong>not yet [Done]</strong> at the iter-38 design doc's bar (which<br>
+includes "no <code>import rtmidi</code> in app/"), but everything needed to flip<br>
+production traffic to the host path is in place. The flip is policy, not<br>
+engineering.</p>

@@ -1,0 +1,880 @@
+<h1 id="mcnf-threat-model-the-mesh-web-browser-phone-remote-input-and-webauthnpasskeys">MCNF Threat Model — the mesh web browser, phone remote-input, and WebAuthn/passkeys</h1>
+<p>Scope: the sandboxed Servo browser that MCNF ships inside the desktop shell<br>
+(BOOKMARKS-5..9; design: <code>docs/design/mesh-bookmarks.md</code>). This document states<br>
+the attack surface, the confinement layers, and the <strong>accepted residual risks</strong><br>
+of running a real interactive web engine on a node that also holds mesh<br>
+identity, keys and workgroup data.</p>
+<p>It is a living document: it is the security contract the browser is packaged<br>
+against (<code>crates/mesh/mackesd/Cargo.toml</code> <code>generate-rpm</code> block + the confined<br>
+SELinux domain in <code>packaging/selinux/mde-web-preview.te</code>). Change the sandbox or<br>
+the packaging and you update this file.</p>
+<p>This file has grown to cover MCNF's other privileged, security-relevant<br>
+<code>mackesd</code> worker surfaces alongside the browser — each below as its own<br>
+numbered section using the same shape (trust boundary → attack surface →<br>
+mitigations → accepted residual risks → out of scope): <strong>§6, phone-to-desktop<br>
+remote-input injection</strong> (KDC-MESH-6: <code>workers/seat_remote_input.rs</code> +<br>
+<code>install-helpers/seat-remote-input.py</code>), <strong>§7, WebAuthn / passkey<br>
+ceremonies</strong> (BROWSER-DD-6: <code>workers/browser_passkeys.rs</code>), <strong>§8, the<br>
+CEF/Chromium engine's own privacy hardening</strong> (BROWSER-DD-1:<br>
+<code>crates/desktop/mde-web-cef</code>), <strong>§9, the CEF DevTools remote-debugging port</strong><br>
+(security-4), and <strong>§10, the CEF/Chromium OS confinement</strong> (security-1). §1-5<br>
+describe the confinement <code>sandbox.rs</code> gives the <strong>Servo</strong> engine specifically;<br>
+<strong>§10</strong> documents the EQUIVALENT OS confinement now applied to the <strong>CEF</strong><br>
+engine — the shared <code>mde-web-sandbox</code> crate (factored from Servo's <code>sandbox.rs</code>),<br>
+installed on the CEF renderer before <code>cef_initialize</code>, wrapping the whole<br>
+multi-process Chromium tree. Each section is the security contract for that<br>
+worker; change its trust model and update its section.</p>
+<hr>
+<h2 id="1-what-ships-and-where-the-trust-boundary-is">1. What ships, and where the trust boundary is</h2>
+<table>
+<thead>
+<tr>
+<th>Component</th>
+<th>Tier</th>
+<th>Trust</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>mde-web-preview</code> (bin)</td>
+<td>desktop-shell helper, <strong>out-of-process</strong></td>
+<td><strong>UNTRUSTED</strong> — runs attacker-influenced web content (JS, layout, media). Confined (§3.1).</td>
+</tr>
+<tr>
+<td><code>mde-web-cef</code> (launcher) + <code>mde-web-cef-renderer</code> (bridge) (bins)</td>
+<td>desktop-shell helper, <strong>out-of-process</strong>, <strong>multi-process</strong> (Chromium/CEF forks its own renderer/GPU/utility subprocesses)</td>
+<td><strong>UNTRUSTED</strong> — runs attacker-influenced web content. Confined by the SAME OS-sandbox class as <code>mde-web-preview</code> (§10), which wraps the entire subprocess tree. Chromium's OWN internal sandbox stays off (<code>--no-sandbox</code>) — see §10 for why, and why the OS sandbox is the honest confinement.</td>
+</tr>
+<tr>
+<td><code>mde-web-preview-client</code> (lib)</td>
+<td>desktop-shell, in the shell process</td>
+<td>Trusted. Spawns + drives the helper over a per-session socket; maps the shm frame <strong>read-only</strong>.</td>
+</tr>
+<tr>
+<td><code>mde-adblock</code> (lib)</td>
+<td>services</td>
+<td>Trusted, pure. Judges each subresource request (block-before-fetch) + builds the cosmetic stylesheet.</td>
+</tr>
+<tr>
+<td><code>browser_policy</code> worker (mackesd)</td>
+<td>mesh service</td>
+<td>Trusted. Fleet-wide governance: refuses to spawn on a disallowed role, forces the ad-blocker, enforces the URL allowlist.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>The trust boundary is the process boundary.</strong> The web engine is a separate<br>
+OS process with a distinct, confined identity. The shell never runs web content<br>
+in-process; it only receives a <strong>read-only</strong> shared-memory frame and a typed,<br>
+length-prefixed event stream over a per-session Unix socket. A helper compromise<br>
+must cross the OS sandbox <em>and</em> the IPC seam to reach anything of the operator's.</p>
+<pre><code>        ┌── shell process (trusted) ─────────────┐        ┌── mde-web-preview (UNTRUSTED, confined) ──┐
+        │ mde-shell-egui                          │  unix  │ Servo engine  (JS on, layout, net, TLS)   │
+        │  └ mde-web-preview-client               │◀──────▶│  + OS sandbox (userns/seccomp/caps/nnp/    │
+        │      · spawns + drives the helper       │ socket │     cgroups/RO-rootfs, NO home/keys/data)  │
+        │      · maps the shm frame READ-ONLY     │  + shm │  one process per tab                       │
+        │      · mde-adblock: block-before-fetch  │ (RO)   │                                            │
+        └─────────────────────────────────────────┘        └────────────────────────────────────────────┘
+                    (holds mesh identity, keys, data)                    (throwaway, no identity)
+</code></pre>
+<hr>
+<h2 id="2-attack-surface">2. Attack surface</h2>
+<ol>
+<li><strong>Web content → the engine.</strong> Malicious JS / HTML / CSS / media / fonts / a<br>
+   compromised TLS peer drives the largest surface: the JS engine (SpiderMonkey<br>
+   JIT is on), layout, image/font decoders, the network stack. Assume a<br>
+   determined page can achieve arbitrary code execution <em>inside the helper<br>
+   process</em>. Everything below is designed for "when", not "if".</li>
+<li><strong>The engine → the host.</strong> A compromised helper trying to reach <code>$HOME</code>,<br>
+<code>~/.ssh</code>, <code>/etc/nebula</code>, <code>/etc/mackesd</code>, <code>/var/lib/mackesd</code>, the<br>
+   mesh-storage tree, other processes, or to persist.</li>
+<li><strong>The IPC seam.</strong> The helper → shell socket + the shm frame. A malicious<br>
+   helper feeding oversized/lying frame headers or malformed events.</li>
+<li><strong>The ad-filter path.</strong> Parsing untrusted upstream filter-list text; a<br>
+   crafted list causing pathological matching.</li>
+<li><strong>Supply chain.</strong> The Servo crate tree + its C/C++ deps pulled at build time;<br>
+   the pinned Servo version (see the CHANGELOG).</li>
+</ol>
+<hr>
+<h2 id="3-confinement-the-layers">3. Confinement — the layers</h2>
+<p>The primary confinement is an <strong>in-process OS sandbox</strong> the helper installs on<br>
+itself before it touches the network, plus <strong>process-per-tab</strong> blast-radius<br>
+isolation. SELinux is a second, orthogonal MAC layer.</p>
+<h3 id="31-os-sandbox-always-on-sandboxrs">3.1 OS sandbox (always on — <code>sandbox.rs</code>)</h3>
+<ul>
+<li><strong>User namespace</strong> — the tab process runs as an unprivileged uid mapped inside<br>
+  a fresh userns; it holds no real host privilege.</li>
+<li><strong>seccomp-bpf allowlist</strong> — a syscall allowlist (Firecracker's pure-Rust<br>
+  assembler, no libseccomp), installed after setup; syscalls off the list are<br>
+  denied.</li>
+<li><strong>Capability bounding set fully dropped</strong> — bounding + ambient + inheritable<br>
+  cleared, so the tab process holds no capability.</li>
+<li><strong><code>no_new_privs</code></strong> — set, so no exec can regain privilege.</li>
+<li><strong>Read-only, minimal <code>pivot_root</code> rootfs + private tmpfs</strong> — <strong>NO <code>$HOME</code>, NO<br>
+  mesh keys, NO nebula certs, NO workgroup data</strong> is visible in the mount<br>
+  namespace. (Q39/Q40.)</li>
+<li><strong>cgroup v2 memory + CPU caps per tab</strong> (+ a layout-thread cap) — a runaway or<br>
+  hostile tab is killed with an honest "used too much", not an OOM of the node.<br>
+  (Q67.)</li>
+<li><strong>GPU</strong> — offscreen render via EGL/GBM on the DRI render node only; no seat,<br>
+  no input devices, no framebuffer.</li>
+</ul>
+<h3 id="32-selinux-confined-domain-packagingselinuxmde-web-previewte">3.2 SELinux confined domain (<code>packaging/selinux/mde-web-preview.te</code>)</h3>
+<p>A confined <strong>enforcing</strong> domain <code>mde_web_preview_t</code> (exec type<br>
+<code>mde_web_preview_exec_t</code>): spawning <code>/usr/bin/mde-web-preview</code> auto-transitions<br>
+the child into it. It is least-privilege — GPU render node, client networking,<br>
+its own tmpfs/shm, read-only program+CA+fonts — and <strong>everything else (the<br>
+operator's home, <code>~/.ssh</code>, <code>/etc/nebula</code>, <code>/etc/mackesd</code>, <code>/var/lib/*</code>,<br>
+mesh-storage) is denied by the SELinux default-deny</strong>. That omission <em>is</em> the<br>
+confinement; there are no blanket <code>unconfined_*</code> grants — it is a real confined<br>
+domain, not a permissive stub.</p>
+<blockquote>
+<p><strong>Platform note.</strong> The 2026-06-20 disabled-SELinux fleet standard is<br>
+superseded for Construct-cloud nodes by QC-22: shipped nodes target SELinux<br>
+Enforcing and load the MCNF policy modules through the bounded boot-time<br>
+policy oneshot. If a node is still kernel-disabled, has not rebooted after the<br>
+enforcing config change, or lacks the SELinux policy toolchain, the kernel does<br>
+not enforce this browser domain and the loader (<code>setup-selinux-web-preview.sh</code>)<br>
+self-skips; the OS sandbox in §3.1 remains the operative confinement, and the<br>
+primary security properties never depend on SELinux.</p>
+</blockquote>
+<h3 id="33-blast-radius-lifecycle">3.3 Blast radius &amp; lifecycle</h3>
+<ul>
+<li><strong>One sandboxed process per tab</strong>, torn down per session (Q53). A crash or<br>
+  compromise in one tab surfaces as an honest "page crashed" state and does not<br>
+  take down the shell or sibling tabs; reload respawns a fresh sandbox.</li>
+<li><strong>No identity, no persistence</strong> — the helper has no mesh identity and nothing<br>
+  survives the session.</li>
+</ul>
+<h3 id="34-ipc-hardening">3.4 IPC hardening</h3>
+<ul>
+<li>The shell maps the received frame fd <strong>read-only</strong>; the helper cannot write<br>
+  into shell memory. Frame headers (<code>MWP1</code>) are bounds-checked before use.</li>
+<li>Events are a typed, length-prefixed protocol; a helper crash is an isolated,<br>
+  honest state per session.</li>
+</ul>
+<h3 id="35-privacy-defaults-private-by-default">3.5 Privacy defaults (private-by-default)</h3>
+<ul>
+<li><strong>Zero telemetry</strong> — no engine phone-home; only the page loads the user asked<br>
+  for (Q54).</li>
+<li><strong>System-CA TLS via rustls</strong>, HTTPS-preferred, honest warnings on plain-HTTP /<br>
+  cert errors (Q55). <strong>No NSS/NSPR, no Firefox</strong> — Servo is self-contained.</li>
+<li><strong>First-party session cookies only; third-party blocked; cleared on close</strong><br>
+  (Q73).</li>
+<li><strong>No persistent history</strong> — in-session back/forward only (Q74).</li>
+<li><strong>Deny-all sensitive web permissions</strong> (geolocation/camera/mic/notifications/…),<br>
+  no prompts (Q69).</li>
+<li><strong>Host clipboard disabled</strong> — the shipped helper is built<br>
+<code>default-features = false</code>, dropping Servo's <code>clipboard</code> (arboard), so a page<br>
+  cannot read or write the host clipboard. (This is <em>stricter</em> than survey lock<br>
+  Q71, which had accepted a standard clipboard API; the implementation removed<br>
+  that residual risk.)</li>
+<li><strong>Generic non-identifying UA</strong> (never leaks node/mesh); origin-only referrer;<br>
+  basic fingerprint reduction (Q75/Q76).</li>
+<li><strong>No per-URL browsing audit</strong> (Q80) — only ad-blocker stats + policy/security<br>
+  events are logged.</li>
+<li><strong>No <code>file://</code>, no uploads; downloads → a quarantine folder</strong> (Q56).</li>
+</ul>
+<h3 id="36-ad-filter-network-hygiene-not-a-security-boundary">3.6 Ad-filter (network hygiene, not a security boundary)</h3>
+<p><code>mde-adblock</code> blocks ad/tracker subresource requests <strong>before fetch</strong> and hides<br>
+cosmetic elements via an injected user-stylesheet, exempting mesh/overlay<br>
+domains. It reduces the malicious-ad surface but is <strong>not</strong> a security boundary —<br>
+the sandbox is. A fresh node blocks the worst offenders immediately from the<br>
+<strong>bundled seed</strong> (<code>crates/services/mde-adblock/seed/*.txt</code>, shipped in the RPM<br>
+at <code>/usr/share/magic-mesh/adblock/</code> and <code>include_str!</code>'d into the engine — one<br>
+source, no drift) until the leader replicates the full lists over Syncthing.</p>
+<h3 id="37-fleet-governance">3.7 Fleet governance</h3>
+<p>The <code>browser_policy</code> worker enforces, mesh-side (not just UI): per-role<br>
+enable/disable (<strong>refuses to spawn</strong> on a disallowed role), forces the<br>
+ad-blocker on (a one-way ratchet), enforces the URL navigation allowlist, and<br>
+rejects out-of-policy actions. The browser is <strong>off by default until the user<br>
+acts</strong> (Q4).</p>
+<hr>
+<h2 id="4-accepted-residual-risks">4. Accepted residual risks</h2>
+<p>These are conscious tradeoffs; the sandbox (§3) contains everything else.</p>
+<ol>
+<li><strong>Unrestricted network egress</strong> (Q38). The ad-blocker filters requests but<br>
+   egress is otherwise open, so a compromised engine <strong>retains network reach</strong><br>
+   (it could exfiltrate whatever it can see — which the sandbox limits to the<br>
+   throwaway tab's own content, no host data). Full containment would need the<br>
+   egress proxy, which was <strong>declined</strong>. This is the single largest accepted<br>
+   risk.</li>
+<li><strong>Servo rendering fidelity</strong> — Servo is a younger engine; heavy sites and some<br>
+   media may not fully render (honest degrade, not a security issue).</li>
+<li><strong>Servo tracked monthly</strong> (Q65) — API churn + the window between an upstream<br>
+   security fix and the next MCNF pin (see the CHANGELOG's update cadence). The<br>
+   pin makes each build reproducible + tamper-evident.</li>
+<li><strong>Fingerprinting / anti-adblock are best-effort</strong>, not guaranteed.</li>
+<li><strong>SELinux policy rollout state</strong> — Construct-cloud nodes target Enforcing under<br>
+   QC-22, but a host that is still kernel-disabled, pre-reboot, or missing the<br>
+   policy toolchain does not get the browser confined domain (§3.2). The OS<br>
+   sandbox (§3.1) is the operative confinement meanwhile. Accepted because the<br>
+   primary security properties do not depend on SELinux.</li>
+<li><strong><code>unsafe</code> in the helper + the client</strong> — confined to named FFI/sandbox/shm<br>
+   modules, each with a <code>// SAFETY:</code> note; denied workspace-wide otherwise (Q95).</li>
+</ol>
+<hr>
+<h2 id="5-out-of-scope-non-goals">5. Out of scope / non-goals</h2>
+<p>No credential/password/cookie-jar/history persistence; no uploads (downloads to<br>
+quarantine only); no browser inside VM sessions; no standalone window (shell<br>
+surface only); <strong>no Firefox/NSS required</strong>; no CA-signed anything; the egress<br>
+proxy is declined; perfect anti-fingerprint / anti-adblock is not attempted.</p>
+<hr>
+<h2 id="6-phone-to-desktop-remote-input-injection-kdc-mesh-6">6. Phone-to-desktop remote-input injection (KDC-MESH-6)</h2>
+<p>Scope: a paired Android phone driving the active desktop seat as a touchpad +<br>
+keyboard, over KDE Connect riding the Nebula mesh overlay (design:<br>
+<code>docs/design/kdc-mesh.md</code>). The pipeline is two pieces: <code>kdc_host</code><br>
+(<code>crates/mesh/mackesd/src/workers/kdc_host.rs</code>, pre-existing) parses a paired<br>
+phone's <code>kdeconnect.mousepad.request</code> packets into a local Bus handoff, and<br>
+the pieces documented here — <code>seat_remote_input</code><br>
+(<code>crates/mesh/mackesd/src/workers/seat_remote_input.rs</code>) and the uinput helper<br>
+(<code>install-helpers/seat-remote-input.py</code>) — turn that handoff into real<br>
+keyboard/mouse events on the seat.</p>
+<h3 id="61-what-ships-and-where-the-trust-boundary-is">6.1 What ships, and where the trust boundary is</h3>
+<table>
+<thead>
+<tr>
+<th>Component</th>
+<th>Tier</th>
+<th>Trust</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Paired Android phone</td>
+<td>remote mesh peer (KDE Connect + Nebula client)</td>
+<td>Trusted <strong>once paired</strong> — RSA-4096 device identity, TOFU + fingerprint-pin (SEC-4), riding the Nebula overlay only (mutually authenticated, encrypted).</td>
+</tr>
+<tr>
+<td><code>kdc_host</code> worker (universal, rank 0)</td>
+<td>mackesd, every node</td>
+<td>Trusted. Owns the pairing store; gates <code>kdeconnect.mousepad.request</code> on <code>pairing.is_paired(peer)</code> before it ever becomes a Bus event; hash-chain audits every accepted batch (<code>kdc_remote_input</code>).</td>
+</tr>
+<tr>
+<td><code>seat_remote_input</code> worker (Workstation, rank 1)</td>
+<td>mackesd, seated nodes</td>
+<td>Trusted; consumes <code>action/seat/remote-input</code> as already-authorized (pairing happened upstream in <code>kdc_host</code>) and only bounds-checks shape.</td>
+</tr>
+<tr>
+<td><code>seat-remote-input</code> helper (<code>install-helpers/seat-remote-input.py</code>)</td>
+<td>root-invoked, short-lived subprocess</td>
+<td>Trusted <strong>input</strong>, but wields <strong>root/uinput privilege</strong> — it creates a virtual USB HID keyboard+mouse device and can inject into whatever has focus in the active session. No sandbox of its own; its only defense is the bounded JSON it receives.</td>
+</tr>
+</tbody>
+</table>
+<pre><code>phone (paired, Nebula-authenticated)
+   -&gt; kdc_host            [pairing.is_paired() gate; hash-chain audit]
+   -&gt; Bus action/seat/remote-input     (local, same-host handoff)
+   -&gt; seat_remote_input    [shape/bounds validation only -- trust already spent]
+   -&gt; seat-remote-input.py
+   -&gt; /dev/uinput -&gt; virtual HID device -&gt; whatever has focus on the seat
+</code></pre>
+<p>The trust boundary is the <strong>KDC pairing ceremony</strong>, not the input stream<br>
+itself. Once a phone is paired, KDC-MESH-6 grants it full keyboard+mouse<br>
+control of the active desktop with <strong>no per-action confirmation</strong> — a<br>
+deliberate, locked design choice (<code>docs/design/kdc-mesh.md</code> decision #16,<br>
+"pairing is enough"), not an omission in this worker.</p>
+<h3 id="62-attack-surface">6.2 Attack surface</h3>
+<ol>
+<li><strong>The pairing ceremony itself.</strong> TOFU-on-first-pair + a fingerprint pin is<br>
+   the entire authorization step; a spoofed pairing at enrollment, or a<br>
+   stolen/cloned already-paired phone, inherits full seat control.</li>
+<li><strong>The Nebula overlay transport.</strong> KDC-MESH-6 traffic rides the overlay<br>
+   only (<code>docs/design/kdc-mesh.md</code> #3) — encrypted and cert-authenticated by<br>
+   Nebula itself; a compromised overlay peer or CA is a pre-existing<br>
+   mesh-wide risk, not something this feature adds or mitigates further.</li>
+<li><strong>The local Bus handoff.</strong> <code>action/seat/remote-input</code> is same-host,<br>
+   same-user trust: <code>parse_request</code> checks the <code>op</code>/<code>source</code> string fields<br>
+   and bounds the payload, but has no cryptographic link back to the phone —<br>
+   anything running as the daemon's user that can write to the Bus root can<br>
+   forge a remote-input event (shared with every <code>action/*</code> worker in<br>
+   mackesd; called out here because the payload is unusually high-privilege).</li>
+<li><strong>The uinput helper.</strong> A JSON-driven, root-capable process<br>
+   (<code>seat-remote-input.py</code>); a parsing bug in <code>event_to_ops</code>/<code>create_device</code><br>
+   would run with full uinput privilege. Today it fails closed on anything it<br>
+   doesn't recognize (§6.3.3).</li>
+<li><strong>The receiving application.</strong> An injected key/click is indistinguishable<br>
+   from physical input to whatever has focus; there is no per-window scoping<br>
+   (inherent to uinput, not unique to this implementation).</li>
+</ol>
+<h3 id="63-mitigations-the-layers">6.3 Mitigations — the layers</h3>
+<h4 id="631-pairing-gate-kdc_hostrs">6.3.1 Pairing gate (<code>kdc_host.rs</code>)</h4>
+<p><code>pairing.is_paired(peer.as_str())</code> is checked before a<br>
+<code>kdeconnect.mousepad.request</code> packet is parsed or dispatched at all — an<br>
+unpaired phone's packets never reach the remote-input pipeline. Every<br>
+accepted batch is recorded in the hash-chained KDC audit log<br>
+(<code>audit_kdc_action</code>, <code>"action": "kdc_remote_input"</code>) — there is no per-event<br>
+confirmation, but there is always a durable record.</p>
+<h4 id="632-bounded-typed-event-parsing-seat_remote_inputrs">6.3.2 Bounded, typed event parsing (<code>seat_remote_input.rs</code>)</h4>
+<ul>
+<li>Move/scroll deltas: finite <code>f64</code>, <code>|value| &lt;= 4096.0</code>.</li>
+<li>Text tokens: ≤ 16 chars; button clicks: 1–2; special-key codes: <code>0..=255</code>;<br>
+  phone id: ≤ 128 chars, identifier charset only (<code>valid_phone</code>).</li>
+<li><code>classify_helper_status</code> maps the helper's exit code honestly: <code>0</code> →<br>
+  injected, <code>69</code>/<code>78</code> → <code>unavailable</code> (no live seat), anything else<br>
+  (including the helper's own <code>65</code> for a malformed event) → <code>error</code> — never a<br>
+  fake <code>injected</code> (proven by the worker's own<br>
+<code>unavailable_injector_is_honest_state_not_fake_success</code> test).</li>
+<li>The Bus cursor prevents replaying the same already-drained message twice.</li>
+</ul>
+<h4 id="633-the-uinput-helper-fails-closed">6.3.3 The uinput helper fails closed</h4>
+<ul>
+<li>Exits <code>69</code> when <code>/dev/uinput</code> is absent or permission is denied, <code>65</code> on<br>
+  any unsupported/malformed op (an unmapped Unicode character, an<br>
+  out-of-range delta) — before any <code>ioctl</code>/write touches <code>/dev/uinput</code>.</li>
+<li>A fixed key/character allowlist (<code>TEXT_KEYS</code>, <code>SPECIAL_KEYS</code>); an unmapped<br>
+  character is refused, never best-effort substituted.</li>
+<li>mackesd bounds the call itself with a 500 ms exec timeout<br>
+  (<code>INJECT_CMD_TIMEOUT</code>), so a hung helper can't stall the worker forever.</li>
+</ul>
+<h4 id="634-role-package-gating">6.3.4 Role + package gating</h4>
+<p><code>seat_remote_input</code> is Workstation-tier (rank 1 in <code>worker_role.rs</code>) — it<br>
+idles on headless/Lighthouse nodes. The Server RPM variant deliberately does<br>
+not ship <code>seat-remote-input.py</code> at all<br>
+(<code>full_rpm_ships_seat_remote_input_helper_but_server_variant_does_not</code>) — a<br>
+box with no seat has no injector to invoke.</p>
+<h3 id="64-accepted-residual-risks">6.4 Accepted residual risks</h3>
+<ol>
+<li><strong>No per-action confirmation — by design.</strong> This is<br>
+<code>docs/design/kdc-mesh.md</code> decision #16, not an oversight: a paired phone<br>
+   drives full keyboard+mouse input (open a terminal, run anything the<br>
+   logged-in user can run) with no per-keystroke prompt. The audit log is the<br>
+   only brake. A lost, stolen, or cloned paired phone is full seat control<br>
+   until unpaired — the design doc's own risk list already names this ("a<br>
+   lost/stolen paired phone = fleet control until unpaired").</li>
+<li><strong>One mesh-wide pairing record.</strong> A phone pairs once and every node<br>
+   recognizes it (<code>docs/design/kdc-mesh.md</code> #5) — there's no per-node<br>
+   re-authorization, so pairing against one compromised node trusts the phone<br>
+   fleet-wide.</li>
+<li><strong>No on-screen "a phone is driving this seat" indicator.</strong> Nothing in<br>
+<code>mde-shell-egui</code> surfaces phone-driven input distinctly from local input —<br>
+   a seated user has no in-the-moment visual cue. KDC-MESH-6's own WORKLIST<br>
+   entry still lists live on-seat validation as remaining work.</li>
+<li><strong>No timestamp/freshness check.</strong> <code>ts_unix_ms</code> is recorded but never<br>
+   compared against wall-clock time; replay protection, if any, is left<br>
+   entirely to the Nebula transport underneath.</li>
+<li><strong>uinput is inherently seat-wide.</strong> The helper cannot scope injected<br>
+   events to one window/app — true of any uinput-based remote input, not<br>
+   specific to this implementation.</li>
+</ol>
+<h3 id="65-out-of-scope-non-goals">6.5 Out of scope / non-goals</h3>
+<p>No phone-side code review (the Android Nebula client + KDE Connect app are<br>
+stock, out-of-repo); no per-command confirmation UI (declined by design lock<br>
+number 16); no evdev <em>capture</em> (this worker only injects, never reads the<br>
+desktop's own input); no device-binding scheme beyond the phone's<br>
+Nebula-enrolled identity.</p>
+<hr>
+<h2 id="7-webauthn-passkey-ceremonies-browser-dd-6">7. WebAuthn / passkey ceremonies (BROWSER-DD-6)</h2>
+<p>Scope: a software "platform authenticator" that lets the mesh browser answer<br>
+<code>navigator.credentials.create()</code>/<code>.get()</code> calls, storing the resulting keys in<br>
+a Syncthing-mirrored, sealed mesh credential store. Tracked as BROWSER-DD-6<br>
+(<code>docs/WORKLIST.md</code>); the worker's own doc comment scopes hardware-key<br>
+ceremonies and phone-as-authenticator as separate, not-yet-built owners, and<br>
+the WORKLIST entry is still unchecked. This section covers<br>
+<code>crates/mesh/mackesd/src/workers/browser_passkeys.rs</code> — <code>browser_protocol.rs</code>,<br>
+despite the similar name, is a different, unrelated worker (BROWSER-DD-12's<br>
+<code>mailto:</code>/<code>magnet:</code> external-link handoff) with no WebAuthn role.</p>
+<h3 id="71-what-ships-and-where-the-trust-boundary-is">7.1 What ships, and where the trust boundary is</h3>
+<table>
+<thead>
+<tr>
+<th>Component</th>
+<th>Tier</th>
+<th>Trust</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Page JavaScript (<code>navigator.credentials</code>)</td>
+<td>inside the browser engine</td>
+<td><strong>UNTRUSTED</strong> page content — confined the same as any other script (§3) when the engine is Servo.</td>
+</tr>
+<tr>
+<td>The injected WebAuthn shim (<code>passkey_bridge_script</code>/<code>passkey_bridge_drain_script</code>)</td>
+<td>engine process (Servo <code>mde-web-preview</code> or CEF <code>mde-web-cef</code>)</td>
+<td>Intercepts <code>navigator.credentials.create</code>/<code>.get</code> <strong>only when <code>options.publicKey</code> is present</strong> (browser-4), calling through to the original for <code>{password}</code>/<code>{federated}</code>/<code>{otp}</code> requests; ships bounded public ceremony metadata plus a bridge-minted <code>client_request_id</code> to the shell over the existing IPC/beacon channel. CEF also checks <code>navigator.userActivation</code> before dispatch; the shell prompt below is the production presence gate.</td>
+</tr>
+<tr>
+<td><code>mde-shell-egui::web.rs</code> (<code>handle_passkey_event</code>)</td>
+<td>shell process</td>
+<td>Trusted. Holds each ceremony as <code>PendingPasskeyConsent</code>, renders an Approve/Deny prompt the page cannot script, rejects denial/duplicates back to the page with <code>CompletePasskey { error }</code>, and only after approval publishes <code>action/browser/passkey</code> with <code>user_present=true</code>, <code>shell_consent=true</code>, and <code>presence_source=browser_shell_prompt</code>.</td>
+</tr>
+<tr>
+<td><code>browser_passkeys</code> worker (Workstation, rank 1)</td>
+<td>mackesd</td>
+<td>Trusted. Validates the request shape + RP-ID/origin binding, mints or uses a P-256 keypair, signs, mirrors to the Syncthing share.</td>
+</tr>
+<tr>
+<td>Sealed credential store (<code>credentials/sealed/*.age</code>, local + Syncthing-shared workgroup root)</td>
+<td>at rest</td>
+<td>Confidentiality rests on the <strong>mesh-wide age identity</strong> (<code>/root/.mcnf-age-key</code>) — the same trust root already used for VPN tunnel secrets and XCP dom0 passwords, not a per-device or per-user secret (§7.4).</td>
+</tr>
+<tr>
+<td>Hardware FIDO2 keys / phone-as-authenticator</td>
+<td>—</td>
+<td><strong>Not wired to a live ceremony.</strong> Only a HID readiness probe + CTAPHID_INIT diagnostic exist; the worker's own doc comment says CTAP2 credential commands and phone-as-authenticator "remain separate owners."</td>
+</tr>
+</tbody>
+</table>
+<pre><code>page JS  navigator.credentials.create()/get()
+   -&gt; injected shim (engine process, Servo or CEF)   [metadata only; no key material]
+   -&gt; beacon/IPC -&gt; mde-shell-egui::web.rs            [shell Approve/Deny gate]
+   -&gt; Bus action/browser/passkey                      [only after approval]
+   -&gt; browser_passkeys worker
+        create: mint P-256 keypair, seal private key, mirror public+sealed record over Syncthing
+        get:    locate stored credential by rp_id (+ allow_credentials), unseal, sign
+   -&gt; event back over the Bus -&gt; shell -&gt; shim resolves the page's Promise
+</code></pre>
+<p>The actual anti-phishing boundary is enforced <strong>daemon-side</strong>, where <code>rp_id</code><br>
+is checked against the request's <code>origin</code> (§7.3.1) — not by the browser<br>
+sandbox. A compromised <em>or merely aggressive</em> page at its own real origin can<br>
+drive this entire pipeline; see §7.4 for what does, and does not, gate it.</p>
+<h3 id="72-attack-surface">7.2 Attack surface</h3>
+<ol>
+<li><strong>Any page at a matching origin calling <code>navigator.credentials</code>.</strong> The<br>
+   page can still trigger a visible shell prompt for its own origin/RP id, so<br>
+   prompt spam/clickjacking is the main UX/security surface. The daemon only<br>
+   completes the ceremony after shell approval (§7.4).</li>
+<li><strong>The RP-ID/origin binding logic</strong> (<code>rp_matches_origin</code>, <code>valid_rp_id</code>,<br>
+<code>origin_host</code>) — a bug here would be a direct cross-origin credential /<br>
+   phishing bypass. Reviewed line-by-line; found correct (§7.3.1).</li>
+<li><strong>The sealed credential store and its Syncthing mirror</strong> — anything that<br>
+   can read <code>credentials/sealed/*.age</code> (local disk or the shared root) <em>and</em><br>
+   obtain the mesh age identity decrypts every mirrored private key (§7.4).</li>
+<li><strong>The CTAP HID diagnostic path</strong> (<code>probe_hardware_key_status_with_live_
+   probe</code>) reads <code>/dev/hidraw*</code>; the live INIT exchange is opt-in only<br>
+   (<code>MDE_BROWSER_PASSKEY_CTAPHID_LIVE_PROBE</code>) specifically because polling it<br>
+   by default "can otherwise block or perturb an authenticator" (own doc<br>
+   comment) — a narrow, honestly-scoped surface.</li>
+<li><strong>Supply chain.</strong> Same Servo pin as §2 (supply chain), plus the<br>
+   CEF/Chromium engine lane (<code>mde-web-cef</code>) that also originates passkey<br>
+   ceremonies but is not in this document's §1 trust table at all (§7.4).</li>
+</ol>
+<h3 id="73-mitigations-the-layers">7.3 Mitigations — the layers</h3>
+<h4 id="731-rp-id-origin-binding-is-real-and-correct">7.3.1 RP-ID / origin binding is real and correct</h4>
+<ul>
+<li><code>origin_host()</code> accepts only <code>https://</code> origins (or <code>http://localhost</code> /<br>
+<code>127.0.0.1</code>), lowercased, no embedded userinfo, no IPv6-literal shortcut.</li>
+<li><code>rp_matches_origin</code> requires an exact match or a <strong>label-boundary</strong> suffix<br>
+  match: <code>origin_host.strip_suffix(rp_id)</code> must end in <code>.</code>. <code>evilexample.com</code><br>
+  does <strong>not</strong> match <code>rp_id = "example.com"</code>; <code>login.example.com</code> does.</li>
+<li><strong>Public-suffix check (browser-6, 2026-07-10).</strong> The label-boundary match<br>
+  alone was not the full WebAuthn "registrable-domain suffix" rule: a page at<br>
+<code>attacker.github.io</code> could claim <code>rp_id = "github.io"</code> and pass, matching<br>
+  every <code>*.github.io</code> tenant. <code>parse_request</code> now also rejects an <code>rp_id</code> that<br>
+  is itself a <strong>public suffix</strong> (<code>is_public_suffix</code> / <code>PUBLIC_SUFFIX_RULES</code> in<br>
+<code>browser_passkeys.rs</code>). Combined with the label-boundary check, requiring a<br>
+  non-public-suffix <code>rp_id</code> guarantees it covers at least the origin's<br>
+  registrable domain (eTLD+1). A <code>github.io</code> tenant can still use its own full<br>
+<code>attacker.github.io</code> as the <code>rp_id</code>; it just cannot claim the shared suffix.<br>
+  The PSL data is an <strong>interim curated snapshot</strong> (common multi-tenant hosting<br>
+  suffixes + common ccTLD second-levels; single-label TLDs are covered by the<br>
+  implicit default <code>*</code> rule), not the full Mozilla list, because the airgapped<br>
+  daemon build cannot vendor a PSL crate today — refresh from<br>
+<a href="https://publicsuffix.org/list/">https://publicsuffix.org/list/</a> when it can. It fails <strong>safe</strong>: a missing<br>
+  entry is merely less restrictive on an exotic suffix, never blocks a<br>
+  legitimate registrable domain.</li>
+<li>Every field is bounded and charset-checked before use (host/rp_id/origin/<br>
+  challenge/credential-id lengths; b64url charset; <code>create</code> requires both a<br>
+  user handle and a name).</li>
+</ul>
+<h4 id="732-real-cryptography-not-a-stub">7.3.2 Real cryptography, not a stub</h4>
+<ul>
+<li>Registration mints a fresh P-256/ES256 keypair via a CSPRNG<br>
+  (<code>SigningKey::generate()</code>); the credential id is 32 CSPRNG bytes.</li>
+<li>Assertions sign the actual WebAuthn <code>authenticatorData || clientDataHash</code><br>
+  payload and <strong>self-verify</strong> (<code>verifying_key.verify(...)</code>) before returning<br>
+  — a broken signature is caught before it reaches the page.</li>
+<li>Registration emits a spec-shaped CBOR <code>none</code>-format attestation object +<br>
+  COSE ES256 public key; the worker's own tests round-trip these the way a<br>
+  relying party would<br>
+  (<code>registration_and_assertion_outputs_verify_like_a_relying_party</code>).</li>
+</ul>
+<h4 id="733-sealed-at-rest-never-plaintext-on-disk">7.3.3 Sealed at rest, never plaintext on disk</h4>
+<p>Private key material is written only inside an Argon2id + XChaCha20-Poly1305<br>
+envelope (<code>crate::ca::backup::seal_bytes</code> — the same primitive the CA<br>
+disaster-recovery bundles use); <code>PendingPasskeyCeremony</code>'s own doc comment<br>
+notes it "intentionally contains no private key material, signatures,<br>
+client-data JSON, or authenticator data" — only the public record and the<br>
+sealed blob are ever mirrored. Sealed files are written <code>0600</code>.</p>
+<h4 id="734-honest-hardware-key-gating">7.3.4 Honest hardware-key gating</h4>
+<p>Hardware FIDO2 ceremonies are not claimed as working: status only reports<br>
+readiness (<code>unknown</code>/<code>unavailable</code>/<code>present_permission_denied</code>/<code>ready</code>) and a<br>
+CTAP HID diagnostic — never a fake credential from a hardware key. The live<br>
+CTAPHID_INIT probe is off by default (env opt-in) precisely to avoid<br>
+perturbing a real authenticator during a routine status poll.</p>
+<h4 id="735-role-gating-honest-absent">7.3.5 Role gating + honest-absent</h4>
+<p>Workstation-tier only (idles on headless/Lighthouse nodes). No Bus root, or a<br>
+<code>Persist::open</code> failure, leaves the worker idle rather than fabricating a<br>
+credential.</p>
+<h3 id="74-accepted-residual-risks">7.4 Accepted residual risks</h3>
+<ol>
+<li><strong>Honest presence flags + shell consent, but no User Verification yet<br>
+   (security-2, updated 2026-07-15).</strong> <em>Was:</em> the daemon hardcoded both the<br>
+   User Present (<code>UP</code>) and User Verified (<code>UV</code>) authenticator-data bits on<br>
+   every ceremony, and the shell forwarded page-origin requests straight to the<br>
+   Bus — so a page could silently obtain a valid, "user-verified" assertion for<br>
+   its own origin, with no click, PIN, biometric, or shell confirmation.<br>
+<em>Now:</em><br>
+   - <strong>UV remains honest-<code>0</code>.</strong> No per-ceremony PIN/biometric/user-verification<br>
+     flow exists, so <code>UV</code> is never asserted.<br>
+   - <strong><code>UP</code> is not hardcoded.</strong> <code>authenticator_flags()</code> in<br>
+<code>browser_passkeys.rs</code> sets the <code>UP</code> bit <strong>only</strong> when the ceremony carried<br>
+<code>PasskeyRequest::user_present</code>; a ceremony with no presence signal signs<br>
+<code>UP=0</code>, which a relying party rejects. Assertion flags are <code>0x01</code><br>
+     (present) / <code>0x00</code> (absent); registration flags are <code>0x41</code> / <code>0x40</code><br>
+     (<code>AT</code> always set).<br>
+   - <strong>The Browser shell is now the presence gate.</strong> <code>handle_passkey_event</code><br>
+     holds the ceremony as <code>PendingPasskeyConsent</code> and renders an Approve/Deny<br>
+     prompt. Denial and duplicate pending requests return a page-side<br>
+<code>NotAllowedError</code>-style completion and never reach the daemon. Approval<br>
+     stamps <code>user_present=true</code>, <code>shell_consent=true</code>, and<br>
+<code>presence_source=browser_shell_prompt</code> before publishing to<br>
+<code>action/browser/passkey</code>.<br>
+   - <strong>Residual:</strong> this is consent/presence, not verification. It does not<br>
+     defeat a user intentionally approving a malicious same-origin prompt or a<br>
+     clickjacking/social-engineering flow. Direct trusted-Bus writers also<br>
+     remain inside the daemon's trust boundary (§7.4 item 4); the shell gate<br>
+     protects the page-origin browser path, not arbitrary local privileged code.</li>
+<li><strong>Mesh-wide key-sealing root, not a per-device secret.</strong> <code>seal_private_key</code><br>
+   keys its passphrase off <code>age_key_path()</code> (<code>/root/.mcnf-age-key</code> by<br>
+   default) — the same identity distributed "to leader-eligible nodes like<br>
+   the mesh SSH key" and reused for VPN tunnel secrets and XCP dom0<br>
+   passwords. Any node holding that one identity, or the identity itself if<br>
+   exfiltrated, decrypts every synced passkey private key mesh-wide, not<br>
+   just one user's. A deliberate reuse of the existing mesh trust root (real<br>
+   Argon2id/XChaCha20-Poly1305, not weakened crypto), but it trades away<br>
+   WebAuthn's usual "the private key never leaves one device" property for<br>
+   "follow me to any of my mesh nodes" — worth the same explicit accept the<br>
+   rest of this document gives its tradeoffs.</li>
+<li><strong>Automatic discoverable-credential selection.</strong> When <code>allow_credentials</code><br>
+   is empty and several stored credentials match an <code>rp_id</code>,<br>
+<code>find_credential</code> deterministically returns the alphabetically-first one<br>
+   — no account picker. Fine for a single-account site; silently chooses for<br>
+   the user on a multi-account one.</li>
+<li><strong>The CEF/Chromium engine lane now has an OS confinement (§10), but with a<br>
+   named residual gap.</strong> Ceremonies can originate from <code>engine: "servo"</code> <strong>or</strong><br>
+<code>engine: "cef"</code>. As of security-1, <code>mde-web-cef</code>'s renderer installs the<br>
+   shared <code>mde-web-sandbox</code> OS sandbox before <code>cef_initialize</code> (§10), so the CEF<br>
+   lane is now in §1's trust table and confined by the same class as Servo. The<br>
+   residual gap is that <strong>Chromium's OWN internal sandbox stays off</strong><br>
+   (<code>--no-sandbox</code>) — see §10.3. Live <code>.15</code> runtime proof now shows the CEF<br>
+   browser child and Chromium zygote/utility children inherit MCNF's OS sandbox<br>
+   (§10.4).</li>
+<li><strong>Local Bus trust, same caveat as §6.4's.</strong> Anything running as the<br>
+   desktop user that can write <code>action/browser/passkey</code> can trigger a real<br>
+   signed ceremony for any <code>rp_id</code> it can also satisfy the origin check for<br>
+   — it cannot forge a credential for a domain it doesn't control the origin<br>
+   string for (§7.3.1 still applies), but it can trigger a ceremony the real<br>
+   browser never asked for, for its own reported origin.</li>
+<li><strong>No challenge/nonce replay tracking.</strong> The daemon does not record seen<br>
+   challenges; replay resistance is whatever the relying party's own<br>
+   challenge lifecycle provides, not an additional local check.</li>
+</ol>
+<h3 id="75-out-of-scope-non-goals">7.5 Out of scope / non-goals</h3>
+<p>CTAP2 hardware-key create/get ceremonies (readiness probe only, §7.3.4);<br>
+phone-as-authenticator (a separate future owner per the worker's own doc<br>
+comment); any change to Servo's or CEF's native credential UI (there isn't<br>
+one in this pipeline — §7.4); cross-mesh credential export/backup UX (the<br>
+sealed store mirrors silently by design, not for manual export).</p>
+<hr>
+<h2 id="8-cefchromium-engine-webrtc-privacy-hardening-browser-dd-1">8. CEF/Chromium engine — WebRTC privacy hardening (BROWSER-DD-1)</h2>
+<p>Scope: <code>crates/desktop/mde-web-cef</code>'s <code>chromium_privacy_switches()</code><br>
+(<code>cef_init.rs</code>) and its renderer-level companion in <code>cef_browser.rs</code>. This is<br>
+narrower than §1-5: it is not a full CEF confinement audit. The CEF OS<br>
+confinement itself is now documented in <strong>§10</strong> (security-1: the shared<br>
+<code>mde-web-sandbox</code> sandbox applied to the renderer); this section documents one<br>
+specific, verified WebRTC privacy-hardening finding and its fix.</p>
+<h3 id="81-the-finding-2026-07-10">8.1 The finding (2026-07-10)</h3>
+<p><code>chromium_privacy_switches()</code> shipped <code>--disable-webrtc</code> as part of its<br>
+privacy/telemetry-hardening bundle, applied to every CEF browser launch. This<br>
+switch <strong>is not real</strong> — verified directly against the live Chromium source<br>
+this pinned CEF (<code>149.0.6+g0d0eeb6+chromium-149.0.7827.201</code>, per<br>
+<code>packaging/browser/cef-linux64-minimal.env</code>) is built on:</p>
+<ul>
+<li><code>content/public/common/content_switches.cc</code> and<br>
+<code>chrome/common/chrome_switches.cc</code> (fetched from<br>
+<code>chromium.googlesource.com</code>) define every WebRTC-related switch Chromium<br>
+  actually reads — <code>kDisableWebRtcEncryption</code>, <code>kForceWebRtcIPHandlingPolicy</code>,<br>
+<code>kWebRtcMaxCaptureFramerate</code>, <code>kWebRtcLocalEventLogging</code> — and <strong>no</strong><br>
+<code>disable-webrtc</code>/<code>kDisableWebRtc</code> constant anywhere in either file.</li>
+<li>Chromium's <code>base::CommandLine</code> never validates switches against a registry:<br>
+  an unrecognized <code>--</code> switch is simply never read by any consuming code —<br>
+  not errored, not warned, not logged. So the switch shipped as inert.</li>
+<li>A live Google Chrome Enterprise support-forum thread has an administrator<br>
+  independently reporting this exact flag being ignored in a managed<br>
+  deployment (<a href="https://support.google.com/chrome/a/thread/5939360">https://support.google.com/chrome/a/thread/5939360</a>).</li>
+<li>A chromium-dev mailing-list thread has Chromium engineers confirming the<br>
+  only real way to disable WebRTC is the build-time GN flag<br>
+<code>enable_webrtc=false</code> (used by e.g. Chromecast-audio builds) — not<br>
+  available here, since this crate links a prebuilt vendored CEF binary<br>
+  rather than building Chromium from source.</li>
+<li>CEF's own <code>cef_settings_t</code>/<code>cef_browser_settings_t</code> structs have no<br>
+  WebRTC-toggle field (confirmed against this crate's own pinned-offset FFI<br>
+  layout, which tracks every field it sets, and against CEF community<br>
+  guidance for embedders asking the identical question).</li>
+</ul>
+<p>Net effect before the fix: <strong>CEF's WebRTC stack (a full, standard, current<br>
+Chromium implementation — real ICE/DTLS-SRTP, <code>getUserMedia</code>,<br>
+<code>getDisplayMedia</code>, full codec negotiation) was fully reachable from any page<br>
+a CEF tab loaded</strong>, despite the code's explicit intent to disable it — the<br>
+same local-IP-leak class of concern that motivated the Servo engine's<br>
+<code>dom_webrtc_enabled: false</code> (<code>mde-web-preview/src/engine.rs</code>) applied equally<br>
+to CEF tabs, with no working mitigation beyond the (real, but narrower)<br>
+<code>--force-webrtc-ip-handling-policy</code> switch below.</p>
+<h3 id="82-the-fix">8.2 The fix</h3>
+<ul>
+<li><strong>Removed</strong> <code>--disable-webrtc</code> from <code>chromium_privacy_switches()</code> — a<br>
+  regression test (<code>init_paths_never_emit_the_inert_disable_webrtc_switch</code>)<br>
+  guards against reintroducing it.</li>
+<li><strong>Kept</strong> <code>--force-webrtc-ip-handling-policy=disable_non_proxied_udp</code> —<br>
+  confirmed real (<code>kForceWebRtcIPHandlingPolicy</code>, backing the genuine Chrome<br>
+  enterprise policy <code>WebRtcIPHandling</code>); it constrains ICE candidate<br>
+  gathering to proxied/relayed transport, the correct mechanism for the<br>
+  local-IP-leak concern.</li>
+<li><strong>Added native CEF camera/microphone permission handling (2026-07-14).</strong><br>
+<code>CefPermissionHandler::OnRequestMediaAccessPermission</code> is now pinned in the<br>
+  local ABI and bridged into the Browser's session-only permission prompt. CEF<br>
+  receives exactly the requested device audio/video capture bitmask on allow,<br>
+  or <code>0</code> on deny; desktop capture remains default-deny.</li>
+<li><strong>Made browser-page WebRTC reachable in CEF by default (2026-07-14).</strong><br>
+  Once the native media permission path existed, the old renderer-level WebRTC<br>
+  remover became an operational blocker for DD-9/browser compatibility. CEF now<br>
+  leaves <code>RTCPeerConnection</code>/<code>getUserMedia</code> reachable by default; the privacy<br>
+  posture is the real Chromium IP-handling policy plus the explicit<br>
+  camera/microphone permission prompt.</li>
+<li><strong>Retained the renderer-level remover as an opt-in emergency block.</strong><br>
+  Setting <code>MDE_CEF_WEBRTC_BLOCKED=1</code> restores the old best-effort JS API<br>
+  removal (<code>cef_browser::webrtc_block_script</code>). That script still deletes<br>
+<code>window.RTCPeerConnection</code>, <code>webkitRTCPeerConnection</code>, <code>RTCDataChannel</code>,<br>
+<code>RTCSessionDescription</code>, <code>RTCIceCandidate</code>, and<br>
+<code>navigator.mediaDevices</code>/<code>MediaDevices.prototype</code>'s<br>
+<code>getUserMedia</code>/<code>getDisplayMedia</code> (plus legacy vendor-prefixed<br>
+<code>getUserMedia</code>), sweeping same-origin frames and late iframe insertions.</li>
+</ul>
+<h3 id="83-accepted-residual-risk-defense-in-depth-not-airtight">8.3 Accepted residual risk — defense-in-depth, not airtight</h3>
+<p>CEF WebRTC is now an enabled browser-compat feature, so the accepted residual<br>
+risk has changed:</p>
+<ul>
+<li>The local-IP-leak class is mitigated by<br>
+<code>--force-webrtc-ip-handling-policy=disable_non_proxied_udp</code>, not by deleting<br>
+  the API. That switch remains load-bearing and must not be removed.</li>
+<li>Camera/microphone access is user-mediated through the Browser permission<br>
+  prompt and held session-only. A prompt denial returns <code>0</code> allowed media bits<br>
+  to CEF.</li>
+<li>The OS sandbox now exposes only the explicit local capture device nodes<br>
+  needed for operational media (<code>/dev/snd</code>, <code>/dev/videoN</code>) when present, in<br>
+  addition to <code>/dev/dri</code>; it still does not expose <code>$HOME</code>, <code>/root</code>, <code>/var</code>,<br>
+  SSH/Nebula/Syncthing state, or broad <code>/dev</code>.</li>
+<li>If <code>MDE_CEF_WEBRTC_BLOCKED=1</code> is used, the old JS remover is still not an<br>
+  airtight kill switch: it runs after the JS context exists and has no<br>
+<code>OnContextCreated</code>-equivalent early hook. It is an emergency compatibility<br>
+  lever, not the primary privacy guarantee.</li>
+</ul>
+<h3 id="84-out-of-scope">8.4 Out of scope</h3>
+<p>A full CEF confinement audit equivalent to §3 (Servo's <code>sandbox.rs</code>); the CEF<br>
+OS confinement now lives in <strong>§10</strong> (security-1). This section documents the<br>
+WebRTC-specific finding above, not that confinement layer. Full DD-9 is still<br>
+broader than browser-page WebRTC: PiP, GPU/HW decode tuning, screen share,<br>
+multi-party mesh conferencing, and product decisions around SIP/RTP reuse remain<br>
+separate work.</p>
+<hr>
+<h2 id="9-cefchromium-engine-the-devtools-remote-debugging-port-security-4">9. CEF/Chromium engine — the DevTools remote-debugging port (security-4)</h2>
+<p>Scope: <code>crates/desktop/mde-web-cef</code>'s <code>cef_init.rs</code> — the <code>cef_settings_t</code><br>
+<code>remote_debugging_port</code> field and the <code>--remote-debugging-port</code> command-line<br>
+switch.</p>
+<h3 id="91-the-finding-2026-07-10">9.1 The finding (2026-07-10)</h3>
+<p><code>CefSettings::windowless_no_sandbox()</code> set <code>remote_debugging_port = 9222</code>, and<br>
+<code>CefInitPaths::command_line_switches()</code> emitted <code>--remote-debugging-port=9222</code>,<br>
+<strong>unconditionally on every CEF launch</strong>. That opens the Chromium DevTools<br>
+Protocol (CDP) endpoint on <code>127.0.0.1:9222</code> in every shipped build. CDP is an<br>
+<strong>unauthenticated</strong> control channel: any local process (or anything that can<br>
+reach loopback, e.g. a mis-scoped port-forward) can attach and drive the<br>
+browser — navigate it, read cookies and the full DOM of any open tab, and run<br>
+arbitrary JavaScript in any origin's context. This runs on a node that also<br>
+holds the Nebula CA and mesh SSH keys, so it is a serious local-privilege /<br>
+credential-exposure surface, not just a debug convenience.</p>
+<h3 id="92-the-fix">9.2 The fix</h3>
+<ul>
+<li>The port is now resolved through <code>remote_debugging_port()</code>, which returns<br>
+<code>0</code> (<strong>disabled</strong>) on the default/shipped path. Neither the settings field<br>
+  nor the command-line switch carries a live port unless explicitly opted in.</li>
+<li>Opt-in is by the <strong><code>cef-devtools</code> build feature</strong> (must never be enabled in a<br>
+  release/RPM build) or the <strong><code>MDE_CEF_REMOTE_DEBUG</code></strong> environment variable at<br>
+  launch (which may also pin a specific loopback port in <code>1024..=65535</code>). The<br>
+  env decision overrides the feature default in both directions.</li>
+<li>Regression tests pin the default-off posture<br>
+  (<code>default_launch_never_exposes_the_cdp_debug_port</code>) and the opt-in plumbing<br>
+  (<code>remote_debug_env_flag_parses_the_opt_in_shapes</code>,<br>
+<code>remote_debug_resolution_defaults_off_and_honors_overrides</code>).</li>
+</ul>
+<h3 id="93-accepted-residual-risk">9.3 Accepted residual risk</h3>
+<p>When an operator <em>does</em> opt in on a trusted host, the endpoint is still an<br>
+unauthenticated loopback CDP port for that session (the pinned CEF ABI has no<br>
+per-session-token knob); the mitigation is that it is off by default, off in<br>
+every shipped build, and reachable only by an explicit, deliberate action.</p>
+<hr>
+<h2 id="10-cefchromium-engine-the-os-confinement-security-1">10. CEF/Chromium engine — the OS confinement (security-1)</h2>
+<p>Scope: <code>crates/desktop/mde-web-cef</code> (the launcher <code>/usr/bin/mde-web-cef</code> + the<br>
+renderer bridge <code>/usr/libexec/mackesd/mde-web-cef-renderer</code>), the shared<br>
+<code>crates/desktop/mde-web-sandbox</code> crate, and the confined SELinux domain<br>
+<code>packaging/selinux/mde-web-cef.te</code>.</p>
+<h3 id="101-the-finding">10.1 The finding</h3>
+<p>The CEF/Chromium browser helper ran attacker-influenced web content with<br>
+Chromium's own sandbox disabled (<code>--no-sandbox</code>, <code>cef_settings_t.no_sandbox=1</code>)<br>
+<strong>and</strong> no OS sandbox and no SELinux domain — on a node that also holds the<br>
+Nebula CA and mesh SSH keys. A single renderer RCE (assume "when", not "if" —<br>
+§2) could read <code>$HOME</code>, <code>~/.ssh</code>, <code>/etc/nebula</code>, <code>/etc/mackesd</code>, <code>/var/lib/*</code><br>
+and the mesh-storage tree directly. Meanwhile the Servo helper<br>
+(<code>mde-web-preview</code>) was already fully confined (§3). This was the largest gap in<br>
+the browser lane's trust story.</p>
+<h3 id="102-the-fix-the-os-sandbox-applied-to-the-cef-renderer">10.2 The fix — the OS sandbox, applied to the CEF renderer</h3>
+<p>The renderer installs the SAME OS-sandbox class Servo gets, <strong>before</strong> it<br>
+<code>dlopen</code>s <code>libcef.so</code> or calls <code>cef_initialize</code> — reusing the confinement,<br>
+factored out of Servo's <code>sandbox.rs</code> into the shared <strong><code>mde-web-sandbox</code></strong> crate<br>
+(not copy-pasted). Applied in <code>renderer.rs</code> for the top-level browser process<br>
+(<code>apply_os_sandbox</code>), it is:</p>
+<ul>
+<li>a <strong>user + mount + IPC + UTS + cgroup + PID namespace</strong> set (no network ns, on<br>
+  purpose — egress stays, the ad-filter is the network-hygiene layer, §3.6);</li>
+<li><strong>uid/gid maps</strong> to a throwaway identity;</li>
+<li>a <strong><code>pivot_root</code>'d read-only rootfs</strong> that binds ONLY the read-only system<br>
+  runtime (<code>/usr</code> etc.), the system CA bundle + DNS files, the GPU render node,<br>
+  and the vendored CEF runtime bundle (<code>/opt/mde/cef</code>, read-only, so the browser<br>
+  can load <code>libcef.so</code> and re-exec its subprocess bridge). There is <strong>NO<br>
+<code>$HOME</code>, no <code>/root</code>, no <code>/var</code>, no <code>~/.ssh</code>, no <code>/etc/nebula</code>, no<br>
+<code>/etc/mackesd</code>, no mesh-storage</strong> — they are simply absent from the new root;</li>
+<li><strong><code>no_new_privs</code></strong>, a <strong>fully-dropped capability set</strong> (bounding + ambient +<br>
+  inheritable + permitted + effective), and the <strong>seccomp-bpf escape denylist</strong><br>
+  (ptrace, the mount family, <code>unshare</code>/<code>setns</code>, module loading, <code>bpf</code>,<br>
+<code>perf_event_open</code>, key management, <code>kexec</code>, clock-set, …);</li>
+<li><strong>cgroup v2 memory/CPU caps</strong> (2 GiB / ~2 cores — a higher ceiling than the<br>
+  single-process Servo tab because the cap binds the WHOLE Chromium tree). The<br>
+  shipped DRM-seat unit sets <code>Delegate=yes</code> plus <code>DelegateSubgroup=shell</code> and<br>
+  exports <code>MDE_WEB_SANDBOX_DELEGATE_SUBGROUP=shell</code>, so browser helpers create<br>
+  capped sibling leaves under the delegated service root instead of under the<br>
+  busy shell-process subgroup. Ad-hoc SSH/farm session scopes that are not<br>
+  systemd-delegated log an honest degraded-cgroup warning while the<br>
+  namespace/rootfs/seccomp layers still apply.</li>
+</ul>
+<p><strong>Multi-process reconciliation (the crux).</strong> Chromium is multi-process: the<br>
+browser process forks + re-<code>exec</code>s the renderer bridge with <code>--type=renderer</code><br>
+(and <code>--type=gpu-process</code>/<code>--type=utility</code>) for each subprocess. The OS sandbox<br>
+is applied ONCE, on the top-level browser process, and every subprocess inherits<br>
+it automatically — <code>no_new_privs</code> preserves the seccomp filter across <code>execve</code>,<br>
+and the namespaces + <code>pivot_root</code>'d rootfs + dropped caps + cgroup are inherited<br>
+by fork/exec. So the renderer subprocess that actually runs untrusted JS is<br>
+confined too. The renderer detects a CEF subprocess (<code>--type=…</code> present) and<br>
+does <strong>not</strong> re-apply the sandbox (that would <code>EPERM</code> — the very syscalls it<br>
+would need are on our own denylist). A confinement failure on the top-level<br>
+process is <strong>fatal</strong> (<code>CEF_OS_SANDBOX_FAILED</code>, exit 78) — the helper never runs<br>
+web content unconfined.</p>
+<p>The SELinux domain <code>mde_web_cef_t</code> (defense-in-depth, §3.2's shape) confines<br>
+both binaries wherever a node runs SELinux Enforcing; it self-skips where<br>
+SELinux is disabled (the platform standard), leaving the OS sandbox as the<br>
+operative confinement.</p>
+<h3 id="103-accepted-residual-risk-chromiums-own-internal-sandbox-stays-off">10.3 Accepted residual risk — Chromium's OWN internal sandbox stays OFF</h3>
+<p><code>--no-sandbox</code> is <strong>kept</strong>. Chromium's own internal sandbox (its<br>
+unprivileged-userns / setuid-<code>chrome-sandbox</code> layers) is <strong>not</strong> re-enabled, and<br>
+this is a deliberate, documented limitation, not an oversight:</p>
+<ul>
+<li>Chromium's namespace sandbox has its zygote <code>unshare</code>/<code>clone</code> a NESTED user<br>
+  namespace and then <code>mount</code>/<code>pivot_root</code>/<code>umount2</code> to build each renderer's<br>
+  restricted view. Those mount-family syscalls are <strong>exactly</strong> what MCNF's OS<br>
+  seccomp denylist <code>EPERM</code>s (post-setup). Re-enabling Chromium's sandbox would<br>
+  require <strong>removing</strong> the mount/<code>pivot_root</code>/<code>unshare</code> denials — i.e. gutting<br>
+  the OS sandbox's seccomp layer — which is a strictly worse trade.</li>
+<li><code>no_new_privs</code> + seccomp block the mount family <strong>regardless of capabilities</strong><br>
+  (seccomp is checked before the capability check), so even the full cap set a<br>
+  nested userns would grant does not help.</li>
+<li>The setuid <code>chrome-sandbox</code> helper is not installed setuid-root on these<br>
+  nodes, and would not work under the sandbox's throwaway uid map anyway.</li>
+<li>The pinned prebuilt CEF 149 binary cannot be rebuilt to change this<br>
+  (from-source GN flags are unavailable — this crate links a vendored payload).</li>
+</ul>
+<p><strong>Net honest posture:</strong> Chromium's <em>internal</em> sandbox is off, but the <em>entire</em><br>
+Chromium process tree (browser + every renderer/GPU/utility subprocess) runs<br>
+inside MCNF's OS sandbox, so untrusted web content still cannot reach <code>$HOME</code>,<br>
+SSH keys, the Nebula CA, or mesh data. MCNF's outer seccomp filter also partly<br>
+substitutes for the per-renderer seccomp layer that <code>--no-sandbox</code> turns off<br>
+inside Chromium — it just covers the whole tree from outside rather than<br>
+per-process from inside. Do <strong>not</strong> read "sandboxed" as "Chromium-sandboxed"<br>
+here; it means OS-sandboxed.</p>
+<h3 id="104-verification-status-live-15-os-sandbox-proof">10.4 Verification status — live <code>.15</code> OS-sandbox proof</h3>
+<p>A sandbox cannot be mathematically proven by a smoke test, but the CEF OS<br>
+confinement is now runtime-proven on a live seat for the core claims above. The<br>
+headless/unit side remains covered by crate builds and pure planner tests: the<br>
+CEF policy (<code>web_cef</code> — host, 2 GiB ceiling, distinct per-run rootfs prefix),<br>
+the seccomp denylist construction, uid/gid-map and rootfs bind plans, and the CEF-specific<br>
+extra-bind planner (<code>cef_extra_readonly_binds</code> — exposes only the runtime +<br>
+vetted extensions, never a key/home path). The seccomp denylist is the SAME one<br>
+Servo runs a full browser engine under.</p>
+<p><strong>Live proof, 2026-07-15, <code>.15</code> (<code>Basement-Test-Workstation</code>, Fedora 44):</strong></p>
+<ol>
+<li>A held real <code>/usr/bin/mde-web-cef tab</code> launched against the installed pinned<br>
+<code>/opt/mde/cef</code> bundle and initialized CEF successfully. The log showed<br>
+<code>CEF_OS_SANDBOX applied=1 ... home_visible=0 seccomp=1 caps_dropped=1</code>,<br>
+<code>CEF_PRIVATE_RUNTIME_ENV ... tmpfs=1</code>, <code>CEF_INITIALIZE_OK</code>, and Chromium<br>
+   subprocess bridge starts for zygote and network utility processes. The<br>
+   installed verifier on the same deploy had already proven CEF render/input:<br>
+   final title <code>mde-browser-verify-p1-k1-tm</code>, 4 painted <code>1280x800</code> frames, and<br>
+<code>VERIFY RESULT=PASS</code>.</li>
+<li>The sandbox fork layout was inspected from the host. The launcher and fork<br>
+   supervisor are not the security evidence. The actual CEF browser child<br>
+   (<code>mde-web-cef-renderer</code> child PID 566774 in that run) and all observed<br>
+   Chromium zygote/utility descendants (PIDs 566787, 566788, 566808, 566817,<br>
+   566818, 566827, 566829) had <code>NoNewPrivs: 1</code>, <code>Seccomp: 2</code>, and zero<br>
+<code>CapPrm</code>/<code>CapEff</code>/<code>CapBnd</code> masks.</li>
+<li>Those CEF/Chromium children inherited the same sandbox namespaces in that<br>
+   run (<code>mnt:[4026532544]</code>, <code>user:[4026532535]</code>, <code>pid:[4026532552]</code>,<br>
+<code>ipc:[4026532551]</code>, <code>uts:[4026532549]</code>, <code>cgroup:[4026532558]</code>). The<br>
+<code>/proc/&lt;pid&gt;/root</code> view exposed <code>/opt/mde/cef/Release/libcef.so</code>, the<br>
+   renderer bridge, and the private <code>/tmp/mde-web-cef/{home,cache}</code> tree, while<br>
+<code>/home</code>, <code>/root</code>, <code>/etc/nebula</code>, <code>/etc/mackesd</code>, <code>/mnt/mesh-storage</code>,<br>
+<code>/run/user/1000/bus</code>, and <code>/run/dbus/system_bus_socket</code> were absent.</li>
+<li>Chromium multi-process startup therefore works under the outer MCNF OS<br>
+   sandbox: zygote and utility children started and stayed alive without an<br>
+<code>EPERM</code> crash from the shared seccomp denylist.</li>
+<li>SELinux Enforcing was separately closed on the same F44 seat after the split<br>
+   Browser RPM loader fixes. Final fresh-root verifier passes ran with<br>
+<code>getenforce = Enforcing</code>, no permissive domain marker, loaded modules<br>
+<code>mde_web_cef</code> and <code>mde_web_preview</code>, and binary labels<br>
+<code>mde_web_cef_exec_t</code> / <code>mde_web_preview_exec_t</code>. CEF passed with final title<br>
+<code>mde-browser-verify-p1-k1-tm</code>, 4 painted <code>1280x800</code> frames, pointer/key/text<br>
+   input observed, and no AVCs for the final window. Servo passed with 4 painted<br>
+<code>1280x800</code> frames and final page text <code>P:1 K:1 T:m</code>; its final window also<br>
+   had no AVCs and no leftover helper processes.</li>
+<li>Delegated cgroup caps were closed on <code>.15</code> after the<br>
+<code>DelegateSubgroup=shell</code> packaging fix. The running DRM shell moved to<br>
+<code>/system.slice/mde-shell-egui.service/shell</code>, leaving the service root empty.<br>
+   A transient service with the same delegation contract launched the installed<br>
+   CEF verifier and created<br>
+<code>/system.slice/mde-browser-cgroup-proof-cef.service/mde-web-cef-...</code> with<br>
+<code>memory.max=2147483648</code>, <code>cpu.max=200000 100000</code>, and no<br>
+<code>mde-web-sandbox: cgroup limits not applied</code> warning. The verifier returned<br>
+<code>VERIFY RESULT=PASS</code>, final title <code>mde-browser-verify-p1-k1-tm</code>, and 4<br>
+   painted <code>1280x800</code> frames. The same delegated proof against Servo created<br>
+<code>/system.slice/mde-browser-cgroup-proof-servo.service/mde-web-preview-...</code><br>
+   with <code>memory.max=1073741824</code>, <code>cpu.max=80000 100000</code>, no degraded-cgroup<br>
+   warning, <code>VERIFY RESULT=PASS</code>, and final page text <code>P:1 K:1 T:m</code>.</li>
+<li>Per-run sandbox rootfs mountpoints were live-proven after the fixed-root<br>
+   failure class. The installed Browser RPM payload on <code>.15</code> matched the new<br>
+   helper hashes for <code>mde-web-cef-renderer</code> and <code>mde-web-preview</code>, and<br>
+<code>/usr/libexec/mackesd/browser-verify-engines --engine all --budget 30 --timeout 60s</code><br>
+   passed for both engines with display/input response and process cleanup. The<br>
+   previous fixed <code>/tmp/.mde-web-cef-root</code> and <code>/tmp/.mde-web-preview-root</code><br>
+   directories still existed during the pass, while the successful run created<br>
+   fresh <code>/tmp/.mde-web-*-root-&lt;pid&gt;-&lt;run&gt;</code> mountpoints; the proof therefore did<br>
+   not depend on manually deleting stale roots. A follow-up farm runtime proof<br>
+   tightened the lifecycle: ordinary helper exits remove the host-visible<br>
+   per-run mountpoint after successful render/input (<code>P:1 K:1 T:m</code>), so only<br>
+   hard-kill/crash residue should persist. The follow-up was deployed to <code>.15</code><br>
+   with fresh BigBoy-built F44 RPMs on 2026-07-15: the installed two-engine<br>
+   verifier passed CEF + Servo display/input, process cleanup passed, and the<br>
+   before/after rootfs directory set did not gain any new per-run entries.</li>
+</ol>
+<p><strong>Rerun triggers:</strong> ad-hoc SSH/user-session launches are not systemd-delegated<br>
+and can honestly log <code>mde-web-sandbox: cgroup limits not applied ... Permission
+denied</code>; the namespace/rootfs/seccomp/cap layers above still apply. If the CEF<br>
+pin, Servo helper, Browser sandbox rootfs plan, or DRM unit cgroup delegation<br>
+changes, rerun the Enforcing AVC audit and the delegated cgroup-cap proof; do<br>
+not assume this 2026-07-15 closure covers a new engine payload.</p>

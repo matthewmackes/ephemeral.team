@@ -1,0 +1,429 @@
+<h1 id="snapshot-live-source-of-truth-redesign-handoff">Snapshot Live Source-of-Truth Redesign Handoff</h1>
+<p>Date: 2026-04-10</p>
+<p>Status: Design brief only. This handoff does not implement product changes.</p>
+<p>Primary intent:<br>
+- The current snapshot live workflow still does not clearly answer the operator's core question: "What is required to make this live?"<br>
+- The next AI should replace the current live/progress/control/routing experience with a cleaner, source-of-truth-driven publish workflow for snapshots.</p>
+<p>Primary source files:<br>
+- <code>app/models/audio_state.py</code><br>
+- <code>app/services/audio_state_authority.py</code><br>
+- <code>app/services/state_authority_activation_service.py</code><br>
+- <code>app/routes/unified_snapshots.py</code><br>
+- <code>web/src/map2/clients/snapshots.ts</code><br>
+- <code>web/src/app/utils/snapshotGoLiveState.ts</code><br>
+- <code>web/src/app/components/SnapshotEditor/SnapshotProgressModal.tsx</code><br>
+- <code>web/src/app/components/SnapshotEditor/SnapshotChainManagementCard.tsx</code><br>
+- <code>web/src/app/pages/SnapshotEditorPageContent.tsx</code></p>
+<p>Related completed work:<br>
+- <code>docs/PROJECT_WORKLIST.md</code> entries <code>T959</code> and <code>T960</code></p>
+<h2 id="problem-statement">Problem Statement</h2>
+<p>The current UI explains too much about the system pipeline and too little about operator readiness.</p>
+<p>The operator should be able to answer these questions instantly:</p>
+<ol>
+<li>What version of this snapshot am I editing?</li>
+<li>What version is actually live right now?</li>
+<li>What exact items must be fixed before this can go live?</li>
+<li>What step is the system currently on?</li>
+<li>If something failed, what exactly needs attention and what do I do next?</li>
+</ol>
+<p>The current modal still exposes internal language such as <code>engine</code>, <code>pending apply</code>, <code>node sync</code>, and <code>waiting for the engine</code>, which forces the user to infer platform meaning instead of receiving a direct explanation.</p>
+<h2 id="source-of-truth-model">Source-of-Truth Model</h2>
+<p>The redesign must be built around the actual authority model already present in the codebase, not around transient editor state.</p>
+<h3 id="canonical-state-layers">Canonical State Layers</h3>
+<ol>
+<li>
+<p>Snapshot draft<br>
+- The editable authored snapshot in the editor.<br>
+- This is the source of truth for authored intent.<br>
+- It is not proof that anything is live.</p>
+</li>
+<li>
+<p>Publish intent<br>
+- The compiled runtime request generated from the snapshot.<br>
+- In code this aligns with <code>CompiledSnapshotIntent</code>.<br>
+- This is what the operator is asking the system to make live.</p>
+</li>
+<li>
+<p>Committed authoritative audio state<br>
+- This is the control-plane source of truth for what the platform currently considers the requested live state.<br>
+- In code this aligns with <code>AuthoritativeAudioState</code> stored by <code>AudioStateAuthorityService</code>.<br>
+- This is the layer that should drive the main live/readiness UI.</p>
+</li>
+<li>
+<p>Node observations<br>
+- These are per-node reports of what the runtime actually applied and observed.<br>
+- In code this aligns with <code>AudioStateObservation</code>.<br>
+- These confirm whether the committed request has actually materialized on the target node or cluster.</p>
+</li>
+<li>
+<p>Effective live status<br>
+- This is a derived status composed from committed authoritative state plus current node observations.<br>
+- The UI must never infer "live" from draft state alone.</p>
+</li>
+</ol>
+<h3 id="required-rules">Required Rules</h3>
+<ul>
+<li>The primary live badge must come from committed authoritative state plus observations.</li>
+<li>Dirty draft state must never be shown as if it were live state.</li>
+<li>"Publish requested" and "Live confirmed" must be distinct statuses.</li>
+<li>Every blocker must be typed, scoped, and tied to a repair action when possible.</li>
+<li>Local routing and network-node routing must be treated as first-class blockers.</li>
+</ul>
+<h2 id="design-goal">Design Goal</h2>
+<p>Replace the current "Snapshot Progress" approach with a new operator-facing workflow that feels like a publish console, not a diagnostics dump.</p>
+<p>Recommended product name:<br>
+- <code>Publish Snapshot</code></p>
+<p>Acceptable alternatives:<br>
+- <code>Live Readiness</code><br>
+- <code>Go Live Console</code><br>
+- <code>Snapshot Publish</code></p>
+<p>Preferred language:<br>
+- Primary action: <code>Publish to live</code><br>
+- Dirty state action: <code>Save draft</code><br>
+- Secondary combined action when helpful: <code>Save and publish</code></p>
+<p>Avoid:<br>
+- <code>Apply</code><br>
+- <code>Pending apply</code><br>
+- <code>Waiting for the engine</code><br>
+- <code>Node sync</code><br>
+- <code>Latest live activation</code></p>
+<p>Use instead:<br>
+- <code>Ready to publish</code><br>
+- <code>Publish requested</code><br>
+- <code>Blocked by...</code><br>
+- <code>Live confirmed</code><br>
+- <code>Out of sync</code><br>
+- <code>Waiting for confirmation</code></p>
+<h2 id="new-operator-mental-model">New Operator Mental Model</h2>
+<p>The surface should always answer three things in this order:</p>
+<ol>
+<li>
+<p><code>Current draft</code><br>
+- What the editor currently contains.</p>
+</li>
+<li>
+<p><code>Requested live state</code><br>
+- What the operator most recently asked the system to publish.</p>
+</li>
+<li>
+<p><code>Confirmed live state</code><br>
+- What the runtime has actually confirmed as live.</p>
+</li>
+</ol>
+<p>Everything else is subordinate to those three frames.</p>
+<h2 id="proposed-product-shape">Proposed Product Shape</h2>
+<p>Do not keep growing the current modal. Recast this as a full-screen Carbon-standard publish workspace opened from the snapshot header/activity area and from any live-related entry point.</p>
+<h3 id="entry-rule">Entry Rule</h3>
+<p>The publish workspace opens when:<br>
+- the operator clicks the channel activity indicator<br>
+- the operator clicks the live/publish control<br>
+- the operator clicks any readiness/blocker chip<br>
+- the operator opens routing/control workflows that affect publishability</p>
+<h3 id="consolidation-rule">Consolidation Rule</h3>
+<p>The following old surfaces should be absorbed into this one workspace:<br>
+- snapshot progress modal<br>
+- control panel modal<br>
+- routing modal<br>
+- ad hoc live-status cards<br>
+- scattered live-fix actions</p>
+<p>The operator should no longer have to guess which modal owns readiness versus routing versus live confirmation.</p>
+<h2 id="information-architecture">Information Architecture</h2>
+<p>Use a clean hard-cut layout with two modes:</p>
+<ol>
+<li>
+<p>Guided<br>
+- Default mode<br>
+- One blocker at a time<br>
+- Explains what is required in plain language<br>
+- Promotes the next fix action only</p>
+</li>
+<li>
+<p>Advanced<br>
+- Full topology, authority details, routing, node state, and diagnostics<br>
+- Still uses the same underlying source-of-truth model</p>
+</li>
+</ol>
+<h3 id="top-summary-rail">Top Summary Rail</h3>
+<p>Keep the top rail simple and authoritative:</p>
+<ul>
+<li>Snapshot name</li>
+<li>Draft status</li>
+<li>Requested live status</li>
+<li>Confirmed live status</li>
+<li><code>Publish to live</code> action</li>
+</ul>
+<p>Example summary copy:<br>
+- <code>Draft saved</code><br>
+- <code>Publish requested 14 seconds ago</code><br>
+- <code>Live confirmed on 2 of 3 channels</code><br>
+- <code>Blocked by network routing</code></p>
+<h3 id="required-to-publish-panel">Required to Publish Panel</h3>
+<p>This is the first thing the operator should see in Guided mode.</p>
+<p>Explicit checklist:<br>
+- Draft is saved<br>
+- Required plugins are installed on the target node<br>
+- Required models and IR files exist on the target node<br>
+- Audio input device is available<br>
+- Audio output device is available<br>
+- Monitoring output is valid<br>
+- Local routing is valid<br>
+- Network node routing is valid<br>
+- Target node is reachable<br>
+- Engine accepted the publish request<br>
+- Every required channel is confirmed live</p>
+<p>Rules:<br>
+- Hide items that are truly not applicable.<br>
+- Show <code>Ready</code>, <code>Needs attention</code>, or <code>Waiting for confirmation</code>.<br>
+- If blocked, show the exact cause, not only the category.</p>
+<h3 id="guided-fix-panel">Guided Fix Panel</h3>
+<p>This is the heart of the redesign.</p>
+<p>The system must walk the operator through one issue at a time.</p>
+<p>Structure:<br>
+- <code>Issue X of Y</code><br>
+- Plain-language title<br>
+- Exact cause<br>
+- Why it matters<br>
+- Primary fix action<br>
+- Secondary action<br>
+- Optional "show details" toggle</p>
+<p>Example:</p>
+<p><code>Issue 1 of 2</code></p>
+<p><code>Network routing needs attention</code></p>
+<p><code>Channel B is assigned to node Rack-2, but Rack-2 has not confirmed this snapshot revision.</code></p>
+<p><code>What to do: Review cluster assignment or move this channel to the local node before publishing again.</code></p>
+<p>Actions:<br>
+- <code>Fix routing</code><br>
+- <code>Move to local node</code><br>
+- <code>Retry publish</code></p>
+<h3 id="draft-vs-live-comparison">Draft vs Live Comparison</h3>
+<p>The current workflow does not clearly show whether the operator is changing the draft, the requested live state, or the confirmed live state.</p>
+<p>Add a comparison section with three columns:<br>
+- <code>Draft</code><br>
+- <code>Requested</code><br>
+- <code>Confirmed live</code></p>
+<p>Show concise differences for:<br>
+- routing mode<br>
+- active paths<br>
+- assigned nodes<br>
+- input/output device selection<br>
+- plugin set and missing assets<br>
+- controller and tempo changes only if relevant to live behavior</p>
+<p>This section should answer:<br>
+- "What changed?"<br>
+- "What still needs to be applied?"<br>
+- "What failed to confirm?"</p>
+<h3 id="flow-map">Flow Map</h3>
+<p>Keep a React Flow visualization, but downgrade it from centerpiece to support view.</p>
+<p>It should explain the path to live, not dominate the UI.</p>
+<p>Recommended ordered nodes:<br>
+- Draft<br>
+- Compile publish intent<br>
+- Plugin readiness<br>
+- Asset readiness<br>
+- Device readiness<br>
+- Local routing<br>
+- Network routing<br>
+- Publish request<br>
+- Node confirmation<br>
+- Channel confirmation<br>
+- Live confirmed</p>
+<p>Rules:<br>
+- Every node must have a human-readable label.<br>
+- Clicking a node reveals its requirements and current blockers.<br>
+- Failed nodes must expose exact reasons, not just a red state.<br>
+- If a step is not relevant, collapse it instead of leaving dead visual noise.</p>
+<h2 id="blocker-taxonomy">Blocker Taxonomy</h2>
+<p>Every publish blocker should be typed and machine-readable.</p>
+<p>Minimum blocker set:<br>
+- <code>unsaved_draft</code><br>
+- <code>snapshot_invalid</code><br>
+- <code>plugin_missing</code><br>
+- <code>asset_missing</code><br>
+- <code>audio_input_missing</code><br>
+- <code>audio_output_missing</code><br>
+- <code>monitoring_output_invalid</code><br>
+- <code>local_routing_invalid</code><br>
+- <code>network_routing_invalid</code><br>
+- <code>node_offline</code><br>
+- <code>node_assignment_missing</code><br>
+- <code>node_sync_pending</code><br>
+- <code>engine_unavailable</code><br>
+- <code>engine_apply_failed</code><br>
+- <code>channel_unconfirmed</code><br>
+- <code>observation_stale</code><br>
+- <code>authority_diverged</code></p>
+<p>Each blocker should carry:<br>
+- <code>id</code><br>
+- <code>scope</code><br>
+- <code>severity</code><br>
+- <code>title</code><br>
+- <code>operator_message</code><br>
+- <code>technical_detail</code><br>
+- <code>recommended_action</code><br>
+- <code>repair_action_id</code><br>
+- <code>related_path_ids</code><br>
+- <code>related_node_ids</code></p>
+<h2 id="timeout-and-escalation-rules">Timeout and Escalation Rules</h2>
+<p>The existing 3-second escalation rule is correct and should stay.</p>
+<p>After 3 seconds without confirmation:<br>
+- do not continue showing vague waiting language<br>
+- convert the current step into a typed blocker or <code>waiting for confirmation</code> state with exact detail<br>
+- prioritize the first unresolved blocker in Guided mode</p>
+<p>Examples:<br>
+- <code>Waiting for confirmation from Rack-2</code><br>
+- <code>Channel C did not confirm live on the local engine</code><br>
+- <code>Output device Focusrite USB is not available on this node</code></p>
+<p>Avoid:<br>
+- <code>Channel A is waiting for the engine</code></p>
+<h2 id="control-and-routing-integration">Control and Routing Integration</h2>
+<p>The redesign must fully unify routing and control workflows under the publish workspace.</p>
+<h3 id="guided-path">Guided Path</h3>
+<p>Guided mode should only expose the next required action.</p>
+<p>Examples:<br>
+- <code>Assign output device</code><br>
+- <code>Fix local routing</code><br>
+- <code>Fix network node routing</code><br>
+- <code>Install missing plugin</code><br>
+- <code>Restore missing NAM model</code></p>
+<h3 id="advanced-path">Advanced Path</h3>
+<p>Advanced mode should still let an expert operator edit:<br>
+- local input/output bindings<br>
+- monitoring output<br>
+- routing topology<br>
+- path-to-node assignment<br>
+- controller/runtime options that materially affect publishability</p>
+<p>But the operator should never leave the publish workspace to understand whether the snapshot can go live.</p>
+<h2 id="recommended-screen-layout">Recommended Screen Layout</h2>
+<h3 id="left-column">Left Column</h3>
+<ul>
+<li>Summary rail</li>
+<li>Required to publish checklist</li>
+<li>Guided issue card</li>
+<li>Draft vs Requested vs Confirmed comparison</li>
+</ul>
+<h3 id="right-column">Right Column</h3>
+<ul>
+<li>Flow map</li>
+<li>Affected channels and nodes</li>
+<li>Inline repair tools for the selected blocker</li>
+<li>Advanced diagnostics drawer</li>
+</ul>
+<h3 id="bottom-utility-bar">Bottom Utility Bar</h3>
+<ul>
+<li><code>Save draft</code></li>
+<li><code>Publish to live</code></li>
+<li><code>Retry publish</code></li>
+<li><code>View diagnostics</code></li>
+<li><code>Close</code></li>
+</ul>
+<h2 id="copy-direction">Copy Direction</h2>
+<p>The next AI should remove platform-internal jargon from the primary path.</p>
+<p>Examples of better copy:</p>
+<p>Instead of:<br>
+- <code>Node sync is Pending Apply</code></p>
+<p>Use:<br>
+- <code>Rack-2 has not confirmed this snapshot yet</code></p>
+<p>Instead of:<br>
+- <code>Engine confirmed the latest live activation</code></p>
+<p>Use:<br>
+- <code>The runtime confirmed the last publish request</code></p>
+<p>Instead of:<br>
+- <code>0 of 3 channels live</code></p>
+<p>Use:<br>
+- <code>No channels are confirmed live yet</code></p>
+<p>Better success copy:<br>
+- <code>Live on all 3 channels</code></p>
+<p>Better blocker copy:<br>
+- <code>Cannot publish until an output device is assigned</code></p>
+<h2 id="data-contract-recommendations">Data Contract Recommendations</h2>
+<p>The current frontend appears to assemble readiness from several partial structures. The redesign should move toward one explicit backend contract for publish readiness and one explicit contract for publish progress.</p>
+<p>Recommended future payloads:</p>
+<h3 id="snapshotpublishreadiness"><code>SnapshotPublishReadiness</code></h3>
+<p>Fields:<br>
+- <code>snapshot_id</code><br>
+- <code>draft_revision_id</code><br>
+- <code>requested_revision_id</code><br>
+- <code>confirmed_revision_id</code><br>
+- <code>status</code><br>
+- <code>requirements</code><br>
+- <code>blockers</code><br>
+- <code>warnings</code><br>
+- <code>available_repairs</code><br>
+- <code>applicable_steps</code></p>
+<h3 id="snapshotpublishsession"><code>SnapshotPublishSession</code></h3>
+<p>Fields:<br>
+- <code>session_id</code><br>
+- <code>snapshot_id</code><br>
+- <code>requested_at</code><br>
+- <code>requested_by</code><br>
+- <code>compiled_intent_version</code><br>
+- <code>authority_state_version</code><br>
+- <code>request_status</code><br>
+- <code>step_statuses</code><br>
+- <code>node_confirmations</code><br>
+- <code>channel_confirmations</code><br>
+- <code>blockers</code><br>
+- <code>warnings</code></p>
+<h3 id="publishrequirement"><code>PublishRequirement</code></h3>
+<p>Fields:<br>
+- <code>id</code><br>
+- <code>label</code><br>
+- <code>status</code><br>
+- <code>scope</code><br>
+- <code>operator_message</code><br>
+- <code>technical_detail</code><br>
+- <code>repair_actions</code></p>
+<p>These do not need to be implemented in this handoff task, but the next AI should use them as the design target.</p>
+<h2 id="source-file-expectations-for-the-next-ai">Source File Expectations For The Next AI</h2>
+<p>The next AI should expect most of the redesign work to center on:</p>
+<ul>
+<li><code>web/src/app/components/SnapshotEditor/SnapshotProgressModal.tsx</code></li>
+<li><code>web/src/app/components/SnapshotEditor/SnapshotChainManagementCard.tsx</code></li>
+<li><code>web/src/app/pages/SnapshotEditorPageContent.tsx</code></li>
+<li><code>web/src/app/utils/snapshotGoLiveState.ts</code></li>
+<li><code>web/src/app/utils/snapshotActivationToast.ts</code></li>
+<li><code>web/src/app/utils/snapshotRoutingLiveState.ts</code></li>
+<li><code>web/src/map2/clients/snapshots.ts</code></li>
+<li><code>web/src/map2/types.ts</code></li>
+</ul>
+<p>Potential backend additions may involve:</p>
+<ul>
+<li><code>app/routes/unified_snapshots.py</code></li>
+<li><code>app/services/state_authority_activation_service.py</code></li>
+<li><code>app/services/audio_state_authority.py</code></li>
+<li><code>app/models/audio_state.py</code></li>
+</ul>
+<h2 id="non-negotiable-design-rules">Non-Negotiable Design Rules</h2>
+<ul>
+<li>Do not infer live state from the editor alone.</li>
+<li>Do not bury blockers inside advanced-only views.</li>
+<li>Do not use ambiguous action labels like <code>Apply</code>.</li>
+<li>Do not leave routing, device readiness, and live confirmation in separate mental models.</li>
+<li>Do not show technical jargon first when a plain-language explanation is possible.</li>
+<li>Do not show success language when only the request was accepted but runtime confirmation is still pending.</li>
+</ul>
+<h2 id="acceptance-criteria-for-the-redesign">Acceptance Criteria For The Redesign</h2>
+<p>The redesign is successful when a first-time operator can answer, without prior product knowledge:</p>
+<ol>
+<li>Whether the current draft is saved.</li>
+<li>Whether a publish request has been made.</li>
+<li>Whether the runtime confirmed the publish.</li>
+<li>What exact issue is blocking publish right now.</li>
+<li>What specific action they should take next.</li>
+<li>Whether the blocker is local routing, network routing, missing assets, missing plugins, missing devices, offline nodes, or unconfirmed channels.</li>
+</ol>
+<h2 id="suggested-implementation-sequence-for-the-next-ai">Suggested Implementation Sequence For The Next AI</h2>
+<ol>
+<li>Define the operator-facing state model and terminology first.</li>
+<li>Introduce a unified readiness/blocker contract in the frontend, or preferably from the backend.</li>
+<li>Rebuild the publish workspace around <code>Draft</code>, <code>Requested</code>, and <code>Confirmed live</code>.</li>
+<li>Migrate routing/control/device workflows into that workspace.</li>
+<li>Remove superseded modal entry points and duplicate status surfaces.</li>
+<li>Add focused regression coverage for blocker sequencing, source-of-truth rendering, and publish confirmation.</li>
+</ol>
+<h2 id="notes">Notes</h2>
+<ul>
+<li>React Flow is already present and can remain part of the experience, but it should support comprehension rather than act as the primary explanation.</li>
+<li>No new dependency is required by this design brief alone.</li>
+<li>If future implementation adds dependencies or runtime assumptions, the installer and environment artifacts must be updated in the same task per repository rules.</li>
+</ul>

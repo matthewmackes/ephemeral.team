@@ -1,0 +1,59 @@
+<h1 id="eval-on-change-gates">Eval-On-Change Gates</h1>
+<p>Eval gates protect risky prompt, model, and routing changes by recommending targeted datasets and, when policy requires it, blocking activation until recent eval evidence passes.</p>
+<h2 id="surfaces">Surfaces</h2>
+<p>The gate service supports these surfaces:</p>
+<ul>
+<li><code>model_registry</code>: model enablement, access, pricing, route, or default-selection changes.</li>
+<li><code>gateway_policy</code>: routing, failover, cache, rate-limit, SLO, and budget policy changes.</li>
+<li><code>prompt_template</code>: prompt body, variables, examples, owner notes, and tags.</li>
+<li><code>run_profile</code>: model, template, settings, tools, budget, gateway policy, and activation state.</li>
+<li><code>eval_baseline</code>: baseline or dataset changes used by regression checks.</li>
+</ul>
+<h2 id="dataset-recommendation">Dataset Recommendation</h2>
+<p><code>EvalGateService</code> compares canonical before/after payloads, hashes the changed state, and ranks datasets by surface keywords, changed field names, dataset metadata, and the <code>smoke</code> fallback dataset. The preview API returns the change summary, recommended datasets, required policy, and any matching evidence.</p>
+<p>Legacy console:</p>
+<ul>
+<li><code>GET /api/eval-gates?surface=model_registry</code></li>
+<li><code>POST /api/eval-gates</code></li>
+</ul>
+<p>V2 Run API:</p>
+<ul>
+<li><code>POST /v2/run/eval-gates/preview</code></li>
+<li><code>GET /v2/run/eval-gates?target_id=...</code></li>
+</ul>
+<h2 id="required-gates">Required Gates</h2>
+<p>Policy is permissive by default:</p>
+<pre><code class="language-json">{
+  &quot;require_pass&quot;: false,
+  &quot;min_pass_rate&quot;: 0.8,
+  &quot;max_failure_rate&quot;: 0.2,
+  &quot;max_age_seconds&quot;: 604800,
+  &quot;max_datasets&quot;: 3
+}
+</code></pre>
+<p>Set <code>eval_gate.policy.require_pass</code> to <code>true</code> to require fresh passing evidence before a protected change is accepted. Evidence can match by explicit run id, recommended dataset id, or <code>change_gate.change_hash</code> written into an eval run.</p>
+<p>Eval runs can link to a change:</p>
+<pre><code class="language-json">{
+  &quot;dataset_id&quot;: &quot;gateway-routing&quot;,
+  &quot;models&quot;: [&quot;deepseek-3.2&quot;],
+  &quot;change_gate&quot;: {
+    &quot;surface&quot;: &quot;gateway_policy&quot;,
+    &quot;change_hash&quot;: &quot;sha256-from-preview&quot;,
+    &quot;target_id&quot;: &quot;gateway-policy&quot;,
+    &quot;target_version&quot;: 1
+  }
+}
+</code></pre>
+<h2 id="overrides">Overrides</h2>
+<p>Overrides are accepted only when both an actor id and reason are present:</p>
+<pre><code class="language-json">{
+  &quot;eval_gate&quot;: {
+    &quot;policy&quot;: {&quot;require_pass&quot;: true},
+    &quot;override&quot;: {
+      &quot;actor&quot;: {&quot;id&quot;: &quot;operator@example.com&quot;},
+      &quot;reason&quot;: &quot;Emergency failover repair&quot;
+    }
+  }
+}
+</code></pre>
+<p>Legacy model-registry saves write an audit record for allowed, denied, and override outcomes. V2 prompt-template and run-profile changes write <code>eval_gate_records</code> linked to the changed target id and version.</p>

@@ -1,0 +1,261 @@
+<pre>#!/usr/bin/env bash
+# ==============================================================================
+# MAP2 Audio - Round-Trip Latency Measurement Tool
+# ==============================================================================
+#
+# Measures ACTUAL round-trip latency using a loopback cable or internal loopback.
+# This produces REAL measured numbers, not estimates.
+#
+# Methods supported:
+#   1. JACK loopback (jack_iodelay) - Gold standard
+#   2. ALSA loopback (alsa_delay)   - Fallback
+#   3. Impulse method (custom)      - Software-only measurement
+#
+# Requirements:
+#   - PipeWire with JACK support (pipewire-jack)
+#   - jack_iodelay (from jack-example-tools or jack2)
+#   - Optional: loopback cable connecting output → input
+#
+# Usage:
+#   ./measure_latency.sh              # Auto-detect best method
+#   ./measure_latency.sh --jack       # Force JACK method
+#   ./measure_latency.sh --internal   # Use PipeWire internal loopback
+#   ./measure_latency.sh --duration 30  # Measure for 30 seconds
+#   ./measure_latency.sh --json       # Output as JSON
+#
+# ==============================================================================
+
+set -euo pipefail
+
+# Defaults
+METHOD=&quot;auto&quot;
+DURATION=15          # seconds to measure
+JSON_OUTPUT=false
+SAMPLE_RATE=48000
+BUFFER_SIZE=64
+RESULTS_FILE=&quot;/tmp/map2_latency_results.json&quot;
+VERBOSE=false
+
+# Colors
+RED=&#x27;\033[0;31m&#x27;
+GREEN=&#x27;\033[0;32m&#x27;
+YELLOW=&#x27;\033[1;33m&#x27;
+BLUE=&#x27;\033[0;34m&#x27;
+NC=&#x27;\033[0m&#x27;
+
+# Parse arguments
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        --jack)      METHOD=&quot;jack&quot;; shift ;;
+        --internal)  METHOD=&quot;internal&quot;; shift ;;
+        --alsa)      METHOD=&quot;alsa&quot;; shift ;;
+        --duration)  DURATION=&quot;$2&quot;; shift 2 ;;
+        --json)      JSON_OUTPUT=true; shift ;;
+        --rate)      SAMPLE_RATE=&quot;$2&quot;; shift 2 ;;
+        --buffer)    BUFFER_SIZE=&quot;$2&quot;; shift 2 ;;
+        --verbose)   VERBOSE=true; shift ;;
+        --help|-h)
+            echo &quot;Usage: $0 [--jack|--internal|--alsa] [--duration N] [--json] [--rate N] [--buffer N]&quot;
+            exit 0
+            ;;
+        *) echo &quot;Unknown option: $1&quot;; exit 1 ;;
+    esac
+done
+
+log() {
+    if [[ &quot;$JSON_OUTPUT&quot; != true ]]; then
+        echo -e &quot;$1&quot;
+    fi
+}
+
+log_verbose() {
+    if [[ &quot;$VERBOSE&quot; == true ]]; then
+        log &quot;$1&quot;
+    fi
+}
+
+# ==============================================================================
+# Pre-flight checks
+# ==============================================================================
+
+preflight() {
+    log &quot;${BLUE}═══════════════════════════════════════════════════════${NC}&quot;
+    log &quot;${BLUE}  MAP2 Audio - Round-Trip Latency Measurement${NC}&quot;
+    log &quot;${BLUE}═══════════════════════════════════════════════════════${NC}&quot;
+    log &quot;&quot;
+
+    # Check PipeWire
+    if pgrep -x pipewire &amp;&gt;/dev/null; then
+        log &quot;${GREEN}✓${NC} PipeWire daemon running&quot;
+    else
+        log &quot;${RED}✗${NC} PipeWire not running!&quot;
+        exit 1
+    fi
+
+    # Get current PipeWire settings
+    local pw_info
+    if command -v pw-cli &amp;&gt;/dev/null; then
+        pw_info=$(pw-cli info 0 2&gt;/dev/null || true)
+        if echo &quot;$pw_info&quot; | grep -q &quot;default.clock.rate&quot;; then
+            SAMPLE_RATE=$(echo &quot;$pw_info&quot; | grep &quot;default.clock.rate&quot; | head -1 | grep -oP &#x27;\d+&#x27; | head -1 || echo &quot;$SAMPLE_RATE&quot;)
+        fi
+        if echo &quot;$pw_info&quot; | grep -q &quot;default.clock.quantum&quot;; then
+            BUFFER_SIZE=$(echo &quot;$pw_info&quot; | grep &quot;default.clock.quantum&quot; | head -1 | grep -oP &#x27;\d+&#x27; | head -1 || echo &quot;$BUFFER_SIZE&quot;)
+        fi
+    fi
+
+    log &quot;  Sample rate: ${SAMPLE_RATE} Hz&quot;
+    log &quot;  Buffer size: ${BUFFER_SIZE} samples&quot;
+    log &quot;  Buffer latency: $(echo &quot;scale=2; $BUFFER_SIZE * 1000 / $SAMPLE_RATE&quot; | bc) ms&quot;
+    log &quot;&quot;
+
+    # Check available tools
+    local has_jack_iodelay=false
+    local has_jack_lsp=false
+
+    if command -v jack_iodelay &amp;&gt;/dev/null || command -v pw-jack &amp;&gt;/dev/null; then
+        has_jack_iodelay=true
+        log &quot;${GREEN}✓${NC} jack_iodelay available&quot;
+    fi
+
+    if command -v jack_lsp &amp;&gt;/dev/null; then
+        has_jack_lsp=true
+        log &quot;${GREEN}✓${NC} jack_lsp available&quot;
+    fi
+
+    # Auto-select method
+    if [[ &quot;$METHOD&quot; == &quot;auto&quot; ]]; then
+        if [[ &quot;$has_jack_iodelay&quot; == true ]]; then
+            METHOD=&quot;jack&quot;
+        else
+            METHOD=&quot;internal&quot;
+        fi
+        log &quot;  Auto-selected method: ${METHOD}&quot;
+    fi
+
+    log &quot;&quot;
+}
+
+# ==============================================================================
+# Method 1: JACK iodelay (Gold Standard)
+# ==============================================================================
+
+measure_jack() {
+    log &quot;${YELLOW}▶ JACK iodelay measurement (${DURATION}s)${NC}&quot;
+    log &quot;  Requires loopback cable: Output → Input&quot;
+    log &quot;&quot;
+
+    # Check if jack_iodelay is available
+    local iodelay_cmd=&quot;jack_iodelay&quot;
+    if ! command -v jack_iodelay &amp;&gt;/dev/null; then
+        if command -v pw-jack &amp;&gt;/dev/null; then
+            iodelay_cmd=&quot;pw-jack jack_iodelay&quot;
+        else
+            log &quot;${RED}✗${NC} jack_iodelay not found. Install jack-example-tools&quot;
+            return 1
+        fi
+    fi
+
+    # Create JACK connections for loopback
+    # Connect system:capture_1 → jack_iodelay:input
+    # Connect jack_iodelay:output → system:playback_1
+
+    local tmpfile
+    tmpfile=$(mktemp /tmp/map2_iodelay.XXXXXX)
+
+    # Run jack_iodelay for the specified duration
+    log &quot;  Running jack_iodelay...&quot;
+    timeout &quot;${DURATION}&quot; $iodelay_cmd 2&gt;&quot;$tmpfile&quot; &amp;
+    local pid=$!
+
+    # Wait a moment for it to start
+    sleep 2
+
+    # Connect ports (PipeWire JACK)
+    if command -v jack_connect &amp;&gt;/dev/null; then
+        jack_connect jack_iodelay:output system:playback_1 2&gt;/dev/null || true
+        jack_connect system:capture_1 jack_iodelay:input 2&gt;/dev/null || true
+    elif command -v pw-jack &amp;&gt;/dev/null; then
+        pw-jack jack_connect jack_iodelay:output system:playback_1 2&gt;/dev/null || true
+        pw-jack jack_connect system:capture_1 jack_iodelay:input 2&gt;/dev/null || true
+    fi
+
+    # Wait for measurement to complete
+    wait $pid 2&gt;/dev/null || true
+
+    # Parse results
+    local output
+    output=$(cat &quot;$tmpfile&quot;)
+    rm -f &quot;$tmpfile&quot;
+
+    log_verbose &quot;  Raw output: $output&quot;
+
+    # jack_iodelay outputs lines like:
+    #  1234.5 frames    25.7 ms total roundtrip latency
+    #         extra loopback latency: 1106 frames
+    #         use 553 for the backend arguments -I and -O
+
+    local total_frames=&quot;&quot;
+    local total_ms=&quot;&quot;
+    local extra_frames=&quot;&quot;
+
+    if echo &quot;$output&quot; | grep -q &quot;total roundtrip latency&quot;; then
+        total_frames=$(echo &quot;$output&quot; | grep &quot;total roundtrip&quot; | tail -1 | awk &#x27;{print $1}&#x27;)
+        total_ms=$(echo &quot;$output&quot; | grep &quot;total roundtrip&quot; | tail -1 | awk &#x27;{print $3}&#x27;)
+        extra_frames=$(echo &quot;$output&quot; | grep &quot;extra loopback&quot; | tail -1 | awk &#x27;{print $4}&#x27;)
+    fi
+
+    if [[ -n &quot;$total_ms&quot; ]]; then
+        local buffer_latency_ms
+        buffer_latency_ms=$(echo &quot;scale=3; $BUFFER_SIZE * 1000.0 / $SAMPLE_RATE&quot; | bc)
+
+        log &quot;&quot;
+        log &quot;${GREEN}═══ MEASUREMENT RESULTS ═══${NC}&quot;
+        log &quot;  Total round-trip:    ${GREEN}${total_ms} ms${NC} (${total_frames} frames)&quot;
+        log &quot;  Extra loopback:      ${extra_frames:-N/A} frames&quot;
+        log &quot;  Buffer latency:      ${buffer_latency_ms} ms (${BUFFER_SIZE} samples)&quot;
+        log &quot;  Sample rate:         ${SAMPLE_RATE} Hz&quot;
+        log &quot;&quot;
+
+        # Save results as JSON
+        cat &gt; &quot;$RESULTS_FILE&quot; &lt;&lt; EOF
+{
+    &quot;method&quot;: &quot;jack_iodelay&quot;,
+    &quot;timestamp&quot;: &quot;$(date -Iseconds)&quot;,
+    &quot;round_trip_ms&quot;: ${total_ms},
+    &quot;round_trip_frames&quot;: ${total_frames:-0},
+    &quot;extra_loopback_frames&quot;: ${extra_frames:-0},
+    &quot;buffer_size&quot;: ${BUFFER_SIZE},
+    &quot;sample_rate&quot;: ${SAMPLE_RATE},
+    &quot;buffer_latency_ms&quot;: ${buffer_latency_ms},
+    &quot;one_way_estimate_ms&quot;: $(echo &quot;scale=3; ${total_ms} / 2&quot; | bc),
+    &quot;duration_seconds&quot;: ${DURATION},
+    &quot;status&quot;: &quot;measured&quot;
+}
+EOF
+        if [[ &quot;$JSON_OUTPUT&quot; == true ]]; then
+            cat &quot;$RESULTS_FILE&quot;
+        fi
+
+        return 0
+    else
+        log &quot;${RED}✗${NC} No measurement obtained.&quot;
+        log &quot;  Make sure a loopback cable connects output → input&quot;
+        log &quot;  Or use --internal for software-only measurement&quot;
+
+        cat &gt; &quot;$RESULTS_FILE&quot; &lt;&lt; EOF
+{
+    &quot;method&quot;: &quot;jack_iodelay&quot;,
+    &quot;timestamp&quot;: &quot;$(date -Iseconds)&quot;,
+    &quot;status&quot;: &quot;failed&quot;,
+    &quot;error&quot;: &quot;No loopback signal detected. Connect output to input with a cable.&quot;
+}
+EOF
+        if [[ &quot;$JSON_OUTPUT&quot; == true ]]; then
+            cat &quot;$RESULTS_FILE&quot;
+        fi
+
+        return 1
+    fi
+}
+</pre>

@@ -1,0 +1,183 @@
+<blockquote>
+<p><strong>HISTORICAL / SUPERSEDED (2026-07-23):</strong> Media and file-sharing lighthouses<br>
+are retired. All DigitalOcean lighthouses are thin control-plane nodes; keep<br>
+this document only as the historical design record. Do not provision or<br>
+promote a <code>Lighthouse_Media</code> node.</p>
+</blockquote>
+<h1 id="media-lighthouse-retired-navidrome-service-on-lighthouse_media-nodes">MEDIA-LIGHTHOUSE — retired Navidrome service on <code>Lighthouse_Media</code> nodes</h1>
+<blockquote>
+<p><strong>HISTORICAL / SUPERSEDED (2026-07-30):</strong> Lighthouse media/file-sharing roles<br>
+are retired. Lighthouses are control-plane relay/CA/leader nodes only; retain<br>
+this document as historical evidence and do not implement its role model.</p>
+</blockquote>
+<p><strong>Status:</strong> design locked 2026-06-20 (10-question operator survey).<br>
+<strong>Epic prefix:</strong> <code>MEDIA-</code> in <code>docs/WORKLIST.md</code>.</p>
+<p>A mesh-native, hot-redundant <strong>music service</strong>: a Subsonic server runs in a<br>
+Podman container on a new class of lighthouse, reads a shared 100 GB<br>
+DigitalOcean Spaces bucket, and is published as the mesh's <strong>Auto-Configuration<br>
+host</strong> for the existing Music System (<code>mde-music</code> GUI + <code>mde-musicd</code>). A node<br>
+that enrolls gets working music with zero manual setup; losing any one media<br>
+lighthouse leaves music reachable.</p>
+<h2 id="locks-the-10-question-survey">Locks (the 10-question survey)</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+<th>Why</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Container image</td>
+<td><strong>Navidrome</strong> (not Airsonic-Advanced)</td>
+<td>Go single ~50 MB binary, low RAM, built-in SQLite, full Subsonic API <code>mde-musicd</code> already speaks. Airsonic-Advanced is JVM-heavy.</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Shared 100 GB store</td>
+<td><strong>DigitalOcean Spaces</strong> (S3 object store)</td>
+<td>Lighthouses are DO droplets; DO-managed durability; one bucket every instance reads. Mounted as a POSIX path (Navidrome needs a filesystem, not native S3).</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Library state model</td>
+<td><strong>Per-instance scan + local SQLite</strong></td>
+<td>Stateless readers of the shared bucket; no shared-DB-over-network footgun. Playlists/state replicated so any instance serves them.</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Redundancy topology</td>
+<td><strong>Active-active, all serve</strong></td>
+<td>Every media lighthouse runs a live instance; clients fail over. Natural fit for stateless readers; true hot redundancy.</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Client endpoint</td>
+<td><strong>mesh-DNS <code>music.mesh</code></strong></td>
+<td><code>mesh_dns</code> resolves to every media-lighthouse overlay IP (round-robin + failover). No VIP. The current creds default already uses a <code>.mesh</code> host.</td>
+</tr>
+<tr>
+<td>6</td>
+<td>Auto-config delivery</td>
+<td><strong>Birthright at enroll + service registry</strong></td>
+<td><code>mackesd</code> writes <code>airsonic-creds.json</code> (→ <code>music.mesh</code> + shared account) on enroll; already-enrolled nodes pick it up from the registry. The "Auto-Configuration host" core.</td>
+</tr>
+<tr>
+<td>7</td>
+<td>Account model</td>
+<td><strong>One shared service account</strong></td>
+<td>Simplest under the ≤8-peer flat-trust envelope (§8); playlists are mesh-wide.</td>
+</tr>
+<tr>
+<td>8</td>
+<td>Published-service registration</td>
+<td><strong>Mesh registry + mesh DNS</strong> (internal)</td>
+<td>Shows in the Workbench published-services surface + <code>music.mesh</code>. No public exposure by default.</td>
+</tr>
+<tr>
+<td>9</td>
+<td>Host gating</td>
+<td><strong>New <code>Lighthouse_Media</code> role class</strong></td>
+<td>A dedicated, adequately-resourced lighthouse subclass hosts the container — NOT a RAM-gate on the tiny stock lighthouses (the 947 MB master OOM-thrashed on netdata).</td>
+</tr>
+<tr>
+<td>10</td>
+<td>Content / source of truth</td>
+<td><strong>Operator upload, bucket = source of truth</strong></td>
+<td>Operator adds music to the Spaces bucket (rclone / a mesh Files surface); a rescan picks up changes.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="architecture">Architecture</h2>
+<pre><code>            DigitalOcean Spaces  (one 100 GB bucket, S3)
+              ▲            ▲            ▲
+        rclone mount  rclone mount  rclone mount   (read-mostly /music)
+              │            │            │
+        ┌─────┴────┐ ┌─────┴────┐ ┌─────┴────┐
+        │ Navidrome│ │ Navidrome│ │ Navidrome│      Podman, MemoryMax/CPUQuota
+        │ (podman) │ │ (podman) │ │ (podman) │      local SQLite scan each
+        └─────┬────┘ └─────┬────┘ └─────┬────┘
+        Lighthouse_Media  Lighthouse_Media  Lighthouse_Media   (new role class)
+              │            │            │
+              └──────── overlay ────────┘
+                         │
+                 mesh_dns: music.mesh → all media-LH overlay IPs (A-records, failover)
+                         │
+       ┌─────────────────┴───────────────────┐
+   mde-musicd (every node) ── airsonic-creds.json written at ENROLL
+       → server_url=http://music.mesh:4533, shared service account
+       → mde-music GUI streams; published in the service registry + Workbench
+</code></pre>
+<ul>
+<li><strong><code>Lighthouse_Media</code> role class</strong> — extends the Lighthouse tier; provisioned<br>
+  with enough RAM/disk to host Navidrome. The container worker gates to this<br>
+  class (stock lighthouses and peers skip it). Identified the same way other<br>
+  roles are (role marker / Nebula membership, per LIGHTHOUSE-9).</li>
+<li><strong>DO Spaces</strong> — one bucket, S3 creds held as a <strong>leader-managed mesh secret</strong><br>
+  (encrypted on Mesh-Sync, the XCP-7 / VOIP-GW secret pattern). Provisioned via<br>
+  the DO API (<code>doctl</code>/<code>s3cmd</code>), 100 GB.</li>
+<li><strong>Navidrome container</strong> — <code>podman</code> (reuse the <code>compute_*</code>/lifecycle plumbing<br>
+  or a dedicated <code>media_service</code> worker), mounts the bucket via <code>rclone mount</code><br>
+  (or <code>s3fs</code>) at <code>/music</code> read-mostly, scans into a container-local SQLite,<br>
+  hard-capped (<code>MemoryMax</code>, <code>CPUQuota</code>). Default port <strong>4533</strong>.</li>
+<li><strong>Active-active + <code>music.mesh</code></strong> — <code>mesh_dns</code> publishes an A-record set of all<br>
+  media-lighthouse overlay IPs; the <code>mde-musicd</code> browse retry (MUSIC-RESPONSIVE-1)</li>
+<li>client reconnect handle a dead instance.</li>
+<li><strong>Single playlist writer + <code>music-writer.mesh</code></strong> — browse/stream reads use<br>
+  active-active <code>music.mesh</code>; playlist reads and mutations use one deterministic<br>
+  writer alias so per-instance SQLite does not split the shared account's<br>
+  playlists.</li>
+<li><strong>Shared service account</strong> — auto-provisioned in Navidrome at first start by<br>
+  a local oneshot that verifies login before calling <code>/createAdmin</code>; password is<br>
+  a leader-managed secret distributed inside the birthright creds and is not put<br>
+  on process argv.</li>
+<li><strong>Auto-config (the headline)</strong> — <code>mackesd</code> writes <code>airsonic-creds.json</code><br>
+  (<code>music.mesh:4533</code> + shared account) at enroll, and the service is registered<br>
+  so already-enrolled nodes self-configure. mde-musicd then uses it by default;<br>
+  the manual connect form becomes an override, not a requirement.</li>
+<li><strong>Published service</strong> — registered in the mesh service registry (Workbench<br>
+  published-services surface) + <code>music.mesh</code>.</li>
+</ul>
+<h2 id="acceptance-epic-level-runtime-observable">Acceptance (epic-level, runtime-observable)</h2>
+<ul>
+<li>A fresh node enrolls → <code>mde-music</code> opens and browses the shared library with<br>
+<strong>no manual connect</strong> (creds auto-written, pointing at <code>music.mesh</code>).</li>
+<li>≥2 <code>Lighthouse_Media</code> nodes each run a live Navidrome reading the same bucket;<br>
+  powering one off leaves <code>music.mesh</code> resolving + streaming from the others.</li>
+<li>The service appears in the Workbench published-services surface + resolves via<br>
+<code>music.mesh</code>.</li>
+<li>Music uploaded to the Spaces bucket appears after a rescan on every instance.</li>
+<li>The container is absent on stock lighthouses / the tiny master and on peers.</li>
+</ul>
+<h2 id="risks-watch-items">Risks / watch-items</h2>
+<ul>
+<li><strong><code>rclone mount</code> over S3 latency</strong> — first-scan + cover-art reads can be slow;<br>
+  cache locally (rclone VFS cache) and bound it. Validate scan time on a real<br>
+  bucket.</li>
+<li><strong>Tiny-node protection</strong> — the whole reason for <code>Lighthouse_Media</code>; never let<br>
+  the container land on the 947 MB master (netdata-thrash memory).</li>
+<li><strong>Spaces S3 creds + music account password</strong> — must be leader-managed<br>
+  encrypted secrets, never in process argv or logs (mirror EFF-21 + XCP-7).</li>
+<li><strong>DNS failover sharpness</strong> — A-record round-robin fails over only as fast as<br>
+  clients retry; the MUSIC-RESPONSIVE-1 retry + reconnect cover it, but verify<br>
+  the user-visible gap on an instance kill.</li>
+<li><strong>Shared-account write contention</strong> — playlists are routed to a designated<br>
+  writer (<code>music-writer.mesh</code>) because Navidrome keeps playlist state in<br>
+  per-instance SQLite. Validate live that reads after writes hit the writer or<br>
+  otherwise converge acceptably for the shared-account UX.</li>
+</ul>
+<h2 id="out-of-scope-this-epic">Out of scope (this epic)</h2>
+<ul>
+<li>Public/off-mesh streaming via the Caddy ingress (internal-only lock; opt-in later).</li>
+<li>Per-user / per-node accounts (single shared account locked).</li>
+<li>A shared Postgres / replicated DB (per-instance scan locked).</li>
+<li>Transcoding profiles / mobile apps beyond what Navidrome ships by default.</li>
+</ul>
+<h2 id="related-work">Related work</h2>
+<p>Builds on: the <code>compute_*</code>/podman lifecycle workers, <code>mesh_dns</code>, the service<br>
+registry, the leader-managed-secret pattern ([[XCP-7]], VOIP-GW), the DO<br>
+live-test-bed workflow, LIGHTHOUSE-9 (role identification), and the Music System<br>
+(<code>mde-musicd</code> creds, MUSIC-RESPONSIVE-1 retry).</p>

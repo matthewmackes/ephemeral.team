@@ -1,0 +1,47 @@
+<h1 id="wl-func-022-local-stopwatch-monotonic-authority-r540">WL-FUNC-022 — local stopwatch monotonic authority (r540)</h1>
+<h2 id="production-gap-and-result">Production gap and result</h2>
+<p>The pre-release audit covered the explicit Clock surface, persisted alarm/timer<br>
+scheduler, selected-peer convergence, governed Clock audio, and stopwatch<br>
+criteria. Existing evidence already covers the alarm/timer deadline, replay,<br>
+audio fallback, payload binding, peer convergence, and retained-action<br>
+boundaries. The strongest remaining executable production gap was local<br>
+stopwatch progression: the shell persisted <code>started_monotonic_ms</code>, but Pause,<br>
+Lap, and the live display used wall time alone. An NTP or operator wall-clock<br>
+rollback could therefore erase elapsed time.</p>
+<p><code>crates/desktop/mde-shell-egui/src/timers.rs</code> now computes a local running<br>
+stopwatch's elapsed interval from its monotonic start. It uses wall time only<br>
+for a foreign mirror, whose monotonic value belongs to another host, or after a<br>
+reboot replaces the local monotonic epoch. Pause and Lap preserve the resulting<br>
+elapsed value before clearing/restarting their clock anchors.</p>
+<p>The hostile regression moves wall time backward by 30 seconds while monotonic<br>
+time advances by five seconds. Both Pause and Lap retain the exact seven-second<br>
+total (two persisted plus five live), and Lap records that exact split/total.</p>
+<h2 id="farm-gates">Farm gates</h2>
+<ul>
+<li><code>172.20.0.170</code>, slot <code>func022-stopwatch-monotonic-test-r540</code>:<br>
+<code>cargo test -p mde-shell-egui timers::tests::local_stopwatch_pause_and_lap_ignore_backward_wall_clock_correction -- --exact --nocapture</code><br>
+  passed 1/1 (1,607 filtered out).</li>
+<li><code>172.20.0.170</code>, same warmed slot:<br>
+<code>cargo clippy -p mde-shell-egui --bin mde-shell-egui --no-deps -- -D warnings</code><br>
+  passed. The package itself is strict-clean.</li>
+<li><code>172.20.0.196</code>, slot <code>func022-stopwatch-monotonic-build-r540</code>:<br>
+<code>cargo build -p mde-shell-egui --bin mde-shell-egui</code> passed.</li>
+<li><code>172.20.0.196</code>, slot <code>func022-stopwatch-monotonic-filefmt-r540</code>:<br>
+<code>rustfmt --edition 2021 --check crates/desktop/mde-shell-egui/src/timers.rs</code><br>
+  passed.</li>
+<li>Scoped <code>git diff --check</code> passed.</li>
+</ul>
+<p>One broader strict Clippy run was recorded red after reaching an unrelated<br>
+concurrent edit: <code>crates/desktop/mde-vdi-rdp/src/session.rs:354</code> reported unused<br>
+<code>begin_connection_generation</code>. It is outside this slice's ownership. The<br>
+package-scoped <code>--no-deps</code> strict run above then passed; no duplicate broad gate<br>
+was launched. Package-wide <code>cargo fmt -p mde-shell-egui -- --check</code> likewise<br>
+reported only concurrent formatting drift in <code>src/iac/mod.rs:109</code>; the exact<br>
+owned Clock file passed.</p>
+<h2 id="remaining-acceptance">Remaining acceptance</h2>
+<p>Pre-release residuals remain the first signed release/package integration and<br>
+any still-uncovered Clock UI/audio/mesh implementation gaps found by subsequent<br>
+audit. After that release, deferred non-blocking acceptance remains: direct-DRM<br>
+responsive Clock captures, physical audible output and exact duck/restore,<br>
+fresh-install/non-importing upgrade, and one-node alarm/timer/stopwatch recovery<br>
+with selected-peer/lighthouse behavior where available.</p>

@@ -1,0 +1,25 @@
+<h1 id="adr-0012-durable-configuration-commit-boundary">ADR-0012: Durable configuration commit boundary</h1>
+<h2 id="decision">Decision</h2>
+<p>Configuration writes use one validated document as the commit unit. The writer validates the<br>
+complete document, creates a uniquely named temporary file in the target directory, writes the<br>
+full serialized document, calls <code>sync_all</code> on that file, atomically renames it over the target,<br>
+and calls <code>sync_all</code> on the parent directory. Prior generations are rotated as numbered backups;<br>
+backup rotation also synchronizes the parent directory.</p>
+<p>The in-memory daemon state is changed only after the durable writer succeeds. A failed validation,<br>
+backup rotation, temporary-file write, sync, or rename is reported as a failed operation and must<br>
+not be acknowledged as saved. Unknown or ambiguous endpoint references remain unchanged for<br>
+operator repair.</p>
+<p>Daemon-owned route state and its undo snapshot use a bounded same-directory prepare journal<br>
+(<code>*.routes.commit.json</code>). The journal contains complete replacement documents, is synchronized<br>
+before either file is replaced, and is removed only after both files and their parent directory<br>
+are synchronized. Startup recovery replays an incomplete journal before loading route state;<br>
+malformed, oversized, or path-escaping journals fail closed and remain for diagnosis.</p>
+<h2 id="consequences">Consequences</h2>
+<p>This contract makes restart recovery select a complete old or new configuration document rather<br>
+than a partially written file. Backup files are recoverable and validated before restore. Other<br>
+independent files still require their own coordinated protocol.</p>
+<h2 id="verification">Verification</h2>
+<p><code>crates/config</code> tests cover atomic save, backup rotation, migration dry-run/apply, ambiguous-plan<br>
+abort, backup failure, and preservation of the original document. The route/undo journal has<br>
+simulated interrupted-recovery coverage; physical power-loss and disk-full qualification remain<br>
+external evidence.</p>

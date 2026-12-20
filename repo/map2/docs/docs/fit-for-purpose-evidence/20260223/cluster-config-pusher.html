@@ -1,0 +1,477 @@
+<pre>&quot;&quot;&quot;
+Configuration Distribution System (GitOps-style)
+
+Centralized configuration management for the cluster:
+- Manages presets, MIDI mappings, audio chain configs
+- Version control using local git repository
+- Push-based distribution to all nodes
+- Pull-based polling from audio nodes (30-second interval)
+- Diff/rollback capabilities
+- Automatic sync on config changes
+
+Runs on Management Node.
+&quot;&quot;&quot;
+
+import asyncio
+import logging
+import json
+import hashlib
+import subprocess
+import io
+import tarfile
+from typing import Dict, List, Optional, Tuple
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+import aiohttp
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class ConfigVersion:
+    &quot;&quot;&quot;Represents a version of cluster configuration&quot;&quot;&quot;
+    
+    version_hash: str
+    timestamp: datetime
+    author: str
+    message: str
+    files_changed: int
+    config_data: Dict
+
+
+class ConfigSync:
+    &quot;&quot;&quot;
+    Manages configuration distribution across cluster.
+    
+    Uses local git repository for versioning and rollback.
+    &quot;&quot;&quot;
+    
+    def __init__(self, config_repo_path: str = &quot;/var/lib/map2/config-repo&quot;):
+        &quot;&quot;&quot;
+        Initialize config sync manager.
+        
+        Args:
+            config_repo_path: Path to local git repository for configs
+        &quot;&quot;&quot;
+        self.repo_path = Path(config_repo_path)
+        self.logger = logging.getLogger(__name__)
+        self._init_repo()
+    
+    def _init_repo(self):
+        &quot;&quot;&quot;Initialize git repository if not exists&quot;&quot;&quot;
+        try:
+            if not self.repo_path.exists():
+                self.repo_path.mkdir(parents=True, exist_ok=True)
+                subprocess.run(
+                    [&quot;git&quot;, &quot;init&quot;],
+                    cwd=self.repo_path,
+                    check=True,
+                    capture_output=True,
+                )
+                self.logger.info(f&quot;Initialized config repository at {self.repo_path}&quot;)
+            self._run_git([&quot;config&quot;, &quot;user.email&quot;, &quot;map2@localhost&quot;], check=False)
+            self._run_git([&quot;config&quot;, &quot;user.name&quot;, &quot;MAP2 ConfigSync&quot;], check=False)
+        except Exception as e:
+            self.logger.error(f&quot;Failed to initialize repo: {e}&quot;)
+    
+    async def push_config_to_nodes(
+        self, 
+        config_type: str,  # &quot;preset&quot;, &quot;midi_mapping&quot;, &quot;audio_chain&quot;
+        config_data: Dict,
+        message: str,
+    ) -&gt; bool:
+        &quot;&quot;&quot;
+        Push configuration to all nodes.
+        
+        Args:
+            config_type: Type of configuration
+            config_data: Configuration data
+            message: Commit message
+            
+        Returns:
+            True if successful
+        &quot;&quot;&quot;
+        try:
+            self.logger.info(f&quot;Pushing {config_type} to all nodes...&quot;)
+            
+            # Write config file
+            config_file = self.repo_path / f&quot;{config_type}.json&quot;
+            with open(config_file, &#x27;w&#x27;) as f:
+                json.dump(config_data, f, indent=2)
+            
+            # Commit to git
+            subprocess.run(
+                [&quot;git&quot;, &quot;add&quot;, config_file.name],
+                cwd=self.repo_path,
+                check=True,
+                capture_output=True,
+            )
+            
+            commit_result = self._run_git([&quot;commit&quot;, &quot;-m&quot;, message], check=False)
+            if commit_result.returncode != 0 and &quot;nothing to commit&quot; not in commit_result.stderr.lower():
+                raise RuntimeError(commit_result.stderr.strip())
+            
+            self.logger.info(f&quot;Committed {config_type} to repository&quot;)
+            return await self._distribute_repo_to_nodes()
+            
+        except Exception as e:
+            self.logger.error(f&quot;Failed to push config: {e}&quot;)
+            return False
+    
+    async def pull_config_from_nodes(self) -&gt; Dict[str, Dict]:
+        &quot;&quot;&quot;
+        Poll nodes for configuration changes.
+        
+        Returns:
+            Dictionary mapping node_id to their current config hash
+        &quot;&quot;&quot;
+        try:
+            from app.services.cluster.registry import get_cluster_registry
+
+            registry = get_cluster_registry()
+            nodes = registry.get_all_nodes()
+            local_hash = self._get_local_tree_hash()
+            results: Dict[str, Dict] = {}
+
+            async with aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=6)
+            ) as session:
+                tasks = [
+                    self._poll_single_node(session, node, local_hash)
+                    for node in nodes
+                    if node.get(&quot;id&quot;)
+                ]
+                polled = await asyncio.gather(*tasks, return_exceptions=True)
+
+            for item in polled:
+                if isinstance(item, dict):
+                    results[item[&quot;node_id&quot;]] = item
+            return results
+            
+        except Exception as e:
+            self.logger.error(f&quot;Failed to pull configs: {e}&quot;)
+            return {}
+    
+    async def get_config_diff(
+        self,
+        version_a: str,
+        version_b: str,
+    ) -&gt; Dict:
+        &quot;&quot;&quot;
+        Get diff between two configuration versions.
+        
+        Args:
+            version_a: First version hash
+            version_b: Second version hash
+            
+        Returns:
+            Dictionary showing differences
+        &quot;&quot;&quot;
+        try:
+            summary = self._run_git(
+                [&quot;diff&quot;, &quot;--numstat&quot;, f&quot;{version_a}..{version_b}&quot;],
+                check=False,
+            )
+            name_only = self._run_git(
+                [&quot;diff&quot;, &quot;--name-only&quot;, f&quot;{version_a}..{version_b}&quot;],
+                check=False,
+            )
+
+            if summary.returncode != 0 or name_only.returncode != 0:
+                raise RuntimeError((summary.stderr or name_only.stderr).strip())
+
+            files = [line.strip() for line in name_only.stdout.splitlines() if line.strip()]
+            added = 0
+            removed = 0
+            per_file = []
+            for line in summary.stdout.splitlines():
+                parts = line.split(&quot;\t&quot;)
+                if len(parts) &lt; 3:
+                    continue
+                add_s, rem_s, name = parts[0], parts[1], parts[2]
+                try:
+                    a_val = int(add_s)
+                except ValueError:
+                    a_val = 0
+                try:
+                    r_val = int(rem_s)
+                except ValueError:
+                    r_val = 0
+                added += a_val
+                removed += r_val
+                per_file.append(
+                    {&quot;file&quot;: name, &quot;lines_added&quot;: a_val, &quot;lines_removed&quot;: r_val}
+                )
+
+            return {
+                &quot;files_changed&quot;: files,
+                &quot;total_files&quot;: len(files),
+                &quot;lines_added&quot;: added,
+                &quot;lines_removed&quot;: removed,
+                &quot;details&quot;: per_file,
+            }
+            
+        except Exception as e:
+            self.logger.error(f&quot;Failed to get diff: {e}&quot;)
+            return {}
+    
+    async def rollback_config(self, version_hash: str) -&gt; bool:
+        &quot;&quot;&quot;
+        Rollback to previous configuration version.
+        
+        Args:
+            version_hash: Git commit hash to restore
+            
+        Returns:
+            True if successful
+        &quot;&quot;&quot;
+        try:
+            self.logger.info(f&quot;Rolling back config to {version_hash}&quot;)
+            pre_head = self._run_git([&quot;rev-parse&quot;, &quot;HEAD&quot;], check=False)
+            if pre_head.returncode != 0:
+                return False
+
+            checkout = self._run_git([&quot;checkout&quot;, version_hash], check=False)
+            if checkout.returncode != 0:
+                self.logger.error(f&quot;Checkout failed: {checkout.stderr.strip()}&quot;)
+                return False
+
+            distributed = await self._distribute_repo_to_nodes()
+            if not distributed:
+                self._run_git([&quot;checkout&quot;, pre_head.stdout.strip()], check=False)
+                return False
+
+            return True
+            
+        except Exception as e:
+            self.logger.error(f&quot;Failed to rollback: {e}&quot;)
+            return False
+    
+    def get_config_history(self, limit: int = 20) -&gt; List[ConfigVersion]:
+        &quot;&quot;&quot;
+        Get history of configuration changes.
+        
+        Args:
+            limit: Maximum number of versions to return
+            
+        Returns:
+            List of ConfigVersion objects
+        &quot;&quot;&quot;
+        try:
+            log_result = self._run_git(
+                [
+                    &quot;log&quot;,
+                    f&quot;-{max(1, limit)}&quot;,
+                    &quot;--date=iso&quot;,
+                    &quot;--pretty=format:%H|%ad|%an|%s&quot;,
+                ],
+                check=False,
+            )
+            if log_result.returncode != 0:
+                return []
+
+            versions: List[ConfigVersion] = []
+            for line in log_result.stdout.splitlines():
+                if not line.strip():
+                    continue
+                parts = line.split(&quot;|&quot;, 3)
+                if len(parts) &lt; 4:
+                    continue
+                commit_hash, commit_date, author, message = parts
+
+                files_changed = 0
+                cfg_data: Dict = {}
+                show_result = self._run_git(
+                    [&quot;show&quot;, &quot;--name-only&quot;, &quot;--pretty=format:&quot;, commit_hash],
+                    check=False,
+                )
+                if show_result.returncode == 0:
+                    changed_files = [
+                        p.strip() for p in show_result.stdout.splitlines() if p.strip()
+                    ]
+                    files_changed = len(changed_files)
+                    for rel in changed_files:
+                        if not rel.endswith(&quot;.json&quot;):
+                            continue
+                        path = self.repo_path / rel
+                        if not path.exists():
+                            continue
+                        try:
+                            with open(path, &quot;r&quot;, encoding=&quot;utf-8&quot;) as f:
+                                cfg_data[rel] = json.load(f)
+                        except Exception:
+                            continue
+
+                try:
+                    ts = datetime.fromisoformat(commit_date.replace(&quot; &quot;, &quot;T&quot;, 1))
+                except Exception:
+                    ts = datetime.utcnow()
+
+                versions.append(
+                    ConfigVersion(
+                        version_hash=commit_hash,
+                        timestamp=ts,
+                        author=author,
+                        message=message,
+                        files_changed=files_changed,
+                        config_data=cfg_data,
+                    )
+                )
+                )
+
+            return versions
+            
+        except Exception as e:
+            self.logger.error(f&quot;Failed to get history: {e}&quot;)
+            return []
+
+    def _run_git(self, args: List[str], check: bool = True) -&gt; subprocess.CompletedProcess:
+        &quot;&quot;&quot;Run git command in config repository.&quot;&quot;&quot;
+        return subprocess.run(
+            [&quot;git&quot;, *args],
+            cwd=self.repo_path,
+            check=check,
+            capture_output=True,
+            text=True,
+        )
+
+    def _get_local_tree_hash(self) -&gt; str:
+        &quot;&quot;&quot;Compute hash of all tracked JSON config files.&quot;&quot;&quot;
+        digest = hashlib.sha256()
+        for file_path in sorted(self.repo_path.glob(&quot;**/*.json&quot;)):
+            if not file_path.is_file():
+                continue
+            rel = file_path.relative_to(self.repo_path).as_posix()
+            digest.update(rel.encode(&quot;utf-8&quot;))
+            with open(file_path, &quot;rb&quot;) as f:
+                digest.update(f.read())
+        return digest.hexdigest()
+
+    async def _poll_single_node(
+        self, session: aiohttp.ClientSession, node: Dict, local_hash: str
+    ) -&gt; Dict:
+        &quot;&quot;&quot;Fetch node config status and compare against local hash.&quot;&quot;&quot;
+        node_id = node.get(&quot;id&quot;, &quot;unknown&quot;)
+        host = node.get(&quot;ip_address&quot;) or node.get(&quot;hostname&quot;)
+        if not host:
+            return {
+                &quot;node_id&quot;: node_id,
+                &quot;reachable&quot;: False,
+                &quot;in_sync&quot;: False,
+                &quot;error&quot;: &quot;missing_host&quot;,
+            }
+
+        url = f&quot;http://{host}:8080/api/cluster/config/status&quot;
+        try:
+            async with session.get(url) as resp:
+                if resp.status != 200:
+                    return {
+                        &quot;node_id&quot;: node_id,
+                        &quot;reachable&quot;: False,
+                        &quot;in_sync&quot;: False,
+                        &quot;error&quot;: f&quot;status_{resp.status}&quot;,
+                    }
+                payload = await resp.json()
+        except Exception as e:
+            return {
+                &quot;node_id&quot;: node_id,
+                &quot;reachable&quot;: False,
+                &quot;in_sync&quot;: False,
+                &quot;error&quot;: str(e),
+            }
+
+        remote_commit = payload.get(&quot;current_commit&quot;)
+        local_commit = self._run_git([&quot;rev-parse&quot;, &quot;HEAD&quot;], check=False).stdout.strip()
+        in_sync = bool(remote_commit and local_commit and remote_commit == local_commit)
+
+        return {
+            &quot;node_id&quot;: node_id,
+            &quot;reachable&quot;: True,
+            &quot;remote_commit&quot;: remote_commit,
+            &quot;local_commit&quot;: local_commit,
+            &quot;local_hash&quot;: local_hash,
+            &quot;in_sync&quot;: in_sync,
+        }
+
+    def _build_repo_tarball(self) -&gt; bytes:
+        &quot;&quot;&quot;Create gzipped tarball from repository contents.&quot;&quot;&quot;
+        tar_buffer = io.BytesIO()
+        with tarfile.open(fileobj=tar_buffer, mode=&quot;w:gz&quot;) as tar:
+            for file_path in self.repo_path.glob(&quot;**/*&quot;):
+                if not file_path.is_file() or &quot;.git&quot; in file_path.parts:
+                    continue
+                tar.add(file_path, arcname=file_path.relative_to(self.repo_path))
+        return tar_buffer.getvalue()
+
+    async def _distribute_repo_to_nodes(self) -&gt; bool:
+        &quot;&quot;&quot;Distribute current repository snapshot to all nodes.&quot;&quot;&quot;
+        try:
+            from app.services.cluster.registry import get_cluster_registry
+            from app.services.cluster.integration_helpers import NodeSSHClient
+
+            registry = get_cluster_registry()
+            nodes = registry.get_all_nodes()
+            if not nodes:
+                return True
+
+            payload = self._build_repo_tarball()
+            success_count = 0
+            for node in nodes:
+                node_id = node.get(&quot;id&quot;)
+                host = node.get(&quot;ip_address&quot;) or node.get(&quot;hostname&quot;)
+                if not node_id or not host:
+                    continue
+
+                # Try config API first.
+                pushed = False
+                try:
+                    async with aiohttp.ClientSession(
+                        timeout=aiohttp.ClientTimeout(total=20)
+                    ) as session:
+                        resp = await session.post(
+                            f&quot;http://{host}:8080/api/cluster/config/push&quot;,
+                            data=payload,
+                            headers={&quot;Content-Type&quot;: &quot;application/octet-stream&quot;},
+                        )
+                        pushed = resp.status == 200
+                except Exception:
+                    pushed = False
+
+                if not pushed:
+                    # SSH fallback: place changed JSON files and reload.
+                    client = NodeSSHClient(node_id=node_id, ip_address=host)
+                    pushed = True
+                    for file_path in self.repo_path.glob(&quot;**/*.json&quot;):
+                        rel = file_path.relative_to(self.repo_path).as_posix()
+                        remote_path = f&quot;/etc/map2/{rel.split(&#x27;/&#x27;)[-1]}&quot;
+                        if not client.put_file(str(file_path), remote_path):
+                            pushed = False
+                            break
+                    if pushed:
+                        try:
+                            client.execute_command(&quot;systemctl reload map2-audio&quot;, timeout=20)
+                        except Exception:
+                            pass
+
+                if pushed:
+                    success_count += 1
+
+            required = len(nodes) // 2 + 1
+            return success_count &gt;= required
+        except Exception as e:
+            self.logger.error(f&quot;Distribution failed: {e}&quot;)
+            return False
+
+
+# Global instance
+_config_sync: Optional[ConfigSync] = None
+
+
+def get_config_sync() -&gt; ConfigSync:
+    &quot;&quot;&quot;Get or create the config sync instance&quot;&quot;&quot;
+    global _config_sync
+    if _config_sync is None:
+        _config_sync = ConfigSync()
+    return _config_sync
+</pre>

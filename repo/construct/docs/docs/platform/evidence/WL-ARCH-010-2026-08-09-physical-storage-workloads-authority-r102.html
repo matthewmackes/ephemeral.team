@@ -1,0 +1,60 @@
+<h1 id="wl-arch-010-physical-storage-workloads-authority-r102">WL-ARCH-010 physical-storage Workloads authority — r102</h1>
+<ul>
+<li>Date: 2026-08-09</li>
+<li>Base revision: <code>3f260a944468145626360850c0eaa5fa82fce687</code></li>
+<li>Owned implementation: <code>crates/mesh/mackesd/src/workers/storage.rs</code></li>
+<li>Post-format source SHA-256: <code>1660d5f8cef92c45fa75f02147b865623449e21b2f3681bd8319cdf66e25092a</code></li>
+</ul>
+<h2 id="correction">Correction</h2>
+<p>Physical storage no longer shells <code>virsh list/domblklist/domname</code> or <code>podman
+ps/inspect</code> to build an independent runtime in-use roster. The production hard<br>
+wall consumes the bounded typed <code>state/workloads/&lt;node&gt;</code> projection and admits<br>
+it only when it is duplicate-key-free, within the Workload wire bound, schema-<br>
+valid, same-node, not future-dated, and no older than 120 seconds.</p>
+<p>The Workloads contract intentionally does not expose host block-device backing<br>
+paths. Therefore any active or failed VM/container makes every physical disk<br>
+unverifiable and destructive storage operations fail closed. A disk is proven<br>
+free only when current typed authority contains no Workload outside <code>Defined</code><br>
+or <code>Stopped</code>. Missing, stale, malformed, future, or wrong-node authority also<br>
+returns the existing typed <code>InUseUnknown</code> refusal.</p>
+<p>The retired direct-roster helpers and their raw backing-path test were deleted.<br>
+Physical safety and legitimate storage behavior remain unchanged:</p>
+<ul>
+<li><code>/proc/self/mountinfo</code> still protects the root, boot, EFI, and mesh-storage<br>
+  backing disks.</li>
+<li>UDisks2 remains the physical topology authority.</li>
+<li>Typed arming and stage/apply topology revalidation remain mandatory.</li>
+<li>parted, filesystem tools, mount/umount, and SELinux commands remain the<br>
+  privileged storage mutation path.</li>
+</ul>
+<h2 id="focused-farm-verification">Focused farm verification</h2>
+<p>Host/slot:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.50
+MCNF_BUILD_SLOT=arch010-storage-isolated-r98
+</code></pre>
+<p>Command:</p>
+<pre><code class="language-text">install-helpers/xcp-build.sh cargo test -p mackesd --lib --features async-services physical_storage_uses_typed_workloads_authority_and_fails_closed --locked -- --nocapture
+</code></pre>
+<p>Result:</p>
+<pre><code class="language-text">running 1 test
+test workers::storage::tests::physical_storage_uses_typed_workloads_authority_and_fails_closed ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4631 filtered out
+</code></pre>
+<p>The hostile regression covers absent authority, active VM/container authority,<br>
+the stopped/defined free proof, wrong-node data, stale data, and duplicate-key<br>
+malformation. <code>git diff --check</code> passed for both owned files. The crate emitted<br>
+258 pre-existing warnings; this slice added no warning diagnosed in<br>
+<code>storage.rs</code>.</p>
+<h2 id="residual-direct-reads">Residual direct reads</h2>
+<ul>
+<li><code>storage.rs</code> has no remaining <code>virsh</code> or Podman command/read path.</li>
+<li><code>virtual_storage.rs</code> retains legitimate Podman storage inventory and mutation:<br>
+<code>volume ls</code>, <code>system df</code>, <code>volume create</code>, <code>volume rm</code>, and <code>volume prune</code>.<br>
+  It no longer uses Podman process/inspect runtime inventory for in-use walls.</li>
+<li>Cloud retains <code>virsh ... version</code> only as a libvirt capability probe, not a<br>
+  lifecycle or runtime roster.</li>
+<li>The sole direct libvirt/Podman lifecycle observation and actuation authority<br>
+  remains <code>workload_compute</code>; no live-seat deployment or destructive disk action<br>
+  was needed for this code-only authority migration.</li>
+</ul>

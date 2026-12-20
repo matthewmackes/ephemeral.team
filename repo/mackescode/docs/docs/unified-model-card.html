@@ -1,0 +1,63 @@
+<h1 id="unified-model-card">Unified Model Card</h1>
+<p>Every LLM representation in the V2 console renders through one component: <code>ModelIdentityCard</code> (<code>frontend/src/components/modelCard.tsx</code>). Chat contacts, model dropdowns, the Models grid, and detail surfaces all show the same identity, facts, and controls, so a model looks and behaves identically everywhere (V2-081), and every list leads with the operator's favorites (V2-082).</p>
+<h2 id="anatomy">Anatomy</h2>
+<p>Both sizes share:</p>
+<ul>
+<li>a provider brand accent stripe and faint brand tint, colored with official simple-icons hex data (<code>modelBrandColor</code>); unbranded marks fall back to the platform blue <code>#0f62fe</code></li>
+<li>an accent-tinted <code>ModelLogo</code> tile with a square national-flag badge (flag-icons, MIT, 1x1 assets; a globe glyph covers unknown nations)</li>
+<li>the display name, with a ✨ sparkle when the model entered the registry in the last 7 days (<code>is_new</code>)</li>
+<li>a "by Provider · Nation" byline (company, falling back to provider)</li>
+<li>a favorite star (☆/★)</li>
+<li>facts chips ending in the Health letter grade</li>
+</ul>
+<p>Sizes:</p>
+<ul>
+<li><strong>Small</strong> - facts chips: status · cost · Health. Used for chat contacts and dropdown options.</li>
+<li><strong>Big</strong> - facts chips: status · cost · context · type · Health, plus a use-case blurb and an actions row: <strong>Compare</strong> (adds to the compare tray) and <strong>Use in Chat</strong> (jumps to Chat with the model selected). Used in the Models grid. Big degrades to Small below a ~620px viewport (<code>useNarrowViewport</code>).</li>
+</ul>
+<p>The status chip shows <code>Routable</code> when the route is enabled, otherwise the readable access state, so the card never hides a forbidden or offline model behind styling.</p>
+<h2 id="health-grade">Health Grade</h2>
+<p>Every <code>/v2</code> model payload (chat, code, create, and models APIs, each via <code>ModelShowcaseService</code>) carries a measured health object:</p>
+<pre><code>health { grade, success_rate, p50_latency_ms, requests, measured }
+</code></pre>
+<ul>
+<li>Grades come from <code>health_grade</code> in <code>src/console/services/model_scorecards.py</code>: <strong>A</strong> needs success &gt;= 0.99 with p50 &lt;= 1500ms, <strong>B</strong> needs success &gt;= 0.97 with p50 &lt;= 3000ms, <strong>C</strong> holds when success &gt;= 0.90 or p50 &lt;= 10000ms, otherwise <strong>D</strong>.</li>
+<li>Aggregation lives in <code>_HealthIndex</code> (<code>backend/v2/services/model_showcase.py</code>): up to 2000 recent proxy traces, cached behind a 15-second TTL keyed on the trace file's path/mtime/size signature, so a trace append invalidates immediately and unreadable trace data degrades to unmeasured instead of raising.</li>
+<li>Models with no measured traffic show <code>Health —</code>. Hovering the Health chip shows success rate, p50 latency, and the recent request count.</li>
+</ul>
+<p>The grade is trace-derived and advisory, like the 0-100 scorecard score (<code>docs/model-scorecards.md</code>); routing still follows gateway policy and explicit operator selection.</p>
+<h2 id="data-sources">Data Sources</h2>
+<ul>
+<li>registry model payload: operational SQLite registry rows exported through<br>
+<code>config/models.json</code> for compatibility and merged with runtime access state,<br>
+  served as <code>ModelCard</code> objects (<code>frontend/src/api/v2.ts</code>)</li>
+<li>health object: recent proxy traces, aggregated as above</li>
+<li>brand identity: official simple-icons hex colors and local brand SVG art (<code>frontend/src/brandMarkArt.ts</code>); the logo tile falls back from local brand SVG → brand short text → attributed same-origin public logo → generated initials</li>
+<li>flags: bundled flag-icons square SVGs keyed by <code>training_nation</code></li>
+</ul>
+<p>No card data is key-specific or written back to the registry; access and health stay runtime state.</p>
+<h2 id="interaction-contract">Interaction Contract</h2>
+<ul>
+<li>Clicking the card body opens the global model-detail dialog: <code>openModelDetail</code> dispatches the <code>matts-v2-open-model-detail</code> window event, and <code>ModelDetailHost</code> (mounted once in <code>frontend/src/App.tsx</code>) renders the inspector; Escape closes it. Detail content is the model hero card data (<code>docs/model-hero-cards.md</code>).</li>
+<li>Surfaces that pass <code>onPrimary</code> (Chat contacts, dropdown options) make the body click <strong>select</strong> the model instead; those cards get a separate ⓘ info glyph that opens the detail dialog.</li>
+<li>The star toggles the shared favorites store without triggering the body action. <code>interactive=false</code> renders a passive card when a wrapping control owns the click.</li>
+</ul>
+<h2 id="favorites">Favorites</h2>
+<p>Favorites are one shared store (<code>frontend/src/favorites.ts</code>): localStorage key <code>matts-v2-model-favorites</code>, capped at 48 IDs, migrated once from the legacy Chat sessionStorage state. Starring a model on any surface updates every other surface live, including other tabs via storage events.</p>
+<p>Each surface leads with favorites and collapses the rest (V2-082):</p>
+<ul>
+<li><strong>Chat contacts</strong> - an always-visible ⭐ <strong>Pinned</strong> strip holds starred contacts plus the active contact (even unstarred), above a collapsed <strong>All contacts (N · M online)</strong> drawer. The drawer is a flat list, route-enabled contacts first, then by name. Typing in contact search auto-expands it, starring regroups the lists immediately, and the drawer starts collapsed on every load — open state is not persisted.</li>
+<li><strong>Model dropdowns</strong> (<code>ModelCardSelect</code>) - a card listbox with a filter input. Favorites list first; the rest sits behind a <strong>More models (N)…</strong> expander. Collapse only applies when at least one favorite matches and no filter text is entered, and the expander resets each time the popover opens.</li>
+<li><strong>Models grid</strong> - when favorites exist and no filter is active, only favorite Big cards render, behind an <strong>All models (N more)</strong> button.</li>
+</ul>
+<h2 id="navigation">Navigation</h2>
+<p>The Models workspace is now a tab inside Advanced. The drawer primary nav is Chat, Code, Research, and Create; Advanced opens via the drawer's Settings button, the Ctrl/Cmd+K quick switcher, or <code>#advanced</code> / <code>#models</code> URLs. Legacy <code>#models</code> links resolve race-free: the target Advanced tab is written to sessionStorage before Advanced activates, so <code>AdvancedPage</code> reads it at mount.</p>
+<h2 id="where-the-pieces-live">Where The Pieces Live</h2>
+<ul>
+<li><code>frontend/src/components/modelCard.tsx</code> - <code>ModelIdentityCard</code>, <code>ModelLogo</code>, <code>ModelCardSelect</code>, brand color/flag data, <code>useNarrowViewport</code></li>
+<li><code>frontend/src/favorites.ts</code> - shared favorites store</li>
+<li><code>frontend/src/pages/HeroPages.tsx</code> - <code>ModelDetailHost</code>, Chat contact pane grouping, Models grid and compare tray</li>
+<li><code>frontend/src/App.tsx</code> - drawer nav, Settings entry, quick switcher, <code>#models</code> redirect, detail-host mount</li>
+<li><code>backend/v2/services/model_showcase.py</code> - model payloads and <code>_HealthIndex</code></li>
+<li><code>src/console/services/model_scorecards.py</code> - <code>health_grade</code> thresholds and latency median</li>
+</ul>

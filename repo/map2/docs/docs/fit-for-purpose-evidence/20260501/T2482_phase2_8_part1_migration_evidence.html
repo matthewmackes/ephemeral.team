@@ -1,0 +1,42 @@
+<h1 id="t2482-phase-28-part-1-chain-less-midimapping-re-migration-evidence">T2482 Phase 2.8 part 1 — Chain-Less MIDIMapping Re-Migration Evidence</h1>
+<p><strong>Date</strong>: 2026-05-01 EDT<br>
+<strong>Operator authorization</strong>: continuing approval ("continue. you are approved for the deferred").<br>
+<strong>Backup</strong>: <code>data/backups/map2-pre-T2482-P2.8-part1-migration-20260501.db</code> (6.1 MB, sqlite3 <code>.backup</code> consistent snapshot taken before migration ran).</p>
+<h2 id="context">Context</h2>
+<p>The 2026-05-01 first production migration left 49 legacy <code>midi_mappings</code> rows documented-skipped because their <code>chain_id IS NULL</code> and the canonical <code>plugin_param</code> consumer type required a chain_id. Iter 31 introduced the <code>global_param</code> consumer type to absorb chain-less plugin parameter bindings; this evidence doc captures the run that lifts those 49 rows into canonical form.</p>
+<h2 id="pre-migration-state">Pre-migration state</h2>
+<pre><code>midi_bindings count: 1   (the single chain-bound row from the 2026-05-01 migration:
+                          Drum Machine - Volume, ch1 cc78 → chain1 map2://juce/drums param 1)
+
+midi_mappings WHERE chain_id IS NULL: 49 rows
+</code></pre>
+<h2 id="migration-run">Migration run</h2>
+<pre><code>chain-less migration: {'mappings_migrated': 49, 'mappings_skipped': 0}
+post-migration midi_bindings count: 50
+</code></pre>
+<p>Idempotency verified by tests; not re-run on live DB this iter (re-run would show 49 skipped, 0 migrated).</p>
+<h2 id="live-api-verification">Live API verification</h2>
+<pre><code>GET /api/midi/bindings/count
+→ 50
+
+GET /api/midi/bindings?scope=global
+→ 50 records, partitioned:
+    plugin_param:  1   (the original chain-bound binding from 2026-05-01)
+    global_param: 49   (the newly-migrated chain-less rows)
+</code></pre>
+<p>Backend restarted post-migration to pick up the iter-31 schema update (the <code>BindingConsumerType</code> Literal needed the new <code>global_param</code> value live in the running process before the server-side validation would accept the new shape).</p>
+<h2 id="backend-health-post-migration">Backend health post-migration</h2>
+<pre><code>GET /api/health
+→ {&quot;status&quot;: &quot;healthy&quot;, &quot;audio_running&quot;: true, &quot;plugins_loaded&quot;: 13}
+</code></pre>
+<h2 id="definition-of-done-p28-part-1">Definition of Done — P2.8 part 1</h2>
+<ul>
+<li>[x] Backup taken before migration</li>
+<li>[x] global_param consumer type added to schema</li>
+<li>[x] Migration script + 14 tests SHIPPED in iter 31</li>
+<li>[x] Migration ran on live DB; 49 rows lifted; 0 skipped</li>
+<li>[x] Canonical midi_bindings count: 1 → 50</li>
+<li>[x] Live API serves both consumer types correctly</li>
+<li>[x] Backend restarted + healthy + audio still running</li>
+</ul>
+<p>P2.8 part 1 complete. Part 2 (drop the legacy <code>snapshot_midi_maps</code> + <code>midi_mappings</code> tables) lands in iter 33 as the closing gate of P2.8.</p>

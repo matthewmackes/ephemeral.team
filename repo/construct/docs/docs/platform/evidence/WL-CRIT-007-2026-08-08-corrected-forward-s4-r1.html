@@ -1,0 +1,220 @@
+<h1 id="wl-crit-007-corrected-forward-recovery-evidence-2026-08-08">WL-CRIT-007 corrected-forward recovery evidence — 2026-08-08</h1>
+<h2 id="scope">Scope</h2>
+<p>This slice exercises the package-owned boot/network-return recovery path on<br>
+<code>Basement-Test-Workstation</code> (<code>172.20.0.15</code>, workstation, Nebula<br>
+<code>10.42.0.5/17</code>) and <code>DELL-LAPTOP</code> (<code>172.20.146.225</code>, workstation, Nebula<br>
+<code>10.42.0.4/17</code>). It is evidence for two ordinary-seat reboot paths, Dell's<br>
+network-return path, and the required one-lighthouse-loss behavior. It does not<br>
+claim the still-open physical suspend/resume or complete fleet proof.</p>
+<h2 id="corrected-forward-package-progression">Corrected-forward package progression</h2>
+<p>The recovery contract was corrected forward rather than bypassed:</p>
+<ul>
+<li>releases 14 through 16 established the root-owned XDG bind helper, bounded<br>
+  network-return orchestration, and host mount-namespace execution;</li>
+<li>release 17 admitted the canonical hyphenated grouped-worker names;</li>
+<li>release 18 preserved an already-active boot-time Syncthing process and made<br>
+  the outer controller wait for terminal <code>Type=notify</code> success;</li>
+<li>release 19 waited for all six grouped children instead of treating normal<br>
+  target activation as failure;</li>
+<li>release 20 preserved an already-activating grouped target and used one<br>
+  bounded non-blocking restart only when readiness failed to settle;</li>
+<li>release 21 requires a strict majority of configured etcd endpoints to commit<br>
+  proposals. This preserves fail-closed coordination while allowing the epic's<br>
+  required one-lighthouse-loss case.</li>
+</ul>
+<p>Release 20 was built canonically in the farm Fedora container lane on BigBoy. The<br>
+installed artifact is <code>magic-mesh-12.1.6-20.x86_64</code>, 89,399,678 bytes, SHA-256<br>
+<code>3442b35b6ee336d70c0f4ebab221827190811b4f1d81ddc323ebb8a6f9849df7</code>.<br>
+<code>rpm -K</code>, NVR inspection, real-payload verification, controller/farm digest<br>
+comparison, and the package/helper source digest comparison passed. A prior<br>
+host-side package-only recut was rejected by <code>rpm -Uvh --test</code> before install<br>
+because it inherited stale host target binaries and old ABI requirements; it<br>
+was replaced by the canonical container artifact and never activated.</p>
+<p>The Release 20 package-owned reboot changed boot ID from<br>
+<code>0727053b-42a9-4e1b-8710-35a9b2e55df7</code> to<br>
+<code>0bd486e3-804b-42ff-800f-9c816f1b2bdd</code>. The installed recovery unit settled<br>
+with <code>Result=success</code>, all six grouped mackesd services were active, Syncthing<br>
+was active, and the exact XDG binds were restored. The post gate then correctly<br>
+refused stale retired lighthouse addresses rather than reporting success.</p>
+<h2 id="lighthouse-roster-repair-and-one-loss-proof">Lighthouse roster repair and one-loss proof</h2>
+<p>The seat bundle and filesystem fallback still named retired public addresses.<br>
+Root-only recovery backups were created under<br>
+<code>/root/mcnf-roster-repair-20260808-r1</code>; the four retired lighthouse fallback<br>
+rows were moved out of the active peer-directory path, and the seat bundle was<br>
+atomically updated to the live roster:</p>
+<table>
+<thead>
+<tr>
+<th>Overlay</th>
+<th>Public underlay</th>
+<th>Directory identity</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>10.42.0.1</code></td>
+<td><code>104.236.118.177:4242</code></td>
+<td><code>lh-mcnf-clean-20260728-1785239652</code></td>
+</tr>
+<tr>
+<td><code>10.42.0.2</code></td>
+<td><code>46.101.219.245:4242</code></td>
+<td><code>lh-join-1785239775</code></td>
+</tr>
+<tr>
+<td><code>10.42.0.3</code></td>
+<td><code>64.23.131.57:4242</code></td>
+<td><code>lh-join-1785240310</code></td>
+</tr>
+</tbody>
+</table>
+<p>The current DigitalOcean inventory independently reported all three droplets<br>
+active. After transport restart, <code>.2</code> and <code>.3</code> were reachable over Nebula and<br>
+accepted TCP 2379; <code>.1</code> remained unavailable. Individual <code>etcdctl endpoint
+health</code> calls to <code>.2</code> and <code>.3</code> each committed proposals. <code>endpoint status</code><br>
+reported matching 57 MB databases, raft term 4980, advancing applied indexes,<br>
+and <code>.2</code> as leader. <code>member list</code> from each reachable endpoint agreed on the<br>
+same three voting members. This is a healthy strict 2-of-3 quorum with one<br>
+lighthouse unavailable.</p>
+<h2 id="three-lighthouse-convergence-and-dell-roster-correction">Three-lighthouse convergence and Dell roster correction</h2>
+<p>Dell still carried the same retired public lighthouse addresses in its<br>
+Nebula bundle and four retired peer-directory fallback rows. Before mutation,<br>
+the exact files were preserved under<br>
+<code>/root/mcnf-roster-repair-20260808-dell-r1</code>. The bundle was updated to the<br>
+three live rows above, the retired rows were moved outside the active peer<br>
+path, and <code>/etc/mackesd/etcd-endpoints</code> was aligned to <code>.1</code>, <code>.2</code>, and <code>.3</code>.<br>
+Dell then reached <code>.2</code>, <code>.3</code>, and the release seat over the overlay.</p>
+<p>The live coordination plane subsequently exposed a transport/resource failure<br>
+rather than a data failure. All three persisted members retained cluster ID<br>
+<code>2bfed5089c4a5a0d</code> and the expected voter IDs, but legacy supervisor restart<br>
+storms saturated the Nebula UDP receive queues on the 444 MiB lighthouses and<br>
+prevented raft heartbeats. The stale <code>.2</code> environment roster was backed up as<br>
+<code>/etc/etcd/etcd.env.pre-quorum-repair-20260809-r1</code> and aligned with all three<br>
+members. Coordinated etcd restarts preserved both data directories. The<br>
+supervisor storms were stopped, Nebula was restarted on the exact three<br>
+lighthouses, and the original services were then restored.</p>
+<p>After convergence, all three overlay paths passed bidirectional ping, every<br>
+Nebula UDP receive queue was empty, and each local <code>etcdctl endpoint health</code><br>
+committed a proposal. The three members agreed on one 58 MB database and one<br>
+membership roster; <code>.3</code> was leader at term 5021 with applied index 417496.<br>
+All three <code>mackesd.service</code> instances returned active with zero restarts, and<br>
+Dell's installed boot gate reported strict <code>3/3</code> coordination health.</p>
+<p>The corrected Release 21 source gate passed live on the seat with:</p>
+<pre><code class="language-text">ok   Nebula identity active
+ok   one current, trusted Nebula identity
+ok   mackesd target active
+ok   /mnt/mesh-storage present (shared dir)
+ok   syncthing active (file plane)
+ok   etcd strict quorum healthy (2/3; require 2)
+ok   bus healthz answers
+ok   ~/Documents bind-mounted (FPG-7 sync)
+BOOT-REC-4: PASS — node fully recovered.
+</code></pre>
+<p>The verifier self-test passes 13/13 locally and on farm 9 slot<br>
+<code>crit007-quorum-verifier-s4-r11</code>; shell syntax checks pass there as well.</p>
+<h2 id="release-21-target-abi-correction">Release 21 target-ABI correction</h2>
+<p>The first Release 21 candidate was cut in an isolated Fedora 43 container on<br>
+BigBoy (<code>crit007-corrected-package-s4-r3</code>). Farm and controller copies matched<br>
+at SHA-256<br>
+<code>7546b42664c1592bae08847f999a12c6ee0109d43dbb105327ab607a432fc74c</code>;<br>
+the 89,530,908-byte <code>magic-mesh-12.1.6-21.x86_64</code> artifact passed <code>rpm -K</code>,<br>
+NVR, size, real-payload, and hard-Require checks. The Fedora 44 proof seat then<br>
+correctly refused <code>rpm -Uvh --test</code> because the candidate required Fedora 43<br>
+FFmpeg/mpv sonames (<code>libavcodec.so.61</code>, among others), while the installed F44<br>
+runtime provides the newer <code>.62</code> family. No install or seat mutation occurred.</p>
+<p>Per <code>docs/BUILD-ENVIRONMENT.md</code>, Workstation release artifacts must be cut for<br>
+Fedora 44. A clean F44 container rerun completed in BigBoy slot<br>
+<code>crit007-f44-package-s4-r4</code>, image digest<br>
+<code>sha256:b138075cdea1309b4d63dce0a0ab23c0820f48ca089f2c3f3c537e30dff47dde</code>.<br>
+The image was invoked by mutable tag and the rustup installer was fetched<br>
+without a configured checksum, so those residual non-hermetic inputs remain<br>
+explicit release caveats even though the resolved image digest is recorded.</p>
+<p>The resulting Fedora 44 artifact is<br>
+<code>magic-mesh-12.1.6-21.x86_64</code>, 89,749,711 bytes, SHA-256<br>
+<code>5735b0ea40424fbd4219665d24833dfb8b848f557e722e03ad3d937c102dca7b</code>.<br>
+The farm and controller digests matched; <code>rpm -K</code>, exact NVR, the real-payload<br>
+gate, hard-Requires inspection, and the 90-MiB size cap passed. Its FFmpeg/mpv<br>
+requirements use the Fedora 44 ABI family (<code>libavcodec.so.62</code>,<br>
+<code>libdisplay-info.so.3</code>, <code>libplacebo.so.360</code>, and <code>libudfread.so.3</code>). The proof<br>
+seat matched the controller digest, passed a separate <code>rpm -Uvh --test</code>, and<br>
+upgraded from release 20 to release 21. <code>rpm -V magic-mesh</code> was clean after<br>
+installation and again after reboot.</p>
+<p>The installed recovery payload matched the source/package contract:</p>
+<table>
+<thead>
+<tr>
+<th>Installed path</th>
+<th>SHA-256</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>/usr/libexec/mackesd/verify-boot-recovery</code></td>
+<td><code>87642912e1d3f9d00deac63e961a1a84b500c4282d4707d9bb9db5c07d2d937b</code></td>
+</tr>
+<tr>
+<td><code>/usr/libexec/mackesd/mesh-peer-recovery</code></td>
+<td><code>021a8416f4f37ca1c7e049255edcb736c7c29b286901c1a6cf4d8da3f65685ac</code></td>
+</tr>
+<tr>
+<td><code>/usr/libexec/mackesd/mesh-xdg-bind-recovery</code></td>
+<td><code>1c204099eeb1c28c094bacf2550c128900b7c20ac875ed7acd779d14e667d7b3</code></td>
+</tr>
+<tr>
+<td><code>/usr/lib/systemd/system/mcnf-peer-recovery.service</code></td>
+<td><code>9c7a85ee4bd7380683b7f2084908c10693a637b87d1f1a63649d4c0e5403cd50</code></td>
+</tr>
+<tr>
+<td><code>/usr/lib/systemd/system/mcnf-xdg-bind-recovery.service</code></td>
+<td><code>04e40463a06674dffe4237a4ef5986a188ebb65698d838b36e1aa013ae53360a</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="release-21-corrected-forward-reboot">Release 21 corrected-forward reboot</h2>
+<p>The package-bound preflight accepted the exact host, workstation role,<br>
+certificate-authoritative <code>10.42.0.5/17</code> overlay, and package ownership before<br>
+mutation. One warned, bounded reboot changed the boot ID from<br>
+<code>0bd486e3-804b-42ff-800f-9c816f1b2bdd</code> to<br>
+<code>86671e4c-5f82-4c64-b2d1-2bcbbbeadde9</code>.</p>
+<p>The outer verifier initially refused after return because its generic<br>
+eight-second subprocess timeout was shorter than the aggregate package boot<br>
+gate. The same installed gate completed successfully in 11.09 seconds and then<br>
+15.27 seconds while checking the unreachable <code>.1</code> lighthouse plus the healthy<br>
+<code>.2</code>/<code>.3</code> quorum. The verifier now keeps ordinary probes at eight seconds and<br>
+gives only the explicit aggregate boot gate a bounded 30 seconds; its hostile<br>
+self-test remains 13/13. Two transient post snapshots honestly refused when<br>
+the package gate did not report <code>PASS</code>; a subsequent complete snapshot passed<br>
+without weakening any assertion.</p>
+<p>The accepted post-reboot JSON proved:</p>
+<ul>
+<li>package <code>magic-mesh-12.1.6-21.x86_64</code> and package-owned recovery paths;</li>
+<li>one Nebula process and six unique matching grouped-worker processes;</li>
+<li>strict etcd quorum <code>healthy=2</code>, <code>configured=3</code>, <code>required=2</code>;</li>
+<li>ordered Nebula, substrate, and worker activation timestamps;</li>
+<li>active Syncthing/Bus substrate and a passing installed boot gate;</li>
+<li>one active <code>mde-shell-egui</code> process for <code>mm</code>; and</li>
+<li>exact active binds for Documents, Downloads, Music, Pictures, and Videos.</li>
+</ul>
+<h2 id="dell-release-21-corrected-forward-reboot">Dell Release 21 corrected-forward reboot</h2>
+<p>Dell matched the accepted Fedora 44 artifact digest, passed <code>rpm -K</code>, exact<br>
+NVR, and a separate <code>rpm -Uvh --test</code>, then upgraded from release 12 to<br>
+<code>magic-mesh-12.1.6-21.x86_64</code>. The installed package passed <code>rpm -V</code> before<br>
+and after reboot. A transient post-transaction transport error was not treated<br>
+as success; the grouped target and strict boot gate were required to settle.</p>
+<p>The package-bound preflight accepted exact host <code>DELL-LAPTOP</code>, workstation<br>
+role, certificate-authoritative <code>10.42.0.4/17</code>, and package ownership. One<br>
+warned, bounded reboot changed boot ID from<br>
+<code>7423fbc9-6060-4144-b190-fc6b923268da</code> to<br>
+<code>3b3f5937-cc61-494d-aa35-777c22e97da6</code>. The installed network-return unit was<br>
+then exercised explicitly.</p>
+<p>The accepted post-reboot snapshot proved Release 21, package-owned recovery,<br>
+one Nebula process, strict <code>3/3</code> coordination health, six unique grouped<br>
+workers, healthy Syncthing/Bus substrate, one active <code>mm</code> shell, ordered<br>
+substrate/worker starts, and exact active binds for Documents, Downloads,<br>
+Music, Pictures, and Videos. The Browser VM remained shut off; its exact<br>
+overlay disk and seed ISO remained attached, and the overlay disk retained its<br>
+pre-proof size and modification timestamp.</p>
+<h2 id="remaining-acceptance-boundary">Remaining acceptance boundary</h2>
+<p>WL-CRIT-007 remains <code>Remaining</code> because physical suspend/resume and the<br>
+remaining Eagle, T480, Surface, and lighthouse corrected-forward matrix are<br>
+separate acceptance requirements.</p>

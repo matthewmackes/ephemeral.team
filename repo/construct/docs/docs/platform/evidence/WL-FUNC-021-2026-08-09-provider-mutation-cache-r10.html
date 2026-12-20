@@ -1,0 +1,33 @@
+<h1 id="wl-func-021-provider-mutation-cache-reconciliation-2026-08-09">WL-FUNC-021 — Provider mutation cache reconciliation (2026-08-09)</h1>
+<h2 id="production-change">Production change</h2>
+<p>Successful Airsonic/OpenSubsonic star, unstar, bookmark, and playlist mutations<br>
+now invalidate the exact durable metadata views they supersede. This prevents a<br>
+later provider outage from replaying a pre-mutation Starred, Bookmarks, playlist<br>
+roster, or playlist-detail projection.</p>
+<p>Invalidation happens only after the provider acknowledges the mutation. A local<br>
+removal failure is not hidden: the client returns <code>AirsonicError::LocalState</code><br>
+with explicit wording that the provider mutation was already acknowledged. The<br>
+stale fallback can still exist in that failure case, so callers receive an<br>
+honest partial-effect result instead of a false success or provider rejection.</p>
+<p>Source:</p>
+<pre><code class="language-text">ca3f1a83db08e67c6f59a4cc7175162f5c49bc1660f1103e32a8aab9784479ec  crates/services/mde-musicd/src/airsonic.rs
+</code></pre>
+<h2 id="focused-farm-verification">Focused farm verification</h2>
+<p>Machine 193 (<code>172.20.0.90</code>), slot<br>
+<code>func021-provider-cache-invalidation-r10</code>:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.90 \
+MCNF_BUILD_SLOT=func021-provider-cache-invalidation-r10 \
+install-helpers/xcp-build.sh cargo test --locked -p mde-musicd \
+  airsonic::tests::acknowledged_provider_mutation -- --nocapture
+</code></pre>
+<p>Result: <strong>2 passed, 0 failed; 236 filtered out</strong>. The regressions cover exact<br>
+Starred/Bookmarks/playlist invalidation after provider acknowledgement and an<br>
+unremovable cache entry returning visible <code>LocalState</code> while preserving the<br>
+fact that the provider side effect already occurred.</p>
+<p>Exact-file <code>rustfmt --edition 2021 --check</code> passed on machine 193 after syncing<br>
+the same slot. Scoped <code>git diff --check</code> passed locally. No broad or unrelated<br>
+test suite was run.</p>
+<h2 id="boundary">Boundary</h2>
+<p>This is provider/catalog consistency implementation and farm evidence. It does<br>
+not claim live provider-loss continuity, physical renderer acceptance, or the<br>
+remaining two-seat handoff proof.</p>

@@ -1,0 +1,152 @@
+<blockquote>
+<p>HISTORICAL / SUPERSEDED — The Spotify-class Music workspace and daemon<br>
+authority are now governed by WL-FUNC-021 in <code>docs/platform/WORKLIST.md</code>.<br>
+Retained only for migration context and existing service seams.</p>
+</blockquote>
+<h1 id="music-rfx-music-clientinterface-refactor-sonixd-inspired">MUSIC-RFX — music client/interface refactor (sonixd-inspired)</h1>
+<blockquote>
+<p><strong>HISTORICAL / SUPERSEDED (2026-07-19):</strong> locks the stack to the retired <strong>iced/<code>libcosmic</code>/cosmic-text</strong> toolkit. The live desktop is the egui-native, DRM-native shell <code>mde-shell-egui</code> — see <a href="quasar-vdi-desktop.md"><code>quasar-vdi-desktop.md</code></a>. Retained as a historical design record; the toolkit choices below are stale.</p>
+</blockquote>
+<p>Design survey locked 2026-06-17 (3-round <code>/plan</code>), prompted by "investigate using<br>
+<a href="https://github.com/jeffvli/sonixd">sonixd</a> to refactor the Music Client and<br>
+Interface."</p>
+<h2 id="investigation-finding-why-this-is-a-reference-not-a-port">Investigation finding (why this is a reference, not a port)</h2>
+<p><strong>sonixd is TypeScript + React + rsuite + Electron</strong> (archived Aug 2024; author<br>
+moved to "Feishin"). Its <strong>code cannot be reused</strong> in MCNF — <code>AI_GOVERNANCE.md</code><br>
+§2/§4/§6 lock the stack to <strong>Rust + iced/libcosmic + cosmic-text</strong>, strictly <strong>IBM<br>
+Carbon</strong> theming, Cosmic owns the shell, no web/Electron shells. So sonixd is a<br>
+<strong>UX/interaction reference</strong>; we reimplement its strong patterns in the existing<br>
+<code>mde-music</code> (iced GUI) + <code>mde-musicd</code> (daemon). We already ship ~80% of sonixd's<br>
+surface (7 library hub cards, album pages w/ dominant-colour art, search,<br>
+now-playing, MPRIS, <strong>gapless</strong> playback) <strong>plus</strong> features sonixd lacks (mesh<br>
+playback hand-off, mesh-shared artwork + audio cache). This refactor closes the<br>
+gaps that are sonixd's strengths.</p>
+<h2 id="locks-10">Locks (10)</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Q1</td>
+<td>Approach</td>
+<td><strong>UX reference — reimplement in iced</strong> (reuse our Subsonic client/engine/mesh features)</td>
+</tr>
+<tr>
+<td>Q2</td>
+<td>Scope</td>
+<td><strong>Full overhaul</strong> — GUI (<code>mde-music</code>) + daemon (<code>mde-musicd</code> queue/engine) + interactions</td>
+</tr>
+<tr>
+<td>Q3</td>
+<td>Queue mgmt</td>
+<td><strong>Full</strong> — drag-reorder + multi-select + remove(one/many) + play-next</td>
+</tr>
+<tr>
+<td>Q4</td>
+<td>Navigation</td>
+<td><strong>Keep the Library hub-cards + breadcrumb</strong>, polish density/rows in place (no sidebar paradigm change)</td>
+</tr>
+<tr>
+<td>Q5</td>
+<td>Now-playing</td>
+<td><strong>Full maxi view</strong> — large art + seek scrubber + prev/next + up-next peek</td>
+</tr>
+<tr>
+<td>Q6</td>
+<td>Playback</td>
+<td><strong>Gapless-only</strong> — no crossfade / ReplayGain this round (engine already gapless)</td>
+</tr>
+<tr>
+<td>Q7</td>
+<td>Playlists</td>
+<td><strong>Full editing</strong> — create/rename/delete/reorder + <strong>Add-to-playlist everywhere</strong></td>
+</tr>
+<tr>
+<td>Q8</td>
+<td>Performance</td>
+<td><strong>Virtualize long lists</strong> (album grid / artists / queue render only visible rows)</td>
+</tr>
+<tr>
+<td>Q9</td>
+<td>Interactions</td>
+<td><strong>Right-click context menus</strong> for track/album/playlist actions (pairs with multi-select)</td>
+</tr>
+<tr>
+<td>Q10</td>
+<td>Delivery</td>
+<td><strong>One full release</strong> — build the whole refactor, ship together (not phased)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Standing constraints (not surveyed — governance-forced):</strong> strictly IBM Carbon<br>
+tokens (<code>mde-theme</code>, no sonixd multi-theme); iced 0.14/libcosmic; mesh features<br>
+(peer hand-off <code>take-over</code>, shared artwork/audio cache, MPRIS) preserved.</p>
+<h2 id="architecture-where-each-piece-lands">Architecture (where each piece lands)</h2>
+<pre><code>  mde-music (iced GUI)                         mde-musicd (daemon)
+  ───────────────────                          ───────────────────
+  Library hub (polished, virtualized)  ──bus──▶ browse verbs (have)
+  Queue panel: drag-reorder, multi-                queue.rs: + move / remove /
+    select, remove, context menu       ──bus──▶     remove_many / move_to_next
+  Maxi now-playing: art + SCRUBBER ────bus──▶ transport: + seek  → engine.rs seek
+    + prev/next + up-next peek
+  Playlist editor: create/rename/      ──bus──▶ airsonic.rs: create_playlist /
+    delete/reorder + Add-to-playlist                update_playlist / delete_playlist
+  Right-click context menus everywhere ──bus──▶  (new write verbs)
+</code></pre>
+<ul>
+<li><strong>New daemon bus verbs:</strong> queue — <code>queue-move</code>, <code>queue-remove</code>, <code>queue-remove-many</code>,<br>
+<code>queue-move-to-next</code>; transport — <code>seek</code>; playlist — <code>playlist-create</code>,<br>
+<code>playlist-update</code>, <code>playlist-delete</code>. Each replies on <code>reply/&lt;ulid&gt;</code> like the rest.</li>
+<li><strong>Engine seek:</strong> <code>engine.rs</code> gains a seek (reposition the symphonia decode) so the<br>
+  scrubber can scrub; <code>get-state</code> already returns <code>position_ms</code>.</li>
+<li><strong>Virtualization:</strong> iced lazy/<code>scrollable</code> rendering only visible rows — applied to<br>
+  the album grid, artist list, and the queue.</li>
+<li><strong>Context menus:</strong> an iced overlay/menu on right-click; the action set routes to the<br>
+  existing + new bus verbs; multi-select drives the bulk actions.</li>
+<li><strong>Add-to-playlist:</strong> a chooser (existing playlists + "new") reachable from every<br>
+  track row's context menu (album, search, queue, now-playing).</li>
+</ul>
+<h2 id="tasks-music-rfx-111-see-worklist">Tasks → MUSIC-RFX-1..11 (see WORKLIST)</h2>
+<p>Daemon: queue model + verbs (1), engine seek + verb (2), playlist write verbs (3).<br>
+GUI: maxi now-playing + scrubber (4), queue panel reorder/multi-select/remove (5),<br>
+playlist editor (6), add-to-playlist-everywhere (7), right-click context menus (8),<br>
+list virtualization (9), Carbon density/row polish (10). Cross-cutting: keep the<br>
+mesh hand-off + shared caches working through the refactor (11).</p>
+<h2 id="acceptance-runtime-observable-per-7">Acceptance (runtime-observable, per §7)</h2>
+<ul>
+<li>Drag a track in the queue → its order persists + playback follows; select 3 tracks<br>
+  → remove → all 3 gone; "play next" inserts after the current track.</li>
+<li>Maxi now-playing shows live art + a scrubber that <strong>seeks</strong> audio (position jumps),<br>
+  prev/next work, and the up-next list reflects the real queue.</li>
+<li>Create a playlist, rename it, add tracks via a track's right-click "Add to playlist",<br>
+  reorder + delete it — all reflected on the server (re-query confirms).</li>
+<li>A right-click on any track/album/playlist row opens a context menu whose actions<br>
+  work (play, play-next, add-to-playlist, go-to-album, remove).</li>
+<li>A library with thousands of albums scrolls smoothly (only visible rows rendered).</li>
+<li>Mesh playback hand-off (<code>take-over</code>) + shared artwork/audio cache still work after<br>
+  the refactor.</li>
+</ul>
+<h2 id="risks">Risks</h2>
+<ul>
+<li><strong>iced context-menu / drag-drop maturity</strong> — right-click menus + drag-reorder in<br>
+  iced 0.14/libcosmic may need custom widgets; spike early, fall back to inline<br>
+  buttons for any action the menu can't host.</li>
+<li><strong>Engine seek correctness</strong> — seeking a streamed (radio) source vs a finite track<br>
+  differs; seek only finite tracks, disable the scrubber for live streams.</li>
+<li><strong>Scope</strong> — "one full release" is a large surface; keep each MUSIC-RFX-N<br>
+  individually runtime-reachable so the release isn't blocked on the weakest item.</li>
+<li><strong>Carbon fidelity</strong> — denser sonixd-style rows must still come from <code>mde-theme</code><br>
+  tokens (no raw hex/metrics), §4.</li>
+</ul>
+<h2 id="out-of-scope-v1">Out of scope (v1)</h2>
+<ul>
+<li>Crossfade / ReplayGain (Q6 = gapless-only).</li>
+<li>Sidebar navigation paradigm (Q4 = keep hub-cards).</li>
+<li>sonixd's multi-theme system (governance = IBM Carbon only).</li>
+<li>Jellyfin backend (we target Subsonic/Airsonic; Jellyfin is a later add).</li>
+</ul>

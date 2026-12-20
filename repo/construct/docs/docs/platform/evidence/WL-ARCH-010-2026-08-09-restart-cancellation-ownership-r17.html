@@ -1,0 +1,43 @@
+<h1 id="wl-arch-010-s3s4-restart-cancellation-ownership">WL-ARCH-010 S3/S4 — restart cancellation ownership</h1>
+<p>Date: 2026-08-09</p>
+<h2 id="production-correction">Production correction</h2>
+<p>The sole <code>mackesd</code> Workload reconciler now treats every nonterminal cancellation<br>
+as the exclusive owner of its exact target's next adapter effect. A restart<br>
+target journaled in <code>Stopping</code> is therefore not independently observed into<br>
+<code>Starting</code> while cancellation cleanup is waiting on durable backoff.</p>
+<p>An accepted cancellation also continues target cleanup after its client-facing<br>
+deadline. It no longer enters generic operation expiry, which could invoke<br>
+cleanup against the cancellation request itself and strand the target. The<br>
+existing bounded cancellation retry budget remains authoritative; no second<br>
+actuator, lifecycle API, or UI state was added.</p>
+<h2 id="hostile-recovery-proof">Hostile recovery proof</h2>
+<p>The test seeds a restart at the durable <code>Starting</code> boundary, accepts a<br>
+cancellation whose first target cleanup remains <code>Stopping</code>, closes the journal,<br>
+then reopens it at the durable retry after the cancellation deadline. It proves:</p>
+<ul>
+<li>the restart target receives zero independent <code>observe</code> calls;</li>
+<li>both cleanup effects receive the original <code>Restart</code> target, never <code>Cancel</code>;</li>
+<li>the target reaches <code>Cancelled</code>; and</li>
+<li>the cancellation reaches <code>Completed</code>.</li>
+</ul>
+<h2 id="focused-bigboy-verification">Focused BigBoy verification</h2>
+<p>Host: BigBoy (<code>172.20.0.130</code>), slot <code>arch010-cancel</code>.</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.130 MCNF_BUILD_SLOT=arch010-cancel \
+  install-helpers/xcp-build.sh cargo test -p mackesd --lib \
+  --features async-services \
+  reopened_expired_cancel_owns_restart_target_until_cleanup_completes \
+  -- --nocapture
+</code></pre>
+<p>Result: <strong>1 passed, 0 failed, 4,390 filtered out</strong>.</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.130 MCNF_BUILD_SLOT=arch010-cancel \
+  install-helpers/xcp-build.sh cargo test -p mackesd --lib \
+  --features async-services \
+  reopened_starting_restart_counts_the_only_start_effect_and_advances_journal \
+  -- --nocapture
+</code></pre>
+<p>Result: <strong>1 passed, 0 failed, 4,390 filtered out</strong>.</p>
+<p>The crate emitted pre-existing warnings outside this ownership slice. Scoped<br>
+<code>git diff --check</code> passed. Local <code>rustfmt</code> was unavailable; both farm tests<br>
+compiled the changed production and test code successfully.</p>
+<h2 id="blockers">Blockers</h2>
+<p>None for this boundary.</p>

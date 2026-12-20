@@ -1,0 +1,76 @@
+<h1 id="wl-crit-007-lighthouse-etcd-restart-amplification-containment">WL-CRIT-007 — lighthouse etcd restart-amplification containment</h1>
+<p>Date: 2026-08-10</p>
+<h2 id="failure-established">Failure established</h2>
+<p>Read-only inspection of the three DigitalOcean lighthouse members found only<br>
+444 MiB usable RAM per member, approximately 99% CPU pressure, 92–97% memory<br>
+pressure, and substantial I/O pressure. Members <code>.2</code> and <code>.3</code> had roughly<br>
+85–90 MiB of etcd memory swapped out. Lighthouse <code>.1</code> also had a 75 MB etcd<br>
+database, a full <code>/run</code>, and 80%-used root storage.</p>
+<p>On <code>.1</code>, timed-out proposal probes caused the minute health watchdog to restart<br>
+etcd while the prior stop/start transaction was still unresolved. The stop then<br>
+exceeded its timeout, systemd's watchdog aborted etcd, and the resource-starved<br>
+member restarted slowly from its database. <code>.2</code> and <code>.3</code> remained active but<br>
+showed multi-second ReadIndex delays, leader loss/elections, and raft timeouts.<br>
+The observed failure is resource starvation amplified by watchdog restarts, not<br>
+a certificate or basic Nebula-overlay failure.</p>
+<p>The diagnosis used identity/access checks, systemd unit/environment comparison,<br>
+bounded endpoint status/member reads, journals, raft and socket state,<br>
+filesystem/database metadata, cgroup limits, memory/swap use, PSI pressure, and<br>
+watchdog history. No lighthouse was mutated. A write-bearing <code>endpoint health</code><br>
+probe was deliberately not used during diagnosis.</p>
+<h2 id="corrected-forward-policy">Corrected-forward policy</h2>
+<p><code>install-helpers/mesh-health-check.sh</code> no longer treats failed etcd proposal<br>
+probes as unconditional restart authority for a configured local voter. Before<br>
+one recovery attempt it now requires all of these facts:</p>
+<ul>
+<li><code>etcd.service</code> is in a stable <code>active</code>, <code>inactive</code>, or <code>failed</code> state; an<br>
+<code>activating</code>, <code>deactivating</code>, <code>reloading</code>, unknown, or unreadable state is a<br>
+  hard refusal;</li>
+<li>CPU and memory PSI <code>some.avg10</code> values are available, valid, and below the<br>
+  80% severe-pressure boundary;</li>
+<li>a strict majority of distinct configured endpoints answers the read-only<br>
+<code>endpoint status</code> verb with distinct member IDs and one matching nonzero<br>
+  cluster ID, leader ID, and Raft term; and</li>
+<li>no watchdog etcd restart was recorded during the preceding 1,800 seconds.</li>
+</ul>
+<p>The restart stamp is written before invoking systemd, so a failed or timed-out<br>
+restart cannot be amplified on the next minute tick. If <code>/run</code> cannot persist<br>
+that stamp, recovery is refused. A successful proposal probe clears the stamp.<br>
+Every refusal leaves health degraded and emits an<br>
+actionable journal status naming the transition, pressure readings, visible<br>
+quorum count, or remaining cooldown and the corresponding operator check.<br>
+Client-only workstations retain the existing no-local-restart behavior.</p>
+<p>This preserves recovery for a stably failed or wedged member only when remote<br>
+majority visibility and host headroom make that action safe. It fails closed<br>
+when those preconditions cannot be established.</p>
+<h2 id="deterministic-hostile-verification">Deterministic hostile verification</h2>
+<p>Farm machine 9 (<code>172.20.0.50</code>), isolated slot<br>
+<code>crit007-etcd-containment-r107</code>:</p>
+<pre><code class="language-text">./install-helpers/test-mesh-health-etcd-containment.sh
+mesh-health etcd containment hostile regression: passed
+</code></pre>
+<p>The fixture proves:</p>
+<ul>
+<li>activating and deactivating members receive zero restart attempts;</li>
+<li>unavailable PSI telemetry receives zero restart attempts;</li>
+<li>99% CPU / 92% memory pressure suppresses recovery before any additional<br>
+  read-only status requests;</li>
+<li>one responder in a three-member configuration is insufficient restart<br>
+  authority;</li>
+<li>two responders that disagree on consensus identity are insufficient restart<br>
+  authority;</li>
+<li>an unwritable restart stamp receives zero restart attempts;</li>
+<li>two responders plus bounded pressure admit exactly one recovery attempt;</li>
+<li>a repeated timer pass cannot restart again during the 300-second fixture<br>
+  cooldown, while expiry permits one later bounded attempt; and</li>
+<li>a restored successful commit probe clears the containment stamp and returns<br>
+  health to <code>ok</code>.</li>
+</ul>
+<p>Local <code>bash -n</code> and <code>git diff --check</code> also passed for the exact helper and<br>
+fixture. No live lighthouse mutation, restart, package installation, or probe<br>
+that commits an etcd proposal was performed for this implementation.</p>
+<h2 id="residual-operations">Residual operations</h2>
+<p>The patch contains restart amplification; it does not create capacity. The<br>
+three 444 MiB lighthouses still need a separately governed capacity/storage<br>
+correction and coordinated live acceptance. Until this helper is delivered in<br>
+a signed package, installed watchdogs do not carry this containment policy.</p>

@@ -1,0 +1,52 @@
+<h1 id="wl-arch-009-sqlite-writer-boundary-2026-08-08">WL-ARCH-009 SQLite writer boundary — 2026-08-08</h1>
+<p>This checkpoint establishes a real but deliberately partial persistent-writer<br>
+boundary. The control process binds <code>/run/mackesd/store-writer.sock</code>, migrates<br>
+the database before returning startup success, and owns one long-lived writable<br>
+connection on a dedicated thread. The protocol is schema-versioned, accepts no<br>
+SQL text, caps each frame at 64 KiB, uses a root-only <code>0700</code> directory and <code>0600</code><br>
+socket, rejects a second live owner, removes a stale socket, and drains on daemon<br>
+shutdown.</p>
+<p>Seven canonical store mutations now cross that boundary in every split <code>serve</code><br>
+process: audit insertion, rollback revision, node role, node health, node<br>
+version, credential refresh, and node upsert. Clients reconnect per request,<br>
+wait at most two seconds for owner recovery, and return an explicit error when<br>
+the owner remains absent. Restart tests prove state survives owner replacement.</p>
+<p>The five non-control units declare both <code>Requires=mackesd-control.service</code> and<br>
+<code>After=mackesd-control.service</code>. Because control starts and migrates the writer<br>
+before its existing <code>READY=1</code>, first boot is ordered behind schema/socket<br>
+readiness. The process-boundary validator and its hostile fixture now enforce<br>
+that ordering. Stale compile-time tests that still included the deleted<br>
+<code>mackesd.service</code> and stop-policy drop-in were cut over to the six grouped units<br>
+and the compute credential owner.</p>
+<h2 id="negative-authority-inventory-and-honest-residual">Negative authority inventory and honest residual</h2>
+<p>Global read-only enforcement is intentionally <strong>not</strong> enabled. A first attempt<br>
+would have rejected still-live direct writes silently. The checked baseline<br>
+records 61 conservative direct <code>execute</code>/<code>execute_batch</code>/transaction syntax<br>
+sites across 15 non-store source files (including embedded test fixtures).<br>
+<code>lint-mackesd-sqlite-authority.sh</code> fails if that set grows and rejects any<br>
+SQL-shaped writer operation. Those sites must be classified and migrated before<br>
+the one-writer acceptance criterion can be claimed; ordinary connections retain<br>
+their prior behavior meanwhile.</p>
+<h2 id="focused-verification">Focused verification</h2>
+<p>Fedora farm <code>.90</code>, explicit slot <code>arch009-sqlite-writer-20260808-r3</code>:</p>
+<pre><code class="language-text">cargo test --target-dir /home/mm/magic-mesh-farm/target \
+  -p mackesd store::writer::tests -- --nocapture
+4 passed; 0 failed; 4369 filtered out
+</code></pre>
+<p>The hostile suite covers unknown schema, oversized frames, raw writes through<br>
+an explicitly read-only connection, bounded missing-owner readiness, owner<br>
+restart, and post-hostile-request availability. The package compiled all<br>
+mackesd test targets; existing repository warnings remained warnings.</p>
+<p>Local source checks:</p>
+<pre><code class="language-text">lint-mackesd-sqlite-authority.sh --self-test: PASS
+lint-mackesd-sqlite-authority.sh: PASS (61 reviewed residual syntax sites)
+verify-mackesd-process-boundary.py --self-test: PASS
+verify-mackesd-process-boundary.py: PASS
+git diff --check (scoped): PASS
+</code></pre>
+<p>Scoped source/contract digest: <code>6113f2114424fd872c24aa84869cd0010bf13206d402d93b6128c2acdb22f2ba</code>.</p>
+<h2 id="remaining-acceptance-gap">Remaining acceptance gap</h2>
+<p>This is not proof of one SQLite writer across all six groups. The residual<br>
+direct-write inventory still needs operation-by-operation ownership migration,<br>
+then global non-owner read-only enforcement and a built-RPM six-process<br>
+crash/recovery drill. No live hardware/runtime claim is made here.</p>

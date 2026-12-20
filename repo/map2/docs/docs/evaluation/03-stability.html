@@ -1,0 +1,179 @@
+<h1 id="map2-stability-and-reliability-evaluation">MAP2 Stability and Reliability Evaluation</h1>
+<p>Date: 2026-03-10<br>
+Worklist task: <code>T081-subC</code></p>
+<h2 id="executive-assessment">Executive assessment</h2>
+<p>MAP2 is functionally alive, but not yet operationally trustworthy enough to call stable in the strict appliance sense.</p>
+<p>The strongest stability signal in the current evidence is that the core callback path now runs real audio and survives a focused startup/stress test path. The strongest negative signal is that several recovery and broadcast paths still rely on behavior that can amplify faults instead of containing them: active PipeWire restarts, unbounded callback-to-async queues, and websocket fanout without per-client isolation.</p>
+<p>In short:</p>
+<ul>
+<li>single-host functional runtime stability is materially better than before</li>
+<li>long-run real-time stability is still not qualified</li>
+<li>some of the platform's self-healing/control-plane code still creates its own reliability risk</li>
+</ul>
+<h2 id="scope-of-this-pass">Scope of this pass</h2>
+<p>This phase used a targeted code-and-evidence review of the runtime seams that most directly determine reliability:</p>
+<ul>
+<li>FastAPI lifecycle and service orchestration</li>
+<li>websocket broadcast and subscriber handling</li>
+<li>metering and MIDI broadcast loops</li>
+<li>PipeWire recovery/watchdog behavior</li>
+<li>JUCE callback-path clues and existing runtime evidence</li>
+</ul>
+<p>This was not a new HIL or soak execution pass. It is a stability judgment from the current code and existing archived evidence.</p>
+<h2 id="severity-ranked-findings">Severity-ranked findings</h2>
+<h3 id="high-1-pipewire-recovery-is-still-a-destabilization-path-not-a-clearly-safe-self-healing-path">High 1. PipeWire recovery is still a destabilization path, not a clearly safe self-healing path</h3>
+<p>The backend startup path explicitly documents that PipeWire recovery can destabilize the backend when JACK probes misfire, yet the current startup environment still defaults recovery on unless <code>MAP2_ENABLE_PIPEWIRE_RECOVERY</code> is disabled. The recovery service itself performs escalating active interventions:</p>
+<ul>
+<li>low-level daemon probes via subprocess calls</li>
+<li><code>pw-metadata</code> graph reset attempts</li>
+<li><code>systemctl --user restart pipewire.service</code></li>
+<li>optional audio engine stop/start cycles</li>
+<li>full restart of PipeWire + WirePlumber + engine</li>
+</ul>
+<p>Why this matters:</p>
+<ul>
+<li>False negatives from <code>jack_lsp</code>/probe commands can trigger recovery even when audio is still usable.</li>
+<li>Once recovery triggers, the remediation is invasive enough to become the outage.</li>
+<li>This is especially risky in an appliance model, where operators expect the runtime to fail closed and predictably rather than restart parts of the stack aggressively.</li>
+</ul>
+<p>Current judgment:</p>
+<ul>
+<li>Detection exists.</li>
+<li>Escalation logic exists.</li>
+<li>Safety proof that the recovery path itself is reliable does not exist in this pass.</li>
+</ul>
+<p>This is a <code>High</code> severity stability risk because it sits in the exact layer meant to protect uptime.</p>
+<h3 id="high-2-midi-broadcast-uses-an-unbounded-callback-to-async-queue">High 2. MIDI broadcast uses an unbounded callback-to-async queue</h3>
+<p><code>app/services/midi_broadcast.py</code> bridges engine and MidiHub events into Python with <code>Queue()</code> and no <code>maxsize</code>. Every callback path pushes events into this queue, and the async consumer drains it in a 10ms polling loop.</p>
+<p>Why this matters:</p>
+<ul>
+<li>A bursty MIDI source or slow downstream websocket consumers can grow the queue without bound.</li>
+<li>The failure mode is not graceful degradation; it is silent memory growth.</li>
+<li>Real-time/control-plane bridges need an explicit backpressure policy: bounded queue, drop strategy, sampling, or coalescing.</li>
+</ul>
+<p>Positive note:</p>
+<ul>
+<li>The task is cancelled cleanly on shutdown.</li>
+<li>Hub unsubscription is attempted.</li>
+</ul>
+<p>That is good lifecycle hygiene, but it does not solve the queue-growth risk.</p>
+<h3 id="medium-3-websocket-broadcast-isolates-disconnects-but-not-slow-client-latency">Medium 3. WebSocket broadcast isolates disconnects, but not slow-client latency</h3>
+<p><code>app/services/websocket_manager.py</code> snapshots subscribers and uses <code>asyncio.gather()</code> over all <code>websocket.send_text(...)</code> calls. That is better than mutating the connection set while iterating, and disconnect cleanup is explicit.</p>
+<p>The remaining problem is fanout coupling:</p>
+<ul>
+<li>there is no per-client queue</li>
+<li>there is no send timeout</li>
+<li>there is no slow-subscriber eviction policy based on latency</li>
+</ul>
+<p>Why this matters:</p>
+<ul>
+<li>One slow or degraded client can hold up the completion of a broadcast cycle.</li>
+<li>Broadcast-heavy topics such as meters or MIDI activity can accumulate control-plane latency even when the audio engine is fine.</li>
+<li>This is not a crash risk first; it is a responsiveness and backpressure risk.</li>
+</ul>
+<p>The implementation is serviceable for small client counts, but it is not yet hardened for sustained operator fanout.</p>
+<h3 id="medium-4-metering-broadcast-is-resilient-to-exceptions-but-can-degrade-into-permanent-log-churn">Medium 4. Metering broadcast is resilient to exceptions, but can degrade into permanent log churn</h3>
+<p><code>app/services/metering_broadcast.py</code> starts seven forever-loops for spectrum, LUFS, CPU, phase, meters, latency, and dynamics. Each loop catches broad exceptions, logs them, and continues.</p>
+<p>That is simple and robust in one sense, but it also means:</p>
+<ul>
+<li>persistent engine/readiness failures can become infinite error logging</li>
+<li>there is no circuit breaker or degraded-state transition per stream</li>
+<li>broadcaster health is inferred, not explicitly modeled</li>
+</ul>
+<p>Why this matters:</p>
+<ul>
+<li>Repeated failure without mode transition is how noisy instability becomes normal background behavior.</li>
+<li>Reliability systems need a way to say "this producer is unhealthy" rather than just retry forever.</li>
+</ul>
+<p>This is <code>Medium</code> because the service cancels cleanly and the failure is mostly operational noise, not immediate data corruption.</p>
+<h3 id="medium-5-service-orchestration-has-the-right-primitives-but-restart-behavior-still-needs-stronger-proof-than-this-code-alone-provides">Medium 5. Service orchestration has the right primitives, but restart behavior still needs stronger proof than this code alone provides</h3>
+<p><code>app/services/service_orchestrator.py</code> has several good ingredients:</p>
+<ul>
+<li>dependency-aware startup ordering</li>
+<li>explicit lifecycle states</li>
+<li>a dedicated health monitor task</li>
+<li>shutdown cancellation of that task</li>
+<li>background warmup isolated into its own task</li>
+</ul>
+<p>The concern is not that the structure is absent. The concern is that the current review did not find equally explicit proof of restart deduplication and storm resistance when multiple services fail repeatedly.</p>
+<p>Signals that deserve caution:</p>
+<ul>
+<li>background health task creation</li>
+<li>background plugin warm task creation</li>
+<li><code>create_task(self.restart_service(name))</code> from health logic</li>
+<li>optional auto-restart across multiple services</li>
+</ul>
+<p>Why this matters:</p>
+<ul>
+<li>In reliability work, restart storms and overlapping remediation are common failure multipliers.</li>
+<li>The orchestrator shape is promising, but this pass cannot yet call it hardened under repeated failure.</li>
+</ul>
+<p>This stays <code>Medium</code> because the design is directionally correct, but it still needs evidence beyond static structure.</p>
+<h2 id="positive-stability-signals">Positive stability signals</h2>
+<p>These are real strengths and should not be lost in the criticism.</p>
+<h3 id="1-the-callback-path-is-now-meaningfully-exercised">1. The callback path is now meaningfully exercised</h3>
+<p><code>T008</code> evidence shows:</p>
+<ul>
+<li>callback path active at <code>48kHz/64</code></li>
+<li>voice tracking follows requested note counts</li>
+<li>xruns stayed <code>0</code> during the short validation pass</li>
+</ul>
+<p>That means MAP2 is no longer in the earlier state where the control plane existed but the actual callback path was effectively unproven on the host.</p>
+<h3 id="2-short-run-functional-stability-is-good-even-though-long-run-timing-is-not">2. Short-run functional stability is good even though long-run timing is not</h3>
+<p>The 30-minute SynthForge soak failed strict timing gates, but it did not fail for functional reasons:</p>
+<ul>
+<li>voice tracking stayed accurate</li>
+<li>note injection kept working</li>
+<li>CPU budget stayed within headroom thresholds</li>
+</ul>
+<p>This matters because it separates two different truths:</p>
+<ul>
+<li>functional stability is improving</li>
+<li>real-time qualification is still not good enough</li>
+</ul>
+<h3 id="3-several-async-services-do-cancel-cleanly">3. Several async services do cancel cleanly</h3>
+<p>The reviewed Python services generally do attempt explicit cancellation and shutdown cleanup:</p>
+<ul>
+<li>orchestrator health task cancellation</li>
+<li>metering task cancellation</li>
+<li>MIDI broadcast task cancellation</li>
+<li>PipeWire recovery watchdog task cancellation</li>
+<li>websocket disconnect cleanup</li>
+</ul>
+<p>That is a healthier baseline than fire-and-forget background tasks with no stop path.</p>
+<h2 id="reliability-gap-summary">Reliability gap summary</h2>
+<p>The dominant reliability gaps are:</p>
+<ol>
+<li>Unsafe or overly invasive automated recovery behavior</li>
+<li>Unbounded or weakly bounded event/broadcast buffering</li>
+<li>Broadcast latency coupling across websocket clients</li>
+<li>Incomplete long-run real-time qualification despite improved callback functionality</li>
+<li>Too much dependence on "keep retrying and log it" instead of explicit degraded-mode transitions</li>
+</ol>
+<h2 id="current-subsystem-level-stability-judgment">Current subsystem-level stability judgment</h2>
+<ul>
+<li>JUCE audio core: <code>Improving, but not yet qualified</code></li>
+<li>FastAPI/service lifecycle: <code>Structurally decent, evidence still incomplete</code></li>
+<li>WebSocket layer: <code>Functionally adequate, not hardened for slow-client backpressure</code></li>
+<li>Metering/MIDI broadcast: <code>Useful, but not bounded enough</code></li>
+<li>PipeWire recovery: <code>Potentially self-destabilizing</code></li>
+<li>Long-session real-time behavior: <code>Still below strict Tier A expectations on current host</code></li>
+</ul>
+<h2 id="recommended-next-actions-from-a-stability-perspective">Recommended next actions from a stability perspective</h2>
+<ol>
+<li>Make active PipeWire recovery truly opt-in by default, or reduce it to observation-only until restart safety is proven.</li>
+<li>Put a hard bound and explicit drop/coalesce policy on the MIDI broadcast queue.</li>
+<li>Introduce per-client send isolation or timeout/eviction policy in websocket broadcasting.</li>
+<li>Give metering and similar producers explicit degraded-state handling instead of infinite exception logging.</li>
+<li>Re-run focused stability validation after the recovery/broadcast fixes, not just after DSP changes.</li>
+</ol>
+<h2 id="final-verdict">Final verdict</h2>
+<p>MAP2 is no longer fragile in the same way it was when the callback path was crashing or inert. That is meaningful progress.</p>
+<p>But the platform is still not stable in the stronger sense that matters for an appliance:</p>
+<ul>
+<li>recovery behavior is not yet trustworthy enough</li>
+<li>queue/backpressure policy is too loose in key bridges</li>
+<li>long-run timing behavior still misses strict qualification targets</li>
+</ul>
+<p>So the correct stability verdict is:</p>
+<p><strong>Functionally improving, operationally incomplete, and still carrying several medium-to-high reliability risks in the recovery and broadcast layers.</strong></p>

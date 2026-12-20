@@ -1,0 +1,450 @@
+<h1 id="rpm-payload-size-the-100-mb-channel-ceiling-and-the-browser-sub-package-split">RPM payload size — the 100 MB channel ceiling and the browser sub-package split</h1>
+<p><strong>Status:</strong> implemented and release-cut verified (2026-07-15). The size GUARD<br>
+(below) is wired into both RPM cut paths; the asset-array split now emits a base<br>
+<code>magic-mesh</code> RPM plus a co-installable <code>magic-mesh-browser</code> RPM. BigBoy<br>
+(<code>172.20.0.130</code>) cut the full release path through <code>install-helpers/xcp-build.sh rpm</code><br>
+and produced:</p>
+<table>
+<thead>
+<tr>
+<th>package</th>
+<th style="text-align: right;">compressed RPM</th>
+<th>SHA-256</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>magic-mesh-12.0.0-1.x86_64.rpm</code></td>
+<td style="text-align: right;"><strong>69.9 MiB</strong> / 73,340,947 bytes</td>
+<td><code>a831d1014db25b1005f7bc4caefa8b8b2998efdf1a1b6598ea50b0dc4f0846d6</code></td>
+</tr>
+<tr>
+<td><code>magic-mesh-browser-12.0.0-1.x86_64.rpm</code></td>
+<td style="text-align: right;"><strong>39.0 MiB</strong> / 40,851,412 bytes</td>
+<td><code>96dd4637c3f04457be0dff5ea32020abee2117872c82d8b2d2945475dd519df7</code></td>
+</tr>
+</tbody>
+</table>
+<p>Both artifacts passed the 90 MiB cut limit and payload inspection.</p>
+<p><strong>Finding:</strong> <code>build-deploy-12</code> (PLATFORM-REVIEW-2026-07-10) — <em>Monolithic ~186 MiB RPM is<br>
+one growth step from breaking the public channel (GitHub 100 MB file limit).</em></p>
+<p>The same metadata now emits a third, intentionally smaller artifact:<br>
+<code>magic-mesh-lighthouse</code>. It is the only package accepted by the DigitalOcean<br>
+lighthouse cloud-init path and contains the Nebula/etcd/mackesd control plane<br>
+only. It has no browser, desktop, virtualization, media, Navidrome, or<br>
+Syncthing/file-sharing assets or dependencies; the full and <code>server</code> variants<br>
+remain unchanged for their existing roles.</p>
+<hr>
+<h2 id="1-the-cliff">1. The cliff</h2>
+<p>The earlier one-artifact doctrine (PKG-1) packaged every workspace binary + all<br>
+packaging assets into a single <code>magic-mesh</code> RPM (<code>crates/mesh/mackesd/Cargo.toml</code><br>
+<code>[package.metadata.generate-rpm]</code>). The public dnf channel is served from GitHub Pages:</p>
+<pre><code># packaging/repo/magic-mesh.repo:17
+baseurl=https://matthewmackes.github.io/magic-mesh/fedora-$releasever-$basearch/
+</code></pre>
+<p>GitHub hard-blocks any file larger than <strong>100 MiB</strong> in a pushed branch (documented by GitHub<br>
+as "100 MB"; the strictest decimal reading is 100 MB = 95.37 MiB). gh-pages <em>is</em> a git branch,<br>
+so the served <code>.rpm</code> file is subject to that block. The Cargo.toml comment records the history:<br>
+default <strong>zstd</strong> already produced ~103 MiB (over the limit), and the fix was switching<br>
+<code>payload_compress = "xz"</code> to squeeze "the same payload under 100 MiB". There is <strong>no headroom<br>
+left</strong> and no size monitoring: the next binary/asset that tips the compressed file back over<br>
+the limit makes the fleet's primary upgrade channel silently un-publishable, and it would be<br>
+discovered at publish time of an otherwise-finished release.</p>
+<p>The RPM file that is size-limited is the <strong>compressed</strong> artifact (what gets pushed), not the<br>
+uncompressed payload.</p>
+<hr>
+<h2 id="2-payload-composition-evidence-based">2. Payload composition (evidence-based)</h2>
+<p>The current asset array has <strong>never actually been cut</strong> — the browser helper binaries<br>
+(<code>mde-web-preview</code>, <code>mde-web-cef</code>, <code>mde-web-cef-renderer</code>) were added to the <code>assets</code> array<br>
+<em>after</em> the last real cut. Real measurements from the last cut RPM that exists in a build<br>
+scratchpad (<code>magic-mesh-12.0.0-1.fc43</code>, <strong>pre-browser</strong>, zstd):</p>
+<table>
+<thead>
+<tr>
+<th>metric</th>
+<th>value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>compressed RPM file (zstd)</td>
+<td><strong>55.2 MiB</strong></td>
+</tr>
+<tr>
+<td>uncompressed installed payload</td>
+<td><strong>93.96 MiB</strong></td>
+</tr>
+<tr>
+<td>compressor</td>
+<td>zstd (pre-xz-switch snapshot)</td>
+</tr>
+</tbody>
+</table>
+<p>Top files in that pre-browser payload (uncompressed):</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: right;">size (uncompressed)</th>
+<th>file</th>
+<th>class</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: right;">30.10 MiB</td>
+<td><code>/usr/share/magic-mesh/vendor/ntfy_2.24.0_linux_amd64.tar.gz</code></td>
+<td>vendored birthright blob</td>
+</tr>
+<tr>
+<td style="text-align: right;">14.14 MiB</td>
+<td><code>/usr/bin/mackesd</code></td>
+<td>Rust daemon</td>
+</tr>
+<tr>
+<td style="text-align: right;">13.03 MiB</td>
+<td><code>/usr/bin/mde-shell-egui</code></td>
+<td>Rust GUI shell</td>
+</tr>
+<tr>
+<td style="text-align: right;">7.08 MiB</td>
+<td><code>/usr/bin/mde-role-chooser</code></td>
+<td>Rust GUI</td>
+</tr>
+<tr>
+<td style="text-align: right;">6.38 MiB</td>
+<td><code>/usr/bin/mde-bus</code></td>
+<td>Rust CLI</td>
+</tr>
+<tr>
+<td style="text-align: right;">6.13 MiB</td>
+<td><code>/usr/bin/mde-musicd</code></td>
+<td>Rust daemon</td>
+</tr>
+<tr>
+<td style="text-align: right;">4.81 MiB</td>
+<td><code>/usr/share/magic-mesh/vendor/starship-x86_64-...tar.gz</code></td>
+<td>vendored birthright blob</td>
+</tr>
+<tr>
+<td style="text-align: right;">2.85 MiB</td>
+<td><code>/usr/bin/mde-enroll</code></td>
+<td>Rust TUI</td>
+</tr>
+<tr>
+<td style="text-align: right;">1.01 MiB</td>
+<td><code>/usr/bin/magic-fleet</code></td>
+<td>Rust CLI</td>
+</tr>
+<tr>
+<td style="text-align: right;">0.68 MiB</td>
+<td><code>/usr/share/backgrounds/mcnf-11-winter.png</code></td>
+<td>wallpaper</td>
+</tr>
+<tr>
+<td style="text-align: right;">0.65 MiB</td>
+<td><code>/usr/bin/meshctl</code></td>
+<td>Rust CLI</td>
+</tr>
+<tr>
+<td style="text-align: right;">0.58 MiB</td>
+<td><code>/usr/bin/magic-setup</code></td>
+<td>Rust CLI</td>
+</tr>
+<tr>
+<td style="text-align: right;">~2 MiB</td>
+<td>brand/wallpaper/icons/help/automation/units</td>
+<td>assets</td>
+</tr>
+</tbody>
+</table>
+<h3 id="what-pushed-it-to-186-mib-raw">What pushed it to ~186 MiB raw</h3>
+<p>The <code>Cargo.toml</code> comment states the <em>current</em> array is "~186 MiB raw". The delta from the<br>
+measured 94 MiB pre-browser payload to ~186 MiB is ~<strong>92 MiB</strong>, and it is entirely the three<br>
+browser helper binaries now in the array:</p>
+<ul>
+<li><strong><code>mde-web-preview</code> (Servo)</strong> — the dominant single contributor. libservo statically linked<br>
+  with <code>baked-in-resources</code> + <code>js_jit</code> is enormous even at <code>opt-level = "z"</code> + <code>strip = true</code><br>
+  (Servo binaries are routinely 70–90 MiB stripped). This is its own workspace root<br>
+  (<code>crates/desktop/mde-web-preview</code>), built standalone before <code>generate-rpm</code>.</li>
+<li><strong><code>mde-web-cef</code> + <code>mde-web-cef-renderer</code></strong> — the Chromium/CEF <em>bridge</em> helpers. Note the<br>
+  311 MB CEF <em>runtime</em> is NOT embedded (it is fetched + verified at first boot by<br>
+<code>mde-cef-runtime-setup.service</code>); only the thin launcher + renderer bridge ship in the RPM.</li>
+</ul>
+<p>So the review's characterization is confirmed by measurement: <strong>the browser helpers are ~half<br>
+the raw payload, and they are exactly the growth step that forced zstd→xz and left zero<br>
+headroom.</strong> They are already role-gated (not in the <code>server</code> variant — a headless Server has no<br>
+browser surface).</p>
+<h3 id="composition-summary-raw-uncompressed">Composition summary (raw / uncompressed)</h3>
+<table>
+<thead>
+<tr>
+<th>bucket</th>
+<th style="text-align: right;">~raw size</th>
+<th>notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Browser helpers</strong> (Servo + CEF bridge)</td>
+<td style="text-align: right;"><strong>~92 MiB</strong></td>
+<td>NEW; the whole reason the RPM is at the cliff. Role-gated already.</td>
+</tr>
+<tr>
+<td>Vendored birthright blobs (ntfy + starship)</td>
+<td style="text-align: right;">~35 MiB</td>
+<td>Already-gzip tarballs → <strong>near-incompressible floor</strong>; xz gains almost nothing here. Air-gap first-boot birthrights.</td>
+</tr>
+<tr>
+<td>Rust daemon/shell/CLI bins (9 bins)</td>
+<td style="text-align: right;">~52 MiB</td>
+<td>Already <code>opt-level="z"</code> + <code>lto=true</code> + <code>strip=true</code>.</td>
+</tr>
+<tr>
+<td>Brand / wallpaper / icons / docs / automation / units</td>
+<td style="text-align: right;">~7 MiB</td>
+<td>Small individually; <code>build-deploy-11</code> flags some as retired-Cosmic dead weight.</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="3-quick-win-levers-already-at-their-limit-no-change-warranted">3. Quick-win levers — already at their limit (no change warranted)</h2>
+<p>Two of the obvious size levers are <strong>already maximal</strong>; confirmed, so do NOT "fix" them:</p>
+<ul>
+<li><strong>Compression codec.</strong> <code>payload_compress = "xz"</code> is already the smallest codec<br>
+  cargo-generate-rpm offers (<code>none</code> / <code>gzip</code> / <code>zstd</code> / <code>xz</code>; no level knob for xz). There is<br>
+  no higher setting to switch to.</li>
+<li><strong>Debug symbols.</strong> <code>Cargo.toml</code> <code>[profile.release]</code> already sets <code>strip = true</code><br>
+  (plus <code>opt-level = "z"</code>, <code>lto = true</code>, <code>codegen-units = 1</code>). The shipped binaries carry no<br>
+  debuginfo; there is nothing to strip.</li>
+</ul>
+<p>Genuinely available small wins (each modest, and out of scope for a blind edit here):</p>
+<ul>
+<li><strong>Retired-Cosmic dead assets</strong> (<code>build-deploy-11</code>, ~1 MiB): <code>cosmic-layout/**/*</code>,<br>
+<code>mackes-carbon-icons.tar.xz</code>, <code>mde-enforce-layout</code> + its autostart, the Cosmic wallpaper<br>
+  seeder. Sweep tracked under <code>build-deploy-11</code>, not here.</li>
+<li><strong>The 30 MiB ntfy birthright blob</strong> is the largest <em>single</em> file and is near-incompressible.<br>
+  It could be demoted to a first-boot GitHub-Releases / sovereign-channel fetch (like the CEF<br>
+  runtime and netdata already are) rather than embedded, reclaiming ~30 MiB of both compressed<br>
+  and uncompressed size. That is a birthright-policy decision (it exists for offline installs),<br>
+  tracked separately.</li>
+</ul>
+<p>Neither of these is the structural fix; the browser split below is.</p>
+<hr>
+<h2 id="4-the-structural-fix-a-magic-mesh-browser-sub-package">4. The structural fix — a <code>magic-mesh-browser</code> sub-package</h2>
+<h3 id="41-why-a-plain-variants-entry-is-not-enough-the-key-subtlety">4.1 Why a plain <code>variants</code> entry is not enough (the key subtlety)</h3>
+<p>cargo-generate-rpm <code>variants</code> (e.g. the existing <code>server</code> variant) produce <strong>mutually-exclusive<br>
+alternative packages</strong>: <code>magic-mesh-server</code> declares <code>conflicts = { magic-mesh = "*" }</code> — a node<br>
+carries EITHER the full package OR the server package, never both. A browser split needs the<br>
+opposite relationship: the browser payload must be a <strong>separate, additively co-installable</strong><br>
+package that sits <em>alongside</em> the base <code>magic-mesh</code>.</p>
+<p>cargo-generate-rpm can still express this, because a "variant" is just "a package built from<br>
+this asset set + these dependency tables". The plan therefore uses a THIRD variant that:</p>
+<ul>
+<li>carries <strong>only</strong> the browser assets,</li>
+<li>does <strong>not</strong> conflict with the base, and</li>
+<li>is pulled in by a <strong>weak dependency</strong> (<code>recommends</code>) from the base so a default Workstation<br>
+  install still gets the browser, but as a <em>separately-sized file</em>.</li>
+</ul>
+<h3 id="42-the-split">4.2 The split</h3>
+<p><strong>Implemented <code>[package.metadata.generate-rpm.variants.browser]</code></strong> — <code>magic-mesh-browser</code>, carrying<br>
+ONLY the browser payload MOVED OUT of the base array:</p>
+<table>
+<thead>
+<tr>
+<th>moved asset</th>
+<th>dest</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>target/release/mde-web-preview</code></td>
+<td><code>/usr/bin/mde-web-preview</code></td>
+</tr>
+<tr>
+<td><code>target/release/mde-web-cef</code></td>
+<td><code>/usr/bin/mde-web-cef</code></td>
+</tr>
+<tr>
+<td><code>target/release/mde-web-cef-renderer</code></td>
+<td><code>/usr/libexec/mackesd/mde-web-cef-renderer</code></td>
+</tr>
+<tr>
+<td><code>install-helpers/install-cef-runtime.sh</code></td>
+<td><code>/usr/libexec/mackesd/install-cef-runtime</code></td>
+</tr>
+<tr>
+<td><code>packaging/browser/cef-linux64-minimal.env</code></td>
+<td><code>/usr/share/magic-mesh/browser/…</code></td>
+</tr>
+<tr>
+<td><code>packaging/systemd/mde-cef-runtime-setup.service</code></td>
+<td><code>/usr/lib/systemd/system/…</code></td>
+</tr>
+<tr>
+<td>the BROWSER-DD webextension / widevine / tts / stt / translate helpers + <code>.env</code> + setup units</td>
+<td><code>/usr/libexec/mackesd/…</code>, <code>/usr/share/magic-mesh/browser/…</code>, <code>/usr/lib/systemd/system/…</code></td>
+</tr>
+<tr>
+<td><code>packaging/selinux/mde-web-preview.{te,fc}</code> + its loader + unit</td>
+<td><code>/usr/share/magic-mesh/selinux/mde-web-preview/…</code></td>
+</tr>
+<tr>
+<td><code>packaging/selinux/mde-web-cef.{te,fc}</code> + its loader + unit</td>
+<td><code>/usr/share/magic-mesh/selinux/mde-web-cef/…</code></td>
+</tr>
+<tr>
+<td><code>crates/services/mde-adblock/seed/*.txt</code></td>
+<td><code>/usr/share/magic-mesh/adblock/</code></td>
+</tr>
+</tbody>
+</table>
+<p>Everything else (daemon, shell, CLIs, substrate, units, brand, docs, automation) <strong>stays in the<br>
+base array</strong>.</p>
+<p><strong>Dependency wiring:</strong></p>
+<ul>
+<li>base <code>magic-mesh</code> → <code>recommends = { magic-mesh-browser = "*" }</code> so <code>dnf install magic-mesh</code><br>
+  still pulls the browser by default on a Workstation, but it is a separately-sized, removable<br>
+  file. (Weak dep, not <code>requires</code>, so a bandwidth/disk-constrained node can <code>dnf remove
+  magic-mesh-browser</code> and keep a working desktop with the Browser surface honestly gated off.)</li>
+<li><code>server</code> variant → <strong>no</strong> browser recommend (headless roles already omit it).</li>
+<li><code>magic-mesh-browser</code> → <code>requires = { magic-mesh = "*" }</code> (the helpers are launched by the<br>
+  shell; they are meaningless without the base), keeps the CEF/bzip2/runtime graphics<br>
+<code>requires</code>, and hard-requires <code>selinux-policy-devel</code> + <code>checkpolicy</code> so Enforcing<br>
+  Workstation seats compile and load <code>mde_web_cef_t</code> / <code>mde_web_preview_t</code> instead of<br>
+  silently leaving Browser helpers at <code>bin_t</code>.</li>
+<li><strong>No <code>conflicts</code></strong> between base and browser — they co-install.</li>
+<li>Note: RPM automatic ELF soname scanning still records shell-linked base requirements such as<br>
+<code>libfontconfig.so.1</code>, <code>libfreetype.so.6</code>, <code>libharfbuzz.so.0</code>, <code>libvulkan.so.1</code>, and<br>
+<code>libxkbcommon.so.0</code>. The split removes the Browser helper payload and Browser-only manual<br>
+  dependency policy from the base package; it does not pretend the DRM shell has zero graphics<br>
+  library dependencies.</li>
+</ul>
+<h3 id="43-measured-sizes-after-the-split">4.3 Measured sizes after the split</h3>
+<table>
+<thead>
+<tr>
+<th>package</th>
+<th>contents</th>
+<th style="text-align: right;">compressed (xz)</th>
+<th>vs 100 MiB ceiling</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>magic-mesh</code> (base)</td>
+<td>everything except browser</td>
+<td style="text-align: right;"><strong>69.9 MiB</strong></td>
+<td>comfortable headroom</td>
+</tr>
+<tr>
+<td><code>magic-mesh-browser</code></td>
+<td>Servo + CEF bridge + browser assets</td>
+<td style="text-align: right;"><strong>39.0 MiB</strong></td>
+<td>comfortable headroom</td>
+</tr>
+<tr>
+<td><code>magic-mesh-server</code></td>
+<td>headless (unchanged)</td>
+<td style="text-align: right;">~25–30 MiB</td>
+<td>unchanged</td>
+</tr>
+</tbody>
+</table>
+<p>Both public-channel files drop <strong>well under</strong> the limit, and each can grow independently before<br>
+either approaches the cliff. zstd could even be reconsidered per-file for faster installs on<br>
+low-end lighthouses, since neither file is near the ceiling anymore.</p>
+<p>Fedora 44 deploy cut proof (2026-07-15, <code>install-helpers/build-rpm-fedora43.sh 44</code>):</p>
+<table>
+<thead>
+<tr>
+<th>package</th>
+<th style="text-align: right;">compressed (xz)</th>
+<th style="text-align: right;">bytes</th>
+<th>SHA-256</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>magic-mesh-12.0.0-1.x86_64.rpm</code></td>
+<td style="text-align: right;"><strong>70.0 MiB</strong></td>
+<td style="text-align: right;">73,349,769</td>
+<td><code>b2e26d1aa557a74631d6a5a27da33904990c2da3a7eab5776b3aeff5d1b3ac95</code></td>
+</tr>
+<tr>
+<td><code>magic-mesh-browser-12.0.0-1.x86_64.rpm</code></td>
+<td style="text-align: right;"><strong>39.1 MiB</strong></td>
+<td style="text-align: right;">41,012,002</td>
+<td><code>d4e828adcb3f1b494bf9d664d86b4876b13f44fdf5112a1386d5de6b6816a44f</code></td>
+</tr>
+</tbody>
+</table>
+<p>Both F44 artifacts passed payload verification, <code>rpm -Uvh --test</code> on the Fedora<br>
+44 <code>.15</code> Workstation, and installed together as co-installable split packages.<br>
+Follow-up live Enforcing proof on <code>.15</code> found the Browser setup units must be<br>
+started, not merely enabled, on already-booted installs; the Browser <code>%post</code><br>
+now queues <code>systemctl start --no-block $BROWSER_UNITS</code>. The SELinux policy<br>
+loaders also stage hyphenated source files under underscore module names before<br>
+calling the SELinux devel Makefile, matching <code>policy_module(mde_web_cef, ...)</code><br>
+and <code>policy_module(mde_web_preview, ...)</code>.</p>
+<h3 id="44-cut-script-change-the-part-that-makes-it-real">4.4 Cut-script change (the part that makes it real)</h3>
+<p>The RPM cut becomes a <strong>three-invocation</strong> sequence (both cut paths —<br>
+<code>install-helpers/build-rpm-fedora43.sh</code> and <code>install-helpers/xcp-build.sh rpm</code>):</p>
+<pre><code>cargo build --workspace --release                       # daemon/shell/CLI bins
+cargo build --release --manifest-path .../mde-web-preview/Cargo.toml   # Servo (excluded workspace)
+cargo build --release --manifest-path .../mde-web-cef/Cargo.toml       # CEF bridge (excluded workspace)
+cargo build --release -p mde-shell-egui --features &lt;drm,...&gt;           # shell re-link
+cargo generate-rpm -p crates/mesh/mackesd                 # base  → magic-mesh-*.rpm
+cargo generate-rpm -p crates/mesh/mackesd --variant browser  # → magic-mesh-browser-*.rpm
+cargo generate-rpm -p crates/mesh/mackesd --variant server   # headless (existing)
+</code></pre>
+<p>Both <code>magic-mesh-*.rpm</code> and <code>magic-mesh-browser-*.rpm</code> are published to the same gh-pages<br>
+<code>createrepo_c</code> tree; dnf resolves the <code>recommends</code> automatically. NEVRA discipline<br>
+(<code>build-deploy-10</code>) applies to both files.</p>
+<hr>
+<h2 id="5-alternatives-interim-complementary-from-the-review">5. Alternatives (interim / complementary, from the review)</h2>
+<p>If the split is deferred, either of these removes the cliff <strong>without</strong> touching the asset<br>
+array, and can ship first:</p>
+<ul>
+<li><strong>A. Host release RPMs as GitHub Releases assets (2 GiB limit)</strong>, referenced from small<br>
+<code>repodata</code> on gh-pages. The channel metadata stays tiny; the large payload lives where there<br>
+  is no 100 MiB block. Lowest-code interim.</li>
+<li><strong>B. Promote the sovereign / Forgejo channel (DAR-23) to primary.</strong> It already mirrors the<br>
+  gh-pages layout (cloud-init works unchanged) and has no per-file limit. The review notes it is<br>
+  currently the "GitHub-unreachable fallback"; promoting it inverts that.</li>
+</ul>
+<p>These are <em>risk-reducing stopgaps</em>; the browser split is the durable structural fix and also<br>
+speeds installs (smaller base, per-file codec freedom).</p>
+<hr>
+<h2 id="6-the-size-guard-implemented">6. The size GUARD (implemented)</h2>
+<p>Regardless of which structural path is chosen, a <strong>cut must never silently produce a file over<br>
+the channel ceiling.</strong> A size check is now part of the existing static packaging gate,<br>
+<code>install-helpers/verify-rpm-payload.sh</code>:</p>
+<pre><code>install-helpers/verify-rpm-payload.sh size &lt;rpm&gt;      # fail if &lt;rpm&gt; exceeds the ceiling
+install-helpers/verify-rpm-payload.sh payload &lt;rpm&gt;   # payload-completeness check ALSO runs the size check
+</code></pre>
+<ul>
+<li><strong>Threshold:</strong> default <strong>90 MiB</strong> (env override <code>MCNF_RPM_SIZE_LIMIT_MIB</code>). 90 MiB leaves<br>
+  headroom under even the strictest reading of GitHub's limit (100 MB decimal = 95.37 MiB) and<br>
+  ~10 MiB under the 100 MiB git block. The review suggested 95 MiB; 90 MiB is the more<br>
+  conservative "danger-zone" default — a cut over 90 MiB means you are within one growth step of<br>
+  the cliff.</li>
+<li><strong>Measures the COMPRESSED <code>.rpm</code> file</strong> (<code>wc -c</code>), i.e. the actual bytes pushed to gh-pages —<br>
+  not the uncompressed payload.</li>
+<li><strong>Exit non-zero</strong> on breach, so it is drop-in for a release-cut gate.</li>
+</ul>
+<h3 id="ci-cut-gate-wiring">CI / cut-gate wiring</h3>
+<p>The size check is now wired into the cut paths right after <code>generate-rpm</code><br>
+produces the files. <code>install-helpers/build-rpm-fedora43.sh</code> checks the server<br>
+artifact in <code>--server</code> mode and both base/browser artifacts in full mode.<br>
+<code>install-helpers/xcp-build.sh rpm</code> checks the remote generated artifacts before<br>
+pulling and checks the pulled local artifacts again.</p>
+<hr>
+<h2 id="7-what-is-left-as-an-operator-decision">7. What is left as an operator decision</h2>
+<ul>
+<li><strong>Publishing both artifacts in one repo transaction</strong> so <code>dnf</code> can resolve the<br>
+  weak dependency from <code>magic-mesh</code> to <code>magic-mesh-browser</code>.</li>
+<li><strong>Choosing the channel strategy</strong> — split (§4) vs GitHub-Releases-assets (§5A) vs<br>
+  sovereign-primary (§5B), or a combination.</li>
+<li><strong>The ntfy-blob demotion</strong> and the <strong><code>build-deploy-11</code> dead-asset sweep</strong> — modest independent<br>
+  wins tracked under their own findings.</li>
+</ul>

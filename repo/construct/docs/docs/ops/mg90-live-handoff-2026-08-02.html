@@ -1,0 +1,149 @@
+<h1 id="mg90-live-control-handoff-2026-08-02">MG90 live control handoff — 2026-08-02</h1>
+<p>This is the durable handoff for the real MG90 currently attached to the<br>
+platform. It is an attached vehicle gateway, not a mesh node or lighthouse.</p>
+<h2 id="verified-live-state">Verified live state</h2>
+<p>The live proof seat is <code>.15</code> (<code>172.20.0.15</code>, Basement-Test-Workstation). Its<br>
+running <code>mackesd</code> publishes a v2 mirror for:</p>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Sanitized observation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>MG90 identity</td>
+<td>ESN <code>ND84720078011035</code></td>
+</tr>
+<tr>
+<td>Firmware</td>
+<td><code>4.3.0.1</code></td>
+</tr>
+<tr>
+<td>Management node</td>
+<td><code>Basement-Test-Workstation</code></td>
+</tr>
+<tr>
+<td>Source</td>
+<td>direct gateway</td>
+</tr>
+<tr>
+<td>Online</td>
+<td>true</td>
+</tr>
+<tr>
+<td>Cadence</td>
+<td>observed 2-second and 5-second publication paths; latest records are fresh</td>
+</tr>
+<tr>
+<td>Cellular</td>
+<td>A installed/active; B installed/standby</td>
+</tr>
+<tr>
+<td>Wi-Fi</td>
+<td>A installed/standby; B not reported</td>
+</tr>
+<tr>
+<td>Bluetooth</td>
+<td>not reported</td>
+</tr>
+<tr>
+<td>GNSS</td>
+<td>installed, acquiring, no fix; no antenna fault inferred</td>
+</tr>
+<tr>
+<td>Power/vehicle</td>
+<td>battery and ignition reported; movement is stopped</td>
+</tr>
+<tr>
+<td>OBD</td>
+<td>explicitly <code>not_installed</code>; no synthetic RPM/speed/fuel values</td>
+</tr>
+</tbody>
+</table>
+<p>The live state is visible below the workstation Bus path:</p>
+<pre><code class="language-text">/run/mde-bus/state/vehicle/Basement-Test-Workstation/ND84720078011035/
+</code></pre>
+<p>Do not copy raw snapshots into Git. They contain location, carrier, WAN, and<br>
+device telemetry. Use sanitized fixtures or a redacted evidence bundle.</p>
+<h2 id="control-and-data-planes">Control and data planes</h2>
+<ol>
+<li><strong>Direct SSH management plane</strong> — MG90 <code>:2222</code>, pinned by<br>
+<code>install-helpers/mg90-known-hosts</code>. Used for identity, NMEA/IMU, bounded<br>
+   read-only inspection, committed configuration reads, and explicitly armed<br>
+   typed actions such as reboot. The password is supplied through the root-only<br>
+   workstation file <code>/etc/mackesd/mg90-root-password</code>; never put it in Git,<br>
+   argv, logs, or a worklist.</li>
+<li><strong>MG-LCI HTTP plane</strong> — MG90 <code>:80</code>, authenticated form session under<br>
+<code>/MG-LCI/</code>. Used for general board/ignition state and extended WAN status.<br>
+   The session is separate from SSH and must use the operator-provisioned HTTP<br>
+   secret; do not infer it from the ESN or SSH credential.</li>
+<li><strong>MG90 application API plane</strong> — MG90 <code>:11532</code>, CherryPy session login at<br>
+<code>do_login</code>. The allowlisted application surfaces are <code>/omggpsd/</code>,<br>
+<code>/obdii_status/</code>, <code>/hdobd_status/</code>, <code>/indiod_status/</code>, and<br>
+<code>/acetech_status/</code>. Their pages advertise device JSON methods including<br>
+<code>odoStatus</code>, <code>adapterStatus</code>, <code>currentStatus</code>, <code>historyStatus</code>, and<br>
+<code>updateStatus</code>. Reads are bounded and parsed only after the payload schema<br>
+   is proven. Configuration/calibration calls are separate explicit actions.</li>
+<li><strong>MG90 Status Broadcast plane</strong> — configured UDP beacon received by the<br>
+   workstation on <code>MDE_VEHICLE_STATUS_PORT</code>. This is receive-only from the<br>
+   platform and may carry GNSS, WAN, GPIO, ignition, battery, temperature, and<br>
+   VPN fields. The platform does not silently enable or reconfigure it.</li>
+<li><strong>GPS forwarding plane</strong> — NMEA/TAIP over TCP <code>9345</code> or UDP <code>5067</code>,<br>
+   receive-only in the adapter. It is a fallback/data plane, not proof of a<br>
+   valid GNSS fix.</li>
+<li><strong>Workstation Bus mirror plane</strong> — v2 state is published at<br>
+<code>state/vehicle/&lt;management-node&gt;/&lt;mg90-id&gt;</code>. It carries identity,<br>
+   provenance, freshness, radios, GNSS, WAN, power, vehicle gaps, and explicit<br>
+   unavailable states. Credentials and raw API responses never enter it.</li>
+<li><strong>Mesh sharing plane</strong> — approved workstation managers publish the freshest<br>
+   complete snapshot; remote nodes render it read-only with source, manager,<br>
+   age, stale, cache, and resync state. Lighthouses relay only and do not own<br>
+   MG90 state.</li>
+<li><strong>Typed action/reply plane</strong> — allowlisted <code>action/vehicle/*</code> requests are<br>
+   authorized, audited, idempotent, and answered on the typed reply topic.<br>
+   Reboot is destructive and requires the existing exact typed arm and action<br>
+   authorization. Queued/resync/revocation behavior follows the MG90 contract<br>
+   in <code>docs/platform/WORKLIST.md</code>.</li>
+<li><strong>Construct/Car operator plane</strong> — Maps, Car, Airspace, This Node, and the<br>
+   gateway console consume the same v2 snapshot. They must show stale,<br>
+   unavailable, no-fix, not-reported, unsupported, and not-installed states;<br>
+   they must not invent local hardware or expose credentials.</li>
+</ol>
+<h2 id="reconciled-access-state-2026-08-02">Reconciled access state — 2026-08-02</h2>
+<p>ClaudeCode's project memory supplied the historical operator-approved MG90<br>
+credential convention. The <code>.15</code> host was reconciled as follows:</p>
+<ul>
+<li><code>/etc/mackesd/mg90-root-password</code> was restored as a root-owned <code>0600</code> file;<br>
+  the pinned SSH probe now succeeds and returns the MG90 identity plane.</li>
+<li><code>/etc/mackesd/mg90-http-password</code> was installed as a root-owned <code>0600</code> file.</li>
+<li>MG-LCI general and extended-WAN reads return HTTP 200.</li>
+<li>The CherryPy application plane requires <code>do_login</code>, application form fields,<br>
+  and a same-origin <code>Referer</code>; with that contract, <code>/omggpsd/</code>,<br>
+<code>/obdii_status/</code>, <code>/hdobd_status/</code>, <code>/indiod_status/</code>, and<br>
+<code>/acetech_status/</code> all return authenticated content.</li>
+<li><code>.15</code> now runs <code>mackesd</code> with <code>MDE_VEHICLE_OBD_STATUS_PATH=/obdii_status/</code>.<br>
+  The live mirror receives the OBD response and reports<br>
+<code>unsupported: OBD/HDOBD response schema is not verified</code>, which is the<br>
+  correct fail-closed result until a sanitized schema fixture is approved.</li>
+<li>The reconciled <code>mg90-access.sh</code> passed its self-test and live <code>ssh-probe</code>; its<br>
+  authenticated <code>/obdii_status/</code> read returned the expected <code>odoStatus</code> and<br>
+<code>adapterStatus</code> markers.</li>
+<li>Farm <code>.90</code> ran the focused <code>mackesd</code> vehicle suite: <strong>80 passed, 0 failed</strong>.</li>
+</ul>
+<p>No credential value is recorded in this document. If the MG90 is replaced,<br>
+rotate both root/API files and the pinned host key deliberately; do not guess<br>
+passwords or disable host-key verification.</p>
+<h2 id="next-ai-actions">Next AI actions</h2>
+<ol>
+<li>Add a sanitized, versioned OBD/HDOBD fixture and schema verifier before<br>
+   promoting any diagnostic value into typed telemetry.</li>
+<li>Determine whether the MG90 Status Broadcast is configured and bind the<br>
+   workstation receiver without changing MG90 configuration implicitly.</li>
+<li>Capture a redacted 30-minute cadence run and sanitized API fixtures. Prove<br>
+   OBD/HDOBD payload schema before promoting any vehicle values.</li>
+<li>Keep <code>WL-FUNC-017</code> at <code>Remaining</code> until the live cadence, radio inventory,<br>
+   API evidence, navigation, and direct-DRM acceptance criteria pass.</li>
+</ol>
+<p>Credentials are intentionally not included in this handoff.</p>

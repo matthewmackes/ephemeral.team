@@ -1,0 +1,106 @@
+<h1 id="release-rollback-runbook-wl-build-003">Release Rollback Runbook (WL-BUILD-003)</h1>
+<p>The inverse of promotion: re-point the sovereign dnf channel to the <strong>previous<br>
+NEVRA</strong> and converge the fleet back onto it. Promotion is documented in<br>
+<a href="ops/promotion-pipeline.md"><code>docs/ops/promotion-pipeline.md</code></a>; this is the return<br>
+path when a promoted release is bad.</p>
+<p>Tool: <a href="../automation/promotion/mcnf-channel-rollback.sh"><code>automation/promotion/mcnf-channel-rollback.sh</code></a><br>
+(runs on the control VM, where the channel and <code>createrepo_c</code> live).</p>
+<h2 id="model">Model</h2>
+<p>The sovereign channel serves every RPM in <code>fedora-&lt;N&gt;-x86_64/</code> that is not under<br>
+an excluded staging subtree; a dnf client installs the highest-version one. Two<br>
+subtrees are excluded from the client-facing index:</p>
+<ul>
+<li><code>HOLD/</code> — DAR-24 unsigned CI staging.</li>
+<li><code>ROLLED-BACK/</code> — the rollback quarantine (WL-BUILD-003).</li>
+</ul>
+<p>A <strong>rollback</strong> moves the current newest NEVRA out of the client-facing set into<br>
+<code>ROLLED-BACK/</code> and reindexes, so the channel's advertised "latest" reverts to the<br>
+previous NEVRA. A <strong>re-promote</strong> moves it back. The exclusion is enforced in both<br>
+the rollback tool and <code>dnf-channel-up.sh</code> (<code>indexable_rpms</code> prune +<br>
+<code>createrepo_c --excludes</code>), so a channel refresh never re-advertises a rolled-back<br>
+RPM. Per the fleet-downgrade mandate in<br>
+<a href="POSTMORTEM-line-divergence.md"><code>docs/POSTMORTEM-line-divergence.md</code></a>, a downgrade<br>
+on a production channel is an explicit, typed-confirm operation.</p>
+<h2 id="when-to-roll-back">When to roll back</h2>
+<ul>
+<li>A promoted release regresses live behavior (crash loop, mesh/peer health,<br>
+  media, seat shell) and a fix-forward is not immediately available.</li>
+<li><code>mcnf-promotion-cycle.sh live-smoke</code> / <code>live-audit</code> fails <strong>after</strong> a promotion<br>
+  and the previous NEVRA is known-good.</li>
+<li>A version-collision / downgrade guard tripped and you need the fleet back on the<br>
+  prior line while the divergence is reconciled.</li>
+</ul>
+<p>Prefer fix-forward (a higher NEVRA) when a fix is ready — that is a normal<br>
+promotion, not a rollback. Roll back when you need the <em>known-good previous</em> build<br>
+serving now.</p>
+<h2 id="safety-model">Safety model</h2>
+<p><code>mcnf-channel-rollback.sh</code> is <strong>dry-run by default</strong> — without <code>--apply</code> it prints<br>
+the plan and changes nothing. A real mutation on the production channel root<br>
+(<code>/var/lib/mcnf-dnf-channel</code>) additionally requires the typed token<br>
+<code>--confirm ROLLBACK</code>. <code>--non-prod</code> is for scratch/test roots only and refuses to<br>
+touch the production default root. The <code>drill</code> verb exercises the whole cycle on a<br>
+throwaway temp root and never touches production.</p>
+<h2 id="procedure">Procedure</h2>
+<p>Run on the control VM (has the channel + <code>createrepo_c</code>).</p>
+<h3 id="1-inspect-the-ladder-read-only">1. Inspect the ladder (read-only)</h3>
+<pre><code class="language-bash">automation/promotion/mcnf-channel-rollback.sh list --fedora 44
+</code></pre>
+<p>Confirms the current latest (CURRENT) and the rollback target (previous). Repeat<br>
+per Fedora target (e.g. <code>--fedora 43</code>).</p>
+<h3 id="2-preview-the-rollback-dry-run-the-default">2. Preview the rollback (dry-run — the default)</h3>
+<pre><code class="language-bash">automation/promotion/mcnf-channel-rollback.sh rollback --fedora 44
+</code></pre>
+<p>Prints which NEVRA(s) would be quarantined and the resulting channel latest.<br>
+Nothing is changed.</p>
+<h3 id="3-apply-the-rollback-typed-confirm-on-prod">3. Apply the rollback (typed-confirm on prod)</h3>
+<pre><code class="language-bash">automation/promotion/mcnf-channel-rollback.sh rollback --fedora 44 \
+  --apply --confirm ROLLBACK
+</code></pre>
+<p>To roll back multiple releases at once, target a specific NVRA — everything newer<br>
+is quarantined:</p>
+<pre><code class="language-bash">automation/promotion/mcnf-channel-rollback.sh rollback --fedora 44 \
+  --to magic-mesh-12.0.0-1.x86_64 --apply --confirm ROLLBACK
+</code></pre>
+<p>Repeat for every Fedora target you promoted (<code>--fedora 43</code>, <code>--fedora 44</code>).</p>
+<h3 id="4-converge-the-fleet">4. Converge the fleet</h3>
+<p>The channel now advertises the previous NEVRA. On each installed host (Eagle, DO<br>
+lighthouses, seats — operator-gated SSH):</p>
+<pre><code class="language-bash">dnf clean metadata &amp;&amp; dnf distro-sync magic-mesh   # re-sync to the channel latest
+# or pin explicitly:
+dnf -y downgrade magic-mesh-&lt;previous-version-release&gt;
+</code></pre>
+<p><code>distro-sync</code> is required because plain <code>dnf update</code> never downgrades, and the<br>
+build refuses a silent downgrade by design<br>
+(<a href="design/platform-survey-answers.md"><code>docs/design/platform-survey-answers.md</code></a><br>
+Q78).</p>
+<h2 id="verify">Verify</h2>
+<ol>
+<li><strong>Channel:</strong> <code>mcnf-channel-rollback.sh list --fedora &lt;N&gt;</code> shows the previous<br>
+   NEVRA as CURRENT and the bad NEVRA under <code>ROLLED-BACK/</code>.</li>
+<li><strong>Metadata:</strong> the bad NEVRA is absent from a fresh client's view —<br>
+<code>dnf clean metadata &amp;&amp; dnf list magic-mesh --showduplicates</code> no longer offers<br>
+   it.</li>
+<li><strong>Fleet:</strong> on each host <code>rpm -q --qf '%{VERSION}-%{RELEASE}\n' magic-mesh</code><br>
+   equals the rollback target, and<br>
+<code>mcnf-promotion-cycle.sh live-smoke</code> / <code>live-audit</code> pass on the previous NEVRA.</li>
+<li><strong>Services:</strong> <code>systemctl is-active mackesd nebula syncthing</code> (and <code>etcd</code> on<br>
+   lighthouses) are active.</li>
+</ol>
+<h2 id="re-promote-undo-a-rollback">Re-promote (undo a rollback)</h2>
+<p>Once the regression is understood, move the quarantined NEVRA back into the<br>
+client-facing set:</p>
+<pre><code class="language-bash">automation/promotion/mcnf-channel-rollback.sh list --fedora 44      # find the NVRA
+automation/promotion/mcnf-channel-rollback.sh re-promote magic-mesh-12.1.0-1.x86_64 \
+  --fedora 44 --apply --confirm ROLLBACK
+</code></pre>
+<p>Then converge the fleet forward with the normal promotion path<br>
+(<code>mcnf-promotion-cycle.sh</code>). Prefer shipping a <strong>fix-forward</strong> higher NEVRA over<br>
+re-promoting a build that was rolled back for cause.</p>
+<h2 id="non-production-drill">Non-production drill</h2>
+<p>Prove the whole promote -&gt; rollback -&gt; re-promote cycle and the safety guards on a<br>
+throwaway temp root — no production contact, no external deps:</p>
+<pre><code class="language-bash">automation/promotion/mcnf-channel-rollback.sh drill
+</code></pre>
+<p>Expected tail: <code>drill: ALL PASS</code>. The drill validates the NEVRA ladder, the<br>
+quarantine move, <code>--apply</code>/typed-confirm gating, and the <code>--non-prod</code><br>
+production-root refusal.</p>

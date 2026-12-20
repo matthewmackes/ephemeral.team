@@ -1,0 +1,298 @@
+<h1 id="effect-card-audit">Effect Card Audit</h1>
+<p>Date: 2026-03-20</p>
+<p>Scope:<br>
+- Active JUCE Grid editor path in <code>web/src/app/pages/JuceGridPage.tsx</code><br>
+- Custom card subsystem under <code>web/src/app/components/PluginCards/**</code><br>
+- Live backend plugin inventory from <code>GET /api/plugins/discover</code> and <code>GET /api/plugins/parameter-schema</code><br>
+- Static deployment inventories in <code>app/deployment/juce_processors.json</code> and <code>app/deployment/default_lv2_effects.json</code></p>
+<p>Evidence artifacts:<br>
+- <code>docs/evaluation/effect-card-audit-20260320.json</code><br>
+- <code>npm --prefix web test -- --runInBand web/src/app/pages/JuceGridParameterAudit.test.tsx</code> -&gt; pass</p>
+<h2 id="executive-summary">Executive Summary</h2>
+<ul>
+<li>Active live parameter editor coverage is broad but generic: the current JUCE Grid route renders <code>JuceGridParameterEditor</code>, which iterates <code>meta.parameters</code> directly and therefore exposes the discovered plugin metadata rather than the custom card surfaces.</li>
+<li>The custom effect-card subsystem is not wired into the active web app. Within <code>web/src/app</code>, <code>PluginCardRouter</code> appears only in its own source file, so 39 custom cards, their MIDI mapping dialogs, and their preset browsers are effectively dead code in the current operator flow.</li>
+<li>Live backend discovery on this host reports 39 non-Tesira plugins and 596 native/LV2 parameters. The parameter-schema route serializes 588 descriptors, leaving 8 missing descriptors for the parametric EQ band-type parameters.</li>
+<li>The existing audit test is manifest-backed, not runtime-backed. It validates 35 deployment entries from <code>app/deployment/*.json</code>, but the live host currently diverges by 10 missing deployment URIs and 15 extra discovered URIs.</li>
+<li>Five JUCE custom cards embed stale plugin URIs in <code>withMidiDialog</code> wrappers, which would break MIDI mapping targets even if the card router were reactivated.</li>
+</ul>
+<h2 id="parameter-coverage">Parameter Coverage</h2>
+<table>
+<thead>
+<tr>
+<th>Scope</th>
+<th>Source of truth</th>
+<th>Coverage result</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Active operator UI</td>
+<td>Live <code>meta.parameters</code> consumed by <code>JuceGridParameterEditor</code></td>
+<td>596/596 discovered native/LV2 parameters reachable through the generic editor on this host</td>
+<td><code>JuceGridParameterEditor</code> groups and renders every <code>meta.parameters</code> entry; this is the only live editor path.</td>
+</tr>
+<tr>
+<td>Parameter schema hydration</td>
+<td><code>GET /api/plugins/parameter-schema</code></td>
+<td>588/596 descriptors generated (98.7%)</td>
+<td>8 missing descriptors are all <code>map2://juce/eq/parametric</code> band-type parameters because the schema builder only serializes finite numeric defaults.</td>
+</tr>
+<tr>
+<td>Custom-card parameter surfaces</td>
+<td><code>PluginCards/Custom/**</code> + card hooks/routes</td>
+<td>Not live</td>
+<td>Cards are currently unreachable from the active app, so card-specific parameter completeness is latent rather than operator-usable.</td>
+</tr>
+<tr>
+<td>Deployment-backed test coverage</td>
+<td><code>JuceGridParameterAudit.test.tsx</code> with deployment manifests</td>
+<td>Passes for 35 manifest entries</td>
+<td>This confirms renderability of the standardized editor and registry lookups, but not live runtime inventory parity.</td>
+</tr>
+</tbody>
+</table>
+<p>Missing descriptor set:</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>API Exists</th>
+<th>UI Exists</th>
+<th>Bound Correctly</th>
+<th>Documented</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>band0_type</code> through <code>band7_type</code> on <code>map2://juce/eq/parametric</code></td>
+<td>Yes</td>
+<td>Partially</td>
+<td>No</td>
+<td>No</td>
+<td>Live discovery exposes 8 band-type params, but <code>/api/plugins/parameter-schema</code> drops them because <code>_build_parameter_schema_payload()</code> only accepts finite numeric defaults.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="feature-accessibility-matrix">Feature Accessibility Matrix</h2>
+<table>
+<thead>
+<tr>
+<th>Feature</th>
+<th>Accessible via UI</th>
+<th>Interaction method</th>
+<th>Issues</th>
+<th>Severity</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Active plugin parameter editing</td>
+<td>Yes</td>
+<td><code>JuceGridPage</code> bottom editor -&gt; <code>JuceGridParameterEditor</code></td>
+<td>Generic metadata-driven editing works on the active route.</td>
+<td>Informational</td>
+</tr>
+<tr>
+<td>Custom card layouts, visualizations, and advanced sections</td>
+<td>No</td>
+<td>None in active app</td>
+<td><code>PluginCardRouter</code> is not mounted anywhere in <code>web/src/app</code>; the active route bypasses the entire card subsystem.</td>
+<td>Critical</td>
+</tr>
+<tr>
+<td>Card-specific preset browsers</td>
+<td>No</td>
+<td>None in active app</td>
+<td>At least 14 custom cards define preset UI, but those surfaces are unreachable because the card router is inactive.</td>
+<td>Major</td>
+</tr>
+<tr>
+<td>Card-specific MIDI mapping dialogs</td>
+<td>No</td>
+<td>None in active app</td>
+<td><code>withMidiDialog</code> wraps many JUCE cards, but no active route renders those cards.</td>
+<td>Major</td>
+</tr>
+<tr>
+<td>Runtime/plugin inventory parity in the audit flow</td>
+<td>No</td>
+<td>Existing Jest audit uses deployment JSON only</td>
+<td>Current live host inventory diverges from deployment manifests, so the shipped audit test does not prove live parity.</td>
+<td>Major</td>
+</tr>
+<tr>
+<td>Instance-safe editing in custom JUCE cards</td>
+<td>No</td>
+<td>N/A in live app</td>
+<td>At least 16 JUCE custom cards read/write singleton <code>/api/engine/...</code> routes instead of selected-plugin instance props, so duplicate effect instances would not be safely addressable if cards were reactivated as-is.</td>
+<td>Major</td>
+</tr>
+</tbody>
+</table>
+<h2 id="preset-validation">Preset Validation</h2>
+<table>
+<thead>
+<tr>
+<th>Preset surface</th>
+<th>Loads via GUI</th>
+<th>Matches expected</th>
+<th>Stable</th>
+<th>Round-trip accurate</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>EVH Pitch Shifter (<code>VAN_HALEN_PRESETS</code>)</td>
+<td>No</td>
+<td>Not verifiable via GUI</td>
+<td>No</td>
+<td>No</td>
+<td>Card is unreachable; backend preset route exists, but the live GUI path does not expose it.</td>
+</tr>
+<tr>
+<td>Boss XS-1 preset browser</td>
+<td>No</td>
+<td>Not verifiable via GUI</td>
+<td>No</td>
+<td>No</td>
+<td>Card is unreachable; backend preset route exists.</td>
+</tr>
+<tr>
+<td>Peavey 5150 preset selector</td>
+<td>No</td>
+<td>Not verifiable via GUI</td>
+<td>No</td>
+<td>No</td>
+<td>Card is unreachable; backend preset route exists.</td>
+</tr>
+<tr>
+<td>Tweed Bassman preset selector</td>
+<td>No</td>
+<td>Not verifiable via GUI</td>
+<td>No</td>
+<td>No</td>
+<td>Card is unreachable; backend preset route exists.</td>
+</tr>
+<tr>
+<td>ShoeGaze / PassionFX preset selectors</td>
+<td>No</td>
+<td>Not verifiable via GUI</td>
+<td>No</td>
+<td>No</td>
+<td>Cards are unreachable; backend preset routes exist.</td>
+</tr>
+<tr>
+<td>REEV-R / Outotune / GlitchShifter / Interval / Chorus / Phaser quick presets</td>
+<td>No</td>
+<td>Not verifiable via GUI</td>
+<td>No</td>
+<td>No</td>
+<td>Preset UI is defined in source but inaccessible because the custom card subsystem is not mounted.</td>
+</tr>
+</tbody>
+</table>
+<p>Preset failure rate in the active operator UI:<br>
+- 100% inaccessible for card-specific preset surfaces inspected in source.<br>
+- API-only preset endpoints exist for several processors, but the active editor does not expose those flows.</p>
+<h2 id="detailed-findings">Detailed Findings</h2>
+<h3 id="f001-custom-effect-card-subsystem-is-not-wired-into-the-active-web-app">F001 - Custom effect-card subsystem is not wired into the active web app</h3>
+<p>Severity: Critical</p>
+<p>Source:<br>
+- <code>web/src/app/pages/JuceGridPage.tsx</code><br>
+- <code>web/src/app/pages/JuceGridParameterEditor.tsx</code><br>
+- <code>web/src/app/components/PluginCards/PluginCardRouter.tsx</code></p>
+<p>Reproduction:<br>
+1. Search <code>web/src/app</code> for <code>PluginCardRouter</code>.<br>
+2. Open <code>JuceGridPage.tsx</code> and inspect the selected-plugin editor path.<br>
+3. Confirm that the page renders <code>JuceGridParameterEditor</code> directly.</p>
+<p>Expected:<br>
+- The effect-card router should be mounted by an operator-facing route so the custom card system is reachable.</p>
+<p>Actual:<br>
+- <code>JuceGridPage.tsx</code> imports and renders <code>JuceGridParameterEditor</code> directly, while <code>PluginCardRouter</code> is only referenced in its own file.</p>
+<h3 id="f002-multiple-juce-cards-use-stale-plugin-uris-in-midi-mapping-wrappers">F002 - Multiple JUCE cards use stale plugin URIs in MIDI mapping wrappers</h3>
+<p>Severity: Major</p>
+<p>Source:<br>
+- <code>web/src/app/components/PluginCards/Custom/JUCE/NativeDelayCard.tsx</code><br>
+- <code>web/src/app/components/PluginCards/Custom/JUCE/CabinetIRCard.tsx</code><br>
+- <code>web/src/app/components/PluginCards/Custom/JUCE/ReverbIRCard.tsx</code><br>
+- <code>web/src/app/components/PluginCards/Custom/JUCE/NAMCard.tsx</code><br>
+- <code>web/src/app/components/PluginCards/Custom/JUCE/EVHPitchShifterCard.tsx</code><br>
+- <code>web/src/app/components/PluginCards/registry.ts</code></p>
+<p>Reproduction:<br>
+1. Open each listed card and inspect the <code>*_URI</code> constant passed to <code>withMidiDialog(...)</code>.<br>
+2. Compare that URI to the exact registry URI in <code>registry.ts</code> and the live discovery URI.</p>
+<p>Expected:<br>
+- <code>withMidiDialog</code> should use the same plugin URI the registry and discovery APIs expose.</p>
+<p>Actual:<br>
+- The following stale URIs are embedded in card wrappers:<br>
+  - <code>map2://juce/delay/stereo</code> vs registered <code>map2://juce/delay</code><br>
+  - <code>map2://juce/ir/cabinet</code> vs registered <code>map2://juce/convolution/cabinet</code><br>
+  - <code>map2://juce/ir/reverb</code> vs registered <code>map2://juce/convolution/reverb</code><br>
+  - <code>map2://juce/amp/nam</code> vs registered <code>map2://juce/nam</code><br>
+  - <code>map2://juce/pitch/evh</code> vs registered <code>map2://juce/pitch/shifter</code></p>
+<h3 id="f003-the-shipped-audit-test-does-not-validate-the-live-runtime-inventory">F003 - The shipped audit test does not validate the live runtime inventory</h3>
+<p>Severity: Major</p>
+<p>Source:<br>
+- <code>web/src/app/pages/JuceGridParameterAudit.test.tsx</code><br>
+- Live <code>GET /api/plugins/discover</code></p>
+<p>Reproduction:<br>
+1. Open <code>JuceGridParameterAudit.test.tsx</code>.<br>
+2. Note that it loads <code>app/deployment/juce_processors.json</code> and <code>app/deployment/default_lv2_effects.json</code>.<br>
+3. Compare those manifest URIs to the live discovery results from <code>/api/plugins/discover</code>.</p>
+<p>Expected:<br>
+- Effect-card audit coverage should be based on the live runtime inventory or should explicitly prove manifest/runtime parity first.</p>
+<p>Actual:<br>
+- The host currently misses 10 deployment URIs and exposes 15 additional live URIs, so the existing test proves manifest rendering, not live runtime coverage.</p>
+<h3 id="f004-card-specific-preset-flows-are-unreachable-in-the-current-gui">F004 - Card-specific preset flows are unreachable in the current GUI</h3>
+<p>Severity: Major</p>
+<p>Source:<br>
+- Custom cards under <code>web/src/app/components/PluginCards/Custom/**</code><br>
+- <code>web/src/app/pages/JuceGridPage.tsx</code></p>
+<p>Reproduction:<br>
+1. Inspect custom cards that define preset controls or preset arrays.<br>
+2. Trace the active JUCE Grid editor path from <code>JuceGridPage.tsx</code>.<br>
+3. Confirm the live page never mounts those preset-bearing card components.</p>
+<p>Expected:<br>
+- Preset-bearing effect cards should have a visible and operable path in the active editor.</p>
+<p>Actual:<br>
+- Preset UI exists in source, but the active editor route never renders those cards, so the preset flows are API-only or dead code.</p>
+<h3 id="f005-the-parameter-schema-route-drops-8-live-eq-parameters">F005 - The parameter-schema route drops 8 live EQ parameters</h3>
+<p>Severity: Major</p>
+<p>Source:<br>
+- Live <code>GET /api/plugins/discover</code><br>
+- Live <code>GET /api/plugins/parameter-schema</code><br>
+- <code>app/routes/plugins.py</code></p>
+<p>Reproduction:<br>
+1. Fetch <code>/api/plugins/discover</code> and enumerate <code>map2://juce/eq/parametric</code> parameters.<br>
+2. Fetch <code>/api/plugins/parameter-schema</code> and compare descriptor keys.<br>
+3. Inspect <code>_build_parameter_schema_payload()</code> in <code>app/routes/plugins.py</code>.</p>
+<p>Expected:<br>
+- Every discovered native/LV2 parameter should produce a schema descriptor when the UI depends on that route for numeric fidelity.</p>
+<p>Actual:<br>
+- <code>band0_type</code> through <code>band7_type</code> are discovered live but omitted from the schema payload because the serializer coerces defaults to finite floats only.</p>
+<h3 id="f006-many-juce-custom-cards-are-singleton-route-driven-rather-than-plugin-instance-driven">F006 - Many JUCE custom cards are singleton-route driven rather than plugin-instance driven</h3>
+<p>Severity: Major</p>
+<p>Source:<br>
+- <code>web/src/app/components/PluginCards/Custom/JUCE/CompressorCard.tsx</code><br>
+- <code>web/src/app/hooks/useDynamics.ts</code><br>
+- <code>web/src/app/hooks/useModulation.ts</code></p>
+<p>Reproduction:<br>
+1. Open a JUCE custom card such as <code>CompressorCard.tsx</code> and note that it ignores <code>parameterValues</code> from <code>PluginCardProps</code>.<br>
+2. Follow the hook call into <code>useDynamics()</code> or <code>useModulation()</code>.<br>
+3. Observe that the hook reads and writes singleton <code>/api/engine/...</code> routes rather than the selected plugin instance.</p>
+<p>Expected:<br>
+- A card rendered for a selected block should edit that block’s instance state, even when multiple identical processors exist.</p>
+<p>Actual:<br>
+- The card subsystem relies on global engine routes such as <code>/api/engine/dynamics/compressor/parameters</code> and <code>/api/engine/modulation/pitch-shifter</code>, so instance-safe editing is not guaranteed if those cards are reactivated.</p>
+<h2 id="remediation-plan">Remediation Plan</h2>
+<ol>
+<li>Choose one editor strategy and finish it. Either wire <code>PluginCardRouter</code> back into the active JUCE Grid/editor flow, or remove the dead card subsystem and stop treating it as shipped UI.</li>
+<li>Normalize plugin URIs across registry entries, custom cards, snapshot surfaces, and tests so every feature path targets the same canonical plugin identity.</li>
+<li>Replace manifest-only audit coverage with a live inventory audit that starts from <code>/api/plugins/discover</code> and <code>/api/plugins/parameter-schema</code>, then asserts parity against deployment manifests separately.</li>
+<li>Make any reactivated custom card instance-safe by routing through plugin-instance state or RT parameter channels instead of singleton <code>/api/engine/...</code> endpoints.</li>
+<li>Fix <code>_build_parameter_schema_payload()</code> so enum/discrete parameters such as EQ band types are serialized instead of silently dropped.</li>
+</ol>

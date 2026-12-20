@@ -1,0 +1,78 @@
+<h1 id="wl-func-021-daemon-owned-renderer-revocation-recovery-and-continuation-2026-08-08">WL-FUNC-021 — daemon-owned renderer revocation, recovery, and continuation (2026-08-08)</h1>
+<h2 id="requirement-advanced">Requirement advanced</h2>
+<p>FUNC-021 S2/S3 requires daemon-owned real playback with honest output state and<br>
+recovery. Before this slice, <code>mde-musicd</code> retried when no default output device<br>
+existed at startup, but a cpal stream failure after successful acquisition only<br>
+logged a warning. The daemon retained that dead engine, continued projecting<br>
+<code>audio_available</code>, and stale MPRIS/transport handles could claim playback until<br>
+the service was manually restarted.</p>
+<p>The native engine now treats cpal's asynchronous stream-error callback as loss<br>
+of physical renderer authority. It atomically marks the engine failed, yields<br>
+playing/seek authority, stops decoding, discards samples that can no longer be<br>
+proven audible, and refuses playback or resume through stale handles. The<br>
+daemon detects that failed engine, tears down its matching MPRIS surface, and<br>
+uses the existing bounded ten-second acquisition cadence to construct a fresh<br>
+engine against the current default output device. While no replacement exists,<br>
+the engine is absent and Music reports audio unavailable rather than inventing<br>
+success.</p>
+<p>The same daemon-owned recovery path now retains a bounded interruption intent<br>
+for finite media that was actively playing. The cpal failure callback captures<br>
+the last audible position before revoking the old engine. After the daemon<br>
+acquires a fresh physical renderer, it resolves the interrupted track through<br>
+the normal admitted-source/cache policy and resumes at that position. The<br>
+intent includes a monotonic process generation, the exact queue identity, and<br>
+the last-seen mutating control cursors. Any queue change or control observed<br>
+while output is absent—including a refused Stop—invalidates the intent before<br>
+the replacement engine can emit audio. Idle, paused, and unseekable/live media<br>
+are not automatically restarted.</p>
+<h2 id="hostile-regression">Hostile regression</h2>
+<p>The regression seeds an apparently active renderer with decoded buffered audio,<br>
+injects renderer failure through the same production revocation helper, and<br>
+proves that:</p>
+<ul>
+<li>playback and seek authority are revoked;</li>
+<li>unaudible buffered samples are discarded and accounting is rewound to the<br>
+  last emitted frame;</li>
+<li>resume cannot reassert playing state; and</li>
+<li>a stale engine handle refuses a new playback start.</li>
+</ul>
+<p>Farm command:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.50 \
+MCNF_BUILD_SLOT=func021-renderer-recovery-r1 \
+install-helpers/xcp-build.sh cargo test -p mde-musicd \
+  renderer_failure_revokes_authority_and_refuses_stale_restart \
+  --locked -- --nocapture
+</code></pre>
+<p>Result: <code>1 passed; 0 failed; 206 filtered out</code>; the mde-musicd library and main<br>
+test binaries compiled successfully.</p>
+<p>The continuation regression creates an interrupted finite-track generation,<br>
+injects a hostile Stop cursor while the renderer is absent, and proves that the<br>
+old generation cannot resume or consume a newer recovery record. It also proves<br>
+that replacing the queued track prevents continuation even when the engine is<br>
+otherwise idle.</p>
+<p>Farm command:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.50 \
+MCNF_BUILD_SLOT=func021-renderer-auto-resume-r1 \
+install-helpers/xcp-build.sh cargo test -p mde-musicd \
+  renderer_recovery_refuses_stale_generation_after_intervening_control \
+  -- --nocapture
+</code></pre>
+<p>Result: <code>1 passed; 0 failed; 207 filtered out</code>; both mde-musicd test binaries<br>
+compiled successfully.</p>
+<p>The package-wide format check on <code>.90</code>, slot<br>
+<code>func021-renderer-fmt-r1</code>, remained red because it found pre-existing formatting<br>
+drift across unrelated Music files. No broad reformat was applied over<br>
+concurrent work. <code>git diff --check</code> passes for the working tree.</p>
+<h2 id="remaining-boundary">Remaining boundary</h2>
+<p>This is source and farm proof of fail-closed renderer restart/reacquisition and<br>
+generation-safe interrupted-track continuation. It does not prove a physical<br>
+PipeWire restart, audible speaker output, owner-yield and target-resume across<br>
+two seats, or DLNA/Chromecast hardware. Those live acceptance boundaries remain<br>
+open under WL-FUNC-021.</p>
+<h2 id="landing-source-identity">Landing source identity</h2>
+<ul>
+<li><code>crates/services/mde-musicd/src/engine.rs</code>:<br>
+<code>f381312f81015a6d69aea1578e39f1c82e6959370a880a63f40ff25ea656d8ed</code></li>
+<li><code>crates/services/mde-musicd/src/bus_responder.rs</code>:<br>
+<code>53bf7cad2515e06ecd30ea03cc9b5b5780abdffe2c5020e6e84aaa5f16dc9637</code></li>
+</ul>

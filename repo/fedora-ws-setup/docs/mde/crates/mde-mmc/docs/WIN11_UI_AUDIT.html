@@ -1,0 +1,626 @@
+<h1 id="mmc-windows-11-look-feel-layout-icons-audit">MMC Windows 11 look / feel / layout / icons audit</h1>
+<p><strong>Date:</strong> 2026-11-20<br>
+<strong>Scope:</strong> Primary host <code>mde-mmc</code> (iced) and legacy bridge UI <code>ws-mmc</code> (GTK).<br>
+<strong>Reference:</strong> Classic MMC / Computer Management chrome on Windows 11, plus MDE shell tokens (<code>mde_theme</code>, <code>mde/fidelity/tokens</code>, Mackes-Carbon icons).<br>
+<strong>Method:</strong> Static inspection of current tree + live icon-theme resolution under <code>/usr/share/icons</code>. No interactive screenshot pass in this audit.</p>
+<hr>
+<h2 id="surfaces-inventoried">Surfaces inventoried</h2>
+<table>
+<thead>
+<tr>
+<th>Surface</th>
+<th>Role today</th>
+<th>UI toolkit</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>mde/crates/mde-mmc</code></td>
+<td><strong>Primary</strong> admin console (W450–W499 cutover)</td>
+<td>iced</td>
+</tr>
+<tr>
+<td><code>mde/shell/ws-mmc</code> (+ <code>lib/ws-mmc</code>)</td>
+<td>Legacy GTK console; kept for bridge / install</td>
+<td>GTK3 + <code>wsui</code> CSS</td>
+</tr>
+<tr>
+<td>Settings Advanced › MMC</td>
+<td>Launcher only (opens <code>mde-mmc</code>)</td>
+<td>iced Settings</td>
+</tr>
+</tbody>
+</table>
+<p>There is <strong>no</strong> <code>mde/fidelity/specs/*</code> entry for MMC. Capability fidelity (<code>CAPABILITY_MATRIX.md</code>) is covered; visual fidelity is not.</p>
+<hr>
+<h2 id="executive-verdict">Executive verdict</h2>
+<table>
+<thead>
+<tr>
+<th>Area</th>
+<th><code>mde-mmc</code> (primary)</th>
+<th><code>ws-mmc</code> (legacy)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Look (color, type, materials)</td>
+<td>Partial — palette + Selawik only</td>
+<td>Closer — Settings-aligned CSS</td>
+</tr>
+<tr>
+<td>Feel (menus, selection, motion)</td>
+<td>Weak — button chrome, no menus/context</td>
+<td>Stronger — real menubar, hover 83 ms, soft selection</td>
+</tr>
+<tr>
+<td>Layout (three panes, CompMgmt)</td>
+<td>Structural match, chrome incomplete</td>
+<td>Structural + chrome match</td>
+</tr>
+<tr>
+<td>Icons</td>
+<td><strong>Named but never rendered</strong></td>
+<td>Rendered in tree, lists, toolbar, actions</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Bottom line:</strong> After the Rust cutover, MMC <strong>capability</strong> is primary in <code>mde-mmc</code>, but <strong>Windows 11 / classic MMC visual fidelity regressed</strong> relative to the GTK <code>ws-mmc</code> host. Icons and several chrome affordances exist in the model and dependency graph but are unused in the iced view.</p>
+<hr>
+<h2 id="1-look-theme-type-materials">1. Look (theme, type, materials)</h2>
+<h3 id="what-works-in-mde-mmc">What works in <code>mde-mmc</code></h3>
+<ul>
+<li>Uses <code>Palette::load()</code> and <code>mde_theme::iced_theme</code> (accent / light-dark from MDE config).</li>
+<li>Default UI font is <strong>Selawik</strong> (<code>mde_theme::FONT</code>) with shipped font bytes loaded.</li>
+<li>Pane backgrounds use <code>bg_elevated</code> + <code>border</code> (elevated chrome token path).</li>
+</ul>
+<h3 id="gaps-vs-win11-mde-shell">Gaps vs Win11 / MDE shell</h3>
+<table>
+<thead>
+<tr>
+<th>Finding</th>
+<th>Evidence</th>
+<th>Severity</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>No use of fidelity space/radius/type_ramp modules</td>
+<td><code>main.rs</code> hardcodes spacing <code>6</code>/<code>8</code>/<code>12</code> and pane <code>radius: 4.0</code>; no <code>mde_theme::space</code> / <code>radius</code> / <code>type_ramp</code></td>
+<td>Medium</td>
+</tr>
+<tr>
+<td>Pane radius 4 px ≠ shell Win11 flyout/control radii (12 / 8)</td>
+<td><code>pane_style</code> vs <code>FLYOUT_RADIUS</code> / <code>CONTROL_RADIUS</code> in <code>mde-theme</code></td>
+<td>Low–Medium</td>
+</tr>
+<tr>
+<td>Results rows use <strong>system monospace</strong>, not Cascadia / Selawik body</td>
+<td><code>view_results</code> uses <code>iced::Font::MONOSPACE</code> for list cells</td>
+<td>Medium</td>
+</tr>
+<tr>
+<td>No Mica / acrylic / transparency path for console chrome</td>
+<td>Theme docs: alpha tints are placeholders; MMC only solid fills</td>
+<td>Low (MMC on Win11 is also largely opaque)</td>
+</tr>
+<tr>
+<td>Window title is static <code>"Management Console"</code></td>
+<td><code>iced::application("Management Console", …)</code> — never <code>"Computer Management - [node]"</code></td>
+<td>Medium</td>
+</tr>
+<tr>
+<td>Confirm / Add-Remove are full-window replacements, not Win11-style dialogs/sheets</td>
+<td><code>view_confirm</code> / <code>view_add_remove</code></td>
+<td>Medium</td>
+</tr>
+<tr>
+<td>Dark/HC palette loads, but selection styling is iced <code>primary</code> (solid accent fill), not soft accent wash</td>
+<td>Tree/results selected buttons use <code>button::primary</code></td>
+<td>Medium</td>
+</tr>
+</tbody>
+</table>
+<h3 id="legacy-ws-mmc-look-baseline">Legacy <code>ws-mmc</code> look (baseline)</h3>
+<p><code>mmcui.py</code> CSS targets <code>#settings.mmc</code>: <code>#f3f3f3</code> chrome, white panes, 6 px pane radius, caption greys, accent-tinted tree selection (<code>alpha(@ACCENT@, 0.16/0.24)</code>), toolbar hover 83 ms — aligned with Settings/<code>wsui</code> Win11 app chrome. That polish is <strong>not</strong> ported to iced.</p>
+<hr>
+<h2 id="2-feel-interaction-chrome">2. Feel (interaction chrome)</h2>
+<h3 id="classic-mmc-win11-compmgmt-expectations">Classic MMC / Win11 CompMgmt expectations</h3>
+<ul>
+<li>Real <strong>File / Action / View / Help</strong> menus</li>
+<li>Icon toolbar (Back, Forward, Up, Show/Hide tree, Refresh, Export, Help, Properties, …)</li>
+<li>Context menus on tree and results</li>
+<li>Status bar with context</li>
+<li>Dynamic window title with console + selected node</li>
+</ul>
+<h3 id="mde-mmc-today"><code>mde-mmc</code> today</h3>
+<table>
+<thead>
+<tr>
+<th>Expectation</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Menubar</td>
+<td><strong>Fake</strong> — text buttons <code>"File › Add/Remove…"</code>, <code>"File › Save"</code>, <code>"Help › About"</code></td>
+</tr>
+<tr>
+<td>Toolbar</td>
+<td>Text buttons only (<code>Back</code>, <code>Forward</code>, <code>Up</code>, <code>Tree</code>, <code>Refresh</code>, <code>Actions</code>) — no icons, no separators</td>
+</tr>
+<tr>
+<td>Context menus</td>
+<td>Absent</td>
+</tr>
+<tr>
+<td>Keyboard</td>
+<td>Partial — F5, Alt+←/→/↑, Ctrl+S, Ctrl+M</td>
+</tr>
+<tr>
+<td>Status bar</td>
+<td>Present (single line + dirty <code>•</code>)</td>
+</tr>
+<tr>
+<td>Actions pane</td>
+<td>Present as full-width secondary buttons (<code>secondary</code> / <code>danger</code>) — not MMC-style link rows with icons</td>
+</tr>
+<tr>
+<td>Property sheets</td>
+<td>Trait/epic noted “thin”; no sheet host UI in <code>main.rs</code></td>
+</tr>
+<tr>
+<td>Motion</td>
+<td>None (shell has Win11 curves; MMC does not use <code>mde_theme::motion</code>)</td>
+</tr>
+</tbody>
+</table>
+<h3 id="ws-mmc-today"><code>ws-mmc</code> today</h3>
+<p>Real <code>Gtk.MenuBar</code>, icon toolbar via <code>ui.icon_image</code>, tree icon column, Actions rows with icons, context menus (<code>popup</code>), dynamic title <code>"{name} - [{node}]"</code>, window icon from snap-in. This is the closer CompMgmt feel.</p>
+<hr>
+<h2 id="3-layout">3. Layout</h2>
+<h3 id="structural-both-hosts">Structural (both hosts)</h3>
+<p>Three-pane model matches classic MMC:</p>
+<ol>
+<li>Console tree (left)</li>
+<li>Results (center)</li>
+<li>Actions (right)</li>
+</ol>
+<p>Toggle tree / actions exists in both. Default window ~1180×760 in iced — reasonable for CompMgmt density.</p>
+<h3 id="layout-gaps-in-mde-mmc">Layout gaps in <code>mde-mmc</code></h3>
+<table>
+<thead>
+<tr>
+<th>Finding</th>
+<th>Evidence</th>
+<th>Severity</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Tree is flat indented text — no expand/collapse glyphs, no icon column</td>
+<td><code>view_tree</code> formats <code>"  ".repeat(depth) + title</code> only</td>
+<td>High (feel/layout)</td>
+</tr>
+<tr>
+<td>Results is not a columned list view</td>
+<td>Headers joined with <code>·</code>; cells joined with <code>\|</code>; monospace buttons</td>
+<td>High</td>
+</tr>
+<tr>
+<td>No resizable paned splitters</td>
+<td>Fixed widths 260 / Fill / 240; spacing padding only</td>
+<td>Medium</td>
+</tr>
+<tr>
+<td>No results banner / summary / preview split used by GTK folder &amp; detail views</td>
+<td>GTK has <code>.banner</code>, <code>.preview</code>, property notebooks</td>
+<td>Medium</td>
+</tr>
+<tr>
+<td>Add/Remove is a checklist of text buttons, not dual-list MMC dialog</td>
+<td><code>view_add_remove</code></td>
+<td>Medium</td>
+</tr>
+<tr>
+<td><code>devmgmt</code> / <code>diskmgmt</code> builtins disable tree+actions (<code>console.rs</code>) — closer to Win single-snapin mode</td>
+<td>OK structurally</td>
+<td>— (positive)</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="4-icons">4. Icons</h2>
+<h3 id="dependency-vs-rendering">Dependency vs rendering</h3>
+<ul>
+<li><code>mde-mmc</code> <strong>enables</strong> <code>mde-theme</code> feature <code>icons</code> (<code>Cargo.toml</code>).</li>
+<li><strong>Zero</strong> call sites: no <code>mde_theme::icons::{icon_file,chrome_icon,locate}</code>, no <code>iced</code> <code>Image</code> / handle load under <code>mde-mmc/src</code>.</li>
+<li><code>TreeNode.icon</code> and <code>ResultRow.icon</code> are populated throughout snap-ins and <strong>discarded</strong> in <code>view_tree</code> / <code>view_results</code>.</li>
+</ul>
+<h3 id="name-resolution-mackes-carbon-light">Name resolution (Mackes-Carbon-Light)</h3>
+<p>Audited FreeDesktop-style names used as <code>icon:</code> / <code>TreeNode::new(..., icon, ...)</code> / <code>fn icon()</code>:</p>
+<ul>
+<li><strong>27 / 28 resolve</strong> under Mackes-Carbon-Light (or fallback themes).</li>
+<li><strong>Missing:</strong> <code>preferences-system-time</code> (Time &amp; Sync snap-in). Closest installed names include <code>preferences-date-and-time</code>, <code>clocks</code>.</li>
+</ul>
+<p>Icon vocabulary is Linux/FreeDesktop + Mackes (not Fluent SVG assets). That matches the rest of MDE chrome and is acceptable <strong>if rendered</strong>; it is not Win11 Segoe Fluent glyphs.</p>
+<h3 id="reuse-ambiguity">Reuse / ambiguity</h3>
+<p>Several snap-ins share the same icon (<code>computer</code> for CompMgmt, Device Manager, Virtualization; <code>security-high</code> for Firewall and Certificates; <code>text-x-generic</code> for Event Viewer and Logging). Fine as placeholders; weak as Win11 distinct snap-in identity once icons are drawn.</p>
+<h3 id="legacy-ws-mmc">Legacy <code>ws-mmc</code></h3>
+<p>Icons are first-class: tree <code>icon-name</code> column, <code>ListView</code> pixbuf column, toolbar/<code>Action.icon</code>, <code>pick_icon</code> fallbacks, Device Manager category icons + problem badges.</p>
+<hr>
+<h2 id="5-priority-gap-list">5. Priority gap list</h2>
+<p>Ordered by visual impact on “does this feel like MMC on Win11 / MDE”:</p>
+<ol>
+<li><strong>Render icons</strong> in tree + results (+ toolbar) via <code>mde_theme::icons</code> — <strong>done</strong> (polish set 1)</li>
+<li><strong>Replace monospace pipe-tables</strong> with a real column list — <strong>done</strong> (set 2)</li>
+<li><strong>Real menubar + icon toolbar</strong> — <strong>done</strong> (set 3; iced dropdown menus, not native OS menubar)</li>
+<li><strong>Dynamic window title</strong> — <strong>done</strong> (set 4; app icon still default)</li>
+<li><strong>Soft accent selection</strong> and spacing/radius tokens — <strong>done</strong> (set 5)</li>
+<li>Fix <strong><code>preferences-system-time</code></strong> → <code>preferences-date-and-time</code> — <strong>done</strong> (set 6)</li>
+<li>Context menus + property-sheet host — <strong>done</strong> (right-click + Properties sheet; continue pass)</li>
+<li>Optional: fidelity spec under <code>mde/fidelity/specs/</code> — <strong>done</strong> (<code>mmc.toml</code>, unmeasured)</li>
+</ol>
+<hr>
+<h2 id="6-ten-polish-sets-2026-11-20">6. Ten polish sets (2026-11-20)</h2>
+<p>Implemented against this audit in <code>mde-mmc</code> (<code>chrome.rs</code> + <code>main.rs</code> rewrite). Gate: <code>cargo test -p mde-mmc</code> green.</p>
+<table>
+<thead>
+<tr>
+<th>Set</th>
+<th>Focus</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Render Mackes icons (tree, results, toolbar, actions)</td>
+<td><code>chrome::icon_face</code> → <code>mde_theme::icons::{chrome_icon,icon_file}</code>; iced <code>image</code> feature</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Columned results (headers + cells, Selawik body)</td>
+<td><code>view_results</code> header row + per-column cells; no pipe/<code>MONOSPACE</code> list rows</td>
+</tr>
+<tr>
+<td>3</td>
+<td>File / Action / View / Help + icon toolbar</td>
+<td><code>MenuId</code> dropdowns; <code>ToolKind</code> icon buttons</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Dynamic title <code>{console} - [{node}]</code></td>
+<td><code>iced::application(Mmc::window_title, …)</code></td>
+</tr>
+<tr>
+<td>5</td>
+<td>Soft accent wash selection + tokens</td>
+<td><code>select_row_style</code> 18% accent; <code>space::grid</code>, <code>CONTROL_RADIUS</code>, 6px panes, <code>#f3f3f3</code> canvas</td>
+</tr>
+<tr>
+<td>6</td>
+<td>Time &amp; Sync icon name</td>
+<td><code>preferences-date-and-time</code> in <code>time_sync.rs</code> + <code>all_meta</code></td>
+</tr>
+<tr>
+<td>7</td>
+<td>Action link-rows + status bar</td>
+<td>Icon+label action rows; status shows node | selection | message</td>
+</tr>
+<tr>
+<td>8</td>
+<td>Modal confirm / Add-Remove cards</td>
+<td><code>stack!</code> dim overlay + <code>FLYOUT_RADIUS</code> cards (Esc dismisses)</td>
+</tr>
+<tr>
+<td>9</td>
+<td>Tree icons + expand/collapse</td>
+<td>Chevron + <code>collapsed</code> set; <code>flatten_visible</code></td>
+</tr>
+<tr>
+<td>10</td>
+<td>Results banner + this evidence table</td>
+<td>Node icon/title/description banner; preview block under rows</td>
+</tr>
+</tbody>
+</table>
+<h3 id="residual-follow-up-2026-11-20-continue">Residual follow-up (2026-11-20 continue)</h3>
+<table>
+<thead>
+<tr>
+<th>Item</th>
+<th>Status</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Right-click context menus</td>
+<td><strong>done</strong></td>
+<td><code>mouse_area(...).on_right_press(OpenContext)</code> on tree + results; Action menu also lists actions</td>
+</tr>
+<tr>
+<td>Property-sheet host</td>
+<td><strong>done</strong></td>
+<td><code>view_properties_card</code> (Alt+Enter / toolbar / context); key-value + selection cells</td>
+</tr>
+<tr>
+<td>Resizable paned splitters</td>
+<td><strong>done</strong></td>
+<td>6px drag hit-targets; <code>tree_w</code> / <code>actions_w</code> clamped</td>
+</tr>
+<tr>
+<td>Window/app icon from snap-in</td>
+<td><strong>done</strong></td>
+<td><code>resolve_window_icon</code> → <code>window::Settings.icon</code> at launch</td>
+</tr>
+<tr>
+<td><code>mde/fidelity/specs/mmc.toml</code></td>
+<td><strong>done</strong></td>
+<td>unmeasured scaffold with default metrics</td>
+</tr>
+<tr>
+<td>Live screenshot / dark-mode pixel review</td>
+<td>open</td>
+<td>needs human capture + measure</td>
+</tr>
+</tbody>
+</table>
+<h3 id="continue-pass-2-2026-11-20">Continue pass 2 (2026-11-20)</h3>
+<table>
+<thead>
+<tr>
+<th>Item</th>
+<th>Status</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Dark / HC chrome</td>
+<td><strong>done</strong></td>
+<td>HC solid selection + 2px border; dark accent wash 28%; dark dim 0.55; <code>#2c2c2c</code> panes; dark Mackes icons via <code>icon_for</code></td>
+</tr>
+<tr>
+<td>Add/Remove dual-list</td>
+<td><strong>done</strong></td>
+<td>Available | console lists; click to move</td>
+</tr>
+<tr>
+<td>Distinct snap-in icons</td>
+<td><strong>done</strong></td>
+<td>Device=<code>video-display</code>, Events=<code>document-open-recent</code>, Firewall=<code>preferences-system-network</code>, Virt=<code>virtual-machine</code>, Certs=<code>application-certificate</code>, Logging=<code>accessories-text-editor</code></td>
+</tr>
+<tr>
+<td>Context dismiss outside click</td>
+<td><strong>done</strong></td>
+<td><code>overlay_corner</code> full-window <code>CloseMenus</code> hit target under the menu card</td>
+</tr>
+</tbody>
+</table>
+<h3 id="continue-pass-3-2026-11-20">Continue pass 3 (2026-11-20)</h3>
+<table>
+<thead>
+<tr>
+<th>Item</th>
+<th>Status</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Menubar outside-click dismiss</td>
+<td><strong>done</strong></td>
+<td>Dropdown stacked above full-window <code>CloseMenus</code> hit target</td>
+</tr>
+<tr>
+<td>File › New / Open…</td>
+<td><strong>done</strong></td>
+<td><code>NewConsole</code>, <code>view_open_card</code> + <code>console::list_saved</code>; Ctrl+N / Ctrl+O</td>
+</tr>
+<tr>
+<td>Column header sort</td>
+<td><strong>done</strong></td>
+<td><code>SortColumn</code> toggles ▲/▼; sorts <code>results.rows</code> by cell</td>
+</tr>
+<tr>
+<td>Empty results state</td>
+<td><strong>done</strong></td>
+<td>Banner + muted copy when no rows/detail</td>
+</tr>
+</tbody>
+</table>
+<h3 id="continue-pass-4-2026-11-20-icon-contrast-chrome">Continue pass 4 (2026-11-20) — icon contrast + chrome</h3>
+<p>Re-audit found pass 2’s “dark Mackes icons via <code>icon_for</code>” <strong>inverted</strong> vs Mackes theme semantics:</p>
+<table>
+<thead>
+<tr>
+<th>Theme</th>
+<th>Glyphs</th>
+<th>Correct canvas</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Mackes-Carbon-Light</code></td>
+<td><code>#f4f4f4</code> fills</td>
+<td><strong>Dark / HC black UI</strong></td>
+</tr>
+<tr>
+<td><code>Mackes-Carbon</code></td>
+<td><code>currentColor</code> → dark pixels</td>
+<td><strong>Light / HC white UI</strong></td>
+</tr>
+</tbody>
+</table>
+<p>Prior <code>icon_face_themed</code> passed <code>icon_file(..., true)</code> on dark UI → preferred <strong>Mackes-Carbon</strong> (dark glyphs on dark canvas). Light UI used <code>chrome_icon</code> → <strong>Light</strong> glyphs on light canvas. Both were low-contrast.</p>
+<table>
+<thead>
+<tr>
+<th>Item</th>
+<th>Status</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Light icons in dark mode</td>
+<td><strong>done</strong></td>
+<td><code>mde_theme::icons::for_ui(..., dark_ui=true)</code> → Mackes-Carbon-Light; <code>chrome::icon_for</code> uses <code>palette.dark</code> (incl. HC)</td>
+</tr>
+<tr>
+<td>Dark icons in light mode</td>
+<td><strong>done</strong></td>
+<td><code>for_ui(..., false)</code> → Mackes-Carbon first</td>
+</tr>
+<tr>
+<td>Theme-order unit tests</td>
+<td><strong>done</strong></td>
+<td><code>mde-theme</code> <code>--features icons</code>: <code>dark_ui_uses_light_glyphs</code>, <code>light_ui_prefers_dark_glyphs</code>, <code>for_ui_theme_order_matches_canvas</code></td>
+</tr>
+<tr>
+<td>Menubar / toolbar / status hairlines</td>
+<td><strong>done</strong></td>
+<td><code>chrome::chrome_rule</code> between chrome bands</td>
+</tr>
+<tr>
+<td>Visible paned grips</td>
+<td><strong>done</strong></td>
+<td>Splitter alpha 0.14 (HC solid)</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="evidence-index">Evidence index</h2>
+<table>
+<thead>
+<tr>
+<th>Claim</th>
+<th>Where verified</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Icons <strong>rendered</strong> in iced view</td>
+<td><code>chrome.rs</code> <code>icon_face</code> / <code>icon_for</code>; call sites in <code>main.rs</code> tree/results/toolbar/actions</td>
+</tr>
+<tr>
+<td>Dark UI uses <strong>light</strong> glyphs</td>
+<td><code>icons::for_ui</code> + <code>locate(..., false)</code> → <code>Mackes-Carbon-Light</code>; SVG <code>#f4f4f4</code>; evidence luminance ≈244 (<code>fidelity/evidence/mmc/icon-contrast.md</code>)</td>
+</tr>
+<tr>
+<td>Light UI uses <strong>dark</strong> glyphs</td>
+<td><code>icons::for_ui</code> + <code>locate(..., true)</code> → <code>Mackes-Carbon</code>; SVG <code>currentColor</code>; evidence luminance ≈0</td>
+</tr>
+<tr>
+<td>iced <code>image</code> feature</td>
+<td><code>mde-mmc/Cargo.toml</code></td>
+</tr>
+<tr>
+<td>Soft selection (not solid primary)</td>
+<td><code>select_row_style</code></td>
+</tr>
+<tr>
+<td>Menubar + icon toolbar</td>
+<td><code>view_menubar</code> / <code>view_toolbar</code></td>
+</tr>
+<tr>
+<td>Dynamic title</td>
+<td><code>Mmc::window_title</code></td>
+</tr>
+<tr>
+<td>Time icon fixed</td>
+<td>no <code>preferences-system-time</code> under <code>mde-mmc/src</code></td>
+</tr>
+<tr>
+<td>Tests</td>
+<td><code>cargo test -p mde-mmc</code> — 5 passed; <code>cargo test -p mde-theme --features icons</code> — 15 passed</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="audit-status">Audit status</h2>
+<p><strong>Initial audit:</strong> complete (look / feel / layout / icons).<br>
+<strong>Ten polish sets:</strong> complete.<br>
+<strong>Residual continue pass:</strong> context menus, property sheets, splitters, window icon, fidelity spec scaffold — complete.<br>
+<strong>Continue pass 2:</strong> dark/HC chrome, dual-list Add/Remove, distinct icons, context dismiss — complete (icon theme order corrected in pass 4).<br>
+<strong>Continue pass 3:</strong> menubar outside dismiss; File › New / Open… (path + saved list); column header sort; empty results state; Ctrl+N/O — complete.<br>
+<strong>Continue pass 4:</strong> light icons in dark mode + dark icons in light mode; chrome hairlines; visible splitters; theme unit tests — complete.<br>
+<strong>Continue pass 5 (info architecture):</strong> summary chips, property blocks, gauge charts, weighted tables, status-colored cells — complete (see below).<br>
+<strong>Still open:</strong> interactive screenshot / SSIM measure against <code>mde/fidelity/specs/mmc.toml</code> (human capture; automated grim attempted when seat allows).</p>
+<hr>
+<h2 id="continue-pass-5-2026-11-20-information-division-tables-charts">Continue pass 5 (2026-11-20) — information division / tables / charts</h2>
+<p>Goal: clearer Win11-friendly hierarchy without dumping raw text; tables where denser; gauges for live metrics.</p>
+<table>
+<thead>
+<tr>
+<th>Item</th>
+<th>Status</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Results model: <code>summaries</code>, <code>gauges</code>, <code>properties</code>, <code>column_weights</code></td>
+<td><strong>done</strong></td>
+<td><code>model.rs</code></td>
+</tr>
+<tr>
+<td>Summary KPI chips under banner</td>
+<td><strong>done</strong></td>
+<td><code>chrome::summary_chip</code>; rendered in <code>view_results</code></td>
+</tr>
+<tr>
+<td>Property sheet blocks (key/value)</td>
+<td><strong>done</strong></td>
+<td><code>chrome::property_block</code>; Firewall / Time / SELinux mode</td>
+</tr>
+<tr>
+<td>Horizontal gauge bars (charts)</td>
+<td><strong>done</strong></td>
+<td><code>chrome::gauge_row</code>; PerfMon + Disk root FS</td>
+</tr>
+<tr>
+<td>Weighted column tables + header hairline</td>
+<td><strong>done</strong></td>
+<td><code>chrome::col_length</code>; Services/Events/Disks/…</td>
+</tr>
+<tr>
+<td>Status / Level cell tinting</td>
+<td><strong>done</strong></td>
+<td><code>chrome::cell_color</code> / <code>tone_from_status</code></td>
+</tr>
+<tr>
+<td>PerfMon: chips + gauges + counter table</td>
+<td><strong>done</strong></td>
+<td><code>snapin/perfmon.rs</code></td>
+</tr>
+<tr>
+<td>Services: Running/Stopped/Failed chips</td>
+<td><strong>done</strong></td>
+<td><code>snapin/services.rs</code></td>
+</tr>
+<tr>
+<td>Events: Level | Time | Source | Message</td>
+<td><strong>done</strong></td>
+<td><code>snapin/events.rs</code></td>
+</tr>
+<tr>
+<td>Disks: root gauge; LVM/remote/LUKS tables</td>
+<td><strong>done</strong></td>
+<td><code>snapin/disks.rs</code></td>
+</tr>
+<tr>
+<td>Firewall / Time / SELinux / Network structured</td>
+<td><strong>done</strong></td>
+<td>respective snap-ins</td>
+</tr>
+<tr>
+<td>Tests</td>
+<td><strong>done</strong></td>
+<td><code>cargo test -p mde-mmc</code> — 5 passed</td>
+</tr>
+</tbody>
+</table>

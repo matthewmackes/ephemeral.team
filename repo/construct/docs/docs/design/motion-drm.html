@@ -1,0 +1,201 @@
+<h1 id="motion-drm-architecture-note">MOTION-DRM architecture note</h1>
+<p>Status: MOTION-DRM-0 through MOTION-DRM-6, plus the MOTION-DRM-4 Browser<br>
+control-state, anchored-popover, dialog/prompt, drawer-panel, page/body, and<br>
+drag-release settle slices, 2026-07-16. This note reconciles the operator's<br>
+questionnaire-complete motion direction in <code>docs/WORKLIST.md</code> with the current<br>
+egui/DRM code before invasive edits.</p>
+<p><strong>Current motion direction (2026-07-30):</strong> Apple-like expressive effects,<br>
+interruptible springs, spatial transitions, and polished feedback are the normal<br>
+product path. <code>Reduced</code> and <code>Disabled</code> modes remain implementation compatibility<br>
+paths, but reduced motion is not a core feature, design axis, or acceptance gate.</p>
+<h2 id="current-map">Current Map</h2>
+<p>The production shell is a single egui app on the DRM/KMS seat. The render loop is<br>
+<code>crates/shared/mde-egui/src/drm.rs::run_drm</code>: it pumps libinput, runs egui, reads<br>
+the root viewport <code>repaint_delay</code>, and sleeps until input, a repaint deadline, or<br>
+a periodic hardware task needs another frame. This is the right contract for<br>
+motion: animations must request frames only while active, then let the DRM loop<br>
+return to idle.</p>
+<p>Shared motion lives in <code>crates/shared/mde-egui/src/motion.rs</code>. It already has:</p>
+<ul>
+<li>Duration constants: <code>FAST = 0.08</code>, <code>BASE = 0.18</code>, <code>SLOW = 0.32</code>.</li>
+<li>Runtime modes: <code>MotionMode::{Normal, Reduced, Disabled}</code>. <code>Normal</code> is the<br>
+  product default; <code>Reduced</code>/<code>Disabled</code> and the older boolean setter remain<br>
+  compatibility paths rather than core design requirements.</li>
+<li>Named production presets: <code>Control</code>, <code>Panel</code>, <code>Popover</code>, <code>Dialog</code>, <code>Page</code>,<br>
+<code>Layout</code>, and <code>DragSettle</code>.</li>
+<li><code>MotionSpec</code>, <code>MotionEasing</code>, <code>Phase</code>, and <code>Animated&lt;T&gt;</code> carriers for scalar,<br>
+  2D, size, rect, opacity, scale, and color interpolation, including<br>
+  expressive spring/effect combinations.</li>
+<li><code>animate</code>, <code>animate_value</code>, and typed stable-ID drivers that request repaint<br>
+  while active and stop once settled.</li>
+<li><code>Spring::{SNAPPY,GENTLE}</code>, <code>spring_to</code>, rest detection, and frame-delta clamping.</li>
+<li>Status fade/pulse helpers, alarm blinking, inertial decay, rubber-band bounds,<br>
+  and micro-interaction factors for hover, press, focus, and toggle states.</li>
+</ul>
+<p>Live consumers already include the bottom taskbar reveal/status panel, Start<br>
+menu, lock curtain, on-screen keyboard, toast/OSD, shared menubar, Files hover<br>
+rows, Music hover cards, Explorer hover affordances, Browser reduced-motion<br>
+loading globe handling, Browser chrome control-state state layers, Browser<br>
+site-info anchored popover entry motion, Browser prompt-bar dialog entry motion,<br>
+Browser secondary drawer-stack panel reveal motion, Browser active-body page<br>
+cross-fade motion, Browser tab drag-release settle motion, Explorer hero paging,<br>
+boot splash progress easing, and System's persisted normal/reduced/disabled<br>
+motion mode.</p>
+<h2 id="gaps">Gaps</h2>
+<p>The current module is useful but not yet the full MOTION-DRM system:</p>
+<ul>
+<li>Shell-local direct <code>egui::Context::animate_value_with_time</code> call sites have<br>
+  moved through shared motion presets; the only remaining direct scalar animator<br>
+  use is the central <code>Motion::animate_value</code> compatibility wrapper.</li>
+<li>MOTION-DRM-4 now has one representative for each required category: Browser<br>
+  chrome covers restrained control-state, anchored-popover, dialog/prompt,<br>
+  secondary drawer-stack panel, active-body page, and tab drag-release settle<br>
+  motion. Additional consumers can migrate opportunistically.</li>
+<li>MOTION-DRM-6 production gates now cover simultaneous preset carriers returning<br>
+  to DRM idle, common refresh intervals, long-pause clamping, and production<br>
+<code>mde-egui --features drm</code> tests. Exact performance/allocation improvements are<br>
+  not claimed without profiler measurements.</li>
+<li>Some legacy boolean motion call sites still collapse both reduced and disabled<br>
+  modes; representative integrations should prefer the typed preset API when they<br>
+  need reduced short fades rather than endpoint-only behavior.</li>
+<li>DRM repaint behavior is now covered by MOTION-DRM-3 tests that drive shared<br>
+  motion through a real <code>egui::Context</code>, inspect the root viewport repaint delay,<br>
+  and apply the same DRM wake policy used by <code>run_drm</code>.</li>
+</ul>
+<h2 id="design-target">Design Target</h2>
+<p>Extend <code>mde_egui::motion</code>; do not add a new animation crate. The shell already<br>
+depends on this crate everywhere, and the production loop already understands<br>
+egui repaint deadlines.</p>
+<p>Public shapes landed by MOTION-DRM-1/2:</p>
+<ul>
+<li><code>MotionMode</code>: <code>Normal</code>, <code>Reduced</code>, <code>Disabled</code>.</li>
+<li><code>MotionPreset</code>: <code>Control</code>, <code>Panel</code>, <code>Popover</code>, <code>Dialog</code>, <code>Page</code>, <code>Layout</code>,<br>
+<code>DragSettle</code>, plus status/alarm helpers that keep their existing semantics.</li>
+<li><code>MotionSpec</code>: duration/easing plus optional spring parameters and reduced-mode<br>
+  substitution.</li>
+<li><code>Phase</code>: <code>Hidden</code>, <code>Entering</code>, <code>Visible</code>, <code>Exiting</code>.</li>
+<li><code>AnimatedScalar</code> first, then <code>AnimatedVec2</code>, <code>AnimatedSize</code>, <code>AnimatedRect</code>,<br>
+<code>AnimatedColor</code>, <code>AnimatedOpacity</code>, and <code>AnimatedScale</code> as thin typed wrappers.</li>
+</ul>
+<p>The wrappers should own retargeting, completion detection, large-delta clamping,<br>
+and repaint requests. Call sites should provide a stable <code>egui::Id</code>, a target<br>
+value, and a preset; they should not manually manage normalized progress or<br>
+timestamps.</p>
+<h2 id="preset-table">Preset Table</h2>
+<table>
+<thead>
+<tr>
+<th>Preset</th>
+<th style="text-align: right;">Normal</th>
+<th style="text-align: right;">Reduced</th>
+<th style="text-align: right;">Disabled</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Control</code></td>
+<td style="text-align: right;">0.08-0.12 s smoothstep</td>
+<td style="text-align: right;">endpoint or &lt;=0.08 s fade</td>
+<td style="text-align: right;">endpoint</td>
+<td>Hover, focus, press, selected/toggle micro states. No overshoot.</td>
+</tr>
+<tr>
+<td><code>Panel</code></td>
+<td style="text-align: right;">0.16-0.20 s or <code>Spring::SNAPPY</code></td>
+<td style="text-align: right;">short fade/short travel</td>
+<td style="text-align: right;">endpoint</td>
+<td>Taskbar, drawers, sheets, Start-like panels.</td>
+</tr>
+<tr>
+<td><code>Popover</code></td>
+<td style="text-align: right;">0.12-0.16 s fade/scale from anchor</td>
+<td style="text-align: right;">fade only</td>
+<td style="text-align: right;">endpoint</td>
+<td>Context menus, anchored browser/site popups.</td>
+</tr>
+<tr>
+<td><code>Dialog</code></td>
+<td style="text-align: right;">0.16-0.20 s fade + 0.96-0.98 scale</td>
+<td style="text-align: right;">fade only</td>
+<td style="text-align: right;">endpoint</td>
+<td>Modal blocking starts on entry and releases after exit.</td>
+</tr>
+<tr>
+<td><code>Page</code></td>
+<td style="text-align: right;">0.18-0.26 s directional/cross-fade</td>
+<td style="text-align: right;">cross-fade</td>
+<td style="text-align: right;">endpoint</td>
+<td>Workspace/page switches; direction follows history when known.</td>
+</tr>
+<tr>
+<td><code>Layout</code></td>
+<td style="text-align: right;">0.14-0.22 s near-critical</td>
+<td style="text-align: right;">shortened movement</td>
+<td style="text-align: right;">endpoint</td>
+<td>List/card insert, remove, expand, collapse, and selection rails.</td>
+</tr>
+<tr>
+<td><code>DragSettle</code></td>
+<td style="text-align: right;">0.18-0.30 s spring</td>
+<td style="text-align: right;">snap or short settle</td>
+<td style="text-align: right;">endpoint</td>
+<td>Release/snap/cancel only; direct manipulation tracks input immediately.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="drm-repaint-contract">DRM Repaint Contract</h2>
+<p><code>Motion::animate</code> and egui's own animated values already schedule repaint while<br>
+traveling. <code>Motion::spring_to</code> explicitly calls <code>ctx.request_repaint()</code> until the<br>
+spring reaches rest. The DRM loop already converts egui's <code>repaint_delay</code> into<br>
+<code>next_repaint_at</code> and blocks indefinitely when egui reports idle.</p>
+<p>MOTION-DRM-3 preserves that contract:</p>
+<ul>
+<li>Active animation means a finite repaint deadline or immediate repaint.</li>
+<li>Settled animation means no continuous repaint.</li>
+<li>Large frame gaps after suspend/VT switch are clamped before integration.</li>
+<li>Inputs still force a frame immediately.</li>
+<li>Page flips and GBM buffer reuse stay under the existing <code>run_drm</code> lifecycle.</li>
+</ul>
+<p>MOTION-DRM-6 adds the production gate:</p>
+<ul>
+<li>Simultaneous <code>Control</code>, <code>Panel</code>, <code>Popover</code>, <code>Dialog</code>, <code>Page</code>, <code>Layout</code>, and<br>
+<code>DragSettle</code> carriers request repaint while active, settle, and then report the<br>
+  root viewport idle sentinel so the DRM loop blocks indefinitely again.</li>
+<li>Common refresh intervals from 240 Hz down to 24 Hz stay finite, bounded, and<br>
+  within clamped frame deltas.</li>
+<li>Explorer and splash no longer bypass the shared preset/mode path for scalar<br>
+  page/progress motion.</li>
+<li>The <code>mde-egui --features drm</code> test suite passes on the farm; the shell's DRM<br>
+  feature also compiles through the focused splash lane.</li>
+<li>Source inspection found no new per-frame unbounded collections in the central<br>
+  typed motion driver; egui temp memory remains the storage mechanism per stable<br>
+  id. No exact allocation/performance claim is made without a profiler run.</li>
+</ul>
+<h2 id="next-slices">Next Slices</h2>
+<ol>
+<li>MOTION-DRM-1: done; named presets, mode/config, lifecycle, and typed animated<br>
+   values landed while preserving existing <code>Motion::animate</code> compatibility.</li>
+<li>MOTION-DRM-2: done; deterministic tests cover endpoints, clamping, retargeting,<br>
+   reduced/disabled modes, spring convergence, and no NaN/inf.</li>
+<li>MOTION-DRM-3: done; DRM wake/repaint tests now cover active-vs-settled<br>
+   animation deadlines and delayed-frame clamping before broad component integration.</li>
+<li>MOTION-DRM-4: done; Browser chrome control-state layers now use<br>
+<code>MotionPreset::Control</code> for toolbar icon buttons, tab pills, and Options rows,<br>
+   and the Browser site-info popup now uses <code>MotionPreset::Popover</code> with reduced<br>
+   fade-only and disabled endpoint behavior. Browser passkey, permission,<br>
+   before-unload, and password-save prompt bars now use <code>MotionPreset::Dialog</code><br>
+   with reduced fade-only and disabled endpoint behavior. The Browser secondary<br>
+   drawer stack now uses <code>MotionPreset::Panel</code> for reveal motion with reduced<br>
+   short-travel/fade and disabled endpoint behavior. The Browser active body now<br>
+   uses <code>MotionPreset::Page</code> for route/tab/internal-page cross-fade with disabled<br>
+   endpoint behavior. Browser tab drag-release reorder now uses<br>
+<code>MotionPreset::DragSettle</code> with tab-ID-keyed repaint state, a painter-only<br>
+   settle outline, and disabled endpoint-idle behavior.</li>
+<li>MOTION-DRM-5: done; System appearance settings persist and apply<br>
+   normal/reduced/disabled motion mode, while legacy <code>reduce_motion</code> JSON migrates<br>
+   to <code>Reduced</code>.</li>
+<li>MOTION-DRM-6: done; production/performance gates cover direct-call migration,<br>
+   simultaneous preset idle shutdown, common refresh intervals, clamped long<br>
+   frame gaps, input-triggered render policy, and farm <code>--features drm</code> success.</li>
+</ol>

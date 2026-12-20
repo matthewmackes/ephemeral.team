@@ -1,0 +1,216 @@
+<h1 id="t2484-ship-loop-19-cluster-midi-peer-wiring-plan-iter-181">T2484 SHIP loop 19 — cluster MIDI peer wiring plan (iter 181)</h1>
+<p><strong>Date:</strong> 2026-05-02 (iter 181, SHIP loop 19 start; first non-T2483 loop).<br>
+<strong>Goal:</strong> Wire the iter-177 <code>usePeerMatrix</code> scaffold to a real backend that aggregates MIDI binding counts across cluster peers. Loop 19 is <strong>T2484-1 + T2484-2</strong> (the per-peer matrix endpoint + frontend hook flip). Loop 20 is <strong>T2484-3 + T2484-4</strong> (peer health surface integration + tests).</p>
+<p><strong>Epic ID:</strong> <strong>T2484</strong> — Cluster MIDI peer surface (the real backend behind T2483-9's scaffold).<br>
+<strong>Why:</strong> T2483-9 shipped a placeholder hook (<code>usePeerMatrix → {}</code>) so the routing matrix's <code>+N</code> purple badge UI was ready but stayed hidden. T2484 wires it to live cluster data so cluster operators see actual peer counts.</p>
+<hr>
+<h2 id="1-existing-infrastructure-iter-181-audit">1. Existing infrastructure (iter 181 audit)</h2>
+<h3 id="backend">Backend</h3>
+<ul>
+<li><code>app/services/node_discovery_service.py</code> — <code>NodeDiscoveryService</code> exposes <code>get_topology()</code> (local + peers), <code>resolve_known_node(node_id)</code> returning <code>KnownNodeEndpoint(host, hostname, api_url)</code>.</li>
+<li><code>app/middleware/cluster_proxy.py</code> — <code>ClusterProxyMiddleware</code> proxies any <code>?node_id=X</code> request to that peer's <code>api_url</code>. EXCLUDES <code>/api/cluster/*</code>.</li>
+<li><code>app/services/midi/routes.py:get_bindings_matrix</code> (iter 162) — returns local-node <code>BindingsMatrixResponse</code>.</li>
+<li><code>httpx</code> is the existing async HTTP client (used in <code>node_discovery_service.py</code>).</li>
+</ul>
+<h3 id="frontend">Frontend</h3>
+<ul>
+<li><code>useRoutingMatrix.ts</code> (iter 164) — single query against <code>/api/midi/bindings/matrix</code>, returns local-only <code>RoutingMatrix</code>.</li>
+<li><code>usePeerMatrix.ts</code> (iter 177) — placeholder hook returning <code>{ peers: {}, totalPeerBindings: 0, hasPeerData: false }</code>.</li>
+<li><code>MidiServicesRoutingPage</code> (iter 118 + iter 177) — renders <code>+N</code> purple Tag badge when <code>peerMatrix.peers[src]?.[cons] &gt; 0</code>.</li>
+</ul>
+<p>The frontend is fully prepared. The work is backend route + thin frontend swap.</p>
+<hr>
+<h2 id="2-loop-19-scope-iters-181-190-t2484-1-t2484-2">2. Loop 19 scope (iters 181-190) — T2484-1 + T2484-2</h2>
+<table>
+<thead>
+<tr>
+<th>Iter</th>
+<th>Sub-phase</th>
+<th>Goal</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>181</td>
+<td>(this doc)</td>
+<td>Audit + plan</td>
+</tr>
+<tr>
+<td>182</td>
+<td>Backend cluster matrix route</td>
+<td>New <code>GET /api/midi/cluster/bindings/matrix</code> — fan out to each known peer's <code>/api/midi/bindings/matrix</code>; collect into <code>{ local, peers: {node_id: BindingsMatrixResponse}, errors: {node_id: string} }</code> shape.</td>
+</tr>
+<tr>
+<td>183</td>
+<td>Backend pytest</td>
+<td>Cases: empty cluster (no peers), one healthy peer, one unreachable peer (timeout), peer returns malformed payload. Mock <code>NodeDiscoveryService</code> + httpx.</td>
+</tr>
+<tr>
+<td>184</td>
+<td>Frontend client + types</td>
+<td><code>midiBindingsApi.clusterMatrix()</code> + <code>ClusterBindingsMatrixResponse</code> type.</td>
+</tr>
+<tr>
+<td>185</td>
+<td>Frontend hook flip</td>
+<td><code>usePeerMatrix</code> calls the new endpoint via TanStack Query; aggregates per-cell sums across all peers (NOT including local — local is already covered by <code>useRoutingMatrix</code>). 5s <code>refetchInterval</code> to match the rest of midi-services.</td>
+</tr>
+<tr>
+<td>186</td>
+<td>Frontend hook tests</td>
+<td>Update <code>usePeerMatrix.test.tsx</code>: mock fetch returning the new payload; assert peer aggregation correctness.</td>
+</tr>
+<tr>
+<td>187</td>
+<td>RoutingPage integration test</td>
+<td>Existing iter-178 RoutingPage tests assert peer-badge rendering — they should keep passing without changes since <code>usePeerMatrix</code> is mocked there. Add one new case: hook reports <code>hasPeerData=true</code>, badge appears for the right cells.</td>
+</tr>
+<tr>
+<td>188</td>
+<td>Worklist entry</td>
+<td>Open T2484 entry in <code>PROJECT_WORKLIST.md</code> with the 4 sub-items + this loop's status.</td>
+</tr>
+<tr>
+<td>189</td>
+<td>Verification</td>
+<td>Build + jest + pytest sweep + bundle hash check.</td>
+</tr>
+<tr>
+<td>190</td>
+<td>Roll-up</td>
+<td>SHIP loop 19 closing log + recommendation for loop 20.</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="3-loop-20-scope-iters-191-200-t2484-3-t2484-4">3. Loop 20 scope (iters 191-200) — T2484-3 + T2484-4</h2>
+<p>Locked at iter 181 to avoid plan-drift mid-loop:</p>
+<table>
+<thead>
+<tr>
+<th>Iter</th>
+<th>Sub-phase</th>
+<th>Goal</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>191</td>
+<td>T2484-3 plan + audit</td>
+<td>Per-cell peer drill-down: clicking a peer-badged cell opens a small drawer listing which peer node has which count.</td>
+</tr>
+<tr>
+<td>192</td>
+<td>T2484-3 hook + drawer</td>
+<td>New <code>PeerCellDrillDownDrawer.tsx</code>. Uses node-display utilities from <code>web/src/app/utils/nodeDisplay.ts</code>.</td>
+</tr>
+<tr>
+<td>193</td>
+<td>T2484-3 RoutingPage wiring</td>
+<td>Click-handler on peer badge opens drawer; cell click still navigates to filtered Bindings page.</td>
+</tr>
+<tr>
+<td>194</td>
+<td>T2484-3 tests</td>
+<td>Drawer renders peer rows; clicking outside closes.</td>
+</tr>
+<tr>
+<td>195</td>
+<td>T2484-4 — backend peer-health field</td>
+<td>Extend the iter-182 cluster matrix response with per-peer <code>health: 'ok' | 'warn' | 'unreachable'</code> from <code>NodeHealthService</code>.</td>
+</tr>
+<tr>
+<td>196</td>
+<td>T2484-4 backend tests</td>
+<td>Pytest: peer with health='warn' surfaces in payload; unreachable peer surfaces as 'unreachable'.</td>
+</tr>
+<tr>
+<td>197</td>
+<td>T2484-4 frontend health visualization</td>
+<td>Drawer rows show health Tag (green/amber/red) per peer.</td>
+</tr>
+<tr>
+<td>198</td>
+<td>T2484-4 tests</td>
+<td>Drawer health-tag tone reflects health value.</td>
+</tr>
+<tr>
+<td>199</td>
+<td>Verification + worklist update</td>
+<td>Same gate pattern as iter 189; mark T2484 4-of-4 sub-items DONE.</td>
+</tr>
+<tr>
+<td>200</td>
+<td>Roll-up + <strong>T2484 EPIC DONE</strong></td>
+<td>SHIP loop 20 closing log.</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="4-key-design-decisions-locked-for-both-loops">4. Key design decisions (locked for both loops)</h2>
+<h3 id="d1-new-apimidiclusterbindingsmatrix-route-not-proxy-each-peer-client-side">D1: New <code>/api/midi/cluster/bindings/matrix</code> route, NOT proxy each peer client-side</h3>
+<p>Per CLAUDE.md "investigate before adding state": the backend already has <code>NodeDiscoveryService</code> + httpx; doing the fan-out server-side keeps the frontend thin AND lets future loops add caching at one layer.</p>
+<h3 id="d2-cluster-matrix-excludes-the-local-node">D2: Cluster matrix excludes the local node</h3>
+<p><code>useRoutingMatrix</code> already covers local. The peer overlay's job is to show "what's ELSE on the cluster" — including local would double-count. The iter-185 hook subtracts/skips the local entry.</p>
+<h3 id="d3-peer-fan-out-is-bounded-tolerant">D3: Peer fan-out is bounded + tolerant</h3>
+<ul>
+<li><code>httpx</code> calls with 2s timeout per peer (matches <code>NodeDiscoveryService.REMOTE_TIMEOUT_S</code>).</li>
+<li>Failed peers populate the <code>errors</code> map but don't fail the whole request.</li>
+<li>Empty peers → empty matrix → frontend renders no badge (correct; same as today).</li>
+</ul>
+<h3 id="d4-t2484-3-drawer-is-read-only">D4: T2484-3 drawer is read-only</h3>
+<p>Per the iter-118 D5 (matrix cells are click-throughs, not inline editors): the per-peer drill-down shows "peer X has 5 bindings here" + a link to that peer's bindings page (via the existing <code>?node_id=X</code> proxy URL pattern). No mutation surface in the drawer.</p>
+<h3 id="d5-t2484-4-reuses-existing-nodehealthservice">D5: T2484-4 reuses existing <code>NodeHealthService</code></h3>
+<p>No new backend service. The route handler reads health for each peer in the same loop body that fetches its matrix.</p>
+<h3 id="d6-carbon-only-dual-push-every-commit-continued">D6: Carbon-only + dual-push every commit (continued)</h3>
+<h3 id="d7-two-loop-scope-is-firm">D7: Two-loop scope is FIRM</h3>
+<p>Loop 19 ships T2484-1 + T2484-2; loop 20 ships T2484-3 + T2484-4. T2484 closes at iter 200.</p>
+<hr>
+<h2 id="5-risks-mitigations">5. Risks + mitigations</h2>
+<table>
+<thead>
+<tr>
+<th>Risk</th>
+<th>Likelihood</th>
+<th>Mitigation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Peer fan-out is slow under high cluster cardinality (e.g. 16 nodes)</td>
+<td>medium</td>
+<td>iter 182 issues all peer requests concurrently via <code>asyncio.gather</code>; total wall-clock = max peer latency, not sum. With 2s timeout per peer, worst-case wall-clock is 2s.</td>
+</tr>
+<tr>
+<td><code>ClusterProxyMiddleware</code> accidentally catches the new route</td>
+<td>low</td>
+<td>The middleware excludes <code>/api/cluster/*</code>; the new route lives at <code>/api/midi/cluster/bindings/matrix</code> — outside that prefix (the middleware only matches <code>?node_id=X</code> query param anyway). Confirm in iter 182.</td>
+</tr>
+<tr>
+<td><code>node_discovery_service</code> is a Singleton; tests can't easily mock it</td>
+<td>medium</td>
+<td>Iter 183 mocks via <code>monkeypatch</code> on the module attribute (existing pattern in <code>tests/test_node_discovery*.py</code>).</td>
+</tr>
+<tr>
+<td>The aggregated payload is large with many peers + many cells</td>
+<td>low</td>
+<td>Each cell is <code>{count, enabled_count}</code> ≈ 2 ints. 12 sources × 10 consumers × N peers = 120N cells. At 16 peers, ≈ 1920 small JSON objects = trivial.</td>
+</tr>
+<tr>
+<td>iter-177 hook signature change breaks iter-178 mocks</td>
+<td>medium</td>
+<td>iter 186 explicitly updates the existing <code>usePeerMatrix.test.tsx</code> mocks; iter 187 confirms RoutingPage tests stay green.</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="6-cross-references">6. Cross-references</h2>
+<ul>
+<li>T2483-9 scaffold (the surface this epic populates): <code>web/src/app/pages/midi-services/usePeerMatrix.ts</code> + iter 177-178 commits</li>
+<li>iter-162 backend matrix route: <code>app/services/midi/routes.py</code></li>
+<li>iter-164 frontend matrix hook: <code>web/src/app/pages/midi-services/useRoutingMatrix.ts</code></li>
+<li>node discovery infrastructure: <code>app/services/node_discovery_service.py</code></li>
+<li>cluster proxy middleware: <code>app/middleware/cluster_proxy.py</code></li>
+<li>node display utilities (T2484-3 will use): <code>web/src/app/utils/nodeDisplay.ts</code></li>
+<li>standing UI standard: <code>docs/design/CARBON_CONFORMANCE_STANDARD.md</code></li>
+</ul>

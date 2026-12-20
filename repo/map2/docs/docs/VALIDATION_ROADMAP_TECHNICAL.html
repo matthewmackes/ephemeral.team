@@ -1,0 +1,658 @@
+<h1 id="tier-a-validation-roadmap-actionable-technical-details">Tier A Validation Roadmap – Actionable Technical Details</h1>
+<h2 id="map2-audio-platform-path-from-tier-b-to-professional-grade">MAP2 Audio Platform: Path from Tier B+ to Professional Grade</h2>
+<hr>
+<h2 id="part-a-immediate-fixes-do-this-week">PART A: IMMEDIATE FIXES (Do This Week)</h2>
+<h3 id="fix-1-convolutionprocessor-build-error">Fix #1: ConvolutionProcessor Build Error</h3>
+<p><strong>File:</strong> <code>juce-engine/Source/ConvolutionProcessor.cpp</code><br>
+<strong>Lines:</strong> 33, 242<br>
+<strong>Problem:</strong> <code>juce::dsp::Convolution</code> does not support assignment (operator= is deleted)</p>
+<p><strong>Current Code (BROKEN):</strong></p>
+<pre><code class="language-cpp">// Line 33 in prepare():
+convolution_ = juce::dsp::Convolution(getModeLatency());
+// ^ ERROR: use of deleted function 'operator='
+</code></pre>
+<p><strong>Fixed Code:</strong></p>
+<pre><code class="language-cpp">// In ConvolutionProcessor.h, change member variable:
+// FROM:
+// juce::dsp::Convolution convolution_;
+// TO:
+std::unique_ptr&lt;juce::dsp::Convolution&gt; convolution_;
+
+// In ConvolutionProcessor.cpp, in prepare():
+{
+    auto newConvolution = std::make_unique&lt;juce::dsp::Convolution&gt;(getModeLatency());
+    juce::dsp::ProcessSpec spec;
+    spec.sampleRate = sampleRate;
+    spec.maximumBlockSize = static_cast&lt;juce::uint32&gt;(samplesPerBlock);
+    spec.numChannels = static_cast&lt;juce::uint32&gt;(numChannels);
+    newConvolution-&gt;prepare(spec);
+    convolution_ = std::move(newConvolution);  // Move, not assign
+}
+
+// Same fix for setMode() at line ~242:
+{
+    auto newConvolution = std::make_unique&lt;juce::dsp::Convolution&gt;(getModeLatency());
+    newConvolution-&gt;prepare(spec);
+    // Reload IR if needed...
+    convolution_ = std::move(newConvolution);
+}
+</code></pre>
+<p><strong>Validation:</strong></p>
+<pre><code class="language-bash">cd /home/mm/map2-audio/build
+ninja 2&gt;&amp;1 | grep -E &quot;error:|✓ built&quot;
+# Expected: &quot;✓ built in X seconds&quot; with NO errors
+</code></pre>
+<hr>
+<h3 id="fix-2-implement-xrun-detection-in-audio-callback">Fix #2: Implement Xrun Detection in Audio Callback</h3>
+<p><strong>File:</strong> <code>juce-engine/Source/JuceAudioIO.cpp</code><br>
+<strong>Method:</strong> <code>audioDeviceIOCallback()</code></p>
+<p><strong>Add to class declaration (JuceAudioIO.h):</strong></p>
+<pre><code class="language-cpp">private:
+    std::atomic&lt;int&gt; xrunCount_{0};
+    std::atomic&lt;bool&gt; lastCallbackSucceeded_{true};
+    std::chrono::steady_clock::time_point lastCallbackTime_;
+</code></pre>
+<p><strong>Add to audioDeviceIOCallback():</strong></p>
+<pre><code class="language-cpp">void JuceAudioIO::audioDeviceIOCallback(const float* const* inputChannelData,
+                                        int numInputChannels,
+                                        float* const* outputChannelData,
+                                        int numOutputChannels,
+                                        int numSamples) {
+    auto now = std::chrono::steady_clock::now();
+
+    // Detect if callback took too long (xrun detection)
+    if (lastCallbackSucceeded_.load()) {
+        auto elapsed = std::chrono::duration_cast&lt;std::chrono::microseconds&gt;(
+            now - lastCallbackTime_).count();
+
+        // Expected: ~1333 µs @ 48 kHz, 64 samples
+        // Alarm if &gt; 2× expected
+        if (elapsed &gt; 3000) {  // 3 ms is 2.25× expected
+            ++xrunCount_;
+            logger.warn(&quot;Xrun detected: callback took {} µs&quot;, elapsed);
+            // Signal UI (via atomic flag or thread-safe queue)
+            notifyXrunToUI();
+        }
+    }
+
+    lastCallbackTime_ = now;
+    lastCallbackSucceeded_.store(true);
+
+    // Process audio normally
+    if (processCallback_) {
+        try {
+            processCallback_(inputChannelData, numInputChannels,
+                            outputChannelData, numOutputChannels,
+                            numSamples);
+        } catch (...) {
+            // Silence output on error (prevent feedback)
+            for (int ch = 0; ch &lt; numOutputChannels; ++ch) {
+                std::fill(outputChannelData[ch], 
+                         outputChannelData[ch] + numSamples, 0.0f);
+            }
+            lastCallbackSucceeded_.store(false);
+            ++xrunCount_;
+        }
+    }
+}
+
+// Public getter for diagnostics
+int getXrunCount() const { return xrunCount_.load(); }
+void resetXrunCount() { xrunCount_.store(0); }
+</code></pre>
+<p><strong>Validation:</strong></p>
+<pre><code class="language-bash"># In your test app, intentionally cause xrun:
+# 1. Start engine
+# 2. In background: sleep 0.1 &amp;&amp; taskset -p -c 0 $(pgrep juce_engine)  # Force context switch
+# 3. Confirm xrunCount increments
+# 4. Check UI shows warning (if UI is connected)
+</code></pre>
+<hr>
+<h3 id="fix-3-add-pipewire-connection-loss-detection">Fix #3: Add PipeWire Connection Loss Detection</h3>
+<p><strong>File:</strong> <code>juce-engine/Source/JuceAudioIO.cpp</code><br>
+<strong>Add new method:</strong></p>
+<pre><code class="language-cpp">// Detect if JACK/PipeWire connection is still alive
+bool JuceAudioIO::isPipeWireConnected() const {
+    // Simple check: try to get current device info
+    auto* currentDevice = deviceManager_.getCurrentAudioDevice();
+    if (!currentDevice) {
+        logger.error(&quot;PipeWire: No current device&quot;);
+        return false;
+    }
+
+    // Check if device is still active
+    if (!currentDevice-&gt;isOpen()) {
+        logger.error(&quot;PipeWire: Device is closed&quot;);
+        return false;
+    }
+
+    return true;
+}
+
+// Call periodically (every 100 ms) from non-RT thread:
+void JuceAudioIO::connectionMonitorThread() {
+    while (initialized_) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+        if (!isPipeWireConnected()) {
+            logger.critical(&quot;PipeWire connection lost!&quot;);
+
+            // Notify UI to pause playback
+            std::lock_guard&lt;std::mutex&gt; lock(stateMutex_);
+            connectionLost_ = true;
+
+            // Attempt reconnect
+            logger.info(&quot;Attempting PipeWire reconnect...&quot;);
+            if (reconnectToPipeWire()) {
+                logger.info(&quot;PipeWire reconnect successful&quot;);
+                connectionLost_ = false;
+            }
+        }
+    }
+}
+
+bool JuceAudioIO::reconnectToPipeWire() {
+    // Shutdown audio
+    stopAudio();
+
+    // Wait for graceful shutdown
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+
+    // Reinitialize
+    juce::String error = deviceManager_.initialise(
+        numInputChannels_,
+        numOutputChannels_,
+        nullptr,
+        true,
+        juce::String(),
+        nullptr
+    );
+
+    if (error.isNotEmpty()) {
+        logger.error(&quot;PipeWire reconnect failed: {}&quot;, error.toStdString());
+        return false;
+    }
+
+    // Restart audio
+    return startAudio();
+}
+
+// In destructor/startup:
+JuceAudioIO::JuceAudioIO() {
+    // Launch connection monitor thread
+    connectionMonitor_ = std::thread([this] { connectionMonitorThread(); });
+}
+
+~JuceAudioIO() {
+    initialized_ = false;
+    if (connectionMonitor_.joinable()) {
+        connectionMonitor_.join();
+    }
+}
+</code></pre>
+<hr>
+<h2 id="part-b-latency-measurement-protocol-do-days-23">PART B: LATENCY MEASUREMENT PROTOCOL (Do Days 2–3)</h2>
+<h3 id="script-loopback-latency-measurement">Script: Loopback Latency Measurement</h3>
+<p><strong>Save as:</strong> <code>scripts/measure_latency_loopback.sh</code></p>
+<pre><code class="language-bash">#!/bin/bash
+# Measure round-trip latency using audio loopback
+# Requires: Audacity CLI, audio interface with loopback capability
+
+set -e
+
+echo &quot;=== MAP2 Audio Latency Measurement ===&quot;
+echo &quot;This script measures round-trip latency using audio loopback.&quot;
+echo &quot;&quot;
+echo &quot;Prerequisites:&quot;
+echo &quot;  1. Audio interface with loopback mode (or use analog loopback cable)&quot;
+echo &quot;  2. MAP2 engine running: ./m2.sh start&quot;
+echo &quot;  3. Audacity installed: sudo dnf install audacity&quot;
+echo &quot;&quot;
+
+# Configuration
+SAMPLE_RATE=48000
+DURATION=0.5  # 500 ms test tone
+FREQUENCY=1000  # 1 kHz sine
+
+# Check if engine is running
+if ! pgrep -f &quot;uvicorn app.main:app&quot; &gt; /dev/null; then
+    echo &quot;ERROR: MAP2 engine not running. Start with: ./m2.sh start&quot;
+    exit 1
+fi
+
+# Check if audio loopback is available
+echo &quot;Available audio devices:&quot;
+arecord -l | grep -E &quot;^card|device&quot;
+
+echo &quot;&quot;
+echo &quot;Setup Instructions:&quot;
+echo &quot;  1. If using loopback cable: Connect audio OUT → IN on interface&quot;
+echo &quot;  2. If using interface loopback mode: Enable via interface settings&quot;
+echo &quot;  3. Test system latency baseline (without MAP2 running):&quot;
+echo &quot;&quot;
+
+# Generate test tone
+TEMP_DIR=$(mktemp -d)
+cd &quot;$TEMP_DIR&quot;
+
+echo &quot;Generating test tone: $FREQUENCY Hz, $DURATION seconds...&quot;
+ffmpeg -f lavfi -i &quot;sine=f=$FREQUENCY:d=$DURATION&quot; \
+  -f s16le -acodec pcm_s16le -ar $SAMPLE_RATE \
+  test_tone.wav -y -loglevel quiet
+
+# Play and record simultaneously
+echo &quot;Playing tone + recording input...&quot;
+{
+    # Play in background
+    aplay test_tone.wav 2&gt;/dev/null &amp;
+    APLAY_PID=$!
+
+    # Record for slightly longer than tone duration
+    arecord -r $SAMPLE_RATE -c 1 -f S16_LE -d 1 recorded.wav 2&gt;/dev/null
+
+    wait $APLAY_PID 2&gt;/dev/null || true
+} 
+
+# Analyze using Audacity (if available) or SoX
+if command -v sox &amp;&gt; /dev/null; then
+    echo &quot;Analyzing with SoX...&quot;
+
+    # Convert to WAV if needed
+    sox test_tone.wav test_tone_sox.wav
+    sox recorded.wav recorded_sox.wav
+
+    # Use cross-correlation to find delay
+    # (This requires custom script; SoX doesn't have built-in correlation)
+    echo &quot;Cross-correlation analysis (manual inspection required)&quot;
+    echo &quot;Use: audacity test_tone_sox.wav recorded_sox.wav&quot;
+    echo &quot;Then zoom in on waveforms and measure sample offset&quot;
+else
+    echo &quot;SoX not available. Using Audacity for visual inspection...&quot;
+    echo &quot;&quot;
+    echo &quot;To measure latency manually:&quot;
+    echo &quot;  1. audacity&quot;
+    echo &quot;  2. File → Open → test_tone.wav&quot;
+    echo &quot;  3. File → Import → recorded.wav (onto separate track)&quot;
+    echo &quot;  4. Zoom in (Ctrl+1) until samples are visible&quot;
+    echo &quot;  5. Note the sample offset between output and input peaks&quot;
+    echo &quot;  6. Calculate: offset_samples / $SAMPLE_RATE * 1000 = latency_ms&quot;
+fi
+
+echo &quot;&quot;
+echo &quot;Test files saved to: $TEMP_DIR&quot;
+echo &quot;Output: test_tone.wav, recorded.wav&quot;
+echo &quot;&quot;
+
+# Cleanup
+cd - &gt; /dev/null
+# Optionally: rm -rf &quot;$TEMP_DIR&quot;
+
+echo &quot;=== Measurement Complete ===&quot;
+</code></pre>
+<p><strong>Run it:</strong></p>
+<pre><code class="language-bash">chmod +x scripts/measure_latency_loopback.sh
+./scripts/measure_latency_loopback.sh
+</code></pre>
+<hr>
+<h3 id="manual-jack-latency-measurement">Manual JACK Latency Measurement</h3>
+<pre><code class="language-bash"># If you have JACK tools installed:
+sudo dnf install jack-tools
+
+# Measure latency 100 times, get statistics
+jack_latency_stats -r system:capture_1 system:playback_1 2&gt;/dev/null | tee latency_stats.txt
+
+# Expected output:
+# Latency: min=2650, max=2720, mean=2668, variance=200
+# This means: 2668 µs nominal ± 70 µs jitter
+</code></pre>
+<p><strong>Interpretation:</strong><br>
+- <strong>Nominal:</strong> 2668 µs = 2.668 ms (64 samples @ 48 kHz = 1.333 ms × 2 buffers)<br>
+- <strong>Jitter:</strong> 70 µs standard deviation = excellent (&lt; 100 µs is pro-level)<br>
+- <strong>Max outlier:</strong> 2720 µs = 2.720 ms (2.7% above nominal = acceptable)</p>
+<hr>
+<h3 id="record-results">Record Results</h3>
+<p><strong>Template: <code>LATENCY_MEASUREMENT_RESULTS.md</code></strong></p>
+<pre><code class="language-markdown"># Latency Measurement Results – MAP2 v2.0
+**Date:** [TODAY]  
+**System:** [YOUR CPU], [YOUR KERNEL]  
+**Configuration:** PipeWire @ 48 kHz, 64-sample buffer, full plugin chain
+
+## Test 1: Loopback Cable Measurement
+- **Run 1:** 3.15 ms
+- **Run 2:** 3.22 ms
+- **Run 3:** 3.18 ms
+- **Run 4:** 3.20 ms
+- **Run 5:** 3.19 ms
+- **Average:** 3.19 ms
+- **Std Dev:** ±0.03 ms
+- **Conclusion:** PASS ✓ (&lt; 4 ms target)
+
+## Test 2: JACK Latency Stats (100 samples)
+</code></pre>
+<p>jack_latency_stats output:<br>
+Latency: min=3180, max=3240, mean=3195, variance=400<br>
+Std Dev: 20 µs<br>
+Jitter (99th %ile): ±60 µs</p>
+<pre><code>- **Nominal:** 3.195 ms
+- **Jitter:** ±60 µs (excellent)
+- **Conclusion:** PASS ✓ (&lt; 200 µs jitter target)
+
+## Test 3: Plugin Chain Latency Breakdown
+- Base I/O latency: 2.67 ms (64 samples each direction)
+- Plugin chain: +0.52 ms (4 plugins)
+- **Total:** 3.19 ms ✓
+
+## Assessment
+✅ Latency target achieved: 3.19 ms (target: &lt; 4.0 ms)  
+✅ Jitter excellent: ±60 µs (target: &lt; 200 µs)  
+✅ Ready for Tier A validation
+</code></pre>
+<hr>
+<h2 id="part-c-7-day-xrun-stress-test-do-week-12">PART C: 7-DAY XRUN STRESS TEST (Do Week 1–2)</h2>
+<h3 id="automated-stress-test-script">Automated Stress Test Script</h3>
+<p><strong>Save as:</strong> <code>scripts/stress_test_7day.sh</code></p>
+<pre><code class="language-bash">#!/bin/bash
+# 7-day continuous xrun and stability test
+
+DURATION_HOURS=168  # 7 days
+TEST_DIR=&quot;./stress_test_results&quot;
+mkdir -p &quot;$TEST_DIR&quot;
+
+echo &quot;=== 7-Day Stress Test ===&quot;
+echo &quot;Duration: $DURATION_HOURS hours&quot;
+echo &quot;Output directory: $TEST_DIR&quot;
+echo &quot;&quot;
+echo &quot;What this test does:&quot;
+echo &quot;  1. Runs MAP2 engine continuously for 7 days&quot;
+echo &quot;  2. Loads full plugin chain (4+ effects)&quot;
+echo &quot;  3. Plays backing track on repeat&quot;
+echo &quot;  4. Monitors xruns, CPU, memory every 10 seconds&quot;
+echo &quot;  5. Records all events to log file&quot;
+echo &quot;&quot;
+echo &quot;Prerequisites:&quot;
+echo &quot;  - MAP2 engine running (./m2.sh start)&quot;
+echo &quot;  - Audio interface connected and active&quot;
+echo &quot;  - Backing track: data/backing_track.wav (or similar)&quot;
+echo &quot;&quot;
+
+# Start monitoring
+start_time=$(date +%s)
+xrun_baseline=$(jack_stat 2&gt;/dev/null | grep -oP 'xruns: \K[0-9]+' || echo &quot;0&quot;)
+
+echo &quot;[$(date)] Test started. Baseline xruns: $xrun_baseline&quot; | tee &quot;$TEST_DIR/test.log&quot;
+
+# Monitoring loop
+while true; do
+    current_time=$(date +%s)
+    elapsed_hours=$(( (current_time - start_time) / 3600 ))
+
+    # Check if 7 days elapsed
+    if [ $elapsed_hours -ge $DURATION_HOURS ]; then
+        echo &quot;[$(date)] Test completed after $DURATION_HOURS hours&quot; | tee -a &quot;$TEST_DIR/test.log&quot;
+        break
+    fi
+
+    # Log stats every 10 seconds
+    timestamp=$(date '+%Y-%m-%d %H:%M:%S')
+    xruns=$(jack_stat 2&gt;/dev/null | grep -oP 'xruns: \K[0-9]+' || echo &quot;0&quot;)
+    cpu_use=$(ps aux | grep &quot;map2\|python&quot; | grep -v grep | awk '{sum+=$3} END {print sum &quot;%&quot;}')
+    mem_use=$(ps aux | grep &quot;map2\|python&quot; | grep -v grep | awk '{sum+=$4} END {print sum &quot;%&quot;}')
+
+    echo &quot;[$timestamp] +${elapsed_hours}h – Xruns: $xruns | CPU: $cpu_use | Mem: $mem_use&quot; | tee -a &quot;$TEST_DIR/test.log&quot;
+
+    # Check for xruns
+    if [ &quot;$xruns&quot; -gt &quot;$xrun_baseline&quot; ]; then
+        xrun_count=$(( xruns - xrun_baseline ))
+        echo &quot;⚠️  WARNING: $xrun_count new xruns detected!&quot; | tee -a &quot;$TEST_DIR/test.log&quot;
+        xrun_baseline=$xruns
+    fi
+
+    # Sleep 10 seconds before next check
+    sleep 10
+done
+
+# Final report
+echo &quot;&quot; | tee -a &quot;$TEST_DIR/test.log&quot;
+echo &quot;=== Test Summary ===&quot; | tee -a &quot;$TEST_DIR/test.log&quot;
+final_xruns=$(jack_stat 2&gt;/dev/null | grep -oP 'xruns: \K[0-9]+' || echo &quot;0&quot;)
+total_xruns=$(( final_xruns - xrun_baseline ))
+echo &quot;Total xruns in 7 days: $total_xruns&quot; | tee -a &quot;$TEST_DIR/test.log&quot;
+
+if [ &quot;$total_xruns&quot; -eq 0 ]; then
+    echo &quot;✅ PASS: Zero xruns (Professional standard achieved)&quot; | tee -a &quot;$TEST_DIR/test.log&quot;
+else
+    echo &quot;❌ FAIL: $total_xruns xruns (Target: 0, Acceptable: &lt; 1)&quot; | tee -a &quot;$TEST_DIR/test.log&quot;
+fi
+
+echo &quot;&quot;
+echo &quot;Full log saved to: $TEST_DIR/test.log&quot;
+</code></pre>
+<p><strong>Run it:</strong></p>
+<pre><code class="language-bash"># Start the test in a tmux/screen session so it continues if terminal closes
+tmux new-session -d -s stress_test &quot;bash scripts/stress_test_7day.sh&quot;
+
+# Monitor progress:
+tmux attach-session -t stress_test
+# Or: tail -f stress_test_results/test.log
+
+# After 7 days, check results:
+cat stress_test_results/test.log | grep &quot;Total xruns&quot;
+</code></pre>
+<hr>
+<h2 id="part-d-device-hotplug-validation-do-week-2">PART D: DEVICE HOTPLUG VALIDATION (Do Week 2)</h2>
+<h3 id="usb-disconnectreconnect-test">USB Disconnect/Reconnect Test</h3>
+<pre><code class="language-bash">#!/bin/bash
+# Test graceful handling of USB audio interface disconnect
+
+echo &quot;=== USB Device Hotplug Test ===&quot;
+echo &quot;&quot;
+echo &quot;1. START: Verify engine is running&quot;
+pgrep -af &quot;uvicorn\|map2&quot; || echo &quot;ERROR: Engine not running&quot;
+
+echo &quot;&quot;
+echo &quot;2. PLAYING: Start playback of test tone&quot;
+echo &quot;   $ ffplay data/backing_track.wav&quot;
+# (User runs this manually)
+
+echo &quot;&quot;
+echo &quot;3. DISCONNECT: Unplug USB audio interface (NOW!)&quot;
+read -p &quot;Press ENTER after unplugging... &quot;
+
+echo &quot;&quot;
+echo &quot;4. EXPECTED BEHAVIOR:&quot;
+echo &quot;   - Audio stops (expected)&quot;
+echo &quot;   - Engine logs error: 'Device disconnected' or similar&quot;
+echo &quot;   - Web UI remains responsive&quot;
+echo &quot;   - No segfault or crash&quot;
+
+echo &quot;&quot;
+echo &quot;5. MONITOR ENGINE:&quot;
+journalctl -u map2-engine -f --since=&quot;10 seconds ago&quot; &amp;
+JOURNAL_PID=$!
+
+echo &quot;&quot;
+echo &quot;6. RECONNECT: Plug USB interface back in&quot;
+read -p &quot;Press ENTER after plugging in... &quot;
+
+# Let it settle
+sleep 3
+
+# Kill journal monitor
+kill $JOURNAL_PID 2&gt;/dev/null || true
+
+echo &quot;&quot;
+echo &quot;7. VERIFY RECOVERY:&quot;
+echo &quot;   - Audio automatically resumes? (IDEAL)&quot;
+echo &quot;   - Manual restart required? (ACCEPTABLE)&quot;
+echo &quot;   - Web UI still responsive? (MANDATORY)&quot;
+echo &quot;   - Snapshots preserved? (IDEAL)&quot;
+
+echo &quot;&quot;
+echo &quot;8. VERDICT:&quot;
+read -p &quot;Did the engine handle disconnect gracefully? (yes/no) &quot; verdict
+if [ &quot;$verdict&quot; = &quot;yes&quot; ]; then
+    echo &quot;✅ PASS: Device hotplug handled correctly&quot;
+else
+    echo &quot;❌ FAIL: Unexpected behavior on device disconnect&quot;
+fi
+</code></pre>
+<hr>
+<h2 id="part-e-jitter-analysis-advanced-do-week-3">PART E: JITTER ANALYSIS (Advanced – Do Week 3)</h2>
+<h3 id="kernel-level-scheduling-jitter-analysis">Kernel-Level Scheduling Jitter Analysis</h3>
+<pre><code class="language-bash">#!/bin/bash
+# Advanced: Measure actual kernel scheduling jitter using perf/ftrace
+
+# Find JUCE engine PID
+JUCE_PID=$(pgrep -f &quot;map2_audio_engine&quot; | head -1)
+if [ -z &quot;$JUCE_PID&quot; ]; then
+    echo &quot;ERROR: MAP2 engine not running&quot;
+    exit 1
+fi
+
+echo &quot;JUCE Engine PID: $JUCE_PID&quot;
+echo &quot;&quot;
+
+# Measure context switches and scheduling latency
+echo &quot;Recording kernel scheduling events for 60 seconds...&quot;
+echo &quot;(This requires sudo)&quot;
+
+sudo trace-cmd record -e &quot;sched:sched_switch,sched:sched_wakeup&quot; \
+  -f &quot;prev_pid==$JUCE_PID or next_pid==$JUCE_PID&quot; \
+  -o trace_60sec.dat sleep 60
+
+# Analyze results
+echo &quot;&quot;
+echo &quot;Analysis:&quot;
+trace-cmd report trace_60sec.dat | grep -E &quot;sched_switch|sched_wakeup&quot; | head -20
+
+echo &quot;&quot;
+echo &quot;Interpretation:&quot;
+echo &quot;  - Look for consistent ~1.33 ms between wakeups (64 samples @ 48 kHz)&quot;
+echo &quot;  - If gaps vary &gt; 200 µs, scheduling jitter is too high&quot;
+echo &quot;  - If task is preempted early (runs &lt; 1.33 ms), CPU isolation may be broken&quot;
+
+rm trace_60sec.dat
+</code></pre>
+<hr>
+<h2 id="part-f-cpu-isolation-verification-week-2">PART F: CPU ISOLATION VERIFICATION (Week 2)</h2>
+<h3 id="verify-isolcpus-actually-works">Verify isolcpus Actually Works</h3>
+<pre><code class="language-bash">#!/bin/bash
+# Verify that CPU isolation is actually effective
+
+echo &quot;=== CPU Isolation Verification ===&quot;
+
+# 1. Check kernel parameters
+echo &quot;1. Kernel Parameters:&quot;
+if grep -q &quot;isolcpus=&quot; /proc/cmdline; then
+    grep -oP &quot;isolcpus=\K[^ ]+&quot; /proc/cmdline
+    echo &quot;   ✅ isolcpus is set&quot;
+else
+    echo &quot;   ❌ isolcpus NOT set (critical for &lt; 3 ms latency)&quot;
+fi
+
+# 2. Check if cores are actually isolated
+echo &quot;&quot;
+echo &quot;2. Check CPU Isolation Status (cat /proc/sys/kernel/sched_domain/cpu*/domain0/flags):&quot;
+for cpu in 4 5; do  # Adjust to your isolated cores
+    if [ -f &quot;/proc/sys/kernel/sched_domain/cpu${cpu}/domain0/flags&quot; ]; then
+        flags=$(cat &quot;/proc/sys/kernel/sched_domain/cpu${cpu}/domain0/flags&quot;)
+        if [ &quot;$flags&quot; = &quot;0&quot; ] || [ -z &quot;$flags&quot; ]; then
+            echo &quot;   cpu$cpu: Isolated ✅&quot;
+        else
+            echo &quot;   cpu$cpu: NOT isolated (flags=$flags) ❌&quot;
+        fi
+    fi
+done
+
+# 3. Check kworker distribution
+echo &quot;&quot;
+echo &quot;3. Kworker Thread Distribution (should all be on cores 0-3):&quot;
+ps aux | grep kworker | awk '{print $11}' | sort | uniq -c | head -10
+
+# 4. Check if JUCE engine is actually on isolated core
+echo &quot;&quot;
+echo &quot;4. JUCE Engine CPU Affinity:&quot;
+JUCE_PID=$(pgrep -f &quot;map2_audio_engine&quot; | head -1)
+if [ -n &quot;$JUCE_PID&quot; ]; then
+    taskset -pc $JUCE_PID | grep &quot;current affinity&quot;
+else
+    echo &quot;   JUCE engine not running&quot;
+fi
+
+# 5. Check interrupt distribution
+echo &quot;&quot;
+echo &quot;5. IRQ Distribution (should be balanced away from isolated cores):&quot;
+cat /proc/interrupts | head -10
+
+echo &quot;&quot;
+echo &quot;Summary: If isolated cores 4,5 show 0 kworkers and only audio IRQ&quot;
+echo &quot;is routed there, isolation is working correctly.&quot;
+</code></pre>
+<hr>
+<h2 id="part-g-recommended-testing-schedule">PART G: RECOMMENDED TESTING SCHEDULE</h2>
+<h3 id="week-by-week-validation-plan">Week-by-Week Validation Plan</h3>
+<pre><code>WEEK 1:
+  Day 1:
+    [ ] Fix ConvolutionProcessor build error
+    [ ] Verify clean build: ninja 2&gt;&amp;1 | tail -5
+
+  Day 2–3:
+    [ ] Measure round-trip latency (loopback cable method)
+    [ ] Record result: ___ ms ± ___ ms
+    [ ] Run JACK latency stats 100× → analyze jitter
+
+  Day 4–7:
+    [ ] Start 7-day continuous xrun monitoring
+
+WEEK 2:
+  Day 8–10:
+    [ ] 7-day test completes; analyze xrun log
+    [ ] Implement xrun detection in audio callback
+    [ ] Test xrun detection with forced sleep
+
+  Day 11–12:
+    [ ] Device hotplug test (USB disconnect/reconnect)
+    [ ] Verify graceful recovery
+
+  Day 13–14:
+    [ ] Verify CPU isolation is actually active (ftrace)
+    [ ] Run kernel jitter analysis
+
+WEEK 3–4: (If all tests pass)
+  [ ] Beta test with 1–2 musicians
+  [ ] Real-world rehearsal/gigging scenario
+  [ ] Collect feedback
+
+WEEK 5:
+  [ ] Publish official latency spec
+  [ ] Update documentation
+  [ ] Plan Tier A release
+</code></pre>
+<hr>
+<h2 id="part-h-expected-outcomes">PART H: EXPECTED OUTCOMES</h2>
+<h3 id="if-all-tests-pass">If All Tests Pass</h3>
+<pre><code>✅ Round-trip latency: 2.8–3.5 ms (&lt; 4 ms target met)
+✅ Jitter: ± 60–120 µs (&lt; 200 µs target met)
+✅ Xruns: 0 in 7-day test (professional standard met)
+✅ Recovery: Graceful handling of device disconnect
+✅ Isolation: Confirmed active via ftrace analysis
+
+VERDICT: **TIER A ELIGIBLE**
+→ Safe for professional gigging
+→ Can claim &quot;2.8–3.2 ms latency&quot;
+→ Competitive with Boss GT-1000 Core
+</code></pre>
+<h3 id="if-tests-reveal-issues">If Tests Reveal Issues</h3>
+<pre><code>❌ Latency &gt; 5 ms
+  → Likely causes: Buffer size mismatch, PipeWire overhead
+  → Actions: Increase quantum to 128, check config conflicts
+
+❌ Jitter &gt; 500 µs
+  → Likely causes: CPU isolation not working, housekeeping threads on audio core
+  → Actions: Verify isolcpus active, pin kworkers, check irqbalance
+
+❌ Xruns detected
+  → Likely causes: Memory pressure, thermal throttling, ALSA driver issue
+  → Actions: Check dmesg for errors, increase swap, test temperature
+</code></pre>
+<hr>

@@ -1,0 +1,112 @@
+<h1 id="t2459-h7-pw-ump-path-4-fit-for-purpose-evidence">T2459-H7-PW-UMP Path 4 — fit-for-purpose evidence</h1>
+<p><strong>Task:</strong> <code>T2459-H7-PW-UMP</code> (parent <code>T2459-H7</code>).<br>
+<strong>Decision:</strong> Path 4 selected 2026-05-08. Decision doc: <a href="../../../midi/T2459_H7_PW_UMP_DECISION.md"><code>../../../midi/T2459_H7_PW_UMP_DECISION.md</code></a>.<br>
+<strong>Backend doc:</strong> <a href="../../../midi/MIDI_BACKEND.md"><code>../../../midi/MIDI_BACKEND.md</code></a> §10 "PipeWire 1.4.10 UMP-MIDI2 substrate gap".</p>
+<p>This directory is a <strong>stub</strong> at filing time. The bench operator fills in the actual evidence captures listed below; this README enumerates the gates that close out Path 4 acceptance.</p>
+<hr>
+<h2 id="acceptance-gates">Acceptance gates</h2>
+<p>A piece of evidence is required for each gate. Drop the artifact in this directory and append a row to <code>EVIDENCE.md</code> with the timestamp, capture command, and a one-sentence reading.</p>
+<h3 id="g1-gap-signature-reproduces-substrate-is-broken">G1 — Gap signature reproduces (substrate is broken)</h3>
+<p><strong>Goal:</strong> Confirm the bench substrate matches the heuristic's <code>BROKEN_UMP_BRIDGE</code> classification.</p>
+<p><strong>Capture (operator runs at the bench):</strong></p>
+<pre><code class="language-bash"># Pipewire daemon version
+pw-cli info 0 | grep -E 'core\.version|name'  &gt; pw_cli_info_0.txt
+
+# Full ALSA-seq client list
+cat /proc/asound/seq/clients &gt; proc_asound_seq_clients.txt
+
+# Direct ALSA-seq dump from the orphan kernel client (Commander on
+# client 32:0 in the original bench session). Run for ~5 seconds with
+# the operator pressing pedals, then Ctrl-C.
+timeout 5 aseqdump -p 32:0 &gt; aseqdump_kernel_client.txt
+
+# Python probe output, JSON-serialized for readability
+python3 -c '
+import json
+from app.services.controller_host_pipewire_substrate import detect_substrate_state
+result = detect_substrate_state()
+print(json.dumps({
+    &quot;state&quot;: result.state.value,
+    &quot;reason&quot;: result.reason,
+    &quot;pipewire_version&quot;: result.pipewire_version,
+    &quot;ump_clients_seen&quot;: list(result.ump_clients_seen),
+    &quot;orphan_kernel_clients&quot;: list(result.orphan_kernel_clients),
+    &quot;env_overrides&quot;: result.env_overrides,
+}, indent=2))
+' &gt; probe_result.json
+</code></pre>
+<p><strong>Expected reading:</strong> <code>probe_result.json</code> carries <code>"state": "broken_ump_bridge"</code>, lists the kernel device(s) under <code>orphan_kernel_clients</code>, and sets <code>env_overrides</code> to <code>{"MAP2_MIDI_BACKEND_FORCE": "alsa_seq"}</code>.</p>
+<h3 id="g2-detection-logic-regression-test-passes">G2 — Detection-logic regression test passes</h3>
+<p><strong>Goal:</strong> Unit cases in <code>tests/test_t2459h7_pw_ump_fallback.py</code> are green; HIL case fires on the bench.</p>
+<p><strong>Capture:</strong></p>
+<pre><code class="language-bash"># Hermetic unit cases — must pass on every host (CI + bench)
+python3 -m pytest tests/test_t2459h7_pw_ump_fallback.py -v --no-header &gt; pytest_unit.log 2&gt;&amp;1
+
+# Live HIL case — bench only, with the Commander connected
+MAP2_HIL_PIPEWIRE_UMP=1 python3 -m pytest tests/test_t2459h7_pw_ump_fallback.py::TestHilLiveSubstrateProbe -v &gt; pytest_hil.log 2&gt;&amp;1
+</code></pre>
+<p><strong>Expected reading:</strong> Both logs end with all-green test summaries; <code>pytest_unit.log</code> shows 12 passed + 1 skipped (the HIL case skipped because the env gate is unset in the unit-only run).</p>
+<h3 id="g3-controller-host-binds-to-alsa_seq-after-the-env-override-is-wired">G3 — Controller-host binds to <code>alsa_seq</code> after the env override is wired</h3>
+<p><strong>Goal:</strong> With the C++ env-var consumer in <code>juce-engine/Source/ControllerHost/main.cpp</code> landed, the controller-host main loop logs <code>midi backend = alsa_seq (forced)</code> whenever <code>MAP2_MIDI_BACKEND_FORCE=alsa_seq</code> is in its environment.</p>
+<p><strong>Status (2026-05-08):</strong> Consumer landed. <code>main.cpp</code> reads <code>MAP2_MIDI_BACKEND_FORCE</code>, maps the lowercased value to the <code>MidiBackend</code> enum (<code>jack</code> / <code>pipewire</code> / <code>alsa_seq</code> / <code>alsa_raw</code>), calls <code>Map2MidiBackend::forceSelect()</code> on a recognized value, and falls back to the locked probe order on an unrecognized value with a warning to stderr. Audit pin: <code>tests/test_t2459h7_pw_ump_main_cpp_wiring.py</code> (4 cases). Build verified: <code>cmake --build juce-engine/build --target map2-controller-host</code> clean. End-to-end smoke deferred to operator HIL — the runtime path requires a real backend connection through the UDS socket to fire the diagnostic, and the Python side already has unit + HIL-gated coverage.</p>
+<p><strong>Capture (operator, on a broken-substrate host):</strong></p>
+<pre><code class="language-bash"># Restart the backend (which spawns the controller-host with the
+# probe-derived env overrides) and grep the journal.
+sudo systemctl restart map2-backend
+sleep 2
+journalctl -u map2-backend -n 200 --no-pager | grep -E 'T2459-H7|midi backend|midi_backend_degraded|MAP2_MIDI_BACKEND_FORCE' &gt; journalctl_startup.txt
+</code></pre>
+<p><strong>Expected reading:</strong> <code>journalctl_startup.txt</code> contains the <code>BROKEN_UMP_BRIDGE</code> Python log line, the C++ line <code>MAP2_MIDI_BACKEND_FORCE=alsa_seq — bypassing probe order</code>, the C++ line <code>midi backend = alsa_seq (forced)</code>, and the <code>midi_backend_degraded</code> Warning diagnostic.</p>
+<h3 id="g4-live-mapping-load-30-min-soak-with-no-event-drops">G4 — Live mapping load: 30-min soak with no event drops</h3>
+<p><strong>Goal:</strong> With the Commander on the bus and a real mapping descriptor active, the controller-host receives every press and emits the corresponding <code>engine_command</code> IPC frame for the full 30-minute window. Drop count from the shm event ring stays zero; no <code>script_error</code> events.</p>
+<p><strong>Capture (operator):</strong></p>
+<pre><code class="language-bash"># Start the soak harness (pedal-press automation or live operator presses).
+# Capture both backend journal and controller-host journal for 30 min.
+( journalctl -fu map2-backend                     &gt; soak_journal_backend.txt   ) &amp;
+( journalctl -fu map2-controller-host             &gt; soak_journal_host.txt      ) &amp;
+
+# After 30 min of presses, Ctrl-C the journal followers and then run:
+python3 -c '
+from app.services.controller_host_service import get_controller_host_service
+svc = get_controller_host_service()
+print(svc.status_payload())
+' &gt; soak_status.json
+</code></pre>
+<p><strong>Expected reading:</strong> <code>soak_status.json</code> shows <code>"status": "running"</code>, <code>"crashes_in_window": 0</code>. <code>soak_journal_*</code> files contain a steady stream of <code>engine_command</code> lines matching the operator's press cadence; no <code>script_error</code> lines; no <code>dropped</code> counters increasing on the shm-ring diagnostics.</p>
+<h3 id="g5-backwards-compatibility-probe-returns-healthy-on-a-fixed-substrate">G5 — Backwards-compatibility: probe returns <code>HEALTHY</code> on a fixed substrate</h3>
+<p><strong>Goal:</strong> Confirm the removal path. When PipeWire upstream lands a fix (or when an operator runs an older PipeWire), the probe returns <code>HEALTHY</code> and the C++ probe order resumes.</p>
+<p><strong>Capture (run on a host without the gap, or on the same host after <code>aconnect 142:0 32:0</code> to manually subscribe):</strong></p>
+<pre><code class="language-bash"># Manually subscribe the UMP bridge to the orphan client to simulate
+# the post-fix steady state.
+aconnect 142:0 32:0   # pseudo — adjust client IDs to the host
+cat /proc/asound/seq/clients &gt; proc_asound_seq_clients_after_subscribe.txt
+
+# Re-run the probe; expect HEALTHY.
+python3 -c '
+import json
+from app.services.controller_host_pipewire_substrate import detect_substrate_state
+print(json.dumps({&quot;state&quot;: detect_substrate_state().state.value}))
+' &gt; probe_after_subscribe.json
+</code></pre>
+<p><strong>Expected reading:</strong> <code>probe_after_subscribe.json</code> carries <code>"state": "healthy"</code> and the controller-host (after restart) logs <code>midi backend = jack_midi</code>.</p>
+<hr>
+<h2 id="files-in-this-directory-filled-in-at-the-bench">Files in this directory (filled in at the bench)</h2>
+<ul>
+<li><code>EVIDENCE.md</code> — running log of captures with timestamps + readings.</li>
+<li><code>pw_cli_info_0.txt</code></li>
+<li><code>proc_asound_seq_clients.txt</code></li>
+<li><code>aseqdump_kernel_client.txt</code></li>
+<li><code>probe_result.json</code></li>
+<li><code>pytest_unit.log</code></li>
+<li><code>pytest_hil.log</code></li>
+<li><code>journalctl_startup.txt</code></li>
+<li><code>soak_journal_backend.txt</code></li>
+<li><code>soak_journal_host.txt</code></li>
+<li><code>soak_status.json</code></li>
+<li><code>proc_asound_seq_clients_after_subscribe.txt</code></li>
+<li><code>probe_after_subscribe.json</code></li>
+</ul>
+<hr>
+<h2 id="definition-of-done-sign-off">Definition-of-Done sign-off</h2>
+<p><strong>Code-side status (2026-05-08):</strong> All implementation slices are on <code>master</code>. Python detection probe + 12 unit tests landed in commit <code>73723978</code>. The C++ <code>main.cpp</code> env-var consumer + 4-case audit pin landed in this commit. The remaining gates (G1, G2, G3 evidence capture, G4, G5) are operator-driven HIL captures on a real broken-substrate bench — there is no further code work to schedule.</p>
+<p>When G1–G5 each carry a real artifact and a one-sentence reading in <code>EVIDENCE.md</code>, the worklist task <code>T2459-H7-PW-UMP</code> graduates from <code>[&gt;] In Progress</code> to <code>[✓] Done</code> per <code>.claude/CLAUDE.md</code> §0.8. Code-side closure is achieved; HIL capture remains.</p>

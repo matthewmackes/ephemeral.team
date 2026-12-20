@@ -1,0 +1,230 @@
+<h1 id="browser-vm-guest-profile-and-image">Browser VM guest profile and image</h1>
+<p><code>Containerfile</code>, <code>build-image.sh</code>, and <code>verify-image.sh</code> now define the actual<br>
+Fedora 44 guest-image lane: Chromium, Sway/Wayland, Mesa virtual-GPU support,<br>
+PipeWire/WirePlumber, libinput, and the image-owned runtime are installed in a<br>
+dedicated <code>browser-vm-chromium</code> image. The image verifier is a static contents<br>
+gate; it does not claim that a VM has booted or that a VDI endpoint is live.</p>
+<p><code>request-browser-vm-workload</code> now admits a start only after the selected<br>
+<code>browser-vm-chromium:VERSION</code> is the exact <code>PROMOTED</code> catalog generation and<br>
+its bounded catalog admission receipt, identity-manifest digest, artifact byte<br>
+count, and complete image SHA-256 all agree. Missing, stale, symlinked,<br>
+group/other-writable, or substituted catalog inputs fail before a signed<br>
+Workloads request is authored. Stop/restart/resume/destroy remain bound to the<br>
+existing Workload generation and do not accept a replacement image.</p>
+<p>Build a signed/recorded ext4-rootfs disk artifact on the build farm with exactly<br>
+one Fedora-44 <code>magic-mesh-lighthouse</code> guest RPM passed through <code>--rpm</code>. The<br>
+builder refuses the mutable repository-latest lane, hashes the selected regular<br>
+non-symlink RPM before the container build, re-attests those exact bytes before<br>
+<code>dnf</code> installation, and records the digest in both the OCI label and immutable<br>
+guest metadata. Publish the resulting disk into the promoted mesh image<br>
+catalog, then use its <code>browser-vm-chromium:VERSION</code> reference with<br>
+<code>request-browser-vm-workload</code>. The helper sends exactly one typed<br>
+<code>StartAndAttach</code> request to <code>action/workload/operation</code>; WorkloadCompute owns<br>
+domain lifecycle and the authenticated QEMU Display1 lease. A Browser launcher<br>
+must never publish the retired <code>browser-provision</code> action or connect directly<br>
+to a SPICE endpoint.</p>
+<p>When <code>--disk qcow2</code> or <code>--disk raw</code> is requested, the image builder binds the<br>
+output virtual size to <code>BROWSER_VM_DISK_GB</code> from <code>profile.env</code> (currently 64<br>
+GiB). Smaller bootc-image-builder defaults are enlarged before publication;<br>
+<code>deploy-image.sh</code> and the seat preflight reject smaller artifacts.</p>
+<p>Every promotable qcow2/raw output now has one canonical sidecar named<br>
+<code>&lt;artifact&gt;.mcnf-manifest.json</code>. The bounded schema binds the complete artifact<br>
+bytes and format, the established <code>browser-vm-chromium-v1</code> image version, the<br>
+exact profile bytes/resources/source revision, and the fixed runtime source<br>
+assets copied or compiled into the guest. <code>verify-image.sh --artifact IMAGE
+MANIFEST</code> is the Workload-admission entrypoint; it also invokes the profile<br>
+contract, so callers do not infer identity from a filename or maintain a second<br>
+allowlist. The verifier rejects noncanonical sidecar names, symlinks, malformed<br>
+or oversized JSON, duplicate/unknown fields, truncation, stale profile/runtime<br>
+digests, image-byte mismatch, and qcow2/raw virtual sizes other than exactly 64<br>
+GiB. An OCI container built without <code>--disk</code> is an intermediate build input,<br>
+not an admissible Browser VM artifact.</p>
+<p><code>promote-catalog-image.py</code> is the bounded offline import path for an already<br>
+admitted Browser VM pair when the live armed-token image promotion service is<br>
+unavailable. It accepts only an absolute, previously nonexistent catalog root,<br>
+re-runs the complete artifact/profile verifier and <code>qemu-img check</code>, preserves<br>
+the original artifact and identity-manifest names, and atomically publishes the<br>
+canonical <code>manifest.toml</code>, <code>image.sha256</code>, <code>&lt;name&gt;.img</code>, and <code>PROMOTED</code> layout.<br>
+The Workload artifact name is a hard link to the admitted qcow2 bytes, not a<br>
+conversion. This helper is therefore suitable for an isolated/offline catalog;<br>
+it deliberately refuses to update or replace an existing production catalog.</p>
+<p>The checked-in <code>deploy-image.sh</code> is the bounded operator path for a direct KVM<br>
+host. <code>preflight</code> verifies the local qcow2 and remote KVM/qemu-img/passwordless<br>
+sudo prerequisites, including a resolvable remote <code>qemu</code> group, without<br>
+changing files. <code>publish</code> is dry-run by default; only <code>publish --apply</code> uploads<br>
+the immutable base, backs up an existing regular image, atomically installs the<br>
+new base as <code>root:qemu</code> mode <code>0440</code>, restores its libvirt SELinux label when<br>
+<code>restorecon</code> is available, and verifies the remote SHA-256 after those metadata<br>
+changes. It accepts no guest password, token, or credential. Publication does<br>
+not attach the base directly: the domain must use a separate writable qcow2<br>
+overlay whose absolute immediate backing filename is the published base.</p>
+<p>Existing Browser VMs are migrated with<br>
+<code>migrate-display1-domain.sh apply --target HOST</code>. The migration backs up the<br>
+inactive libvirt XML, preserves every guest disk/source unchanged, adds QEMU<br>
+Display1 and virtio video, and retains SPICE only as a loopback recovery<br>
+transport. If the guest is running, it requests a normal shutdown and exits<br>
+without changing the definition when that shutdown does not complete; it never<br>
+force-destroys a live VM. The converted guest remains stopped, and the next<br>
+Browser launch uses the canonical <code>StartAndAttach</code> path.</p>
+<p><code>profile.env</code> is the small, reviewable contract at the Construct/Browser VM<br>
+boundary. It identifies the guest image and immutable source provenance<br>
+(repository, path, and pinned commit), fixes the Arch-008<br>
+baseline (4 vCPU, 8 GiB RAM, 64 GiB disk), and declares the implemented RDP<br>
+transport plus the retained SPICE compatibility path. The host is explicitly<br>
+forbidden from owning a Browser<br>
+engine; Chromium, browser chrome, page execution, media decode, and failures<br>
+remain inside the guest.</p>
+<p>Sunshine/Moonlight is still unavailable: the image contains no Sunshine guest<br>
+endpoint and Construct has no admitted decoder path. SPICE remains an explicit<br>
+compatibility/recovery transport, not a claim that the requested Sunshine<br>
+alternate has shipped. S4 live closure therefore still requires a promoted<br>
+manifested image plus guest/host Sunshine implementation and live VDI evidence.</p>
+<p>The guest control plane is deliberately the thin <code>magic-mesh-lighthouse</code><br>
+package. It supplies <code>mackesd</code>, <code>meshctl</code>, Nebula join helpers, and guest<br>
+systemd units while avoiding the workstation <code>magic-mesh</code> RPM's host<br>
+multimedia/Samba ABI closure. The image never installs <code>magic-mesh-browser</code> or<br>
+the full workstation package. The mandatory <code>--rpm</code> lane accepts exactly one<br>
+package whose RPM name is <code>magic-mesh-lighthouse</code> and installs it through<br>
+<code>dnf</code>, so dependency resolution remains enforced; repository-latest resolution<br>
+and <code>rpm --nodeps</code> are not supported image paths.</p>
+<p>The profile verifier admits only a root-owned regular file: symlinked,<br>
+group/other-writable, and executable profile inputs are rejected before the<br>
+profile is parsed. This keeps a mutable or redirected profile from changing<br>
+the guest identity or source provenance after the caller selects it.</p>
+<p>This file is a profile contract, not proof that a VM is running. The Fedora 44<br>
+image and qcow2 build lane is farm-verified, but image publication still needs<br>
+signed artifact evidence and live VDI acceptance. Run <code>verify-profile.sh</code> before handing the profile to an image or<br>
+Workloads adapter. The verifier parses the file as data, never sources it as<br>
+shell, and rejects missing/duplicate/unknown fields, weak resource values,<br>
+unsupported transport claims, host-engine names, missing provenance, or the<br>
+all-zero Git revision placeholder.</p>
+<p>The default verifier mode is the deployed-input admission check and requires a<br>
+root-owned profile. Farm/source-tree contract gates use<br>
+<code>verify-profile.sh --source profile.env</code>, which keeps the same schema and mode<br>
+checks while allowing the non-root owner produced by a normal checkout; source<br>
+mode is not a deployment admission decision.</p>
+<p>The guest runtime writes a guest-owned, mode-0600 bounded<br>
+<code>runtime-evidence.json</code> record with transport health, VA-API status, and<br>
+PipeWire endpoint counts. <code>audio_status=wired</code> is endpoint-wiring evidence<br>
+only; it does not prove audible Chromium playback, capture, or recovery.<br>
+Each bootstrap invalidates prior runtime, media, GPU, and PipeWire evidence<br>
+before admission, so malformed provenance or runtime input cannot leave an old<br>
+<code>wired</code> record available as evidence for the failed attempt.<br>
+Validate collected records with<br>
+<code>install-helpers/verify-browser-vm-runtime-evidence.py</code>.</p>
+<p>The image also carries a fixed 64x64 VP8/Opus media fixture from the shared<br>
+media test corpus. Each guest session runs<br>
+<code>mcnf-browser-vm-media-probe</code>, which records bounded Chromium media-element<br>
+readiness and decoded/dropped-frame counters in <code>media-evidence.json</code>. Validate<br>
+that record with <code>install-helpers/verify-browser-vm-media-evidence.py</code>. This is<br>
+guest-local decode evidence only: it does not claim GPU hardware acceleration,<br>
+audible playback, VDI presentation, or reconnect recovery.</p>
+<p>The immutable image also builds and installs the guest half of the production<br>
+audio qualification control plane. The controller runs as the dedicated<br>
+<code>mcnf-browser-probe</code> account, is enabled but condition-gated until a separately<br>
+provisioned controller secret exists, and admits traffic only from loopback or<br>
+the fixed hypervisor-side <code>192.168.122.1/32</code> address at both the systemd IP ACL<br>
+and application-authentication layers. The image contains no controller<br>
+secret. Provisioning must create the 64-hex-character secret as<br>
+<code>mcnf-browser-probe:mcnf-browser-probe</code> mode <code>0400</code>, then start the service;<br>
+the matching host copy remains root-owned mode <code>0600</code>.</p>
+<p>Chromium is managed with <code>AudioCaptureAllowed=false</code> plus one exception,<br>
+<code>http://127.0.0.1:38443/*</code>. This leaves microphone capture denied for every<br>
+other origin while removing the permission dialog for the authenticated local<br>
+probe page. The page still requires its two real trusted RDP clicks, and this<br>
+packaging state alone is not playback, capture, reconnect, or audibility proof.</p>
+<p>The guest launch boundary is equally fail-closed. Workloads writes only<br>
+<code>profile-id</code>, <code>image-id</code>, <code>image-digest</code>, <code>session-id</code>, and <code>transport</code> under<br>
+<code>/etc/mcnf-browser-vm</code>; the image runs <code>validate-runtime-inputs.sh</code> before<br>
+starting Sway or a VDI endpoint. It requires the admitted Browser VM identity,<br>
+a 64-byte hexadecimal SHA-256 image reference, a bounded identity token, and<br>
+<code>rdp</code> or <code>spice</code>. Extra files, symlinks, commands, URLs, paths, and shell<br>
+syntax are rejected. No launch command, host-browser fallback, or<br>
+host-supplied lifecycle state is accepted from the host. The profile explicitly<br>
+declares <code>fail-closed</code> runtime behavior and <code>failed,unavailable</code> guest terminal<br>
+states; Workloads/session-broker owns publication of those states, and a guest<br>
+that cannot pass admission remains unavailable rather than starting a fallback.<br>
+The dedicated provisioning directory and every admitted record must be<br>
+root-owned; the directory intentionally remains outside <code>/etc/mackesd</code>, whose<br>
+mode-0700 daemon boundary protects secrets from unprivileged traversal. The<br>
+directory may be traversable, but records may not be writable by group/other or<br>
+executable. This prevents a second process from replacing an identity after<br>
+the admission check while keeping the record format non-executable.</p>
+<p>Run <code>verify-contract.sh</code> for the focused contract tests. These tests exercise<br>
+both the static profile and the guest launch admission boundary; they do not<br>
+claim that an image has been built or that a live guest is ready. The<br>
+Workloads/session-broker plane remains the single authority for placement,<br>
+capabilities, and lifecycle; the guest validator is only an admission check and<br>
+does not create a second control plane.</p>
+<p>The contract also runs <code>verify-activation-contract.sh</code>. It binds<br>
+<code>Surface::Browser</code> to the typed <code>browser-vm</code> route, its implemented RDP/SPICE<br>
+VDI transports, the guest visual boundary, and the Workloads <code>DesktopVm</code><br>
+delivery type. Sunshine/Moonlight remains unavailable until both a guest<br>
+endpoint and a host decoder exist; the shell presents that state instead of<br>
+substituting a different protocol. This is a source-seam guard, not live VDI<br>
+proof.</p>
+<p>Browser presentation is requested through the typed Workload <code>Open</code> or<br>
+<code>StartAndAttach</code> operation. The bounded <code>state/workloads/&lt;node&gt;</code> projection<br>
+carries an expiring node-local Display1 lease; no raw host, port, ticket,<br>
+credential, command, path, or URL is published as an attachment envelope.</p>
+<p>The declarative audio boundary can be checked with<br>
+<code>install-helpers/verify-browser-vm-audio.sh --domain &lt;name&gt;</code> (or an XML file).<br>
+It requires exactly one virtio sound device and one Browser-owned PulseAudio<br>
+backend on <code>tcp:127.0.0.1:4713</code>, with exactly one playback and one capture<br>
+endpoint. Capture must use <code>streamName="MCNF-Browser-VM-Capture"</code> and playback<br>
+must use <code>streamName="MCNF-Browser-VM"</code>; neither node may carry a <code>name</code><br>
+device selector. This routes both QEMU streams through the seat's default<br>
+Pulse source/sink while retaining exact stream identities, and rejects<br>
+duplicate, physical-device, or alternate routes. It intentionally does not<br>
+claim that live audio is audible, captured, or recovered.</p>
+<p>For the Browser-specific OpenTofu domain, both compatibility and accelerated<br>
+overlays connect QEMU to <code>tcp:127.0.0.1:4713</code>. The base Workstation package<br>
+installs <code>mcnf-qemu-pulse-endpoint.service</code> into the selected seat user's<br>
+systemd manager; its helper admits exactly one PipeWire-Pulse module and one<br>
+loopback listener owned by that same seat user's sole PipeWire-Pulse process,<br>
+publishes watchdog health, and refuses ambiguous or broad listeners.<br>
+<code>verify-qemu-pulse-endpoint</code> checks the packaged source/unit<br>
+contract, while <code>mcnf-qemu-pulse-endpoint --health</code> checks the live graph. A<br>
+healthy endpoint is wiring evidence only; physical audibility remains part of<br>
+the live acceptance boundary.</p>
+<p>Live performance acceptance records are validated with<br>
+<code>install-helpers/verify-browser-vm-performance.py</code>. A passing record must be<br>
+bound to the source commit and image digest and must cover five concurrent<br>
+1080p tabs for at least 15 minutes, minimum 30 FPS, no stall over 500 ms,<br>
+pointer activity, navigation/session latency, partial uploads, hidden repaint,<br>
+and reconnect recovery. The verifier never creates a local or farm-only pass;<br>
+Dell/seat evidence is still required.</p>
+<p>The final Browser VM promotion boundary is<br>
+<code>install-helpers/verify-browser-vm-live-acceptance.py</code>. It binds observed VDI<br>
+frame/input/reconnect, connected guest runtime with GPU readiness, Chromium<br>
+decode, performance, and sample-backed playback/capture audio to one exact<br>
+source commit and image digest. It rejects endpoint-only audio, guest-local<br>
+media alone, missing reconnect/input observations, stale or symlinked artifacts,<br>
+and credential-shaped fields. Its self-test validates the boundary; it does not<br>
+claim Dell or seat-15 readiness until a real bundle is collected.</p>
+<p>The underlying <code>install-helpers/verify-vdi-live-proof.py</code> runner requires both<br>
+<code>--source-commit</code> and <code>--image-digest sha256:&lt;64-hex&gt;</code> on every live probe. A<br>
+VDI frame marker without those immutable artifact bindings is rejected and<br>
+cannot enter the composite acceptance bundle.</p>
+<p>After the base is installed, create one writable qcow2 overlay with an absolute<br>
+backing filename, attach that overlay as the domain's sole <code>vda</code>, and start the<br>
+<code>browser-vm</code> domain. Never attach the hashed base directly; guest writes would<br>
+invalidate its identity. Produce a deployment receipt with<br>
+<code>deploy-image.sh receipt</code>. Its schema-v2 live probe uses <code>qemu:///system</code> and<br>
+requires a running domain, exactly one file-backed <code>vda</code>, qcow2 format for both<br>
+files, and an exact two-file chain: writable <code>attached_disk</code> followed by<br>
+immutable <code>remote_image</code>. The overlay's immediate backing filename must be the<br>
+absolute base path, and the base must have no backing file. Relative,<br>
+alternate, duplicate, and deeper chains are rejected. A read-only <code>vda</code> or an<br>
+overlay that the resolved <code>qemu</code> account cannot read and write is also rejected.</p>
+<p>The receipt records <code>remote_image</code>, <code>attached_disk</code>, <code>backing_image</code>, both<br>
+formats, and <code>backing_chain_depth=1</code>. It hashes only the immutable base and<br>
+requires that digest to match <code>--expected-digest</code>; it deliberately does not<br>
+hash the active overlay. The live probe also rejects a stopped domain, a<br>
+symlinked or non-regular base, a base not readable by the remote <code>qemu</code> group,<br>
+and a base writable by group or other. The composite acceptance gate requires<br>
+this receipt, so records from a different guest cannot be combined merely<br>
+because they use the same image.</p>
+<p>The source URL and path are deliberately recorded now so a later standalone<br>
+Browser-stack extraction can bind the guest profile to an immutable source<br>
+record rather than silently reusing a host image.</p>

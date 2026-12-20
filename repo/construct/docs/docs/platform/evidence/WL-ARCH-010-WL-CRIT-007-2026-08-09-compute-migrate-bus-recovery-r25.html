@@ -1,0 +1,69 @@
+<h1 id="wl-arch-010-wl-crit-007-compute-migration-bus-recovery-2026-08-09-r25">WL-ARCH-010 / WL-CRIT-007 — compute migration Bus recovery (2026-08-09, r25)</h1>
+<h2 id="scope">Scope</h2>
+<p>Corrected the P0 startup race in<br>
+<code>crates/mesh/mackesd/src/workers/compute_migrate.rs</code>. The worker no longer<br>
+permanently exits when the Bus root is unresolved or <code>Persist::open</code> fails.<br>
+Startup now resolves the canonical system spool fallback, retries with a<br>
+shutdown-aware interval clamped to 10 ms–2 s, and activates without requiring a<br>
+daemon restart after the Bus appears.</p>
+<h2 id="durability-decision">Durability decision</h2>
+<p>Migration lanes fold retained messages from the durable migration-ledger<br>
+cursors; they deliberately do <strong>not</strong> prime at the Bus tail. A migration request,<br>
+ready event, committed acknowledgement, or failed acknowledgement queued during<br>
+an outage is unfinished distributed state-machine input. Tail-skipping it could<br>
+strand a prepared migration, lose a commit receipt and roll back a VM already<br>
+running on the target, or lose an operator request.</p>
+<p>Exactly-once safety remains ledger-based:</p>
+<ul>
+<li>every source, target, committed, and failed cursor is checkpointed in the<br>
+  root-only migration ledger;</li>
+<li>relevant work is durably recorded as prepared before authorization/effect;</li>
+<li>recovery re-authorizes only owned prepared jobs and accepts only the specific<br>
+  already-consumed capability associated with that durable job;</li>
+<li>committed acknowledgement state is checkpointed as <code>Relinquish</code> before the<br>
+  destructive source-definition removal;</li>
+<li>failed/timeout state is checkpointed as <code>Rollback</code> and retained for bounded<br>
+  retry until the source is runnable again.</li>
+</ul>
+<p>The run loop now completes reads of all four Bus lanes before any source<br>
+migration, target apply, commit relinquish, timeout rollback, or terminal retry.<br>
+A read error is an explicit failed sweep: all migration effects are deferred.<br>
+Any admissions completed before a later lane fails are safe because their jobs<br>
+and cursors were already durably checkpointed and are resumed, not duplicated,<br>
+on the next successful sweep.</p>
+<h2 id="bigboy-exact-verification">BigBoy exact verification</h2>
+<p>Host: <code>172.20.0.130</code> (BigBoy)<br>
+Slot: <code>compute-migrate-bus-r25</code></p>
+<p>Command shape used for each test:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.130 MCNF_BUILD_SLOT=compute-migrate-bus-r25 \
+install-helpers/xcp-build.sh cargo test -p mackesd --features async-services \
+  --lib workers::compute_migrate::tests::&lt;TEST&gt; -- --exact --nocapture
+</code></pre>
+<p>Exact results:</p>
+<ul>
+<li><code>compute_migrate_bus_root_preserves_override_and_has_system_fallback</code> —<br>
+<code>1 passed; 0 failed; 4,441 filtered out</code>.</li>
+<li><code>unavailable_bus_retries_until_shutdown_without_touching_migration_state</code> —<br>
+<code>1 passed; 0 failed; 4,441 filtered out</code>.</li>
+<li><code>bus_read_error_is_failure_and_cannot_trigger_pending_rollback</code> —<br>
+<code>1 passed; 0 failed; 4,441 filtered out</code>.</li>
+<li><code>late_bus_folds_queued_migration_once_and_preserves_pending_commit</code> —<br>
+<code>1 passed; 0 failed; 4,441 filtered out</code>.</li>
+</ul>
+<p>After the final inode-reopen safeguard was added and the source was formatted,<br>
+the last test above was rerun from the final source and passed again:<br>
+<code>1 passed; 0 failed; 4,442 filtered out</code>. The filtered count changed because<br>
+another disjoint worker test entered the shared worktree; the exact selected<br>
+test and its result were unchanged.</p>
+<p>The final single-file farm formatting gate passed:</p>
+<pre><code class="language-text">ssh mm@172.20.0.130 \
+  'cd /home/mm/magic-mesh-farm-compute-migrate-bus-r25 &amp;&amp; \
+   rustfmt --edition 2021 --check \
+   crates/mesh/mackesd/src/workers/compute_migrate.rs'
+</code></pre>
+<p>Local scoped <code>git diff --check</code> also passed. The exact Cargo invocations emitted<br>
+existing workspace warnings outside this owned source; no compute-migrate test<br>
+or compilation failure occurred.</p>
+<h2 id="source-identity">Source identity</h2>
+<pre><code class="language-text">d45298d0bcbd3848c4c378c6650eb94d947820922e04ea0c7e0d68a4716190e0  crates/mesh/mackesd/src/workers/compute_migrate.rs
+</code></pre>

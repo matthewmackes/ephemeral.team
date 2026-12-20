@@ -1,0 +1,79 @@
+<h1 id="wl-test-002-vm-support-on-proof-seats-2026-08-23">WL-TEST-002 — VM support on proof seats (2026-08-23)</h1>
+<p>Observed, then corrected-forward. No dest invented. No <code>production_admitted</code> flip.</p>
+<h2 id="what-was-wrong">What was wrong</h2>
+<p>Dell (<code>172.20.146.225</code>), Seat 15 (<code>172.20.0.15</code>), and Surface (<code>172.20.146.79</code>)<br>
+all have <code>/dev/kvm</code>, <code>kvm_intel</code>, <code>qemu-kvm</code>, and active <code>virtqemud</code>.<br>
+Construct still showed no VM support because:</p>
+<ol>
+<li><code>mackesd-compute</code> and <code>mackesd-observation</code> never started. Vendor drop-in<br>
+<code>Requires=mcnf-collaboration-identity.service</code> failed on the missing<br>
+<code>/etc/mcnf/release-inputs/collaboration/collaboration-identity-receipt.json</code>.</li>
+<li><code>event/provider/virtualization</code> probed only <code>libvirtd.service</code> and parsed<br>
+   pool-info for an <code>Active:</code> line. Fedora modular hosts run <code>virtqemud</code>;<br>
+<code>virsh pool-info</code> reports <code>State: running</code>. Dell's managed pool is<br>
+<code>mde-vms</code> / <code>images</code>, not <code>default</code>.</li>
+</ol>
+<p><code>event/kvm/services</code> already accepted <code>virtqemud</code> (MV-2 <code>decide</code>). The<br>
+provider topic and the compute group did not.</p>
+<h2 id="source-fix">Source fix</h2>
+<ul>
+<li>Compute and observation ship<br>
+<code>mackesd-collaboration-identity-optional.conf</code> (<code>Wants=</code>, not <code>Requires=</code>).<br>
+  Control / actions / data / integrations stay <code>Requires=</code> so authenticated<br>
+  publication remains fail-closed.</li>
+<li><code>gather_virtualization</code> folds the <code>libvirtd</code> catalog probe units<br>
+  (<code>virtqemud.service</code> / <code>.socket</code>).</li>
+<li>Storage readiness accepts <code>mde-vms</code>, <code>default</code>, or <code>images</code>, and parses<br>
+<code>State: running</code>.</li>
+<li><code>workload_compute</code> applies the <code>node-virt.yml</code> default-pool recipe when no<br>
+  accepted pool exists.</li>
+<li>RPM post-install adds known seat users to <code>libvirt</code>.</li>
+</ul>
+<h2 id="live-seat-mutation-red-alert-5s">Live seat mutation (red alert + 5s)</h2>
+<p>Replaced packaged<br>
+<code>/usr/lib/systemd/system/mackesd-{compute,observation}.service.d/40-collaboration-identity.conf</code><br>
+with the optional <code>Wants=</code> drop-in (empty <code>Requires=</code> in <code>/etc</code> does not<br>
+reset on these Fedora units). Started compute + observation. Added <code>mm</code> to<br>
+<code>libvirt</code>. Defined <code>default</code> only on Surface (Dell already had <code>images</code> +<br>
+<code>mde-vms</code>; Seat 15 already had <code>default</code>).</p>
+<table>
+<thead>
+<tr>
+<th>Seat</th>
+<th>compute</th>
+<th>observation</th>
+<th><code>event/kvm/services</code></th>
+<th>provider topic (installed 13.0.0-35)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Dell</td>
+<td>active</td>
+<td>active</td>
+<td>5/5, virtqemud</td>
+<td><code>unknown</code> — libvirtd-only probe</td>
+</tr>
+<tr>
+<td>Seat 15</td>
+<td>active</td>
+<td>active</td>
+<td>5/5, virtqemud; <code>browser-vm</code> running</td>
+<td><code>unknown</code> — pool <code>Active:</code> parse</td>
+</tr>
+<tr>
+<td>Surface</td>
+<td>active</td>
+<td>active</td>
+<td>4/5 (podman.socket down)</td>
+<td><code>unknown</code> — same parse</td>
+</tr>
+</tbody>
+</table>
+<p><code>mm</code> can now <code>virsh --connect qemu:///system uri</code> on the three proof seats.<br>
+Eagle and T480 also have <code>/dev/kvm</code> and the same identity <code>Requires=</code> hang;<br>
+<code>sudo -n</code> is not available there, so they were not mutated.</p>
+<h2 id="leftover">Leftover</h2>
+<p>Provider <code>Ready</code> needs the new <code>mackesd</code> on a seat. Collaboration identity<br>
+dest is still absent (fail-closed for chat/collab, not for KVM). S6 guest<br>
+launch / DRM proof remains. Do not invent the identity receipt.</p>

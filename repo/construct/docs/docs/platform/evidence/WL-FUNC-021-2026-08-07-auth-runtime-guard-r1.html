@@ -1,0 +1,60 @@
+<h1 id="wl-func-021-music-credential-retrieval-fail-closed-guard-2026-08-07">WL-FUNC-021 — Music credential retrieval fail-closed guard (2026-08-07)</h1>
+<h2 id="finding">Finding</h2>
+<p>Dell <code>.225</code> has the release-5 Music credential provisioner and an enabled<br>
+one-shot unit, but <code>/etc/mde/music-action-public-key</code> and the encrypted Music<br>
+credential are absent. The shared secret name<br>
+<code>music/action-ed25519-seed</code> is present in the store, while the Dell age<br>
+identity cannot currently retrieve it reliably: bounded range requests to the<br>
+configured etcd endpoints intermittently timed out or returned an empty body.</p>
+<p>The old provisioner treated every secret-helper failure as “absent” when<br>
+<code>--init</code> was supplied. That could replace an existing but temporarily<br>
+unreadable mesh secret. <code>install-helpers/provision-music-action-credential.sh</code><br>
+now initializes only when the secret helper returns its documented exit code<br>
+3 for an absent secret; transport, decryption, and other retrieval failures<br>
+refuse initialization.</p>
+<h2 id="runtime-observation">Runtime observation</h2>
+<ul>
+<li>Dell package: <code>magic-mesh-12.1.6-5.x86_64</code>.</li>
+<li><code>mcnf-music-action-credential.service</code>: enabled, inactive, prior result<br>
+<code>success</code>; generated Music credential paths remained absent.</li>
+<li>Health probes for <code>http://10.42.0.1:2379</code> and <code>http://10.42.0.2:2379</code><br>
+  returned healthy, but key-range calls were intermittent.</li>
+<li>An authorized <code>--init --restart</code> attempt exited non-zero from the secret<br>
+  store JSON path; no credential/public-key files were materialized.</li>
+<li>A subsequent <code>--refresh --restart</code> correctly refused because the current<br>
+  installed helper could not retrieve the sealed seed. No further mutation was<br>
+  attempted.</li>
+</ul>
+<h2 id="verification">Verification</h2>
+<pre><code class="language-text">bash -n install-helpers/provision-music-action-credential.sh       PASS
+./install-helpers/provision-music-action-credential.sh --self-test  PASS
+farm .50 music-auth-provision-guard-r1 syntax/self-test             PASS
+</code></pre>
+<h2 id="post-provision-addendum">Post-provision addendum</h2>
+<p>After the bounded etcd read recovered, the already-authorized Dell mutation<br>
+was retried with the release-5 provisioner. It installed the host-bound public<br>
+key, encrypted private key, and shell environment drop-in; the derived public<br>
+key matched the installed public key without exposing the seed. <code>mde-musicd</code><br>
+and <code>mde-shell</code> were restarted and returned active.</p>
+<p>A bounded signed, idempotent <code>set_volume=1000</code> request was then submitted<br>
+through <code>mde-bus</code>. The request was rejected as typed <code>unauthorized</code>, so no<br>
+Music state mutation is claimed. A subsequent Dell network outage made a<br>
+second signature trace and rotation attempt unavailable. The fail-closed<br>
+guard remains required in the rebuilt RPM and live rotation remains open.<br>
+The outage was independently confirmed from seat 15: SSH and ICMP to Dell<br>
+<code>.225</code> both failed, so the review sync was not silently skipped by the<br>
+orchestrator alone.</p>
+<p>Source audit found the likely rejection cause: the root shell signer in<br>
+<code>crates/desktop/mde-shell-egui/src/iac/mod.rs</code> preferred <code>$HOSTNAME</code>, while<br>
+<code>mde-musicd</code> canonicalizes its node with the <code>hostname</code> command. The signer now<br>
+uses that same command first, then <code>/etc/hostname</code>, then <code>$HOSTNAME</code>, so stale<br>
+user-manager environment cannot invalidate an otherwise correct capability.<br>
+The deterministic selector and shell-to-daemon signer contract tests passed<br>
+2/2 on BigBoy; the Fedora 44 release rebuild compiled this change and passed<br>
+both RPM payload gates.</p>
+<p>The Fedora 44 farm rebuild completed with both RPM payload gates passing:</p>
+<pre><code class="language-text">magic-mesh-12.1.6-5.x86_64.rpm       83.5 MiB  PASS
+magic-mesh-lighthouse-12.1.6-5.x86_64.rpm  11.9 MiB  PASS
+standard RPM SHA-256: 4c39aa35e11944a7914b5758189f142b0e4afdeabc2b2c6f8fe63a351715aaad
+lighthouse RPM SHA-256: 9716a6891e124cc14a24d3c74248d44eb8f5a2672fd5102b7d8d0c65f2c373e4
+</code></pre>

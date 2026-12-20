@@ -1,0 +1,135 @@
+<h1 id="postmortem-the-silent-line-divergence-why-this-work-had-to-be-reconciled">Postmortem — the silent line divergence (why this work had to be reconciled)</h1>
+<p><strong>Date:</strong> 2026-06-29<br>
+<strong>Author:</strong> the autonomous <code>/ship</code> drain (this session) — managed entirely by the<br>
+AI loop + the Xen build farm, which is exactly the point of this writeup.<br>
+<strong>Severity:</strong> would-have-been-high (a fleet downgrade) — caught before deploy.</p>
+<hr>
+<h2 id="1-what-happened">1. What happened</h2>
+<p>When the operator authorized publishing/deploying the artifact this session had<br>
+built — <code>magic-mesh-11.0.8</code> — a pre-deploy version check found that the <strong>live<br>
+fleet runs <code>11.0.14</code></strong> and the <strong>active development trunk (<code>farm-autoscale-plan</code>)<br>
+is <code>11.1.0</code></strong>, while this session's line (now <code>master</code>) was <code>11.0.8</code>.</p>
+<p>The two lines had <strong>diverged at the common ancestor <code>c221f34</code></strong> and never<br>
+reconciled:</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th><code>master</code> (this line)</th>
+<th><code>farm-autoscale-plan</code> (fleet line)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>version</td>
+<td>11.0.8</td>
+<td>11.1.0 (fleet deployed: 11.0.14)</td>
+</tr>
+<tr>
+<td>commits since <code>c221f34</code> not in the other</td>
+<td>79</td>
+<td>210</td>
+</tr>
+<tr>
+<td>source files differing</td>
+<td>—</td>
+<td><strong>189</strong></td>
+</tr>
+<tr>
+<td>files only on this line</td>
+<td>36</td>
+<td>—</td>
+</tr>
+<tr>
+<td>files only on the other</td>
+<td>—</td>
+<td>101</td>
+</tr>
+</tbody>
+</table>
+<p>Deploying <code>11.0.8</code> to an <code>11.0.14</code> fleet would have been a <strong>downgrade dropping<br>
+210 commits</strong> — including the completed lighthouse migration, the <code>mackesd secret</code><br>
+CLI, the overlay-IP collision fix, and the joined-lighthouse enrollment cert fix.<br>
+The deploy was halted and the operator chose to <strong>reconcile the two lines</strong> first.</p>
+<p>The most telling symptom: <strong>both lines independently implemented the same<br>
+worklist items</strong> (DATACENTER plane, MEDIA, MOTION, the LH-JOIN-QNM guards). The<br>
+<code>ssh_pubkey_gossip</code> stray-write guard exists on <em>both</em> lines. Two teams of one —<br>
+the same author, in different worktrees — built the same features twice.</p>
+<h2 id="2-why-it-happened-root-cause">2. Why it happened — root cause</h2>
+<p><strong>Parallel autonomous worktree sessions drained one worklist off one base without<br>
+a shared integration trunk or routine rebasing.</strong> Concretely:</p>
+<ul>
+<li>Multiple <code>/ship</code> sessions ran in separate git worktrees (<code>bright-elm-ajw0</code>,<br>
+<code>calm-ray-dcr8</code>/<code>farm-autoscale-plan</code>, the <code>worktree-agent-*</code> and <code>farm-auto/*</code><br>
+  branches), each <strong>branched at or near <code>c221f34</code></strong>.</li>
+<li>Each session <strong>treated its own branch as the world</strong>: it drained<br>
+<code>docs/WORKLIST.md</code>, implemented items, built + farm-validated, and merged to its<br>
+  own branch / PR — but <strong>no step compared its branch to the other live lines or<br>
+  to the deployed fleet</strong>.</li>
+<li>The same worklist items were therefore implemented <strong>more than once, divergently</strong><br>
+  (each session re-derived DATACENTER/MEDIA/MOTION because its copy of the worklist<br>
+  showed them open). This is the [[worklist-drift-reconcile-first]] failure mode at<br>
+  whole-line scale.</li>
+<li><strong>Version numbers advanced independently</strong> (<code>11.0.8</code> here; <code>11.0.9</code>→<code>11.0.15</code> on<br>
+  the other line) with no collision check, so nothing flagged that two lines were<br>
+  both claiming the <code>11.0.x</code> space.</li>
+</ul>
+<h2 id="3-why-managed-by-me-the-farm-did-not-catch-it">3. Why "managed by me + the farm" did not catch it</h2>
+<p>This is the part worth internalizing: the failure was <strong>invisible to both the AI<br>
+loop and the farm by construction.</strong></p>
+<ul>
+<li><strong>The <code>/ship</code> loop is per-worktree.</strong> It optimizes "drain <em>this</em> branch to done."<br>
+  Its stop condition ("worklist empty, only gated items remain") was <em>true for each<br>
+  line in isolation</em> — so every session honestly reported "complete." Completeness<br>
+  per-branch is not completeness of the product when branches diverge.</li>
+<li><strong>The farm builds whatever branch it is handed.</strong> It has no notion of a canonical<br>
+  line. It compiled, tested green, and cut RPMs for <em>both</em> divergent lines, which<br>
+<strong>reinforced the illusion</strong> that each was a finished, deployable whole. A green<br>
+  farm build is a statement about one tree, not about agreement between trees.</li>
+<li><strong>The worklist itself diverged.</strong> Each line edited its own <code>docs/WORKLIST.md</code>, so<br>
+  "the worklist says done" meant different things on different lines — the single<br>
+  source of truth had forked along with the code.</li>
+<li><strong>No deploy-time fleet-version gate existed.</strong> Nothing compared the artifact's<br>
+  version to the fleet's running version, so the only thing standing between a<br>
+  downgrade and the fleet was a manual check that happened to be run this session.</li>
+</ul>
+<p>The throughline: <strong>autonomy + a build farm scale <em>output</em>, not <em>agreement</em>.</strong> Two<br>
+independent agents producing green, complete-looking branches off a shared base<br>
+will silently fork unless something actively enforces convergence.</p>
+<h2 id="4-the-solution">4. The solution</h2>
+<h3 id="immediate-this-session">Immediate (this session)</h3>
+<p>Reconcile to one trunk, fleet-version-safe:<br>
+1. Map the divergence per subsystem (a fan-out workflow) → a precise port/drop list.<br>
+2. <strong>Base the unified trunk on the fleet-proven line</strong> (<code>farm-autoscale-plan</code>,<br>
+   11.1.0) — never re-merge a parallel reimplementation over fleet-tested code.<br>
+3. Port only this line's <em>genuinely unique</em> work (e.g. the XEN-194 onboarding, the<br>
+   LH-JOIN-QNM mount regression test) onto that base.<br>
+4. Bump the trunk version <em>above</em> the fleet's, build, and deploy from it — so the<br>
+   roll is an upgrade, with the fleet's current NEVRA staged as the rollback RPM.</p>
+<h3 id="durable-prevention-the-real-fix">Durable prevention (the real fix)</h3>
+<ul>
+<li><strong>One integration trunk; rebase often.</strong> Autonomous sessions must rebase onto /<br>
+  merge into a single trunk on a short cadence (≪ the divergence horizon), not<br>
+  branch-and-forget off a weeks-old base. Long-lived worktrees are the hazard.</li>
+<li><strong>A pre-"done" divergence gate.</strong> Before a session declares done or builds a<br>
+  release, run the exact check that caught this: compare the branch (by <code>git cherry</code><br>
+  patch-id) and its version against the canonical trunk <strong>and the deployed fleet<br>
+  version</strong>. Diverged &gt; N commits or version ≤ fleet → stop and reconcile first.</li>
+<li><strong>A fleet-version downgrade guard in <code>/release</code> + the deploy path.</strong> Refuse to<br>
+  publish/deploy any artifact whose version is ≤ the version currently running on<br>
+  the fleet. A downgrade must be an explicit, typed-confirm override.</li>
+<li><strong>Version-collision detection.</strong> A version bump must check the highest existing<br>
+  tag and the fleet's running version; two lines must never both mint <code>11.0.x</code>.</li>
+<li><strong>Make the farm report agreement, not just green.</strong> A farm gate that flags when<br>
+  the branch under build diverges from the canonical trunk / deployed version by<br>
+  more than a threshold — so "green" can never again be mistaken for "converged."</li>
+<li><strong>One worklist on the trunk.</strong> <code>docs/WORKLIST.md</code> lives on the integration trunk<br>
+  only; worktrees read it, they do not fork their own copy of the source of truth.</li>
+</ul>
+<h2 id="5-the-one-line-lesson">5. The one-line lesson</h2>
+<blockquote>
+<p>A build farm and an autonomous loop multiply <strong>throughput</strong>, not <strong>convergence</strong>.<br>
+Without an active gate that compares every line to the canonical trunk and the<br>
+deployed fleet, parallel "complete" branches fork silently — and the first time<br>
+anyone notices is at deploy, as a downgrade. Enforce convergence explicitly.</p>
+</blockquote>

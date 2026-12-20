@@ -1,0 +1,872 @@
+<h1 id="t2438-top-chrome-cutover-brain-overview-four-tab-redesign-execution-plan">T2438 — Top Chrome Cutover + Brain Overview Four-Tab Redesign — Execution Plan</h1>
+<p><strong>Worklist entry:</strong> <code>T2438</code> in <a href="../PROJECT_WORKLIST.md">docs/PROJECT_WORKLIST.md</a>.<br>
+<strong>Design bundles:</strong> Claude Design handoffs <code>ZWqoW_zMnpADvodrjj31fA</code> (Brain Overview) and <code>pcN48gu7JNF1cwPE0zxilQ</code> (Top Bar).<br>
+<strong>Cadence:</strong> Single atomic commit to <code>master</code>, dual-pushed to <code>origin</code> + <code>gitlab</code>, then rebuild and restart. No stubs, no feature flags, no legacy shims.<br>
+<strong>Session shape:</strong> This plan is written so the next session can execute top-to-bottom without re-deriving any decision.</p>
+<hr>
+<h2 id="0-locked-decisions-from-q1q31">0. Locked decisions (from Q1–Q31)</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Topic</th>
+<th>Decision</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Q1</td>
+<td>Brain Overview scope</td>
+<td>Full four-tab replacement (Performance / Console / Step / Split).</td>
+</tr>
+<tr>
+<td>Q2+Q3</td>
+<td>Fidelity</td>
+<td>Pixel-faithful dark tokens (<code>#0e1116</code> canvas, <code>#161a21</code> surface, <code>#3b82f6</code> accent) + custom components, scoped to <code>.brain-page</code>.</td>
+</tr>
+<tr>
+<td>Q4+Q6+Q7+Q12</td>
+<td>Data wiring</td>
+<td>Every field with a backend counterpart is live. Placeholders (waveforms, A/B/C sends, A–H variations, song arrangement, trigger-scan sparkline) are rendered from static/derived data and marked with <code>data-placeholder</code>.</td>
+</tr>
+<tr>
+<td>Q5</td>
+<td>Pad count</td>
+<td>Dynamic from <code>slots.length</code>.</td>
+</tr>
+<tr>
+<td>Q8 override</td>
+<td>Sidebar</td>
+<td>Leave <code>GlobalTreeNav</code> untouched; do not add health squares.</td>
+</tr>
+<tr>
+<td>Q9+Q11</td>
+<td>Page header</td>
+<td>Superseded by Q21/Q25 — chrome moves into AppShell.</td>
+</tr>
+<tr>
+<td>Q10+Q15 → reversed</td>
+<td>Routing</td>
+<td><strong>See §1 note below.</strong> Tabs are a frontend-only <code>?view=performance\|console\|step\|split</code> param scoped under <code>section=overview</code>. Server <code>active_section</code> stays on the canonical <code>'overview'</code> value.</td>
+</tr>
+<tr>
+<td>Q13</td>
+<td>Internal headers</td>
+<td>Dropped. Each view component renders only its working area.</td>
+</tr>
+<tr>
+<td>Q14</td>
+<td>Bundling</td>
+<td>One file per view under <code>web/src/app/pages/brainViews/</code>.</td>
+</tr>
+<tr>
+<td>Q16</td>
+<td>Mono font</td>
+<td>IBM Plex Mono (already shipped with Carbon).</td>
+</tr>
+<tr>
+<td>Q17+Q19</td>
+<td>Tests</td>
+<td>Snapshot update + tab-switch render tests per view; warn count derived from <code>qualification.issues.length + diagnostics.warnings.length</code>.</td>
+</tr>
+<tr>
+<td>Q18</td>
+<td>Import CTAs</td>
+<td>Stay only in the existing Library section. Removed from Overview.</td>
+</tr>
+<tr>
+<td>Q20</td>
+<td>Done criteria</td>
+<td>Commit + dual-push + rebuild + restart + visual verify.</td>
+</tr>
+<tr>
+<td>Q21</td>
+<td>Chrome scope</td>
+<td>Global — every route.</td>
+</tr>
+<tr>
+<td>Q22</td>
+<td>Nav tree</td>
+<td><code>GlobalTreeNav</code> unchanged. New top chrome extends over the top of it.</td>
+</tr>
+<tr>
+<td>Q23</td>
+<td>Context bar</td>
+<td>Route-driven breadcrumb + session-only dismiss.</td>
+</tr>
+<tr>
+<td>Q24</td>
+<td>Workspace buttons</td>
+<td>Action-slot contract — real handlers only.</td>
+</tr>
+<tr>
+<td>Q25</td>
+<td>Page header removal</td>
+<td>Drop <code>PageHeader</code> on every route.</td>
+</tr>
+<tr>
+<td>Q26</td>
+<td>Chrome ownership</td>
+<td><code>AppShell</code> owns chrome exclusively. <code>PageHeader</code> + <code>ShellWindowTitleStrip</code> + <code>WindowTitleStrip</code> <strong>deleted</strong>.</td>
+</tr>
+<tr>
+<td>Q27</td>
+<td>Actions</td>
+<td>Per-page action-slot contract via <code>useSetShellWindow</code>.</td>
+</tr>
+<tr>
+<td>Q28 → Q30-A</td>
+<td>Metadata source</td>
+<td>Per-page declaration via <code>useSetShellWindow({title, subtitle, kicker, actions, accent})</code>; route table provides defaults.</td>
+</tr>
+<tr>
+<td>Q29</td>
+<td>Cutover</td>
+<td>Full sweep, single commit.</td>
+</tr>
+<tr>
+<td>Q31</td>
+<td>Commits</td>
+<td>One atomic commit.</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="1-critical-constraint-server-side-active_section">1. Critical constraint — server-side <code>active_section</code></h2>
+<p><code>BrainState.active_section</code> is a server-typed union:</p>
+<pre><code class="language-ts">active_section: 'overview' | 'perform' | 'layers' | 'sequence' | 'routing'
+  | 'inputs' | 'library' | 'session_media' | 'practice_coach' | 'diagnostics'
+</code></pre>
+<p>(<a href="../../web/src/map2/api.ts#L1717">web/src/map2/api.ts:1717</a>)</p>
+<p>Promoting Brain tabs (Performance/Console/Step/Split) to first-class <code>?section=</code> values would require widening this union, which means a backend change. That is <strong>out of scope</strong> for T2438.</p>
+<p><strong>Resolution:</strong> Keep <code>section=overview</code> as the canonical value. Introduce a new frontend-only URL param <code>?view=performance|console|step|split</code> that is scoped <em>under</em> <code>section=overview</code>. The tab row is rendered only when <code>activeSection === 'overview'</code>. The four-tab state is stored in the URL (bookmarkable, shareable), persisted separately in <code>localStorage</code> for the "last view used" UX, and falls back to <code>performance</code> by default. When the user navigates to a non-overview section (perform / layers / sequence / routing / inputs / library / session_media / practice_coach / diagnostics), the <code>?view=</code> param is stripped.</p>
+<p>This reverses the spirit of Q10+Q15 ("promote tabs to first-class sections") without a backend change. <strong>If the next session wants the full promotion, add a preceding subtask to widen <code>BrainState.active_section</code> in both Python (<code>app/services/brain_state_service.py</code>) and <code>web/src/map2/api.ts</code>, then update this plan's §8 accordingly.</strong></p>
+<hr>
+<h2 id="2-execution-phases-ordered">2. Execution phases (ordered)</h2>
+<p>Execute strictly in this order. Each phase must typecheck and test-pass before the next starts. The single atomic commit is made at the end of Phase 7.</p>
+<table>
+<thead>
+<tr>
+<th>Phase</th>
+<th>Goal</th>
+<th>Effort estimate</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Expand <code>ShellWindowContext</code> + add <code>useSetShellWindow</code> hook</td>
+<td>30 min</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Build new chrome components (ContextBar, WorkspaceBar, ContentKicker) + CSS</td>
+<td>1.5 h</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Rewire <code>AppShell</code> to render new chrome globally; expand presentation defaults</td>
+<td>1 h</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Migrate all 25 pages off <code>&lt;PageHeader&gt;</code> / <code>&lt;ShellWindowTitleStrip&gt;</code> via <code>useSetShellWindow</code></td>
+<td>3 h</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Delete retired chrome files + their tests</td>
+<td>15 min</td>
+</tr>
+<tr>
+<td>6</td>
+<td>Brain Overview four-tab redesign (views + tab shell + warn count)</td>
+<td>3 h</td>
+</tr>
+<tr>
+<td>7</td>
+<td>Test updates: <code>AppShell.test.tsx</code>, <code>PerformanceBrainPage.test.tsx</code>, <code>DesktopExperience.snapshot.test.tsx.snap</code>, <code>HoToneJoGGView.test.tsx</code>, <code>HostMachinePage.test.tsx</code>, <code>GroundControlProPage.test.tsx</code>, <code>DesktopExperience.integration.test.tsx</code></td>
+<td>1.5 h</td>
+</tr>
+<tr>
+<td>8</td>
+<td>Typecheck + full test run + build + commit + dual-push + rebuild + restart + verify</td>
+<td>45 min</td>
+</tr>
+</tbody>
+</table>
+<p>Total: <strong>~11 hours</strong> of focused execution. Budget accordingly.</p>
+<hr>
+<h2 id="3-phase-1-expand-shellwindowcontext">3. Phase 1 — Expand <code>ShellWindowContext</code></h2>
+<h3 id="31-file-websrcapplayoutshellwindowcontextts">3.1 File: <code>web/src/app/layout/ShellWindowContext.ts</code></h3>
+<p><strong>Before (current):</strong></p>
+<pre><code class="language-ts">export interface ShellWindowContextValue {
+  title: string
+  titleIcon: ComponentType&lt;{ width?: number; height?: number; className?: string }&gt;
+  routeHint: string
+  accentColor: string
+  onClose: () =&gt; void
+}
+</code></pre>
+<p><strong>After:</strong></p>
+<pre><code class="language-ts">import type { ComponentType, ReactNode } from 'react'
+
+export type ShellActionStatus = 'ok' | 'warn' | 'error' | 'info'
+
+export interface ShellActionSlot {
+  /** Stable ID; also used as React key */
+  id: string
+  /** Short label in mono uppercase */
+  label: string
+  /** Optional icon component */
+  icon?: ComponentType&lt;{ size?: number; className?: string }&gt;
+  /** onClick handler */
+  onClick?: () =&gt; void
+  /** Active pill state (blue-outlined) */
+  active?: boolean
+  /** Optional status dot at left edge */
+  status?: ShellActionStatus
+  /** Disabled state */
+  disabled?: boolean
+  /** Tooltip / aria-label */
+  title?: string
+}
+
+export interface ShellWindowContextValue {
+  /** Display title for the current workspace/page */
+  title: string
+  /** Subtitle (one-line, under the title) */
+  subtitle?: string
+  /** Optional content-body kicker (&quot;Platform / Brain&quot;) */
+  kicker?: string
+  /** Breadcrumb array for the blue context bar ([&quot;Workspace surface&quot;, &quot;Brain&quot;]) */
+  crumbs?: string[]
+  /** Icon component for the current workspace/page */
+  titleIcon: ComponentType&lt;{ width?: number; height?: number; className?: string; size?: number }&gt;
+  /** Breadcrumb-style route hint (e.g. &quot;midi-hub / connections&quot;) */
+  routeHint: string
+  /** CSS color string for the workspace accent */
+  accentColor: string
+  /** 0–3 action slots rendered in the workspace bar */
+  actions?: ShellActionSlot[]
+  /** Optional content-kicker lead paragraph */
+  lead?: ReactNode
+  /** Close handler — navigates back to home */
+  onClose: () =&gt; void
+}
+
+export const ShellWindowContext = createContext&lt;ShellWindowContextValue | null&gt;(null)
+export const ShellWindowProvider = ShellWindowContext.Provider
+</code></pre>
+<h3 id="32-new-file-websrcapplayoutusesetshellwindowts">3.2 New file: <code>web/src/app/layout/useSetShellWindow.ts</code></h3>
+<pre><code class="language-ts">import { useContext, useEffect } from 'react'
+import { ShellWindowMutatorContext } from './ShellWindowMutatorContext'
+import type { ShellWindowContextValue } from './ShellWindowContext'
+
+export type ShellWindowPatch = Partial&lt;Pick&lt;
+  ShellWindowContextValue,
+  'title' | 'subtitle' | 'kicker' | 'crumbs' | 'actions' | 'lead' | 'accentColor'
+&gt;&gt;
+
+/**
+ * Page-level hook: page declares its chrome metadata and action slots.
+ * Applied at mount + whenever `patch` changes; cleared at unmount.
+ */
+export function useSetShellWindow(patch: ShellWindowPatch, deps: unknown[]): void {
+  const mutator = useContext(ShellWindowMutatorContext)
+  useEffect(() =&gt; {
+    if (!mutator) return
+    mutator.set(patch)
+    return () =&gt; mutator.clear()
+    // deps is the page-controlled array (mutations, handlers, derived state)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, deps)
+}
+</code></pre>
+<h3 id="33-new-file-websrcapplayoutshellwindowmutatorcontextts">3.3 New file: <code>web/src/app/layout/ShellWindowMutatorContext.ts</code></h3>
+<pre><code class="language-ts">import { createContext } from 'react'
+import type { ShellWindowPatch } from './useSetShellWindow'
+
+export interface ShellWindowMutator {
+  set: (patch: ShellWindowPatch) =&gt; void
+  clear: () =&gt; void
+}
+
+export const ShellWindowMutatorContext = createContext&lt;ShellWindowMutator | null&gt;(null)
+export const ShellWindowMutatorProvider = ShellWindowMutatorContext.Provider
+</code></pre>
+<h3 id="34-update-websrcapplayoutuseshellwindowts">3.4 Update <code>web/src/app/layout/useShellWindow.ts</code></h3>
+<p>Unchanged surface. Still returns <code>ShellWindowContextValue | null</code>.</p>
+<hr>
+<h2 id="4-phase-2-build-new-chrome-components">4. Phase 2 — Build new chrome components</h2>
+<p>All go under <code>web/src/app/layout/chrome/</code>:</p>
+<h3 id="41-websrcapplayoutchromecontextbartsx-contextbarcss">4.1 <code>web/src/app/layout/chrome/ContextBar.tsx</code> + <code>ContextBar.css</code></h3>
+<p><strong>Component spec:</strong><br>
+- 32px tall, sticky <code>top: 0</code>, <code>z-index: 60</code>.<br>
+- Background <code>var(--blue-60, #0f62fe)</code>, white text.<br>
+- Grid: <code>1fr auto</code>. Left = trail; right = <code>×</code> dismiss button.<br>
+- Trail: <code>~ crumb[0] / crumb[1] / … · routeHint</code> with the last crumb bold.<br>
+- Session-only dismiss: <code>useState(false)</code> lifted to <code>AppShell</code>, resets on reload. Add <code>aria-hidden</code> on dismissed state; apply <code>ctx--hidden</code> class (translateY(-100%), opacity 0).<br>
+- Font: <code>var(--f-mono, "IBM Plex Mono", ui-monospace, monospace)</code>.</p>
+<p><strong>Props:</strong> <code>{ crumbs: string[]; routeHint: string; onDismiss: () =&gt; void; hidden: boolean }</code>.</p>
+<p><strong>CSS:</strong> Port from design bundle <code>top-bar/project/Top Bar.html</code> lines 48-85 verbatim, renaming <code>.ctx</code> → <code>.shell-ctx</code>, matching <code>--blue-60</code> / <code>--g-100</code> with the Carbon tokens already in the app (<code>var(--cds-link-primary)</code> / <code>var(--cds-layer)</code>). CSS vars added to <code>:root</code> in this file:</p>
+<pre><code>--ctx-h: 32px;
+--ws-h: 40px;
+</code></pre>
+<h3 id="42-websrcapplayoutchromeworkspacebartsx-workspacebarcss">4.2 <code>web/src/app/layout/chrome/WorkspaceBar.tsx</code> + <code>WorkspaceBar.css</code></h3>
+<p><strong>Component spec:</strong><br>
+- 40px tall, sticky <code>top: var(--ctx-h, 32px)</code>, <code>z-index: 55</code>. When context bar is hidden, top collapses to <code>0</code>.<br>
+- Three-column grid: <code>var(--global-tree-width, 16rem) | 1fr | auto</code>.<br>
+- Left cell (<code>#101010</code> bg, <code>border-right: 1px solid var(--border, #2a2a2a)</code>):<br>
+  - Hamburger icon (<code>M4 6h16M4 12h16M4 18h10</code>)<br>
+  - <code>"GLOBAL NAVIGATION"</code> in mono uppercase 11px, <code>letter-spacing: 0.14em</code>, <code>var(--cds-text-helper)</code>.<br>
+  - Pin toggle ( <code>‹</code> / <code>›</code>) with <code>aria-label="Toggle global navigation pin"</code> — shows only when the nav is pinned; hidden when already collapsed.<br>
+- Middle cell (<code>#0f0f0f</code> bg):<br>
+  - 6×6 blue dot (<code>var(--blue-50, #4589ff)</code>)<br>
+  - <code>"Platform Workspace · &lt;workspace-name&gt;"</code> with the workspace name bold.<br>
+- Right cell: up to 3 <code>ShellActionSlot</code> buttons + sections. Each:<br>
+  - 28px tall, <code>var(--f-mono)</code>, uppercase, <code>letter-spacing: 0.08em</code>.<br>
+  - Hover: <code>#1a1a1a</code>.<br>
+  - <code>active: true</code> → <code>color: var(--blue-30); border-color: rgba(15,98,254,0.35); background: rgba(15,98,254,0.08);</code>.<br>
+  - <code>status: 'ok'</code> → leading 6px green dot (<code>var(--signal-green, #42be65)</code>).<br>
+  - <code>status: 'warn'</code> → leading amber dot (<code>var(--signal-yellow, #f1c21b)</code>).<br>
+  - <code>status: 'error'</code> → leading red dot (<code>var(--signal-red, #fa4d56)</code>).</p>
+<p><strong>Props:</strong></p>
+<pre><code class="language-ts">interface WorkspaceBarProps {
+  workspaceLabel: string
+  actions: ShellActionSlot[]
+  navPinned: boolean
+  onToggleNavPin: () =&gt; void
+  contextBarHidden: boolean
+}
+</code></pre>
+<h3 id="43-websrcapplayoutchromecontentkickertsx-contentkickercss">4.3 <code>web/src/app/layout/chrome/ContentKicker.tsx</code> + <code>ContentKicker.css</code></h3>
+<p><strong>Component spec:</strong><br>
+- Rendered at the top of <code>&lt;main&gt;</code> inside <code>AppShell</code>, above the page <code>children</code>.<br>
+- Eyebrow: mono 11px, <code>var(--blue-40)</code>, prefixed with a 20px horizontal accent bar (<code>::before { content: ''; width: 20px; height: 1px; background: var(--blue-40) }</code>).<br>
+- H1: <code>clamp(1.75rem, 3vw, 2.5rem)</code>, <code>font-weight: 300</code>, <code>letter-spacing: -0.02em</code>.<br>
+- Lead: <code>var(--cds-text-secondary)</code>, max-width <code>62ch</code>, 16px.<br>
+- Suppressed entirely when the current page has no <code>kicker</code> <em>and</em> no <code>subtitle</code> (prevents empty render on desktop/landing routes).</p>
+<p><strong>Props:</strong></p>
+<pre><code class="language-ts">interface ContentKickerProps {
+  kicker?: string
+  title: string
+  subtitle?: string
+  lead?: ReactNode
+}
+</code></pre>
+<h3 id="44-token-bridge-file-websrcapplayoutchromechrome-tokenscss">4.4 Token bridge file: <code>web/src/app/layout/chrome/chrome-tokens.css</code></h3>
+<p>Add the design-bundle tokens as CSS variables on <code>:root</code>:</p>
+<pre><code class="language-css">:root {
+  --ctx-h: 32px;
+  --ws-h: 40px;
+  --blue-60: var(--cds-link-primary, #0f62fe);
+  --blue-50: #4589ff;
+  --blue-40: #78a9ff;
+  --blue-30: #a6c8ff;
+  --blue-20: #d0e2ff;
+  --signal-green: #42be65;
+  --signal-yellow: #f1c21b;
+  --signal-red: #fa4d56;
+  --f-mono: 'IBM Plex Mono', 'JetBrains Mono', ui-monospace, monospace;
+  --f-sans: 'Inter Tight', 'Inter', 'IBM Plex Sans', system-ui, sans-serif;
+}
+</code></pre>
+<p>Imported once via AppShell.</p>
+<hr>
+<h2 id="5-phase-3-rewire-appshell">5. Phase 3 — Rewire <code>AppShell</code></h2>
+<h3 id="51-websrcapplayoutappshelltsx-changes">5.1 <code>web/src/app/layout/AppShell.tsx</code> changes</h3>
+<ol>
+<li>Lift <code>shellWindow</code> state (<code>ShellWindowContextValue</code> seed derived from <code>useAppShellPresentation</code>) plus the <code>patch</code> overlay state. Provide:<br>
+   - <code>ShellWindowProvider</code> with the <em>merged</em> value (seed + patch).<br>
+   - <code>ShellWindowMutatorProvider</code> with <code>{ set, clear }</code>.</li>
+<li>Lift context-bar dismissed state (<code>useState(false)</code>, session-only).</li>
+<li>Render order inside <code>.app-shell</code>:<br>
+   ```<br>
+   <ContextBar ... hidden={contextBarHidden} onDismiss={...} /><br>
+   <WorkspaceBar ... navPinned={globalNavPinned} onToggleNavPin={...} /><br>
+<br>
+<div className="app-shell__frame">
+     <GlobalTreeNav ... />  {/* unchanged */}
+     <main className="app-content app-content--with-global-tree">
+       <ShellWindowProvider ...>
+         <ShellWindowMutatorProvider ...>
+           <ContentKicker kicker={title + subtitle + kicker} .../>
+           <PageTransition>{children}</PageTransition>
+         </ShellWindowMutatorProvider>
+       </ShellWindowProvider>
+     </main>
+   </div></li>
+</ol>
+<p><code>``
+4. The nav-collapsed rail (</code>.app-shell__nav-collapsed-rail<code>) still renders when</code>globalNavPinned === false<code>, but the workspace bar's left cell shrinks correspondingly via</code>--global-tree-width<code>. Re-verify that</code>--global-tree-width<code>updates correctly with this layout.
+5.</code>.mobile-connection-banner<code>z-index unchanged (41, below workspace bar's 55).
+6. Delete the existing</code>shellWindowContext<code>memo that uses</code>isDesktopRoute ? null : ...<code>— the provider is always mounted now; pages that shouldn't have chrome (e.g. desktop route) set</code>kicker=''<code>and</code>title=''<code>so</code><ContentKicker>` renders nothing.</p>
+<h3 id="52-websrcapplayoutappshellcss-changes">5.2 <code>web/src/app/layout/AppShell.css</code> changes</h3>
+<ol>
+<li>Bump <code>.app-shell__frame</code> to account for the fixed 72px of top chrome (32 + 40):<br>
+<code>css
+   .app-shell__frame {
+     display: grid;
+     grid-template-columns: var(--global-tree-width, 0rem) 1fr;
+     min-height: calc(100vh - var(--ctx-h, 32px) - var(--ws-h, 40px));
+   }</code></li>
+<li>When <code>contextBarHidden</code>, set <code>--ctx-h: 0px</code> on <code>.app-shell</code> so the workspace bar slides up and the frame grows.</li>
+<li>Retire the <code>.app-shell--windowed</code> section (lines 178-194) — no more per-page title strip.</li>
+</ol>
+<h3 id="53-websrcapplayoutuseappshellpresentationts-expansion">5.3 <code>web/src/app/layout/useAppShellPresentation.ts</code> expansion</h3>
+<p>Add per-route defaults:</p>
+<pre><code class="language-ts">return {
+  // ... existing fields
+  shellKicker: currentShellItem ? `Platform / ${currentShellItem.shortLabel ?? currentShellItem.label}` : undefined,
+  shellSubtitle: currentShellItem?.description,
+  shellCrumbs: ['Workspace surface', currentShellItem?.shortLabel ?? currentShellItem?.label ?? 'Workspace'],
+}
+</code></pre>
+<p>Pages can override via <code>useSetShellWindow</code>. The seed wins for pages that don't call the hook.</p>
+<hr>
+<h2 id="6-phase-4-migrate-all-25-pages">6. Phase 4 — Migrate all 25 pages</h2>
+<h3 id="61-migration-pattern-canonical">6.1 Migration pattern (canonical)</h3>
+<p>Every page that currently renders <code>&lt;PageHeader title="..." subtitle="..." icon={...} actions={...} /&gt;</code> or <code>&lt;ShellWindowTitleStrip /&gt;</code> follows this pattern:</p>
+<p><strong>Before:</strong></p>
+<pre><code class="language-tsx">return (
+  &lt;section className=&quot;page&quot;&gt;
+    &lt;PageHeader
+      title=&quot;Foo&quot;
+      subtitle=&quot;Bar&quot;
+      icon={&lt;FooIcon size={32} /&gt;}
+      actions={&lt;Button onClick={handleSave}&gt;Save&lt;/Button&gt;}
+    /&gt;
+    {/* body */}
+  &lt;/section&gt;
+)
+</code></pre>
+<p><strong>After:</strong></p>
+<pre><code class="language-tsx">useSetShellWindow({
+  title: 'Foo',
+  subtitle: 'Bar',
+  kicker: 'Platform / Foo',
+  actions: [
+    { id: 'save', label: 'Save', icon: Save, onClick: handleSave, active: saveMutation.isPending },
+  ],
+}, [saveMutation.isPending, handleSave])
+
+return (
+  &lt;section className=&quot;page&quot;&gt;
+    {/* body — no header */}
+  &lt;/section&gt;
+)
+</code></pre>
+<p><strong>Rules:</strong><br>
+- <code>kicker</code> convention: <code>"Platform / &lt;workspace-label&gt;"</code>. For sub-routes: <code>"Platform / MIDI Hub / Connections"</code>.<br>
+- <code>actions</code> max 3; pages with &gt;3 pre-existing buttons promote the top 3 to the workspace bar and move the rest into an in-body toolbar.<br>
+- Where <code>actions</code> was a complex JSX element (<code>&lt;div className="flex"&gt;...&lt;Tag&gt;...&lt;/Tag&gt;...&lt;Button&gt;...&lt;/Button&gt;&lt;/div&gt;</code>), the Tag pills go into the <code>status</code> field of the first action slot OR into a new in-body status row (status tags don't belong in the workspace bar — only interactive buttons).<br>
+- Pages that currently render icons &gt;24px in <code>PageHeader</code> drop the icon entirely; titleIcon is supplied by <code>useAppShellPresentation</code> from <code>allRouteNavigationItems</code>.</p>
+<h3 id="62-page-by-page-migration-list">6.2 Page-by-page migration list</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>File</th>
+<th>Current chrome</th>
+<th><code>actions</code> surface</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td><a href="../../web/src/app/components/Devices/EdirolUA1000/EdirolUA1000View.tsx">web/src/app/components/Devices/EdirolUA1000/EdirolUA1000View.tsx</a></td>
+<td><code>&lt;PageHeader&gt;</code></td>
+<td>Start/Stop Audio, Refresh</td>
+<td>Subtitle includes remote-node label when <code>remoteSelected</code> — dynamic subtitle via deps.</td>
+</tr>
+<tr>
+<td>2</td>
+<td><a href="../../web/src/app/components/Devices/HoToneJoGG/HoToneJoGGView.tsx">web/src/app/components/Devices/HoToneJoGG/HoToneJoGGView.tsx</a></td>
+<td><code>&lt;PageHeader&gt;</code></td>
+<td>none</td>
+<td>Subtitle is node-context aware.</td>
+</tr>
+<tr>
+<td>3</td>
+<td><a href="../../web/src/app/components/Devices/LCD/LCDView.tsx">web/src/app/components/Devices/LCD/LCDView.tsx</a></td>
+<td><code>&lt;PageHeader&gt;</code></td>
+<td>Live/Paused toggle, Refresh</td>
+<td><code>hideChrome</code> conditional becomes a <code>useSetShellWindow</code> call guarded by the same flag.</td>
+</tr>
+<tr>
+<td>4</td>
+<td><a href="../../web/src/app/pages/AudioEnginePage.tsx">web/src/app/pages/AudioEnginePage.tsx</a></td>
+<td><code>&lt;PageHeader&gt;</code></td>
+<td>per-page toolbar</td>
+<td>Read first — likely multiple action buttons.</td>
+</tr>
+<tr>
+<td>5</td>
+<td><a href="../../web/src/app/pages/LaunchControlPage.tsx">web/src/app/pages/LaunchControlPage.tsx</a></td>
+<td><code>&lt;PageHeader&gt;</code></td>
+<td>TBD</td>
+<td></td>
+</tr>
+<tr>
+<td>6</td>
+<td><a href="../../web/src/app/pages/McuPage.tsx">web/src/app/pages/McuPage.tsx</a></td>
+<td><code>&lt;PageHeader&gt;</code></td>
+<td>TBD</td>
+<td></td>
+</tr>
+<tr>
+<td>7</td>
+<td><a href="../../web/src/app/pages/MidiCommanderPage.tsx">web/src/app/pages/MidiCommanderPage.tsx</a></td>
+<td><code>&lt;PageHeader&gt;</code></td>
+<td>Connected/Ports/Daemon Tags — move to status row in body</td>
+<td></td>
+</tr>
+<tr>
+<td>8</td>
+<td><a href="../../web/src/app/pages/PushSurfacePage.tsx">web/src/app/pages/PushSurfacePage.tsx</a></td>
+<td><code>&lt;PageHeader&gt;</code></td>
+<td>Back, Reload, Save (3 actions)</td>
+<td>Back becomes <code>onClose</code> override.</td>
+</tr>
+<tr>
+<td>9</td>
+<td><a href="../../web/src/app/pages/HostMachinePage.tsx">web/src/app/pages/HostMachinePage.tsx</a></td>
+<td><code>&lt;PageHeader&gt;</code> (two call sites)</td>
+<td>Refresh</td>
+<td><code>allNodesSelected</code> variant changes title — dynamic title via deps.</td>
+</tr>
+<tr>
+<td>10</td>
+<td><a href="../../web/src/app/pages/GroundControlProPage.tsx">web/src/app/pages/GroundControlProPage.tsx</a></td>
+<td><code>&lt;PageHeader&gt;</code></td>
+<td>Backup, Compile, Push (3 actions)</td>
+<td></td>
+</tr>
+<tr>
+<td>11</td>
+<td><a href="../../web/src/app/pages/MaschineMidiMapPage.tsx">web/src/app/pages/MaschineMidiMapPage.tsx</a></td>
+<td><code>&lt;PageHeader&gt;</code></td>
+<td>TBD</td>
+<td></td>
+</tr>
+<tr>
+<td>12</td>
+<td><a href="../../web/src/app/pages/MaschinePage.tsx">web/src/app/pages/MaschinePage.tsx</a></td>
+<td><code>&lt;PageHeader&gt;</code></td>
+<td>TBD</td>
+<td></td>
+</tr>
+<tr>
+<td>13</td>
+<td><a href="../../web/src/app/pages/PerformanceBrainPage.tsx">web/src/app/pages/PerformanceBrainPage.tsx</a></td>
+<td><code>&lt;PageHeader&gt;</code></td>
+<td>Focus Overview, Back to Audio Grid</td>
+<td>Also rewritten in Phase 6 — coordinate edits.</td>
+</tr>
+<tr>
+<td>14</td>
+<td><a href="../../web/src/app/components/Platform/PlatformModal.tsx">web/src/app/components/Platform/PlatformModal.tsx</a></td>
+<td><code>&lt;ShellWindowTitleStrip&gt;</code></td>
+<td>n/a</td>
+<td>Modal — use <code>Close</code> button instead of chrome.</td>
+</tr>
+<tr>
+<td>15</td>
+<td><a href="../../web/src/app/components/Devices/DevicesShell.tsx">web/src/app/components/Devices/DevicesShell.tsx</a></td>
+<td><code>&lt;ShellWindowTitleStrip&gt;</code></td>
+<td>n/a</td>
+<td>Shell — <code>useSetShellWindow</code> pushes child route's title through.</td>
+</tr>
+<tr>
+<td>16</td>
+<td><a href="../../web/src/app/pages/MOTURMEPage.tsx">web/src/app/pages/MOTURMEPage.tsx</a></td>
+<td><code>&lt;ShellWindowTitleStrip&gt;</code></td>
+<td>n/a</td>
+<td></td>
+</tr>
+<tr>
+<td>17</td>
+<td><a href="../../web/src/app/pages/LegacyPage.tsx">web/src/app/pages/LegacyPage.tsx</a></td>
+<td><code>&lt;ShellWindowTitleStrip&gt;</code></td>
+<td>n/a</td>
+<td></td>
+</tr>
+<tr>
+<td>18</td>
+<td><a href="../../web/src/app/pages/PipeWirePage.tsx">web/src/app/pages/PipeWirePage.tsx</a></td>
+<td><code>&lt;ShellWindowTitleStrip&gt;</code></td>
+<td>n/a</td>
+<td></td>
+</tr>
+<tr>
+<td>19</td>
+<td><a href="../../web/src/app/pages/MeteringPage.tsx">web/src/app/pages/MeteringPage.tsx</a></td>
+<td><code>&lt;ShellWindowTitleStrip&gt;</code></td>
+<td>n/a</td>
+<td></td>
+</tr>
+<tr>
+<td>20</td>
+<td><a href="../../web/src/app/pages/ExpressionPage.tsx">web/src/app/pages/ExpressionPage.tsx</a></td>
+<td><code>&lt;ShellWindowTitleStrip&gt;</code></td>
+<td>n/a</td>
+<td></td>
+</tr>
+<tr>
+<td>21</td>
+<td><a href="../../web/src/app/pages/AudioArtifactsPage.tsx">web/src/app/pages/AudioArtifactsPage.tsx</a></td>
+<td><code>&lt;ShellWindowTitleStrip&gt;</code></td>
+<td>n/a</td>
+<td></td>
+</tr>
+<tr>
+<td>22</td>
+<td><a href="../../web/src/app/pages/ChainsPage.tsx">web/src/app/pages/ChainsPage.tsx</a></td>
+<td><code>&lt;ShellWindowTitleStrip&gt;</code></td>
+<td>n/a</td>
+<td></td>
+</tr>
+<tr>
+<td>23</td>
+<td><a href="../../web/src/app/pages/MidiHubShell.tsx">web/src/app/pages/MidiHubShell.tsx</a></td>
+<td><code>&lt;ShellWindowTitleStrip&gt;</code></td>
+<td>n/a</td>
+<td>Child pages call <code>useSetShellWindow</code> with their sub-route title.</td>
+</tr>
+<tr>
+<td>24</td>
+<td><a href="../../web/src/app/pages/SnapshotPublishPage.tsx">web/src/app/pages/SnapshotPublishPage.tsx</a></td>
+<td><code>&lt;ShellWindowTitleStrip&gt;</code></td>
+<td>n/a</td>
+<td></td>
+</tr>
+<tr>
+<td>25</td>
+<td><a href="../../web/src/app/pages/SnapshotEditorPageContent.tsx">web/src/app/pages/SnapshotEditorPageContent.tsx</a></td>
+<td><code>&lt;ShellWindowTitleStrip&gt;</code></td>
+<td>n/a</td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<p>For each page: <em>read the full file</em> before editing. Identify which props come from page state vs. static strings, add the appropriate deps to the <code>useSetShellWindow</code> call.</p>
+<h3 id="63-midi-hub-child-pages">6.3 MIDI Hub child pages</h3>
+<p>The MIDI Hub shell has 7 child pages under <code>web/src/app/pages/midi-hub/</code>:<br>
+- <code>MidiHubConnectionsPage</code><br>
+- <code>MidiHubPresetsPage</code><br>
+- <code>MidiHubTransportPage</code><br>
+- <code>MidiHubEventsPage</code><br>
+- <code>MidiHubProcessingPage</code><br>
+- <code>MidiHubNetworkPage</code><br>
+- <code>MidiHubLabPage</code></p>
+<p>Check each for local chrome usage — if any render <code>&lt;PageHeader&gt;</code> or status stripes, migrate via <code>useSetShellWindow</code> so the title/subtitle/actions show up in the top chrome instead of inline.</p>
+<hr>
+<h2 id="7-phase-5-delete-retired-files">7. Phase 5 — Delete retired files</h2>
+<p>After all 25 migrations compile, delete:</p>
+<pre><code>web/src/app/components/PageHeader.tsx
+web/src/app/components/PageHeader.css
+web/src/app/components/PageHeader.test.tsx
+web/src/app/components/shared/ShellWindowTitleStrip.tsx
+web/src/app/components/shared/WindowTitleStrip.tsx
+web/src/app/components/shared/WindowTitleStrip.css
+</code></pre>
+<p>Verify no other file still imports any of these (<code>grep -rn "from.*PageHeader\|from.*ShellWindowTitleStrip\|from.*WindowTitleStrip" web/src</code>).</p>
+<hr>
+<h2 id="8-phase-6-brain-overview-four-tab-redesign">8. Phase 6 — Brain Overview four-tab redesign</h2>
+<h3 id="81-new-files-under-websrcapppagesbrainviews">8.1 New files under <code>web/src/app/pages/brainViews/</code></h3>
+<p>All four views share:<br>
+- Dark tokens scoped to <code>.brain-overview</code> (canvas <code>#0e1116</code>, surface <code>#161a21</code>, surface2 <code>#1c222b</code>, border <code>#2a3240</code>, accent <code>#3b82f6</code>, ok <code>#22c55e</code>, warn <code>#f59e0b</code>, danger <code>#ef4444</code>, magenta <code>#d946ef</code>, cyan <code>#22d3ee</code>).<br>
+- Mono font stack via <code>--f-mono</code> token from chrome-tokens.css.<br>
+- Rendered inside a shared container that applies <code>.brain-overview</code> class; individual views render only their working area (no BrainShell, no internal header — dropped per Q13).</p>
+<h4 id="811-brainviewsbrainoverviewshelltsx">8.1.1 <code>brainViews/BrainOverviewShell.tsx</code></h4>
+<p>Wraps the four views in a tab row that reads/writes <code>?view=</code> search param. Props:</p>
+<pre><code class="language-ts">interface Props {
+  state: BrainState
+  transport: BrainTransportState
+  slots: BrainSlot[]
+  layers: BrainLayer[]
+  sequence: BrainSequence
+  mixer: BrainMixerState
+  inputs: BrainInputsState
+  diagnostics: BrainDiagnostics
+  // mutation handlers lifted from parent
+  onTransport: (patch: Partial&lt;BrainTransportState&gt;) =&gt; void
+  onSlotSelect: (slotId: number) =&gt; void
+  onSlotUpdate: (slotId: number, patch: Partial&lt;BrainSlot&gt;) =&gt; void
+}
+</code></pre>
+<p>Layout:</p>
+<pre><code>&lt;div className=&quot;brain-overview&quot;&gt;
+  &lt;div className=&quot;brain-overview__tabs&quot;&gt;
+    {VIEWS.map(v =&gt; &lt;TabButton ... /&gt;)}
+    &lt;div className=&quot;brain-overview__tab-spacer&quot; /&gt;
+    &lt;div className=&quot;brain-overview__tab-meta&quot;&gt;
+      {warnCount &gt; 0 &amp;&amp; &lt;Tag tone=&quot;warn&quot;&gt;{warnCount} WARN&lt;/Tag&gt;}
+      {readyCount === 4 &amp;&amp; &lt;Tag tone=&quot;ok&quot;&gt;READY&lt;/Tag&gt;}
+    &lt;/div&gt;
+  &lt;/div&gt;
+  &lt;div className=&quot;brain-overview__body&quot;&gt;
+    {activeView === 'performance' &amp;&amp; &lt;PerformanceView ... /&gt;}
+    {activeView === 'console' &amp;&amp; &lt;ConsoleView ... /&gt;}
+    {activeView === 'step' &amp;&amp; &lt;StepView ... /&gt;}
+    {activeView === 'split' &amp;&amp; &lt;SplitView ... /&gt;}
+  &lt;/div&gt;
+&lt;/div&gt;
+</code></pre>
+<p>Warn count:</p>
+<pre><code class="language-ts">const warnCount = (diagnostics.controller_qualification.issues.length ?? 0) + (diagnostics.warnings.length ?? 0)
+</code></pre>
+<h4 id="812-brainviewsperformanceviewtsx-option-a">8.1.2 <code>brainViews/PerformanceView.tsx</code> — Option A</h4>
+<p>Replicates design bundle's <code>option-a.jsx</code> (<a href="#">brain-main-page/project/option-a.jsx</a>):<br>
+- <strong>TransportHero:</strong> play/stop/rec buttons wired to <code>onTransport({ is_playing, is_recording })</code>. BPM from <code>transport.bpm</code>. Position from <code>transport.bar</code>/<code>transport.beat</code>/<code>transport.step</code>. Mini waveform is a static math placeholder (<code>data-placeholder="transport-waveform"</code>). L/R meters static (<code>data-placeholder="master-meter"</code>). Voices from <code>diagnostics.active_voices</code>/<code>diagnostics.peak_voices</code>. Headroom from <code>diagnostics.polyphony_headroom</code>. Latency from <code>diagnostics.roundtrip_latency_ms</code>.<br>
+- <strong>PadMatrix:</strong> <code>slots.length</code> pads, grid shape = 4×4 / 4×3 / 4×2 chosen dynamically. Colors keyed by <code>slot.mode</code> + <code>slot.output_bus</code>. Active pad = <code>state.active_slot</code>. Mute/solo from slot state. onClick → <code>onSlotSelect(slot.slot_id)</code>.<br>
+- <strong>StatusStrip:</strong> Snapshot authority, Workspace, Tier, Qualification (1/4 or N/4), CPU, Roundtrip — from <code>state.snapshot_integration</code>, <code>diagnostics</code>, <code>qualification</code>.<br>
+- <strong>AttentionList:</strong> Iterate <code>qualification.issues</code> + each area's <code>issues[]</code>. Resolve buttons go to the section that issue belongs to (keyboard → layers, triggers → inputs, sequence → sequence, routing → routing).<br>
+- <strong>Focused slot card:</strong> active slot's name, bus, asset info from <code>activeSlot</code>. Mini waveform static.</p>
+<h4 id="813-brainviewsconsoleviewtsx-option-b">8.1.3 <code>brainViews/ConsoleView.tsx</code> — Option B</h4>
+<p>Replicates <code>option-b.jsx</code>:<br>
+- Inline transport + BPM strip.<br>
+- 16 channel strips — one per slot, max 16 (truncate if &gt;16 slots). <code>level</code>, <code>mute</code>, <code>solo</code>, <code>pan</code> from <code>slot.level/mute/solo/pan</code>. Name = <code>slot.name</code>. Color keyed by mode. Fader drag → <code>onSlotUpdate(slot.slot_id, { level })</code> (debounce 100ms). Meter segs animate from <code>slot.level</code> (no real meter feed — flagged <code>data-placeholder="channel-meter"</code>).<br>
+- A/B/C sends: static 3-box UI with A active for slots with <code>reverb_send &gt; 0</code> (derived from <code>BrainMixerState.buses[slot.output_bus].reverb_send</code>). Real send matrix is not in scope.<br>
+- Bus routing matrix: 8 × 10 grid from <code>mixer.buses</code> and <code>output_pair</code> counts; assignments = <code>buses.filter(b =&gt; b.output_pair === pairIdx)</code>.<br>
+- Qualification list: same data as PerformanceView AttentionList.</p>
+<h4 id="814-brainviewsstepviewtsx-option-c">8.1.4 <code>brainViews/StepView.tsx</code> — Option C</h4>
+<p>Replicates <code>option-c.jsx</code>:<br>
+- 8-track × 16-step grid. Tracks from <code>sequence.lanes.slice(0, 8)</code>. Each lane's <code>active_steps</code> count produces a deterministic placeholder pattern; real per-step bitmap is <code>data-placeholder="step-pattern"</code> until the API exposes it.<br>
+- Playhead = <code>transport.step</code>, animated.<br>
+- Pattern variation buttons A–H (1..8) — active = <code>transport.variation</code>, onClick → <code>onTransport({ variation })</code>.<br>
+- Song arrangement lane: from <code>state.song.entries</code>, one row per unique pattern ID.<br>
+- Per-step detail: derived from the active step (<code>transport.step</code>) + active track (default kick). Fields = Velocity / Probability / Micro / Retrig / Length / Cond with <code>data-placeholder</code> until per-step API lands.<br>
+- Trigger scan sparkline: from <code>diagnostics.trigger_latency_ms</code> history — keep a small rolling window in a <code>useRef</code> + <code>useEffect</code>. Real RMS feed not in scope.</p>
+<h4 id="815-brainviewssplitviewtsx-option-d">8.1.5 <code>brainViews/SplitView.tsx</code> — Option D</h4>
+<p>Replicates <code>option-d.jsx</code>:<br>
+- KeyboardModule: 3 octaves (21 white keys). Zones from <code>inputs.keyboard_zones</code>. Each zone span colored; held-key highlights static (no real MIDI feed) — flag <code>data-placeholder="keyboard-held-keys"</code>.<br>
+- PadsModule: first 8 slots.<br>
+- RoutingModule: 6×8 source × destination matrix. Sources from first 6 slots; destinations from <code>mixer.buses</code> + 2 hard "Main L/R" + <code>state.snapshot_integration</code> Rec/Ext pseudo-destinations. Assignments from <code>buses.output_pair</code> + <code>slot.output_bus</code>.<br>
+- Migration &amp; import card: buttons REMOVED per Q18 — imports live in Library section only.<br>
+- Qualification progress strip: <code>ready_surface_count / 4</code> bar + same issue list.</p>
+<h3 id="82-brainviewsbrainviewscss">8.2 <code>brainViews/brainViews.css</code></h3>
+<p>Single stylesheet scoped under <code>.brain-overview</code>. Exports all the dark tokens as scoped CSS vars. Keep file ≤ 500 lines.</p>
+<h3 id="83-update-websrcapppagesperformancebrainpagetsx">8.3 Update <code>web/src/app/pages/PerformanceBrainPage.tsx</code></h3>
+<ol>
+<li>Add <code>?view=</code> search param handling:<br>
+<code>ts
+   const viewParam = searchParams.get('view')
+   const normalizedView = (['performance', 'console', 'step', 'split'] as const).includes(viewParam as any)
+     ? viewParam as BrainViewId
+     : (typeof window !== 'undefined' ? localStorage.getItem('brain:last-view') : null) as BrainViewId | null
+     ?? 'performance'</code></li>
+<li>When <code>activeSection === 'overview'</code>, render <code>&lt;BrainOverviewShell {...props} /&gt;</code> in place of the existing <code>OverviewCards</code> block (<a href="../../web/src/app/pages/PerformanceBrainPage.tsx#L602-L667">lines 602-667</a>).</li>
+<li>When <code>activeSection !== 'overview'</code>, strip <code>?view=</code> from URL on change. This is already handled by <code>handleSectionChange</code> — extend it to delete <code>view</code> search param.</li>
+<li>Replace the page-level <code>&lt;PageHeader&gt;</code> call (<a href="../../web/src/app/pages/PerformanceBrainPage.tsx#L528-L544">lines 528-544</a>) with <code>useSetShellWindow</code>:<br>
+<code>ts
+   useSetShellWindow({
+     title: 'Performance Brain',
+     subtitle: 'Unified drum-and-sequencer brain with keyboard layers, trigger nuance, routing, diagnostics, and snapshot-first workflow.',
+     kicker: 'Platform / Performance Brain',
+     actions: [
+       { id: 'focus-overview', label: 'Focus Overview', icon: Reset, onClick: () =&gt; handleSectionChange('overview'), active: activeSection === 'overview' },
+       { id: 'back-audio-grid', label: 'Back to Audio Grid', icon: ArrowLeft, onClick: () =&gt; navigate('/juce-grid') },
+     ],
+   }, [activeSection, handleSectionChange, navigate])</code></li>
+<li>Delete the <code>OverviewCards</code> function (<a href="../../web/src/app/pages/PerformanceBrainPage.tsx#L167-L220">lines 167-220</a>). Delete the <code>QualificationStrip</code> function if unused after Brain overview refactor (likely reused by <code>BrainOverviewShell</code> — inline it there).</li>
+<li>Import <code>./PerformanceBrainPage.css</code> for the persistent surrounding layout; import <code>./brainViews/brainViews.css</code> for the overview tab styles.</li>
+</ol>
+<hr>
+<h2 id="9-phase-7-test-updates">9. Phase 7 — Test updates</h2>
+<p>Required updates, one file at a time:</p>
+<ol>
+<li>
+<p><strong><code>web/src/app/pages/PerformanceBrainPage.test.tsx</code></strong><br>
+   - Remove any <code>getByText('Performance Brain')</code> expectations that assumed <code>&lt;PageHeader&gt;</code> DOM.<br>
+   - Replace with assertions against <code>useSetShellWindow</code> mock (spy the mutator) OR against the <code>ContentKicker</code> DOM (if rendered inside the test's <code>AppShell</code> wrapper).<br>
+   - Add <code>describe('overview tabs')</code> block: renders each of the 4 tabs when <code>?section=overview&amp;view=X</code>; tab click updates URL search param; warn count = <code>issues.length + warnings.length</code>.</p>
+</li>
+<li>
+<p><strong><code>web/src/app/layout/AppShell.test.tsx</code></strong><br>
+   - Assert new chrome DOM: <code>.shell-ctx</code>, <code>.shell-ws</code>, <code>.shell-ctx__close</code> renders; dismiss sets <code>ctx--hidden</code>; workspace bar's workspace label reflects route.<br>
+   - Remove <code>&lt;WindowTitleStrip&gt;</code> expectations.</p>
+</li>
+<li>
+<p><strong><code>web/src/app/pages/__snapshots__/DesktopExperience.snapshot.test.tsx.snap</code></strong> — regenerate with <code>npx jest --testPathPattern=DesktopExperience.snapshot -u</code>.</p>
+</li>
+<li>
+<p><strong><code>web/src/app/pages/DesktopExperience.integration.test.tsx</code></strong> — update selectors from <code>.window-title-strip</code> to <code>.shell-ws</code> or <code>.shell-ctx</code>.</p>
+</li>
+<li>
+<p><strong><code>web/src/app/components/Devices/HoToneJoGG/HoToneJoGGView.test.tsx</code></strong> — remove <code>&lt;PageHeader&gt;</code> expectations; if the test asserts subtitle text, assert via <code>useSetShellWindow</code> mock or render within <code>AppShell</code>.</p>
+</li>
+<li>
+<p><strong><code>web/src/app/pages/HostMachinePage.test.tsx</code></strong>, <strong><code>GroundControlProPage.test.tsx</code></strong> — same treatment.</p>
+</li>
+<li>
+<p><strong>Delete</strong> <code>web/src/app/components/PageHeader.test.tsx</code>.</p>
+</li>
+</ol>
+<hr>
+<h2 id="10-phase-8-ship">10. Phase 8 — Ship</h2>
+<p>Execute in this order once all prior phases pass:</p>
+<pre><code class="language-bash">cd web
+npm run typecheck                      # must exit 0
+npm run lint                            # must exit 0 or exit 1 with only pre-existing warnings
+npx jest --no-coverage                  # full suite — must exit 0
+npm run build                           # must exit 0
+
+# Bundle-hash verification
+ls web/dist/assets/PerformanceBrainPage-*.js
+ls web/dist/assets/AppShell-*.js        # if AppShell has its own chunk
+
+cd ..
+git add -A
+git diff --stat                         # sanity check
+git commit -m &quot;$(cat &lt;&lt;'EOF'
+feat(T2438): replace page chrome with global AppShell top bar + redesign Brain Overview as four-tab shell
+
+Retires PageHeader, ShellWindowTitleStrip, and WindowTitleStrip. Introduces a
+blue context bar (32px) + workspace bar (40px) + content kicker rendered
+globally by AppShell, and an action-slot contract via useSetShellWindow so
+pages declare their chrome metadata + mutation-bound buttons at mount.
+
+Adds BrainOverviewShell with four first-class views (Performance / Console /
+Step / Split) wired to real brainApi data; tab state is a frontend-only ?view=
+URL param scoped under ?section=overview (BrainState.active_section remains
+unchanged on the server).
+
+Why: two design handoffs (ZWqoW_zMnpADvodrjj31fA Brain Overview, pcN48gu7JNF1cwPE0zxilQ
+Top Bar) locked chrome + Brain Overview redesign in user Q&amp;A (Q1-Q31). No
+stubs, no legacy shims — one atomic commit per user direction.
+
+Co-Authored-By: Claude Opus 4.7 &lt;noreply@anthropic.com&gt;
+EOF
+)&quot;
+
+git push origin master &amp;&amp; git push gitlab master
+
+# Full release loop per CLAUDE.md §0.6 &quot;update&quot; shorthand
+python3 scripts/continuous_release.py --commit-message &quot;T2438 chrome + Brain Overview&quot;
+# (or manual: npm --prefix web run build &amp;&amp; pkill -9 -f serve_web_dist.mjs &amp;&amp; nohup ...)
+
+# Verify port 3000
+curl -sI http://localhost:3000/ | head -5
+curl -s http://localhost:3000/ | grep -oE 'index-[a-z0-9]+\.js' | head -1
+</code></pre>
+<hr>
+<h2 id="11-rollback-plan">11. Rollback plan</h2>
+<p>If something breaks post-commit on <code>master</code>:<br>
+1. <code>git revert HEAD --no-edit</code> — single revert removes the whole change.<br>
+2. <code>git push origin master &amp;&amp; git push gitlab master</code>.<br>
+3. Rebuild + restart.</p>
+<p>Because there are no feature flags or compat shims, a revert restores the pre-T2438 state atomically.</p>
+<hr>
+<h2 id="12-known-follow-ups-not-in-scope-for-this-epic">12. Known follow-ups (not in scope for this epic)</h2>
+<ul>
+<li>Widen <code>BrainState.active_section</code> server-side to include the four view IDs, then promote <code>?view=</code> into <code>?section=performance|console|step|split</code>.</li>
+<li>Real per-channel metering feed for ConsoleView (<code>slot.level</code> is a target level, not a current peak).</li>
+<li>Real per-step pattern data for StepView (no API today).</li>
+<li>Real held-key MIDI feed for SplitView's KeyboardModule.</li>
+<li>Action-slot contract extension: overflow menu when a page has &gt;3 actions.</li>
+</ul>
+<hr>
+<p><em>Plan authored 2026-04-24 by Claude. Ready for straight-line execution in a fresh session.</em></p>

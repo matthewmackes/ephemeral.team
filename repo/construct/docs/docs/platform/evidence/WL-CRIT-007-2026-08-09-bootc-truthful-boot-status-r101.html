@@ -1,0 +1,76 @@
+<h1 id="wl-crit-007-bootc-truthful-pre-construct-status-parity-r101">WL-CRIT-007 — bootc truthful pre-Construct status parity r101</h1>
+<p>Date: 2026-08-09</p>
+<h2 id="incident-and-ownership">Incident and ownership</h2>
+<p>The operator reported that Dell displayed only a blinking cursor for more than<br>
+60 seconds before the Construct splash. This belongs to WL-CRIT-007 because it<br>
+is a boot-order, visible recovery-state, and corrected-forward upgrade failure.</p>
+<p>Release 25 already corrected the installed RPM path by removing <code>rhgb</code>, enabling<br>
+initrd and host systemd status, removing two retired host-Browser SELinux<br>
+oneshots, and allowing the DRM shell to paint before every mackesd group has<br>
+converged. The remaining source gap was the immutable bootc install path:<br>
+<code>00-mcnf-virt.toml</code> carried virtualization arguments but no equivalent visible<br>
+boot-status policy. A fresh image could therefore inherit <code>rhgb</code> from its base<br>
+and hide real start-job progress even though an upgraded RPM seat did not.</p>
+<h2 id="correction">Correction</h2>
+<p><code>packaging/bootc/kargs.d/10-mcnf-boot-status.toml</code> now adds:</p>
+<pre><code class="language-text">plymouth.enable=0
+rd.plymouth=0
+systemd.show_status=1
+rd.systemd.show_status=1
+</code></pre>
+<p>The explicit Plymouth disablement wins even if a base image supplies <code>rhgb</code>.<br>
+Kernel chatter remains quiet; initrd and host systemd report the unit/start job<br>
+that is actually running until <code>mde-shell-egui</code> owns DRM and paints Construct.<br>
+The Containerfile installs this contract, the image verifier checks its payload,<br>
+and the focused RPM upgrade gate now prevents RPM/bootc policy divergence.</p>
+<p>This cannot display status during firmware or bootloader execution because the<br>
+OS has not initialized a console then. Dell's measured firmware plus loader<br>
+interval is about 15 seconds, not the former userspace delay.</p>
+<h2 id="read-only-dell-diagnosis">Read-only Dell diagnosis</h2>
+<p>No Dell state was changed. A bounded read-only SSH check as<br>
+<code>mm@172.20.146.225</code> reported:</p>
+<pre><code class="language-text">host=DELL-LAPTOP
+rpm=magic-mesh-12.1.6-27.x86_64
+boot_id=575294f6-c914-4e45-bfb4-e1dd574b2334
+cmdline=... quiet systemd.show_status=1 rd.systemd.show_status=1
+Startup finished in 6.216s (firmware) + 8.794s (loader) + 1.071s (kernel)
+  + 5.171s (initrd) + 57.818s (userspace) = 1min 19.072s
+multi-user.target reached after 52.724s in userspace.
+</code></pre>
+<p>There is no active <code>rhgb</code>. Dell is already running the release-25 correction<br>
+inside release 27. Its boot ID is unchanged from the release-25 proof, so the<br>
+release-27 package upgrade itself has not supplied a new reboot observation.</p>
+<h2 id="verification">Verification</h2>
+<p>Local syntax/probe checks passed:</p>
+<pre><code class="language-text">bash -n install-helpers/test-boot-status-upgrade.sh packaging/bootc/verify-image.sh
+install-helpers/test-boot-status-upgrade.sh
+  boot-status: RPM and bootc ordering/status contracts plus retired-unit cleanup present
+git diff --check
+</code></pre>
+<p>Farm host <code>172.20.0.90</code>, slot <code>crit007-bootc-status-r101</code>, passed the focused<br>
+contract after <code>xcp-build.sh sync</code>:</p>
+<pre><code class="language-text">install-helpers/test-boot-status-upgrade.sh
+  boot-status: RPM and bootc ordering/status contracts plus retired-unit cleanup present
+bash -n packaging/bootc/verify-image.sh install-helpers/test-boot-status-upgrade.sh
+  PASS
+python3 (tomllib exact kargs assertion)
+  boot-status TOML: 4/4 exact kargs parsed
+</code></pre>
+<p>The attempted farm <code>git diff --check</code> was not a test failure: farm syncs omit<br>
+<code>.git</code>, so Git correctly refused to treat the staged directory as a repository.<br>
+The equivalent check passed in the authoritative local worktree.</p>
+<h2 id="dell-rollout-handoff">Dell rollout handoff</h2>
+<p>After integration, build the next native Fedora 44 RPM on the dedicated F44<br>
+builder and bind its hash to the release evidence. Before touching Dell, publish<br>
+the required red <code>AI-GENERATED-ALERT</code> and wait five seconds. Copy the RPM, verify<br>
+its SHA-256 on Dell, run <code>sudo rpm -Uvh --test</code> as a separate command, then run<br>
+the real <code>sudo rpm -Uvh</code>; verify the installed NVR, package integrity, shell,<br>
+mackesd target, Nebula, and current kernel command line.</p>
+<p>No reboot is required to activate this source slice on Dell: its live release<br>
+27 kernel already carries the truthful status arguments, and the new files are<br>
+bootc-image policy. A separately warned reboot is required only to obtain a new<br>
+end-to-end visual/timing proof for the integrated release. After that reboot,<br>
+confirm the boot ID changed, capture <code>/proc/cmdline</code>, <code>systemd-analyze time</code>, the<br>
+shell and mackesd activation timestamps, service restart counts, and a physical<br>
+or pre-DRM console frame if capture hardware is available.</p>
+<p>No package was built, installed, or deployed in this slice.</p>

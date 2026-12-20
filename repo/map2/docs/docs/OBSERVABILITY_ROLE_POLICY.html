@@ -1,0 +1,53 @@
+<h1 id="observability-role-policy">Observability Role Policy</h1>
+<h2 id="purpose">Purpose</h2>
+<p>This document defines where MAP2 observability components belong in a multi-node deployment.</p>
+<p>The rule is simple:</p>
+<ul>
+<li>Dedicated audio nodes export lightweight metrics only.</li>
+<li>Management nodes host the heavy observability stack.</li>
+<li>All-in-one nodes may host the observability stack because they already accept mixed workload trade-offs.</li>
+</ul>
+<h2 id="node-role-rules">Node Role Rules</h2>
+<h3 id="audio-nodes">Audio Nodes</h3>
+<ul>
+<li>Run the MAP2 backend and audio engine.</li>
+<li>Expose Prometheus-formatted metrics at <code>http://&lt;node&gt;:8080/api/metrics/prometheus</code>.</li>
+<li>Do not host local Prometheus.</li>
+<li>Do not host Grafana.</li>
+<li>Stay optimized for real-time work: minimal background services, minimal disk churn, minimal extra memory pressure.</li>
+</ul>
+<h3 id="management-nodes">Management Nodes</h3>
+<ul>
+<li>Run the control-plane UI and cluster-management services.</li>
+<li>Host Prometheus on port <code>9090</code>.</li>
+<li>Host Grafana on port <code>3001</code>.</li>
+<li>Scrape every node's backend exporter at <code>/api/metrics/prometheus</code>.</li>
+<li>Serve as the default home for dashboard provisioning from <a href="/home/mm/map2-audio/config/grafana-dashboards"><code>config/grafana-dashboards/</code></a>.</li>
+</ul>
+<h3 id="all-in-one-nodes">All-In-One Nodes</h3>
+<ul>
+<li>May host Prometheus and Grafana locally when a single-host deployment needs integrated observability.</li>
+<li>Should be treated as an explicit trade-off: more convenience, more mixed load.</li>
+</ul>
+<h2 id="recommended-scrape-topology">Recommended Scrape Topology</h2>
+<ol>
+<li>Run Prometheus on a management or all-in-one node.</li>
+<li>Scrape the local backend exporter on <code>127.0.0.1:8080/api/metrics/prometheus</code>.</li>
+<li>Scrape every remote audio node on <code>http://&lt;audio-node&gt;:8080/api/metrics/prometheus</code>.</li>
+<li>Import the repo dashboards from <a href="/home/mm/map2-audio/config/grafana-dashboards"><code>config/grafana-dashboards/</code></a>.</li>
+</ol>
+<h2 id="why-this-split-exists">Why This Split Exists</h2>
+<ul>
+<li>Prometheus adds background scraping, storage, and retention work.</li>
+<li>Grafana adds UI, database, plugins, and session overhead.</li>
+<li>Dedicated audio nodes should spend CPU and memory budget on audio and transport, not on control-plane tooling.</li>
+<li>Remote scraping still preserves full-cluster visibility without paying that cost on every audio node.</li>
+</ul>
+<h2 id="current-repo-contract">Current Repo Contract</h2>
+<ul>
+<li>Deployment policy marks Prometheus and Grafana as management-plane services only.</li>
+<li>Every node can expose the lightweight backend exporter.</li>
+<li>Management/all-in-one nodes also expose cluster-level <code>map2_cluster_*</code> metric families for the existing Grafana dashboards.</li>
+<li><code>scripts/install_cluster_manager.sh</code> stages Prometheus under <code>/etc/map2/prometheus/</code> and Grafana under <code>/etc/map2/grafana/</code>, including repo-owned dashboard provisioning and an initial <code>audio-nodes.json</code> file-based scrape target list.</li>
+<li><code>scripts/map2-mode.sh</code> now enforces the same runtime rule: switching a host into <code>audio</code> mode disables <code>map2-prometheus</code> and <code>map2-grafana</code>, while <code>management</code> or <code>all-in-one</code> mode re-enables them when those units are installed.</li>
+</ul>

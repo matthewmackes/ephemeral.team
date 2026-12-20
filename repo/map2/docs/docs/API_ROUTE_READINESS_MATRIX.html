@@ -1,0 +1,154 @@
+<h1 id="api-route-readiness-matrix">API Route Readiness Matrix</h1>
+<p>Date: 2026-03-18<br>
+Owner: Codex<br>
+Related worklist item: <code>T209-subA</code></p>
+<h2 id="purpose">Purpose</h2>
+<p>This matrix defines the startup and warmup contract for load-tested API routes that must fail fast with a structured <code>503</code> response instead of hanging into client-side read/connect timeouts while dependencies are still warming up.</p>
+<p>Common response shape:</p>
+<ul>
+<li>HTTP status: <code>503</code></li>
+<li><code>detail.code</code>: <code>API_ROUTE_NOT_READY</code></li>
+<li><code>detail.route</code>: route template for the guarded endpoint</li>
+<li><code>detail.reason</code>: dependency-specific readiness reason</li>
+<li><code>detail.issues[]</code>: human-readable warmup blockers</li>
+<li><code>detail.required_services</code>: dependency state and health snapshot</li>
+<li><code>Retry-After</code>: <code>2</code></li>
+</ul>
+<p>Helper implementation:</p>
+<ul>
+<li><code>app/services/api_readiness.py</code></li>
+</ul>
+<h2 id="matrix">Matrix</h2>
+<table>
+<thead>
+<tr>
+<th>Route family</th>
+<th>Guard</th>
+<th>Required services</th>
+<th>Readiness reason</th>
+<th>Warmup blockers</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>/api/chains/</code></td>
+<td><code>ensure_chain_route_ready()</code></td>
+<td><code>database</code></td>
+<td><code>chain_store_warming</code></td>
+<td>service orchestrator not running, database service not in <code>running</code> or <code>ready</code>, database health check failed</td>
+</tr>
+<tr>
+<td><code>/api/chains/{id}</code></td>
+<td><code>ensure_chain_route_ready()</code> for startup plus transient <code>503</code> fallback</td>
+<td><code>database</code></td>
+<td><code>chain_store_warming</code>, <code>chain_lookup_temporarily_unavailable</code></td>
+<td>same startup blockers as chain list; transient lookup timeout or unavailable backing session when no cache is usable</td>
+</tr>
+<tr>
+<td><code>/api/chains/{id}/activate</code></td>
+<td><code>ensure_chain_route_ready()</code> for startup plus transient <code>503</code> fallback</td>
+<td><code>database</code></td>
+<td><code>chain_store_warming</code>, <code>chain_activation_temporarily_unavailable</code></td>
+<td>same startup blockers as chain list; transient activation timeout or unavailable backing session</td>
+</tr>
+<tr>
+<td><code>/api/chains/{id}/deactivate</code></td>
+<td><code>ensure_chain_route_ready()</code> for startup plus transient <code>503</code> fallback</td>
+<td><code>database</code></td>
+<td><code>chain_store_warming</code>, <code>chain_deactivation_temporarily_unavailable</code></td>
+<td>same startup blockers as chain list; transient deactivation timeout or unavailable backing session</td>
+</tr>
+<tr>
+<td><code>/api/plugins/discover</code></td>
+<td><code>ensure_plugin_route_ready()</code></td>
+<td><code>database</code>, <code>plugin_loader</code></td>
+<td><code>plugin_inventory_warming</code></td>
+<td>service orchestrator not running, database unavailable, plugin loader not in <code>running</code> or <code>ready</code>, plugin scan state in <code>starting</code>, <code>warming</code>, <code>unknown</code>, or <code>error</code></td>
+</tr>
+<tr>
+<td><code>/api/plugins/list</code></td>
+<td><code>ensure_plugin_route_ready()</code></td>
+<td><code>database</code>, <code>plugin_loader</code></td>
+<td><code>plugin_inventory_warming</code></td>
+<td>same blockers as plugin discovery</td>
+</tr>
+<tr>
+<td><code>/api/plugins/load</code></td>
+<td><code>ensure_plugin_route_ready()</code></td>
+<td><code>database</code>, <code>plugin_loader</code></td>
+<td><code>plugin_inventory_warming</code></td>
+<td>same blockers as plugin discovery</td>
+</tr>
+<tr>
+<td><code>/api/plugins/unload</code></td>
+<td>transient <code>503</code> fallback from route/service path</td>
+<td>route-specific lifecycle state</td>
+<td><code>plugin_unload_temporarily_unavailable</code></td>
+<td>plugin lifecycle state unavailable during restart or transient engine/session timeout</td>
+</tr>
+<tr>
+<td><code>/api/plugins/batch/parameters</code></td>
+<td><code>ensure_plugin_route_ready()</code></td>
+<td><code>database</code>, <code>plugin_loader</code></td>
+<td><code>plugin_inventory_warming</code></td>
+<td>same blockers as plugin discovery</td>
+</tr>
+<tr>
+<td><code>/api/audio/status</code></td>
+<td><code>ensure_audio_route_ready()</code></td>
+<td><code>juce_engine</code></td>
+<td><code>audio_engine_warming</code></td>
+<td>service orchestrator not running, JUCE engine not in <code>running</code> or <code>ready</code>, engine reports unavailable, engine reports not running, JUCE health check failed</td>
+</tr>
+<tr>
+<td><code>/api/audio/latency</code></td>
+<td><code>ensure_audio_route_ready()</code></td>
+<td><code>juce_engine</code></td>
+<td><code>audio_engine_warming</code></td>
+<td>same blockers as audio status</td>
+</tr>
+<tr>
+<td><code>/api/audio/levels</code></td>
+<td><code>ensure_audio_route_ready()</code></td>
+<td><code>juce_engine</code></td>
+<td><code>audio_engine_warming</code></td>
+<td>same blockers as audio status</td>
+</tr>
+<tr>
+<td><code>/api/audio/levels/plugins</code></td>
+<td><code>ensure_audio_route_ready()</code></td>
+<td><code>juce_engine</code></td>
+<td><code>audio_engine_warming</code></td>
+<td>same blockers as audio status</td>
+</tr>
+<tr>
+<td>load-tested websocket entry points</td>
+<td>readiness-aware backend startup contract plus traffic-gate startup ordering</td>
+<td><code>websocket_manager</code>, traffic-gate base services from orchestrator</td>
+<td>startup-order and <code>/api/ready</code> contract under <code>T209-subB</code> and <code>T221</code></td>
+<td>websocket broker not ready, traffic-gate services incomplete, backend not yet accepting traffic</td>
+</tr>
+</tbody>
+</table>
+<h2 id="regression-coverage">Regression Coverage</h2>
+<p>Focused automated coverage lives in:</p>
+<ul>
+<li><code>tests/test_api_route_readiness.py</code></li>
+<li>chain startup <code>503</code> contract</li>
+<li>plugin-loader warmup <code>503</code> contract</li>
+<li>JUCE engine warmup <code>503</code> contract</li>
+<li>guarded route behavior for <code>/api/audio/status</code>, <code>/api/chains/{id}/activate</code>, and <code>/api/plugins/load</code></li>
+<li>transient lifecycle fallback coverage for <code>/api/chains/{id}</code> and <code>/api/chains/{id}/activate</code></li>
+</ul>
+<p>Related supporting coverage:</p>
+<ul>
+<li><code>tests/test_health_routes.py</code></li>
+<li><code>tests/test_service_routes.py</code></li>
+<li><code>tests/test_plugins_residency.py</code></li>
+<li><code>tests/test_t209_api_load_qualification.py</code></li>
+</ul>
+<h2 id="notes">Notes</h2>
+<ul>
+<li>This matrix is scoped to the startup and warmup failure modes identified in the 2026-03-07 reliability review.</li>
+<li>Restart-safe traffic acceptance rules for <code>/api/ready</code> and <code>/api/services/startup-order</code> were refined later under <code>T209-subB</code> and <code>T221</code>; those items build on this baseline route-readiness contract rather than replacing it.</li>
+</ul>

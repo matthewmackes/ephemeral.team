@@ -1,0 +1,133 @@
+<h1 id="epic-caching-and-instant-channels-c-series">EPIC: Caching and instant channels (C-series)</h1>
+<p>Opened 2026-12-05 from a 25-question interview. <strong>Goal (owner): favourite channels load instantly.</strong> Build order: ALL (instant start first in practice, then widget, recording, Caching page, archive).</p>
+<h2 id="decisions">Decisions</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Area</th>
+<th>Decision</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Q1-4</td>
+<td>Home widget</td>
+<td>Upper right of Home, always shown, in the approved dark panel look ([[leanback-ui-look]] / EPIC-PLAYBAR). Disk bar split by kind (Jellyfin/Airsonic media, cached by us, other, free) with numbers, plus one line per running job (title, %, speed) and a queued count. Focusable: Up from the top of Home, OK opens Settings &gt; Caching</td>
+</tr>
+<tr>
+<td>Q5</td>
+<td>Sources</td>
+<td>Live TV favourites (recorded programmes), YouTube followed channels, and a <strong>Record button on all content not served by Jellyfin or Airsonic</strong></td>
+</tr>
+<tr>
+<td>Q6</td>
+<td>"Not on the servers"</td>
+<td>Reuse the local match per kind: films title+year and shows by title against Jellyfin; songs and podcasts by artist+title / show+episode against Airsonic</td>
+</tr>
+<tr>
+<td>Q7</td>
+<td>YouTube</td>
+<td>Latest N per followed channel, best English up to 1080p</td>
+</tr>
+<tr>
+<td>Q8</td>
+<td>DRM and ads</td>
+<td>Never touch DRM; <strong>cut ad breaks where the stream marks them</strong>, otherwise keep as aired</td>
+</tr>
+<tr>
+<td>Q9-12</td>
+<td>Instant start</td>
+<td>Hot buffer + recorded programme. Picture within <strong>1 second</strong> of OK on a favourite. Warm only the channels <strong>before and after the one on</strong>, in both the favourites list and the full guide. Warm data is a <strong>disk ring buffer per channel</strong> (about 30-60 s)</td>
+</tr>
+<tr>
+<td>Q14-16</td>
+<td>Running</td>
+<td>Any time, always yielding to playback; automatic share, never above 50 % of the link; up to <strong>4</strong> jobs at once plus the warm buffers</td>
+</tr>
+<tr>
+<td>Q17-20</td>
+<td>Caching page</td>
+<td>New <strong>Caching</strong> page in Settings: status, rules per source (on/off), schedule/limits, queue (reorder, pause, resume, cancel, "now" priority), history of finished and failed jobs, and the <strong>status of copying to Jellyfin for archive</strong>. Record button on cards, guide cells and the player bar (only for items not on Jellyfin/Airsonic). PIN only for deleting or clearing</td>
+</tr>
+<tr>
+<td>Q21</td>
+<td>Archive</td>
+<td>Copy to Jellyfin <strong>only on a button press</strong> ("Archive to Jellyfin")</td>
+</tr>
+<tr>
+<td>Q22</td>
+<td>Quality</td>
+<td>Best available stream <strong>capped at 1080p</strong>, stored as-is (no re-encode), English audio</td>
+</tr>
+<tr>
+<td>Q23</td>
+<td>Eviction</td>
+<td>Under the disk-cap setting: archived first, then watched, then oldest unwatched; never an item being watched or marked keep</td>
+</tr>
+<tr>
+<td>Q24</td>
+<td>Alerts</td>
+<td>Widget and history only (red dot on the widget for a failure); no pop-ups</td>
+</tr>
+</tbody>
+</table>
+<h2 id="widget-behaviour-owner-2026-12-05-5-questions-it-slides-in-and-out-on-every-screen-as-activity-dictates">Widget behaviour (owner, 2026-12-05, 5 questions): it slides in and out on every screen as activity dictates</h2>
+<p>Replaces "always shown" (Q2). <strong>Slides in</strong> (from the right edge, upper right, inside the safe area; never over the playback bar or mini player) when: a job starts, finishes or fails; free disk is low; anything is actively caching (stays while jobs run); or the viewer calls it in with a key. <strong>Stays 6 seconds</strong> after the last change, then slides out right. <strong>Over full-screen video, a commercial break or the buffering cover it stays hidden</strong>, except for a failure or low disk. <strong>Never takes focus</strong>: the call-in key is Stop when nothing is playing (a second press opens Settings &gt; Caching).</p>
+<h2 id="items">Items</h2>
+<table>
+<thead>
+<tr>
+<th>ID</th>
+<th>Item</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>C1</td>
+<td>Warm start: pre-resolve and ring-buffer the neighbouring channels; first frame under 1 s</td>
+<td><strong>done 2026-12-06</strong>: favourites persist and tune with no intro; the channel on and the ones before and after it (favourites and guide, up to 5) are buffered as a rolling minute of the best stream up to 720p and served to the player by a local web server (<code>mde-media-core::hlsring</code>, <code>warmring.rs</code>). Measured on the box: the player reaches "playing" in 0.30 s from the buffer against 1.7-2.1 s from the service. Deliberate change: the buffers live in the runtime directory (memory-backed), not on disk, because a few channels buffered all evening would write many gigabytes a day; they stop after 5 minutes without a tune. AES-128 channels (such as A&amp;E Crime 360) are buffered too, with their key line passed on to the player; copy-protected streams (SAMPLE-AES, DRM key formats) are refused. 0.52 s measured for such a channel. Seen on screen 2026-12-06: with the neighbouring channels starred, Channel Up showed the new picture (banner included) within about a second, no intro. The first tune of a channel still starts from the service, the next ones from the buffer</td>
+</tr>
+<tr>
+<td>C2</td>
+<td>Cache engine (job queue, recorder, 4 workers, bandwidth share, yield to playback)</td>
+<td><strong>partly done 2026-12-05</strong>: queue/eviction core (<code>mde-media-core::cachejobs</code>, tested) and the worker (<code>cachework.rs</code>: yt-dlp / gst-launch / curl, progress, pause, cancel, one job while playing, eviction after each finish, inbox folder for requests). Tried on the box: a 32 MB archive.org file downloaded fully and the queue showed Done; a bad address showed Failed with the reason. Live recording (gst-launch) and YouTube not yet tried; ad cutting and a measured 50 % bandwidth share not done</td>
+</tr>
+<tr>
+<td>C3</td>
+<td>Home widget</td>
+<td><strong>partly done 2026-12-05</strong>: <code>cache_widget.rs</code> slides in from the right on every screen (disk bar, running jobs, waiting count, red dot for failures), the show/hide rules are unit-tested, hidden over video except failures and low disk. Seen on the box on Home showing a failed job and the disk (30 GB free of 53 GB). Stop (when nothing plays) calls it in. Not yet: the disk bar splits Jellyfin/Airsonic media from other (shows cache, other, free), and it was not seen sliding out on screen</td>
+</tr>
+<tr>
+<td>C4</td>
+<td>Settings &gt; Caching page</td>
+<td><strong>partly done 2026-12-05</strong>: a Caching category in Settings (between Storage and Privacy) shows status, disk, Pause/Resume all, Try failed again, Delete saved copies (PIN), and one row per job whose OK pauses, resumes, retries or marks keep. Seen on the box. The list now refreshes itself every half second while the page is open (built; could not be seen on screen, the box stopped giving usable screenshots). Not yet: no reorder / "now" priority / per-source switches / schedule or limit settings / archive status, and the action rows were not pressed on screen</td>
+</tr>
+<tr>
+<td>C5</td>
+<td>Record button (cards, guide, bar) with the not-on-servers rule</td>
+<td>todo</td>
+</tr>
+<tr>
+<td>C6</td>
+<td>Favourite-channel recordings from the guide; YouTube latest-N</td>
+<td><strong>partly done 2026-12-05</strong>: every 30 min the TV schedules the next 6 h of programmes on starred channels (not films you own, 5 min to 4 h), and keeps the newest N unwatched non-Short, non-live videos of each followed YouTube channel (<code>youtube-latest-n</code> beside the queue, default 3, 0 = off; <code>autorecord-off</code> stops all of it). Seen on the box: 8 of 12 YouTube videos downloaded; the rest failed (format not offered, live events not started yet, two with a file error). A tried item is not queued again. Not yet: Pluto programmes repeat each run (their stream address changes per session), and matching YouTube videos against your Airsonic music</td>
+</tr>
+<tr>
+<td>C7</td>
+<td>Ad cutting where marked; 1080p cap</td>
+<td><strong>done 2026-12-05</strong> (owner, 2026-12-06: plain HLS AES-128 is decrypted with the key the stream itself offers, as a player does; SAMPLE-AES and DRM key formats stay refused; a 40 s test of an encrypted Tubi channel decoded cleanly; the recorder also retries and re-resolves after a CDN error) for HLS recordings (CUE-OUT/IN and SCTE-35 markers; the 1080p cap picks the best stream not taller than 1080; copy-protected streams refused); a 30 s Tubi test recorded 15.5 MB. YouTube is capped at 1080p by the format choice but the android client mostly offers 360p</td>
+</tr>
+<tr>
+<td>C8</td>
+<td>Archive to Jellyfin (button) and its status</td>
+<td><strong>parked by the owner 2026-12-06</strong>: skip archiving for now (no library path given); the disk bar split of Jellyfin/Airsonic media is parked with it</td>
+</tr>
+<tr>
+<td>C9</td>
+<td>Eviction under the disk cap</td>
+<td>todo</td>
+</tr>
+</tbody>
+</table>

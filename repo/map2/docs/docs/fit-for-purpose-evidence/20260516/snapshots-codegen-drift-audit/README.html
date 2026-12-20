@@ -1,0 +1,176 @@
+<h1 id="snapshot-codegen-drift-audit-2026-05-16">Snapshot Codegen Drift Audit — 2026-05-16</h1>
+<p><strong>Filed:</strong> 2026-05-16 — Claude (post-run-14b pick #1 wire-in)<br>
+<strong>Scope:</strong> Audit the impact of a 14-day codegen drift on <code>web/src/map2/clients/snapshots.generated.ts</code>.<br>
+<strong>Triggered by:</strong> Run-14b pick #1 (commit <code>90ddca903</code>) wired <code>verify:contracts</code> into <code>npm run typecheck</code>. That gate immediately failed on a pre-existing drift — <code>snapshots.generated.ts</code> had not been refreshed since 2026-04-29 (commit <code>b2e4bfbcb</code> T_RENAME) despite the snapshot Pydantic surface evolving across multiple epics.</p>
+<hr>
+<h2 id="tldr">TL;DR</h2>
+<p>The drift was <strong>dormant</strong>. No functional consumers, no <code>@ts-ignore</code> / <code>@ts-expect-error</code> escapes added in the window, no <code>as any</code> workarounds. The Pydantic→TS pipeline had two surfaces:</p>
+<ol>
+<li><strong>Generated codegen</strong> — stale for 14 days, but only consumed by the contract module's self-test anchor.</li>
+<li><strong>Hand-mirrored types</strong> — manually kept current alongside Pydantic changes (T2518 fields, T2521 enums, <code>asset_type</code> variants all present).</li>
+</ol>
+<p>Remediation: codegen file refreshed (commit <code>0ba56e9a0</code>); CI gate wired (commit <code>90ddca903</code>). Going forward, any drift fails <code>npm run typecheck</code> immediately.</p>
+<hr>
+<h2 id="pydantic-surface-commits-in-the-14-day-window-b2e4bfbcbhead">Pydantic surface commits in the 14-day window (b2e4bfbcb..HEAD)</h2>
+<p>Snapshot / audio_state / SonoBus / audio_interface_registry / midi_map commits:</p>
+<pre><code>46428b715  feat(sonobus): T2521-7b interface registry adapter
+292d00716  feat(sonobus): T2521-3 SonoBusBindingAuthority
+13ee5bda8  feat(snapshots,audio): T2518 — unified audio-interface picker
+8dcc5e7fa  feat(T2506): snapshot graph extensions for recording
+f093afbcf  feat(midi): wire midi_map[] write-through projection
+c3324cf17  feat(midi): surface snapshot program-number assignments
+</code></pre>
+<p>Route surface commits in the window:</p>
+<pre><code>13ee5bda8  feat(snapshots,audio): T2518 audio interface IDs
+474ad2288  feat(T2508-4): /api/v1/recorder/sessions HTTP routes
+acff7376d  fix(routes,maschine): stale-rename follow-ups
+6eb572464  fix(backend): rename two /brain → /sequencer routes
+</code></pre>
+<h2 id="what-the-codegen-diff-brought-in">What the codegen diff brought in</h2>
+<p>Aggregate diff: <code>42,338 inserts / 26,480 deletes</code> across one file. Material additions to the OpenAPI surface:</p>
+<ul>
+<li><code>/api/audio/interfaces</code> route + types (T2518)</li>
+<li><code>/api/v1/interfaces/capabilities</code> route (T2517 effects block)</li>
+<li><code>/api/avb/interfaces/{ifname}/counters</code> route</li>
+<li><code>requested_input_interface_id?: string | null</code> on <code>AudioStateDesiredIO</code> (T2518)</li>
+<li><code>requested_output_interface_id?: string | null</code> on <code>AudioStateDesiredIO</code> (T2518)</li>
+<li><code>input_interface_id</code> / <code>output_interface_id</code> on <code>SnapshotIOBindingsInput</code> / <code>SnapshotControlsInput</code> (T2518)</li>
+<li>AVB binding <code>consumer_type</code> enum: <code>avdecc_stream | tesira_preset | tesira_block | cluster_route | srp_reservation</code></li>
+<li>AVB binding <code>source_type</code> enum: <code>avdecc_talker | avdecc_listener | tesira_subscription | engine_signal</code></li>
+<li>AVB binding <code>target_type</code> enum: <code>avdecc_listener | tesira_apply | engine_sink | cluster_listener</code></li>
+<li><code>asset_type</code> gained <code>"empty"</code> variant on <code>SequencerSlot</code> (already present on slot, not on library asset — correct per Pydantic source)</li>
+</ul>
+<h2 id="consumer-audit">Consumer audit</h2>
+<h3 id="files-that-import-from-snapshotsgeneratedts">Files that import from <code>snapshots.generated.ts</code></h3>
+<pre><code>$ grep -rln &quot;snapshots.generated&quot; web/src
+web/src/map2/clients/snapshots.contract.ts
+</code></pre>
+<p><strong>Only one file</strong>: the contract re-export module. The module's <code>_contractAnchor</code> is a compile-time self-test that confirms every named contract type resolves — it has no behavioral impact on the application.</p>
+<h3 id="files-that-import-from-snapshotscontractts-the-re-export">Files that import from <code>snapshots.contract.ts</code> (the re-export)</h3>
+<pre><code>$ grep -rln &quot;snapshots.contract\|SnapshotCreateRequestContract\|SnapshotUpdateRequestContract\|SnapshotChainInputContract\|SnapshotChannelInputContract\|SnapshotPluginInputContract\|SnapshotRoutingInputContract\|SnapshotLoopInsertionInputContract\|SnapshotIOBindingsInputContract\|SnapshotControlsInputContract\|SnapshotPathInputContract&quot; web/src
+web/src/map2/clients/snapshots.contract.ts
+web/src/map2/clients/snapshots.generated.ts
+</code></pre>
+<p><strong>Zero application consumers.</strong> The contract module is referenced only by itself + the generated.ts. The application uses the hand-mirrored types from <code>web/src/map2/types.ts</code> + <code>web/src/map2/clients/snapshots.ts</code>.</p>
+<h3 id="type-suppression-escapes-added-in-the-window">Type-suppression escapes added in the window</h3>
+<pre><code>$ git log b2e4bfbcb..HEAD --diff-filter=M -p -G &quot;@ts-(expect-error|ignore)&quot; \
+    -- &quot;web/src/app/components/SnapshotEditor&quot; \
+       &quot;web/src/app/pages/SnapshotPublishPage*&quot; \
+       &quot;web/src/app/pages/SnapshotEditor*&quot; \
+       &quot;web/src/map2/clients/snapshots*&quot; \
+    | grep -cE &quot;^\+ +//.*@ts-&quot;
+
+0 new @ts-ignore / @ts-expect-error added in snapshot consumers.
+</code></pre>
+<pre><code>$ git log b2e4bfbcb..HEAD --diff-filter=M -p \
+    -- &quot;web/src/app/components/SnapshotEditor&quot; \
+       &quot;web/src/app/pages/SnapshotPublishPage*&quot; \
+       &quot;web/src/app/pages/SnapshotEditor*&quot; \
+    | grep -E &quot;^\+&quot; | grep -cE &quot;as any\b|as unknown&quot;
+
+0 new `as any` / `as unknown` workarounds in snapshot consumers.
+</code></pre>
+<h3 id="hand-mirrored-types-confirmed-current">Hand-mirrored types — confirmed current</h3>
+<p>T2518 fields in <code>web/src/map2/types.ts</code>:</p>
+<pre><code class="language-typescript">export interface SnapshotIOBindings {
+  input_device: string | null;
+  output_device: string | null;
+  input_interface_id?: string | null;       // T2518 ✓
+  output_interface_id?: string | null;      // T2518 ✓
+  monitoring_output_index?: number | null;
+  remap_required: boolean;
+}
+
+export interface SnapshotControls {
+  midi_map: SnapshotMidiMapEntry[];
+  // ...
+  input_interface_id?: string | null;       // T2518 ✓
+  output_interface_id?: string | null;      // T2518 ✓
+  maschine_encoder_map: SnapshotMaschineEncoderMap;
+}
+</code></pre>
+<p><code>asset_type</code> enum coverage in <code>web/src/map2/api.ts</code>:</p>
+<pre><code class="language-typescript">// SequencerSlot
+asset_type: 'soundfont' | 'sfz' | 'sample' | 'kit' | 'patch' | 'empty'  // ✓
+
+// SequencerLibraryAsset (does NOT include 'empty', matches Pydantic)
+asset_type: 'soundfont' | 'sfz' | 'sample' | 'kit' | 'patch'
+</code></pre>
+<p>AVB binding enums (<code>consumer_type</code> / <code>source_type</code> / <code>target_type</code>) — exist only in the generated.ts. The frontend AVB binding consumers read via untyped JSON responses; no live consumer needs the strict enum surface. <strong>Recommendation for future cycle</strong>: thread the AVB binding enum types through <code>web/src/map2/types.ts</code> if any AVB UI flow gains strict-enum needs.</p>
+<h2 id="test-sweep">Test sweep</h2>
+<h3 id="frontend-typecheck-full-chain">Frontend typecheck (full chain)</h3>
+<pre><code>$ cd web &amp;&amp; npm run typecheck
+&gt; npm run verify:contracts &amp;&amp; npm run verify:meter-ws-types &amp;&amp; tsc --noEmit
+
+snapshots.generated.ts is up to date.        ← gate 1 (T2455)
+                                              ← gate 2 (run-14b meter-WS)
+                                              ← gate 3 (tsc --noEmit)
+EXIT 0
+</code></pre>
+<p>All three gates green at HEAD.</p>
+<h3 id="frontend-snapshot-consumer-sweep">Frontend snapshot consumer sweep</h3>
+<pre><code>$ npx jest --testPathPatterns=&quot;(SnapshotPublish|SnapshotEditor|SnapshotInterfacePicker|snapshot)&quot; --no-coverage
+Test Suites: 1 failed, 122 passed, 123 total
+Tests:       3 failed, 750 passed, 753 total
+</code></pre>
+<p>The 3 failures are in <code>DesktopExperience.snapshot.test.tsx</code> — <code>ReferenceError: fetch is not defined</code> (JSDOM environment issue). <strong>Pre-existing</strong>, confirmed by checking out commit <code>528ddf520</code> (one commit before the codegen refresh) and re-running:</p>
+<pre><code>$ git checkout 528ddf520 -- .
+$ npx jest --testPathPatterns=&quot;DesktopExperience&quot; --no-coverage
+Tests:       6 failed, 2 passed, 8 total      ← same failure pattern, predates this audit
+</code></pre>
+<h3 id="backend-pydantic-surface-sweep">Backend Pydantic surface sweep</h3>
+<pre><code>$ python3 -m pytest tests/ -q --tb=line \
+    -k &quot;snapshot or audio_interface or avb_binding or sequencer_library or sonobus&quot;
+696 passed, 4 skipped, 5797 deselected in 120.28s
+</code></pre>
+<p>Zero failures across the affected surfaces. Snapshot Pydantic models are healthy.</p>
+<h2 id="conclusion">Conclusion</h2>
+<p><strong>No application code was broken by the 14-day drift.</strong> The drift gate had been shipped (T2455, 2026-04-29) but never wired into CI, so it was decorative. Run-14b pick #1 closed that hole by wiring <code>verify:contracts</code> into <code>npm run typecheck</code> alongside the new <code>verify:meter-ws-types</code> gate.</p>
+<h3 id="what-changed-this-session">What changed this session</h3>
+<table>
+<thead>
+<tr>
+<th>Commit</th>
+<th>What</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>0ba56e9a0</code></td>
+<td>Refresh <code>snapshots.generated.ts</code> (no-op codegen output, 42k inserts / 26k deletes)</td>
+</tr>
+<tr>
+<td><code>90ddca903</code></td>
+<td>Wire <code>verify:contracts</code> + <code>verify:meter-ws-types</code> into <code>npm run typecheck</code> (+ 7 gate tests)</td>
+</tr>
+</tbody>
+</table>
+<h3 id="forward-gates">Forward gates</h3>
+<ul>
+<li>Any future Pydantic schema change without a paired codegen refresh fails <code>npm run typecheck</code>. The drift gate is no longer decorative.</li>
+<li>The meter-WS Pydantic surface has its own codegen gate (<code>verify:meter-ws-types</code>) running in the same chain.</li>
+<li>This audit dir + the test gate pin the conclusion so a future skeptic can replay the proof.</li>
+</ul>
+<h3 id="follow-on-filed-under-no-t-anchor">Follow-on filed under no T-anchor</h3>
+<p>The AVB binding <code>consumer_type</code> / <code>source_type</code> / <code>target_type</code> enums exist in the generated codegen but no hand-mirrored TS equivalent. If a future UI flow needs strict-enum handling on AVB bindings, thread the types through <code>web/src/map2/types.ts</code> from the codegen — currently low priority since no live consumer needs them.</p>
+<hr>
+<h2 id="how-to-replay-this-audit">How to replay this audit</h2>
+<pre><code class="language-bash"># 1. Confirm typecheck gate is green
+cd web &amp;&amp; npm run typecheck
+# Expected: all three gates pass, exit 0
+
+# 2. Confirm no consumer regressed
+npx jest --testPathPatterns=&quot;(SnapshotPublish|SnapshotEditor|SnapshotInterfacePicker|snapshot)&quot; --no-coverage
+# Expected: 750 pass, 3 pre-existing DesktopExperience failures
+
+# 3. Confirm Pydantic surface is healthy
+python3 -m pytest tests/ -q -k &quot;snapshot or audio_interface or avb_binding or sequencer_library or sonobus&quot;
+# Expected: 696 pass, 4 skipped
+
+# 4. Re-run drift simulation to confirm gate teeth
+cp web/src/app/types/meterWsFrame.generated.ts /tmp/backup.ts
+echo &quot;// stale&quot; &gt; web/src/app/types/meterWsFrame.generated.ts
+cd web &amp;&amp; npm run typecheck
+# Expected: nonzero exit with &quot;FAIL: meterWsFrame.generated.ts is out of date&quot;
+cp /tmp/backup.ts web/src/app/types/meterWsFrame.generated.ts
+</code></pre>

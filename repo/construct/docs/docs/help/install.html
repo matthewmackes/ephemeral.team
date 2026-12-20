@@ -1,0 +1,69 @@
+<h1 id="install-guide">Install Guide</h1>
+<p>MCNF (magic-mesh) ships as <strong>one signed RPM</strong> (plus an immutable bootc/ostree<br>
+image) with an install-time role chooser. There is no separate package per node<br>
+type — one byte-identical stack ships, and the role you pick is a configuration<br>
+flag that decides which systemd units run.</p>
+<h2 id="1-get-the-bits">1. Get the bits</h2>
+<p>Two supported paths:</p>
+<ul>
+<li><strong>Construct ISO / bootc image</strong> — boot it, and the installer's role chooser pins<br>
+  the node's role during install. Best for a fresh machine.</li>
+<li><strong>GitHub RPM</strong> on an existing Fedora host — one-shot, the latest release asset:</li>
+</ul>
+<p><code>bash
+  sudo dnf install \
+    https://github.com/matthewmackes/magic-mesh/releases/latest/download/magic-mesh.rpm</code></p>
+<p>That one-shot install also leaves the update channel behind: the RPM itself<br>
+  ships the <code>[magic-mesh]</code> dnf repo to <code>/etc/yum.repos.d/</code> and the project's<br>
+  public signing key to <code>/etc/pki/rpm-gpg/</code> (GitHub Pages baseurl, gpgcheck<br>
+  on), so a plain <code>sudo dnf upgrade</code> picks up later releases. There is no<br>
+  separate release/bootstrap RPM and no COPR.</p>
+<p>The package installs the control-plane binaries (<code>mackesd</code>, <code>meshctl</code>,<br>
+<code>magic-fleet</code>, <code>mde-bus</code>, …), the <strong>egui/DRM desktop shell</strong> (<code>mde-shell-egui</code>)<br>
+and its surfaces, the systemd units, the role-scoped assets, and the help docs<br>
+under <code>/usr/share/mde/help/</code>. The desktop is DRM-native — it owns the KMS seat<br>
+directly and does <strong>not</strong> require a Wayland compositor.</p>
+<h2 id="2-pick-this-nodes-role">2. Pick this node's role</h2>
+<pre><code class="language-bash">meshctl install --role lighthouse   # or: workstation
+</code></pre>
+<p><code>meshctl install</code> pins the role (so the role-gated systemd units self-gate) and<br>
+then runs <code>meshctl doctor</code> to preflight the prerequisites (nebula, nebula-cert,<br>
+ansible, firewalld, libvirt). There are <strong>two roles</strong>:</p>
+<ul>
+<li><strong>Lighthouse</strong> — the always-on relay + Nebula CA/signer + leader control plane.<br>
+  No local desktop, media server, or file-sharing role is implied. Start here:<br>
+  the first node in a new mesh is a lighthouse.</li>
+<li><strong>Workstation</strong> — the full Construct egui thin client: it brokers and displays VM<br>
+  desktops and runs libvirt/QEMU-KVM + Podman. A <strong>headless</strong> box is a<br>
+  Workstation with no local display (daemon stack only, serving VMs/containers to<br>
+  the mesh) — "headless" is a capability, not a separate role.</li>
+</ul>
+<p>Role is a flag: a box is re-roled with <code>meshctl install --role &lt;role&gt;</code> (upgrade<br>
+only — Lighthouse → Workstation is fine; downgrades fail closed) without a<br>
+reinstall.</p>
+<h2 id="3-bootstrap-or-join">3. Bootstrap or join</h2>
+<ul>
+<li><strong>First node ever</strong> (new mesh): see <code>node-setup.md</code> → "Bootstrap a new mesh".</li>
+<li><strong>Joining an existing mesh</strong>: get a single-use enrollment token from any<br>
+  lighthouse, then:</li>
+</ul>
+<p><code>bash
+  meshctl join --token &lt;token&gt;
+  # or, to also pin the role in one step:
+  meshctl provision --role workstation --token &lt;token&gt;</code></p>
+<h2 id="4-verify">4. Verify</h2>
+<pre><code class="language-bash">meshctl doctor              # binaries + service + overlay link
+meshctl status              # this node + fleet status
+meshctl test connectivity   # overlay reachability across the fleet
+</code></pre>
+<p>A healthy node shows the <code>mackesd</code> service active and an overlay IP on <code>nebula1</code>.</p>
+<h2 id="notes">Notes</h2>
+<ul>
+<li>The infrastructure envelope is a small flat-trust workgroup (see<br>
+<code>DISCLAIMER.md</code>); VM desktop guests are first-class members on top of it. Split<br>
+  larger groups into separate workgroups.</li>
+<li>All node management is <code>meshctl</code> (and the <code>mackesd</code> daemon CLI), plus the egui<br>
+  shell's <strong>Workbench</strong> surface (opened from the dock), whose five planes — <strong>This<br>
+  Node</strong>, <strong>Cloud</strong>, <strong>Network</strong>, <strong>Fleet</strong>, and <strong>Provisioning</strong> — are the<br>
+  graphical mesh view. Run <code>meshctl --help</code> for the full lifecycle command set.</li>
+</ul>

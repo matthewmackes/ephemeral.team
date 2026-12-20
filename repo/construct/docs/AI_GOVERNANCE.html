@@ -1,0 +1,584 @@
+<h1 id="mcnf-mackes-cosmic-nebula-fedora-governance-architectural-locks">MCNF — Mackes Cosmic Nebula Fedora — Governance &amp; Architectural Locks</h1>
+<blockquote>
+<p><strong>Identity:</strong> <em>MCNF (Mackes Cosmic Nebula Fedora) is a secure, no-fixed-center<br>
+workgroup mesh AND an egui-native mesh </em><em>thin-client desktop OS</em><em>: the host is a<br>
+single egui shell that owns the DRM seat and brokers VM desktops (local KVM +<br>
+remote mesh peers), with </em><em>no Wayland compositor</em><em>.</em> This document is the<br>
+platform's identity + the architectural locks. When a lock conflicts with prose<br>
+elsewhere, the <strong>newer lock wins</strong>; authority ranks <strong>Memory &gt; this file &gt; design<br>
+docs &gt; worklist body</strong>.</p>
+<p><strong>Series (E12 pivot, 2026-06-30; design revised same day; rebranded 2026-07-18):</strong><br>
+the <strong>12.0 series is codenamed "Construct"</strong>, and the visible product name in<br>
+About, splash, Browser chrome, packaging entries, and other user-facing surfaces<br>
+is <strong>Construct</strong>. The<br>
+package + infra id + GitHub repo <strong>stay <code>magic-mesh</code></strong> so the live-node upgrade<br>
+path is unbroken. Internal identifiers (<code>mackesd</code>, <code>mde-*</code>, <code>org.magicmesh.*</code>,<br>
+<code>magic-mesh.repo</code>, <code>magic-mesh-v*</code> tags, the <code>magic-mesh</code> icon name) are<br>
+unchanged. <strong>E12 first proposed forking the COSMIC compositor; that fork is<br>
+RETIRED — the "C" in MCNF is heritage (the Cosmic-derived look + the <code>cosmic-*</code><br>
+lineage), not a vendored compositor.</strong> Desktop design:<br>
+<code>docs/design/quasar-vdi-desktop.md</code>.</p>
+</blockquote>
+<p>This rewrites the 11.x/Cosmic-era governance for the <strong>E12 pivot</strong> (the 12.0<br>
+series, "Construct"). E11 ended the labwc desktop and made MCNF a <em>tenant</em> of upstream<br>
+Cosmic; E12 makes the desktop a first-class, mesh-native part of the platform —<br>
+every surface <strong>egui</strong>. The <strong>revised</strong> E12 (50-Q survey, 2026-06-30) is a<br>
+<strong>thin-client VDI</strong> desktop: a single egui shell <strong>owns the DRM seat directly (no<br>
+compositor)</strong> and brokers VM desktops; the originally-proposed <code>cosmic-comp</code> fork<br>
+is <strong>retired</strong>. The toolkit (§4), desktop model (§5), and boundary (§6) locks are<br>
+restated for that model; the trust envelope (§8) is raised for VM guests. The mesh<br>
+substrate (§1), Bus (§2), crypto (§3), Definition of Done (§7), planes (§9), and<br>
+build environment (§10) carry forward.</p>
+<blockquote>
+<p><strong>Heritage — the Cosmic-era desktop locks (E11) are archived.</strong> "libcosmic's<br>
+vendored iced fork", strictly-IBM-Carbon, "Cosmic provides the desktop / MCNF<br>
+integrates into it", and the mesh/desktop boundary as a two-bucket gate are<br>
+<strong>retired</strong>. Their text lives in git history (pre-2026-06-30 <code>AI_GOVERNANCE.md</code>)<br>
+and <code>docs/design/cosmic-magic-mesh-egui.md</code>.</p>
+</blockquote>
+<h2 id="0-master-rule">§0 — Master rule</h2>
+<p><strong>"Secure, Simple, No-Fixed-Center Workgroup."</strong> Every decision serves a mesh of<br>
+peers with no mandatory central authority: any node can author fleet state, any<br>
+node can leave, and the fabric heals. <em>(Unchanged from E11 — the load-bearing<br>
+master rule.)</em></p>
+<h2 id="1-the-mesh-substrate-load-bearing">§1 — The mesh substrate (load-bearing)</h2>
+<p><em>(Carried forward unchanged from E11.)</em></p>
+<ul>
+<li><strong>Nebula encrypted overlay</strong> is the transport. No Tailscale/Headscale/DERP — the<br>
+  fabric is Nebula-native (a lint gate enforces this).</li>
+<li><strong>No fixed center.</strong> Fleet desired-state is a <strong>versioned revision</strong> any node's<br>
+  Workbench can author; revisions gossip peer-to-peer (hop-relay via a lighthouse)<br>
+  and every node elects the newest deterministically. <code>mackesd</code> reconciles locally.<br>
+  (<code>magic-fleet</code> is the node engine; the Automation Mesh wraps Ansible per-node,<br>
+  Podman-isolated.)</li>
+<li><strong>Substrate split (SUBSTRATE-V2):</strong> mesh <strong>coordination</strong> (leader election, the<br>
+  peer directory, health) lives in <strong>etcd</strong> over Nebula; <strong>files</strong> sync via<br>
+<strong>Syncthing</strong> full-mesh on <code>/mnt/mesh-storage</code>. LizardFS and kin are<br>
+  retired/forbidden. <code>~/Local/</code> is never mesh-synced.</li>
+<li><strong><code>mackesd</code></strong> is the supervised control-plane daemon — owns the worker pool, the<br>
+  mesh/CA state, the KDC host, and the SQLite store. One leader per the etcd<br>
+  lease/election. <strong>E12 adds:</strong> <code>mackesd</code> also supervises the <strong>desktop session</strong><br>
+  (start/restart/health) and runs the <strong>desktop-state worker</strong> (§5/§9).</li>
+<li><strong>Public boundary — 3 tiers (CONNECT):</strong> Public (Nebula/4242 + SSH/22 +<br>
+  enroll/4243) · Mesh · Ingress-exposed (lighthouse reverse-proxy). Posture is<br>
+<strong>mesh-allow / public-deny</strong>, drift-corrected firewalld on every node.</li>
+<li><strong>CONSTRUCT-CLOUD cutover (newest lock 2026-07-22):</strong> cloud desired state and<br>
+  OpenTofu state remain mesh-coordinated through etcd; Ansible inventory derives<br>
+  from the live mesh roster. Nebula remains the substrate. Libvirt networks use<br>
+  NetworkManager/nmstate and never replace the overlay. The retired OpenStack<br>
+  coordination and name-service stack is not part of production architecture.</li>
+</ul>
+<h2 id="2-the-bus-not-d-bus">§2 — The Bus (not D-Bus)</h2>
+<p><em>(Carried forward unchanged from E11.)</em> Surfaces and <code>mackesd</code> communicate over<br>
+<strong><code>mde-bus</code></strong> (internal pub/sub). MDE-private D-Bus is retired; the only<br>
+<code>dbus</code>/<code>zbus</code> use is FDO interop. A lint gate forbids new MDE-private bus names<br>
+(<code>lint-bus-names.sh</code>, in CI). Bus calls degrade gracefully with no mesh / no<br>
+peers: cached state, Bus timeouts, never panic. <strong>E12 adds:</strong> desktop-state<br>
+topics (per-peer workspaces, session/overlay state) ride the Bus.</p>
+<h2 id="3-security-maximum-crypto">§3 — Security: maximum crypto</h2>
+<p><em>(Carried forward unchanged from E11.)</em> Pinned to the strongest interoperable<br>
+values, asserted by config tests: <strong>Ed25519</strong> node identity · <strong>AES-256-GCM</strong> /<br>
+<strong>ChaCha20-Poly1305</strong> · <strong>XChaCha20-Poly1305</strong> CA backup · <strong>RSA-4096</strong> KDC device<br>
+identity. No OpenSSL — <strong>rustls</strong> throughout. The loopback debug-SSH<br>
+(NET-INTROSPECT) and documented MD5 interop exceptions (thumbnail cache, Subsonic<br>
+auth, SIP digest) stand as recorded. The no-OpenSSL/rustls lock governs MCNF's<br>
+own code; independently hosted workloads may bring their own crypto stacks.<br>
+Typed platform control traffic remains authenticated and confined to the mesh;<br>
+workload-provider APIs are never exposed as a second public control plane.</p>
+<h2 id="4-look-toolkit-egui-native-apple-hig-principled-2026-07-22-replaces-the-win10-hybrid-chrome-direction">§4 — Look &amp; toolkit: egui-native, Apple-HIG-principled (2026-07-22 — replaces the Win10-hybrid chrome direction)</h2>
+<ul>
+<li><strong>The UI toolkit is egui.</strong> Every MCNF surface — shell chrome, panel, session<br>
+  view, HUD/overlays — is rendered with <strong>egui</strong> via <strong>eframe</strong> (egui + wgpu) on the<br>
+  shared <strong><code>mde-egui</code></strong> harness, which <strong>owns the DRM/KMS seat directly</strong> (a<br>
+  winit-less smithay DRM/GBM + libinput runner — <strong>no Wayland compositor</strong>, §5).<br>
+  There is one rendering idiom and one shell across the whole platform. <strong>libcosmic<br>
+  / the vendored iced fork is retired.</strong></li>
+<li><strong>The design standard is Apple's Human Interface Guidelines, applied as<br>
+  principles</strong> (operator lock 2026-07-22, 50-Q survey;<br>
+<a href="https://developer.apple.com/design/human-interface-guidelines">https://developer.apple.com/design/human-interface-guidelines</a>). The platform<br>
+  has exactly <strong>two interfaces — Construct (workstation) and Car</strong> — whose<br>
+  requirements live in the single authority doc<br>
+<strong><code>docs/design/platform-interfaces.md</code></strong>. Structure is iPadOS-derived with<br>
+  macOS pointer manners; identity is Quazar with production Dark and Light<br>
+  appearances; iconography is governed by the shared registry, semantic state,<br>
+  and license audit. <strong>Carbon is neither a theme nor an icon requirement.</strong><br>
+  Retained Mackes-Carbon-compatible SVGs remain available as one registry source,<br>
+  but replacements may use any license-cleared, legible linework. <strong>Icon V2<br>
+  lock (operator survey 2026-07-26):</strong> core platform app/service/role icons use<br>
+  simple linework with at most three adapted product/service colors and no icon<br>
+  plates; toolbar/action/status icons remain monochrome and are color-coded by<br>
+  semantic state. The<br>
+  2026-07-30 operator taskbar lock intentionally keeps a Construct <strong>full-width<br>
+  taskbar</strong> and an icon-free Bing-wallpaper Home. The taskbar is 48px high with<br>
+  icon-only Start/Search, Back, Home, user-managed centered pins, and a right<br>
+  placement control; Start opens Front Door search and is not a Start menu. Its<br>
+  Bottom/Left placement and clock/icon tray are governed by WL-UX-012. Car and<br>
+  focused-VDI chrome remain separate. All other interface-paradigm design docs<br>
+  are retired to <code>docs/design-archive/</code>; do not add tray flyouts or a second<br>
+  launcher surface.</li>
+<li><strong>The design system is egui-native.</strong> Strict IBM Carbon is <strong>retired</strong>. The<br>
+  single source of look is the shared <strong><code>Style</code>/<code>Visuals</code> module</strong> in <code>mde-egui</code><br>
+  — a Rust module, not a token crate. Surfaces never hand-roll styling; they use<br>
+  the shared <code>Style</code>. <em>(Deliberate §0-Simple lever: there is </em><em>no</em><em> raw-literal /<br>
+  Carbon-token lint gate — the shared <code>Style</code> module is the discipline.)</em></li>
+<li><strong>Browser VM boundary (operator 2026-07-15, cutover 2026-08-02).</strong> Guest<br>
+  Chromium owns Browser chrome, bookmarks, engine controls, tabs, toolbar,<br>
+  menus, and page/action surfaces. Construct styles only the connection,<br>
+  unavailable, and diagnostic surfaces around the typed <code>browser-vm</code> VDI<br>
+  session. Guest Chromium pixels and chrome are outside Construct styling and<br>
+  must never be wrapped or restyled.</li>
+<li><strong>Motion</strong> is governed by the operator-locked <strong>MOTION-DRM</strong> epic<br>
+  (2026-07-15). The old <code>animate_bool</code>-only guidance is superseded: <code>mde-egui</code><br>
+  owns a centralized, DRM-aware motion subsystem with shared durations, easing,<br>
+  spring presets, expressive animated values, lifecycle phases, and repaint<br>
+  scheduling for the production egui_glow/EGL/GBM/DRM path. Apple-like motion<br>
+  and effects are the default product experience; reduced-motion handling is an<br>
+  optional compatibility path, not a core feature or acceptance gate.<br>
+  Compositor-provided animation, Wayland/Xorg dependencies, a renderer rewrite,<br>
+  and scattered per-widget timing literals remain out of bounds.</li>
+<li><strong>Accessibility is deferred</strong> for the 12.0 cutover (egui/eframe carries an<br>
+  accesskit path to wire later). A11y is a post-cutover epic, not a Definition-of-<br>
+  Done gate for E12 surfaces.</li>
+<li><strong>Retired §4 lint gates:</strong> <code>lint-carbon-tokens.sh</code>, <code>lint-motion.sh</code>,<br>
+<code>lint-libcosmic-rev.sh</code>, <code>lint-no-cratesio-iced.sh</code> are removed from CI.</li>
+</ul>
+<h2 id="5-desktop-model-roles-e12-revised-egui-drm-thin-client-vdi-no-compositor">§5 — Desktop model &amp; roles (E12 revised — egui-DRM thin-client VDI, no compositor)</h2>
+<blockquote>
+<p><strong>Revised 2026-06-30</strong> (50-Q <code>/plan</code> survey → <code>docs/design/quasar-vdi-desktop.md</code>).<br>
+The forked-<code>cosmic-comp</code> desktop is <strong>retired</strong> before any code landed; MCNF does<br>
+<strong>not</strong> fork or ship a Wayland compositor.</p>
+<p><strong>NEWEST LOCK 2026-07-22 — zero-OpenStack local-first cloud cutover.</strong> The<br>
+transitional OpenStack/Kolla/Nova/Heat/Keystone architecture is retired and<br>
+its production code has been deleted. Do not reintroduce it as a backend or<br>
+compatibility shim. Construct Cloud exposes provider-neutral Workloads<br>
+contracts through typed <code>mackesd</code> Bus verbs. <strong>OpenTofu provisions</strong> local<br>
+<strong>libvirt/QEMU-KVM</strong> VMs and networks; <strong>Ansible configures</strong> nodes and<br>
+workloads from mesh-derived inventory; <strong>Podman + Quadlet</strong> delivers service<br>
+containers; bootc + osbuild/image-builder owns images. Tofu state is<br>
+etcd-backed, secrets come only through mde-seal, and Nebula remains the mesh<br>
+network. <code>cloud-hypervisor</code> and the OpenStack control plane are retired.</p>
+</blockquote>
+<ul>
+<li><strong>The host is an egui thin client, not a general desktop.</strong> The whole UI is a<br>
+  single <strong>egui shell that owns the DRM/KMS seat directly</strong> (the §4 <code>mde-egui</code> smithay<br>
+  DRM/GBM + libinput runner) — <strong>no Wayland compositor</strong>. There are <strong>no native host<br>
+  apps</strong>: a browser / office suite / game runs <strong>inside a VM guest</strong>, never on the<br>
+  host. A thin persistent chrome bar (peers · sessions · status) frames the active<br>
+  desktop and <strong>expands into the full Workbench</strong>.</li>
+<li><strong>The desktop you use is a VM.</strong> A Workstation <strong>brokers and displays full OS<br>
+  desktops</strong> (Windows/Ubuntu/…) that run either <strong>locally on libvirt/QEMU-KVM<br>
+  through the typed Workloads plane</strong> or <strong>remotely on any mesh peer</strong> (a<br>
+<strong>headless Workstation</strong> serving VM desktops over the same libvirt/QEMU-KVM stack), rendered<br>
+<strong>egui-native</strong> (ironrdp/vnc → an egui texture) over Nebula. A "session" is a<br>
+  fullscreen VM desktop; sessions <strong>roam</strong> per-peer via etcd/Syncthing. The<br>
+  mesh-control surfaces (Workbench/Files/Music/Voice) are <strong>panels inside the one<br>
+  shell</strong>, not separate clients.</li>
+<li><strong>One stack, two roles (revised 2026-07-23 — <code>docs/design/onboarding-wizard.md</code> +<br>
+<code>mesh-virt-management.md</code>).</strong> <strong>Lighthouse · Workstation</strong> (rank 0/1). Every machine<br>
+  runs the <strong>byte-identical stack</strong>; <strong>role is configuration, not a build</strong> — a flag<br>
+  toggles systemd units, so a box is re-roled without a reinstall. A <strong>headless machine<br>
+  is a Workstation without a local display</strong> (daemon stack only, no egui seat, serving<br>
+  VMs/containers to the mesh). The <strong>Lighthouse</strong> is the thin relay + control plane +<br>
+<strong>CA/signer only</strong>; media and file-sharing lighthouse subclasses are retired and<br>
+  must never be created or supported. Music belongs on an explicitly provisioned<br>
+  non-lighthouse media host and Files remains peer-to-peer. There is <strong>no XCP-NG role</strong> — the<br>
+  hypervisor is <strong>Fedora + libvirt/QEMU-KVM + OVN + Podman</strong>; the old<br>
+  cloud-hypervisor path is deleted/retired, not the target stack. An external<br>
+  XCP-ng host may be <em>adopted</em> day-2 but is never<br>
+  produced by our installer. A <strong><code>desktop-host</code></strong> tag marks peers serving VM<br>
+  desktops; <code>mackesd</code> runs the <strong>session-broker + vm-lifecycle + container</strong><br>
+  workers (the shell renders; mackesd brokers — §1/§9).</li>
+<li><strong>Delivery:</strong> <strong>one immutable bootc/ostree image for every role</strong> (egui-DRM shell +<br>
+  libvirt/QEMU-KVM + OVN + ironrdp/VNC + <code>mackesd</code> + Podman + Nebula baked in,<br>
+  plus the <strong>seat services — PipeWire/WirePlumber · BlueZ · UPower</strong> — per the<br>
+  host-controls locks, <code>docs/design/quasar-host-controls.md</code> / E12-15..19, and<br>
+<strong>UDisks2 + the fs toolchain</strong><br>
+  (e2fsprogs/xfsprogs/btrfs-progs/exfatprogs/ntfs-3g/cryptsetup/qemu-img) per the<br>
+  Storage-plane locks, <code>docs/design/workbench-storage-plane.md</code> / E12-20..23; VM<br>
+  disks + mesh state on the writable partition). The <strong>role is a config flag</strong>,<br>
+  not a separate build — a Lighthouse runs the same image with the desktop units<br>
+  masked (Option 1), role-features migrating to managed Podman/VM workloads over<br>
+  time (Option 2). The install-time <strong>role chooser</strong> (binary: Lighthouse /<br>
+  Workstation) + the GitHub-hosted dnf repo (Releases asset + GitHub Pages,<br>
+  project-GPG-signed) carry forward.</li>
+</ul>
+<h2 id="6-the-boundary-layered-tiers-e12-replaces-the-two-bucket-gate">§6 — The boundary: layered tiers (E12 — replaces the two-bucket gate)</h2>
+<p>The dependency graph is <strong>three lint-gated tiers</strong>:</p>
+<pre><code>  desktop-shell   ⊃→   platform-services   ⊃→   mesh-substrate
+  (the one egui       (mackesd: session-        (Nebula, etcd,
+   shell on DRM +       broker + vm-lifecycle,    Syncthing, CA/KDC)
+   mde-vdi)             mde-bus, magic-fleet)
+</code></pre>
+<ul>
+<li><strong>Dependencies point only inward</strong> (shell → services → mesh; never outward). A<br>
+  dependency edge that points outward (substrate → services, or services → shell)<br>
+  is a <strong>CI failure</strong>, enforced by the layered-tiers gate that replaces<br>
+<code>lint-mesh-boundary.sh</code>. This keeps the mesh <strong>headless-capable</strong> — the<br>
+  substrate and services never pull a desktop dependency.</li>
+<li>New code is <strong>glue, not reimplementation</strong> — reuse existing crates.</li>
+<li><strong>Public network boundary (CONNECT) is unchanged:</strong> the internet-facing surface<br>
+  is default-deny; MCNF only ever <em>widens</em> it for an explicitly-exposed service;<br>
+  intra-mesh trust stays flat / open-mesh (§8).</li>
+</ul>
+<blockquote>
+<p><strong>Notification interface (NOTIFY-CHAT, operator survey 2026-07-02 — <code>docs/design/mesh-chat-icq.md</code>).</strong><br>
+The one notification surface is an <strong>ICQ-style mesh chat</strong>: every host (local + remote, incl. VM<br>
+guests) is a roster <strong>contact with its hostname as the username</strong>, and its system alerts + clipboard<br>
+copies arrive as <strong>signed messages from that contact</strong> (a mackesd <code>chat</code> worker subscribes every alert<br>
+lane and folds them, no emitter changes). Group + 1:1 chat over <strong>Bus-live + Syncthing-history</strong><br>
+(Ed25519-signed, Nebula transit). This <strong>subsumes and removes</strong> the standalone Notifications AND<br>
+Clipboard surfaces. Successor to the retired-iced NOTIFY-REDESIGN.</p>
+</blockquote>
+<h2 id="7-definition-of-done">§7 — Definition of Done</h2>
+<p><em>(Carried forward unchanged from E11 — still load-bearing.)</em> A change is done only<br>
+when it is <strong>runtime-reachable and observably works</strong> — no <code>todo!()</code>/<br>
+<code>unimplemented!()</code>, no stub match arms, no <code>pub mod</code> with zero external refs, no<br>
+mockups/<code>demo_data</code> passing as features. Builds clean, tests green, clippy + fmt<br>
+clean. <em>(The E11 visual-confirmation gate was already lifted; under E12 the<br>
+  look-source is the shared egui <code>Style</code> module rather than a legacy token set, but the<br>
+  runtime-reachability bar is unchanged — <code>/preview</code> stays optional/best-effort.)</em></p>
+<p><strong>Fit-for-purpose release gate (2026-07-30).</strong> Static correctness is not<br>
+production evidence. An engineering preview may ship with unavailable live<br>
+hardware or external-provider evidence explicitly recorded; a production<br>
+promotion may not. Every candidate must have a versioned, signed release-<br>
+evidence record binding the GitHub required checks, farm job/artifact identity,<br>
+SBOM, target compatibility, live topology, recovery, and hardware results.<br>
+GitHub required checks are the release authority; the farm is the heavy<br>
+self-hosted execution backend. A missing, stale, unavailable, or manually<br>
+asserted required gate is a production block.</p>
+<p><strong>Production release policy (2026-08-16; supersedes the forward-looking Beta<br>
+classification).</strong> Every release produced from this point forward is<br>
+production-intended and MUST satisfy the production release gate. It may not be<br>
+distributed as a release while live hardware, provider, installed-seat,<br>
+recovery, SBOM, provenance, or required-check evidence is incomplete. The<br>
+release must remain traceable to one exact clean source revision and immutable<br>
+build inputs, with applicable RPM/repository signatures, artifact hashes, licensing, target<br>
+compatibility, live topology, recovery results, and signed release evidence.<br>
+The existing BETA exception applies only to previews already created under the<br>
+prior policy; it does not qualify the next release for production.</p>
+<p><strong>Unattended six-role release and Android deferral lock (2026-08-17; newer<br>
+than the preceding release wording).</strong> For <code>magic-mesh-v13.0.0</code>, Android and<br>
+Cuttlefish build, package, guest, VDI, input, runtime, and live-proof<br>
+capability is deferred and is not a release input or acceptance gate. The<br>
+production bundle contains exactly six roles: Workstation RPM, Server RPM,<br>
+Lighthouse RPM, Browser VM, App VM, and bootc image. Historical seven-role or<br>
+Cuttlefish evidence remains non-promotable history. A signed,<br>
+revision-bound <code>ReleaseIntentV1</code> approved on protected <code>master</code> is the sole<br>
+release authorization; after it is admitted, the coordinator performs all<br>
+build, signing, staging, qualification, publication, readback, cleanup, and<br>
+archival steps without interactive operator handoff. This does not weaken the<br>
+production evidence, signature, source-integrity, red-alert/five-second,<br>
+quorum, privacy, or corrected-forward requirements. Re-enabling Android<br>
+requires a new worklist epic and a newer governance lock.</p>
+<p><strong>Historical Beta preview distribution exception (2026-08-16; operator-approved).</strong> A<br>
+promotion-forbidden BETA/engineering preview created under the prior policy may be distributed to <strong>all<br>
+designated test seats and designated test lighthouses</strong> when the operator<br>
+explicitly requests that rollout.<br>
+This is a distribution allowance, not a production-release or acceptance<br>
+waiver. Every seat mutation MUST use the exact preview manifest and immutable<br>
+artifact hashes, emit the red <code>AI-GENERATED-ALERT</code>, wait five seconds, record<br>
+the target and result, and stop on a failed integrity, authorization, or<br>
+health check. Lighthouse replacement MUST be one node at a time, preserving<br>
+the independently governed quorum and authenticated overlay before the next<br>
+node is changed. The preview MUST remain out of public/package production<br>
+channels, and no seat may be represented as having passed live acceptance<br>
+merely because it received the bytes. <strong>Operator lock (2026-08-16):</strong> for the<br>
+<code>13.0.0</code> release, the production qualification set is exactly Dell, Basement<br>
+Seat 15, and Microsoft Surface. Those three seats are the sole approved live<br>
+acceptance, chaos/recovery, and hardware-signoff seats for this release;<br>
+Eagle and T480 remain non-gating inspection/deployment-wave seats. This<br>
+three-seat lock supersedes the preceding two-seat limit for <code>13.0.0</code> only.</p>
+<p><strong>Engineering snapshot classification (2026-08-15).</strong> A <strong>DEV-SNAPSHOT</strong> is a<br>
+separate, non-production distribution type for exercising the available source<br>
+tree when first-release inputs are unavailable. A DEV-SNAPSHOT may omit the<br>
+Maps, App VM, Cuttlefish, bootc, provider, and installed-seat obligations and<br>
+may ship without the complete six-role release bundle. It must be labeled<br>
+<code>DEV-SNAPSHOT — NOT A FULL RELEASE</code>, identify its source revision and build<br>
+result, and may not be presented as a release, production candidate, supported<br>
+package channel, or complete platform. DEV-SNAPSHOT artifacts remain subject<br>
+to licensing, authorization, acceptable-use, security, and safety rules; this<br>
+classification does not authorize unsafe or unlawful distribution.</p>
+<p><strong>Production evidence integrity lock (2026-08-16).</strong> Non-production fixtures<br>
+may exercise code, receipt contracts, and hostile refusal paths, but they MUST<br>
+NOT satisfy or substitute for a production release gate. Production evidence<br>
+requires the real governed input, provider, hardware, installed seat, live<br>
+topology, or recovery path named by the gate. Missing real evidence is a<br>
+blocker, not a production-ready qualification. Historical fixture-backed<br>
+previews remain accurately labeled as previews and cannot be relabeled or<br>
+promoted.</p>
+<p><strong>Mesh security boundary and workload-input policy (2026-08-16;<br>
+operator-approved).</strong> Nebula certificate membership and its encrypted overlay<br>
+are the security boundary between trusted mesh participants and untrusted<br>
+networks. Image, container, App VM catalog, and Cuttlefish payload metadata are<br>
+not independent trust authorities and MUST NOT require a signing key, trusted<br>
+signer, or catalog-trust receipt. Content hashes, immutable references, source<br>
+revision, architecture, and runtime readiness MAY remain as reproducibility,<br>
+corruption-detection, and compatibility evidence, but must not be described as<br>
+authentication or authorization. RPM/repository signing remains a separate<br>
+software-distribution integrity control until explicitly changed by the<br>
+operator.</p>
+<p><strong>Production candidate qualification exception (2026-08-16; operator-approved).</strong><br>
+An exact, fully signed, promotion-unpublished production candidate MAY be<br>
+staged privately onto the named production topology solely to execute the<br>
+required production gates before public publication. Candidate staging MUST<br>
+use immutable manifest-bound bytes, the red <code>AI-GENERATED-ALERT</code>, the five-<br>
+second mutation delay, auditable results, quorum-safe lighthouse replacement,<br>
+and corrected-forward recovery. The candidate is not a public release until<br>
+all production gates pass and the final signed evidence envelope is complete.</p>
+<h2 id="8-positioning-trust-envelope">§8 — Positioning &amp; trust envelope</h2>
+<p><strong>Production workgroup-grade, not hyperscale.</strong> Infrastructure envelope: a single<br>
+workgroup of up to <strong>3 lighthouses + 9 peers</strong> of the Lighthouse/Workstation<br>
+roles. Trust stays <strong>flat / open-mesh</strong> (any enrolled cert reaches every peer +<br>
+service; no per-service ACL) — the §0 "Simple" lever, accepted because the envelope<br>
+is a small trusted workgroup; the blast radius is documented for operators. Security<br>
+controls are <strong>enforced in code + covered by tests</strong> (single-use enrollment bearer;<br>
+revocation evicts the data plane; unpinned node fails closed; hash-chain audit).</p>
+<p><strong>Fit boundary (2026-07-30).</strong> The supported product purpose is a small,<br>
+mutually trusted workgroup: encrypted mesh transport, headless control-plane<br>
+services, fleet convergence, and VM-based thin-client desktops. The production<br>
+baseline is exactly <strong>three lighthouses + three workstations</strong>. The platform is<br>
+not a zero-trust, multi-tenant, hyperscale, or general consumer desktop system;<br>
+those are out of purpose, not missing roadmap features.</p>
+<p>Flat certificate trust remains the architectural simplicity lever, but new<br>
+work must add capability quarantine, default-deny workload exposure, explicit<br>
+trust-boundary diagnostics, typed resource admission, and minimal-retention<br>
+rules. VM guests and optional devices must not silently become fully trusted<br>
+mesh peers. Existing encrypted control-plane backups remain mandatory until a<br>
+replicated-live-state recovery design has passed destructive multi-node drills.</p>
+<blockquote>
+<p><strong>VDI revision (2026-06-30 — <code>quasar-vdi-desktop.md</code> locks 46/47).</strong> <strong>VM desktop<br>
+guests are first-class mesh members</strong> — each dual-homed (its own Nebula cert + a<br>
+LAN NIC) and a <strong>full flat-trust peer</strong>. The supported node envelope is <strong>raised</strong><br>
+to accommodate them; guest count is no longer bounded by the 12-node<br>
+infrastructure cap. This <strong>widens the flat-trust blast radius</strong> (a guest OS — incl.<br>
+Windows — reaches every peer + service); that radius <strong>MUST be documented for<br>
+operators</strong> (extends ENT-12), guests stay <strong>default-deny inbound</strong>, and<br>
+per-service ACLs are revisited if the envelope grows materially.</p>
+<p><strong>CONSTRUCT-CLOUD revision (newest lock 2026-07-22).</strong> Local libvirt VMs and<br>
+Podman workloads are not silently treated as enrolled mesh peers. Network and<br>
+exposure are declared through the provider-neutral Workloads contract;<br>
+Nebula enrollment remains the boundary for full flat-mesh trust. The compute<br>
+envelope may grow beyond the infrastructure-peer cap, but doing so does not<br>
+create a second identity, quota, or authorization authority.</p>
+</blockquote>
+<h2 id="9-the-five-planes">§9 — The five planes</h2>
+<p><em>(Carried forward from E11, restated for egui.)</em> The Workbench's mesh IA is <strong>five<br>
+planes</strong>: <strong>This Node</strong> · <strong>Cloud</strong> · <strong>Network</strong> · <strong>Fleet</strong> ·<br>
+<strong>Provisioning</strong> — with the <strong>Peers directory as the Front Door</strong> and<br>
+desktop-personal panels grouped below. Locks: <strong>no RBAC</strong> (access to the mesh IS<br>
+the control plane) · <strong>2 roles + capability tags</strong> (hop/execution/headless) ·<br>
+<strong>Cloud is a plane, not a place</strong> (etcd + Syncthing; the elected leader<br>
+only coordinates) · <strong>remote execution is typed verbs + signed job bundles only</strong><br>
+(no raw shell) · <strong>one state doctrine</strong> (etcd + TOML/YAML on Syncthing + typed<br>
+<code>mackesd</code> Bus verbs; GUIs are renderers; CLI parity) · <strong>mesh tooling first</strong><br>
+(D-W1). <strong>E12 note:</strong> the Workbench is now an <strong>egui</strong> client; the plane IA and<br>
+the renderers-not-authorities doctrine are unchanged. <strong>E12 adds</strong> the desktop<br>
+plane's per-peer workspace + mesh-overlay state to the one-state doctrine<br>
+(etcd/Syncthing-backed).</p>
+<blockquote>
+<p><strong>CONSTRUCT-CLOUD amendment (newest lock 2026-07-22).</strong> The Cloud plane's<br>
+workload functions are exposed as provider-neutral Construct Cloud contracts:<br>
+workloads, images, networks, containers, configuration, lifecycle, and status.<br>
+GUIs remain renderers; typed <code>mackesd</code> verbs own validation, placement,<br>
+authorization, and audit. The current adapter renders OpenTofu for provisioning<br>
+and runs Ansible for configuration against local libvirt/KVM, NetworkManager,<br>
+Podman/Quadlet, and bootc/osbuild. <code>mde-bus</code> remains the only platform bus;<br>
+etcd plus declared files remain the one-state authority. No provider-specific<br>
+identity or control plane may become a second platform authority.</p>
+</blockquote>
+<h2 id="10-build-development-environment-canonical-do-not-rediscover">§10 — Build &amp; development environment (canonical — do not rediscover)</h2>
+<p><em>(Carried forward unchanged from E11.)</em> <strong>§10.0 MANDATE: all AIs work the farm,<br>
+scale out, never grind solo</strong> — every AI/agent operating this repo must use the<br>
+build farm for build/test/gate work whenever the task is not a tiny local<br>
+syntax/probe check. <strong>This is a standing directive for all AI surfaces and<br>
+subagents: prefer farm execution, parallelize independent gates, and document any<br>
+local-only exception in the handoff.</strong> Heavy or decomposable work is offloaded to<br>
+the build farm and run in parallel across farm nodes by default; a slow/fuzzy<br>
+success signal is never a reason to serialize or defer (see <code>no-flinch</code>). Keep<br>
+independent checks on separate hosts/slots, avoid containerized fixtures when a<br>
+direct farm-host fixture works, and treat farm/test hosts as safe for destructive<br>
+reboot/recovery operations unless a worklist item explicitly says otherwise.<br>
+Mechanics (build slots, per-node concurrency caps, worktree-isolated parallel<br>
+mutating agents) and the full toolchain live in<br>
+<a href="docs/BUILD-ENVIRONMENT.md"><code>docs/BUILD-ENVIRONMENT.md</code></a> — <strong>read it before<br>
+building.</strong> Load-bearing facts: two build surfaces (local dev<br>
+host + the Fedora farm VMs); Rust pin <code>1.94.0</code> / MSRV <code>1.85</code>; the<br>
+<code>opus-devel</code>-in-CRB EL9 trap; the farm is IaC (<code>infra/tofu/</code> + <code>infra/ansible/</code>);<br>
+the <strong>GitOps reconciler on a timer</strong> is the canonical build lane (no AI in the<br>
+build loop). <strong>E12 note:</strong> the GUI build is now an <strong>egui/eframe</strong> compile over<br>
+the direct DRM/GBM runner; update the farm's GUI build expectations accordingly<br>
+(libcosmic and the forked compositor are gone).</p>
+<p><strong>§10.0.2 — Release authority (fit audit 2026-07-30).</strong> GitHub required checks<br>
+are the authoritative release status. The build farm remains the authoritative<br>
+execution backend for heavy builds, tests, packaging, and live fixtures, and<br>
+must report traceable job/artifact evidence back to the GitHub candidate. The<br>
+farm <code>ci-gate.sh</code> path is a backend/reporting mechanism during this transition,<br>
+not a second release authority. Until the GitHub-to-farm required-check path is<br>
+operational and the signed release-evidence bundle is published, production<br>
+promotion is blocked; an engineering preview may still be published with its<br>
+evidence gaps recorded.</p>
+<p><strong>§10.0.1 — BigBoy takes the longest / most-complex build (standing rule, operator<br>
+2026-06-30).</strong> The single heaviest job always routes to <strong>XEN-BIGBOY</strong><br>
+(<code>172.20.0.130</code>, 12 vCPU / ~20 GiB — the high-capacity build VM): a full<br>
+<code>cargo --workspace</code> build/test/clippy, the biggest egui crates<br>
+(<code>mde-shell-egui</code>), a cold egui/eframe/wgpu compile, or the RPM<br>
+release build. The 4-vCPU nodes (<code>.50</code> / <code>.90</code> / <code>.170</code>) take the shorter/simpler<br>
+jobs (single small crates, per-crate tests/clippy). This composes with the ≤-cap<br>
+spread (<code>docs/BUILD-ENVIRONMENT.md</code>): spread the <em>count</em> to honor per-node caps,<br>
+but the <em>long pole</em> goes to BigBoy first — never leave the workspace/heavy-GUI<br>
+build on a small node while BigBoy runs a trivial one. The <strong>canonical farm<br>
+roster</strong> is <code>install-helpers/farm-topology.sh</code> — <strong>5 dom0s / 5 build VMs / 10 heavy<br>
+slots</strong> (<code>.50</code>/<code>.90</code>/<code>.170</code> at cap 2 · BigBoy <code>.130</code> at cap 3 · <code>.196</code> at cap 1;<br>
+the XEN-194 dom0 is <code>.170</code>). Run <code>./install-helpers/farm-topology.sh table</code><br>
+at the start of every run for a <strong>verified</strong> utilization table — it probes all 5<br>
+nodes and <strong>fails if one is missing</strong> (XEN-194/.170 sat idle a whole session once,<br>
+under a stale 3-node roster). Never hardcode the node list or chart from memory.<br>
+Stale <code>10.0.0.x</code> farm pins are invalid; the build VMs live on the <code>172.20.0.x</code><br>
+lanes above. Legacy host CEF/Servo probes are retired with the host Browser<br>
+stack and must not be staged on a workstation. Current Browser validation uses<br>
+the guest image contract and the approved live VDI proof runner; cold guest<br>
+image/browser builds can exhaust small-node slot disks through Rust or image<br>
+incremental caches, so put those long-pole jobs on BigBoy and use<br>
+<code>CARGO_INCREMENTAL=0</code> after any ENOSPC failure.</p>
+<p><strong>§10.0.3 — Farm admission and retry lock (newest lock 2026-08-16).</strong> A farm<br>
+job may not start, sync, build, or export until an executable preflight has<br>
+admitted the exact job on a reserved host/slot. “The host is reachable” is not<br>
+capacity evidence. The admission record must bind the job ID, source revision,<br>
+input/artifact digests, requested output size, scratch multiplier, cache key,<br>
+host, slot, and expiry; it must be retained with the job evidence. The<br>
+canonical roster is the five-node / ten-slot topology in<br>
+<code>install-helpers/farm-topology.sh</code> (<code>.50</code>/<code>.90</code>/<code>.170</code> cap 2, <code>.130</code> cap 3,<br>
+<code>.196</code> cap 1), not the historical four-node/nine-slot description.</p>
+<p>The preflight must fail closed unless all of these are true:</p>
+<ol>
+<li>The selected node is live, its slot is reserved exclusively, and its<br>
+<code>/home</code> free space covers source sync plus the declared output and scratch<br>
+   allowance. Image/export jobs must reserve the complete qcow2/raw output<br>
+   size <em>and</em> build-layer/osbuild/qemu scratch; a final export must never be the<br>
+   first capacity check.</li>
+<li>Source, inputs, base images, toolchain/target release, and cache<br>
+   identity are immutable and digest-bound. A cache hit is usable only when its<br>
+   key matches the complete input identity; a stale cache must be invalidated,<br>
+   never silently reused. The admission record must distinguish “same source,<br>
+   different packaging/tooling” from a rebuilt runtime artifact.</li>
+<li>Build, export, and verification are separate restart-safe checkpoints. A<br>
+   failed export may resume from the verified build checkpoint, and a failed<br>
+   verification may resume from the immutable artifact; neither condition may<br>
+   trigger an unnecessary rebuild. Partial outputs are quarantined and are<br>
+   never published as candidates.</li>
+<li>On an admission or infrastructure failure (unreachable host, exhausted<br>
+   slot, insufficient space, broken container runtime, or failed export<br>
+   infrastructure), the scheduler releases the reservation and reassigns the<br>
+   same immutable job to a qualifying node/slot. It must not duplicate a job<br>
+   that is still running, and it must not retry a source/test failure as if it<br>
+   were infrastructure. BigBoy receives the long-pole job first; small nodes<br>
+   receive only jobs whose declared resource envelope fits.</li>
+<li>A retry is permitted only with the same immutable job identity, a new<br>
+   admission record, and a classified reason. Normal expectation is one build;<br>
+   repeated builds require evidence of a source/test failure or transient<br>
+   infrastructure failure. ENOSPC after admission is a farm correctness bug<br>
+   and must create a capacity incident, not be normalized as a routine retry.</li>
+<li>Before releasing a reservation, the runner must record the checkpoint,<br>
+   artifact digest/size, verifier result, and cleanup status. Cleanup may remove<br>
+   only the job's quarantined output and explicitly disposable slot/cache data;<br>
+   shared source checkouts, warm caches, and unrelated jobs are protected.</li>
+</ol>
+<p>These are release and gate invariants, including preview releases. A preview<br>
+with unavailable live hardware may disclose that evidence gap, but it may not<br>
+waive source identity, capacity, checkpoint, artifact-integrity, or<br>
+virtualization/image-contract checks. <code>docs/BUILD-ENVIRONMENT.md</code> is the<br>
+operator procedure; this subsection is the durable authority.</p>
+<p><strong>§10.0.4 — Parallel drain contract (newest lock 2026-08-23).</strong> The §10.0<br>
+"work the farm, scale out, never grind solo" mandate is now a hard, measurable<br>
+scheduling contract, not aspirational prose. Prior sessions repeatedly left<br>
+nine of ten heavy slots idle because the worklist carried no machine-readable<br>
+farm units for the existing drain engine to dispatch. The DRAIN-ENGINE (built<br>
+by earlier agents and preserved in-tree) is the canonical parallel-execution<br>
+surface — do not invent a second one.</p>
+<ol>
+<li><strong>Machine-readable farm unit is required.</strong> Every <code>Status: Remaining</code><br>
+   worklist epic MUST carry at least one <code>@farm:{cargo …}</code> payload in its<br>
+   body. The canonical carrier is the <code>Verification method:</code> field. Multiple<br>
+<code>@farm:{…}</code> markers on the same epic authorise disjoint parallel workers;<br>
+   each marker becomes one queue entry keyed by<br>
+<code>sha1(task_id \x1f command)</code> (<code>automation/lib/farm-jobs.sh jobid</code>). A<br>
+   marker whose payload does not begin with <code>cargo</code> is a documentation<br>
+   template and contributes zero demand — do not stuff prose inside<br>
+<code>@farm:{}</code>.</li>
+<li><strong>Canonical entrypoints (do not duplicate).</strong> The tick surface is<br>
+<code>install-helpers/drain-coordinator.sh plan</code> (per-node free-slot map +<br>
+   next-N candidate list) and <code>automation/drain/ship-coordinator.sh --once</code><br>
+   (preflight + reconcile + queue surfaces). The queue producer is<br>
+<code>automation/lib/farm-jobs.sh active</code>; the etcd push is<br>
+<code>automation/queue/farm-enqueue.sh</code>; the consumer is<br>
+<code>automation/queue/farm-agent.sh</code>. The autoscaler tick is<br>
+<code>install-helpers/farm-reconciler.sh --once</code>. All read one roster:<br>
+<code>install-helpers/farm-topology.sh</code> (5 dom0s / 10 heavy slots). An<br>
+   agent may not fork a competing scheduler, queue, or slot map.</li>
+<li><strong>Concurrency target.</strong> During any session with Remaining epics, the<br>
+   coordinator must keep <code>min(total_active_farm_jobs, total_free_slots)</code><br>
+   slots busy. If Remaining epics exist but <code>farm-jobs.sh active</code> returns<br>
+   zero, the responsible agent's first act is to decompose the top-priority<br>
+   Remaining epic into disjoint <code>@farm:{…}</code> units — not to start<br>
+   single-threaded implementation. Idle nodes with Remaining stories is a<br>
+   process failure, not a resource shortage.</li>
+<li><strong>Disjoint ownership.</strong> Multiple <code>@farm:{…}</code> markers on the same epic<br>
+   must cover disjoint file/write scopes so their workers cannot collide<br>
+   at merge time. The epic's <code>Relevant files/components</code> field names the<br>
+   union; each per-unit worker touches only the subset its command<br>
+   exercises.</li>
+<li><strong>Local heavy <code>cargo</code> remains blocked.</strong> <code>install-helpers/install-drain-guardrails.sh --install</code><br>
+   replaces <code>cargo</code> with <code>cargo-farm-guard.sh</code> on every AI-operated dev<br>
+   host, so <code>cargo {build,test,check,clippy,bench,run,install,doc,rustc}</code><br>
+   fails locally with exit 97 and directs the caller to <code>xcp-build.sh</code>.<br>
+   Removing or bypassing the guard is a governance violation; the honest<br>
+   linker workaround is <code>RUSTFLAGS="-C link-arg=-fuse-ld=gold"</code> for the<br>
+   remaining allowed local commands (<code>fmt</code>, <code>metadata</code>, <code>tree</code>, <code>--version</code>,<br>
+<code>locate-project</code>, <code>pkgid</code>, <code>read-manifest</code>).</li>
+<li><strong>Slot hygiene is automatic.</strong> <code>install-helpers/farm-slot-gc.sh</code> runs<br>
+   on a 20-minute timer on every build VM (<code>--deploy</code> from the control<br>
+   host installs it fleet-wide). A worker that finds ENOSPC on a slot must<br>
+   file a capacity incident (§10.0.3.5), not silently retry after <code>rm -rf</code>.</li>
+<li><strong>Lint enforcement.</strong> <code>install-helpers/lint-worklist.sh</code> fails a<br>
+   commit that leaves any <code>Status: Remaining</code> epic without a real<br>
+<code>@farm:{cargo …}</code> payload. Its <code>--self-test</code> covers both the required-<br>
+   payload case and the "template payload does not count" case.</li>
+</ol>
+<p>Fanning out is the default and the measured behaviour; a serial pass is only<br>
+acceptable for a single epic small enough to fit one <code>@farm:{…}</code> unit end to<br>
+end (<code>Complexity: Small</code>) or for the tight cutover moments explicitly reserved<br>
+by an operator lock.</p>
+<ol start="8">
+<li><strong>Tool-preserving implementation dispatch.</strong> The farm queue is not an<br>
+ implementation-agent runtime. The coordinator MUST bridge Remaining units<br>
+ through <code>automation/drain/agent-dispatch.sh</code> (or an approved replacement)<br>
+ and MUST fail closed when no adapter is configured. The runtime that invoked<br>
+ the drain owns the fan-out: Cursor invokes Cursor agents, Codex IDE invokes<br>
+ Codex agents, and Claude Code invokes Claude agents. Every adapter declares<br>
+<code>MCNF_AGENT_RUNTIME=cursor|codex|claude</code> and receives the same runtime; it<br>
+ MUST NOT silently fall back to another tool. A plan-only tick without a<br>
+ native adapter is a dispatch failure, not healthy utilization.</li>
+<li><strong>Fill control is shared and must be used.</strong> The farm is filled by<br>
+<code>automation/reconciler/farm-reconcile.sh</code> via<br>
+<code>mcnf-farm-reconcile.service</code>. Two triggers start that same oneshot: the<br>
+ 15-minute timer and <code>mcnf-farm-reconcile.path</code> (HEAD change). After every<br>
+ commit or push, every agent runtime starts the oneshot with<br>
+<code>automation/reconciler/tick-fill.sh</code> (or<br>
+<code>systemctl start --no-block mcnf-farm-reconcile.service</code>). Waiting for<br>
+ the next timer while <code>farm-jobs.sh active</code> is non-zero and slots are<br>
+ free is a process failure. Do not hand-fan the same cargo command the<br>
+ reconciler already owns. A result whose <code>commit</code> equals the current<br>
+ clean HEAD is cargo-converged; dest/live leftovers then require<br>
+ implementation fan-out, not a filler workspace grind. The shared<br>
+ leftover list is <code>automation/drain/leftover-units.sh</code> over<br>
+<code>@leftover:{…}</code> markers (<code>live-seat</code>, <code>source</code>, <code>dest-operator</code>,<br>
+<code>keep</code>, <code>release-wait</code>). Runnable leftovers are the next act.<br>
+ Dest-operator leftovers stay fail-closed until the operator<br>
+ authorizes a named dest. Keep leftovers are not closable by delete.</li>
+</ol>
+<hr>
+<p><em>Heritage: the pre-E12 Cosmic-era identity (libcosmic/iced, strictly-Carbon,<br>
+Cosmic-as-tenant) lives in the git history of <code>AI_GOVERNANCE.md</code> and in<br>
+<code>docs/design/cosmic-magic-mesh-egui.md</code>. The pre-pivot labwc-era identity lives in<br>
+the archived <a href="https://github.com/matthewmackes/MackesWorkstation">MackesWorkstation</a><br>
+repo, whose labwc-era desktop the E11 pivot end-of-lifed.</em></p>

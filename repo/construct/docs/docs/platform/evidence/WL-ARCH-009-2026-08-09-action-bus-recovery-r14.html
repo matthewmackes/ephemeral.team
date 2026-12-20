@@ -1,0 +1,53 @@
+<h1 id="wl-arch-009-action-bus-recovery-r14-2026-08-09">WL-ARCH-009 action Bus recovery r14 — 2026-08-09</h1>
+<p><code>ActionWorker</code> now treats Bus open and action-tail cursor priming as one<br>
+fail-closed activation boundary. Missing Bus availability, <code>Persist::open</code><br>
+failure, and <code>latest_ulid(ACTION_TOPIC)</code> failure all retain the worker and retry<br>
+the full open/prime sequence at a shutdown-aware cadence clamped to 10 ms–2 s.<br>
+Polling starts only with a successfully opened <code>Persist</code> and successfully read<br>
+tail cursor, so a cursor-read fault cannot silently activate at <code>None</code> and<br>
+replay retained privileged actions.</p>
+<p>Production root selection preserves an explicit override, then the shared<br>
+<code>mde_bus::default_data_dir()</code> resolver, then the documented<br>
+<code>mde_bus::SYSTEM_BUS_ROOT</code> fallback. The fixed system fallback avoids inventing<br>
+or materializing an arbitrary unconfigured root. The same root policy is used<br>
+when a typed service-lifecycle action publishes its Workload operation.</p>
+<p>The cursor is retained after the first successful open/prime pair and normal<br>
+polling does not reopen or reprime. Existing startup history is skipped, while<br>
+one signed action published after activation is dispatched and replied to<br>
+exactly once.</p>
+<h2 id="focused-farm-verification">Focused farm verification</h2>
+<p>BigBoy (<code>172.20.0.130</code>), slot <code>action-bus-recovery-r14</code>:</p>
+<pre><code class="language-text">cargo test -p mackesd --features async-services --lib \
+  workers::action::tests::action_bus_root_preserves_override_and_has_system_fallback \
+  -- --exact --nocapture
+</code></pre>
+<p>Result: <strong>1 passed, 0 failed, 4,423 filtered out</strong>. Explicit override and the<br>
+canonical system fallback are both locked.</p>
+<pre><code class="language-text">cargo test -p mackesd --features async-services --lib \
+  workers::action::tests::bus_absence_wait_is_alive_and_shutdown_prompt \
+  -- --exact --nocapture
+</code></pre>
+<p>Result: <strong>1 passed, 0 failed, 4,423 filtered out</strong>. The worker remains alive on<br>
+missing Bus availability and a shutdown interrupts the bounded retry wait even<br>
+when its configured poll interval is 30 seconds.</p>
+<pre><code class="language-text">cargo test -p mackesd --features async-services --lib \
+  workers::action::tests::bus_recovery_skips_history_and_executes_one_forward_action_once \
+  -- --exact --nocapture
+</code></pre>
+<p>Result: <strong>1 passed, 0 failed, 4,423 filtered out</strong>. One worker survives a<br>
+missing-root result, an open failure, and an open-success/cursor-prime failure.<br>
+It reopens and primes successfully on the fourth activation attempt, gives the<br>
+retained hostile action zero replies and zero dispatches, then gives one newly<br>
+published signed Android action exactly one provider launch and one reply.</p>
+<p>Exact remote formatting and local scoped diff checks passed:</p>
+<pre><code class="language-text">rustfmt --edition 2021 --check \
+  crates/mesh/mackesd/src/workers/action.rs
+git diff --check -- crates/mesh/mackesd/src/workers/action.rs
+</code></pre>
+<p>Base commit: <code>c5f4f232d5973c9244ea09d46ef4d3ed13bf0d47</code>.</p>
+<p>Source SHA-256:<br>
+<code>3786311459b4b73b8dcee8a13313611e215a46e5cf4d03f610aa4a71e2edc1d1</code>.</p>
+<h2 id="scope">Scope</h2>
+<p>No broad crate tests, package build, or live mount-race proof was run. This<br>
+checkpoint is limited to ActionWorker startup activation, no-replay, prompt<br>
+shutdown, root selection, and one forward exactly-once action/reply boundary.</p>

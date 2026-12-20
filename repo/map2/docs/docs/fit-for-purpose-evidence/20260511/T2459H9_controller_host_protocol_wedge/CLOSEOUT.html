@@ -1,0 +1,147 @@
+<h1 id="t2459-h9-controller-host-protocol-wedge-closeout">T2459-H9 — Controller-Host Protocol Wedge — Closeout</h1>
+<p><strong>Date:</strong> 2026-05-11<br>
+<strong>Worklist task:</strong> <code>T2459-H9</code> (parent <code>T2459-H</code>)<br>
+<strong>Commit:</strong> (filled in by the closing commit)<br>
+<strong>Author:</strong> Claude</p>
+<hr>
+<h2 id="symptom">Symptom</h2>
+<p><code>MidiHostClient.is_daemon_available()</code> returned False even though the<br>
+UDS socket file existed at <code>/run/map2/controller-host.sock</code> and the<br>
+daemon process was alive. When the probe <em>did</em> connect, the<br>
+subsequent <code>list_ports()</code> round-trip timed out at the client's<br>
+hard-coded 2.0 s <code>recv()</code> deadline. The backend's MIDI startup then<br>
+logged <code>controller-host daemon unreachable; MIDI discovery falling
+to virtual placeholder</code> and the entire platform fell deaf to physical<br>
+MIDI — every Snapshot Editor learn flow, every device-pack, every<br>
+hub status surface degraded silently to simulation.</p>
+<p>The T2459-H8 bench session (2026-05-10) reproduced the wedge twice in<br>
+the same session — initial state and after <code>systemctl restart
+map2-backend.service</code>. H8 verification had to be completed via a<br>
+synthetic CC injected directly into the backend's <code>midi_learn_manager</code>,<br>
+not through the physical controller — a workaround, not a fix.</p>
+<h2 id="live-reproduction-pre-fix-2026-05-11-0630-edt">Live reproduction (pre-fix, 2026-05-11 06:30 EDT)</h2>
+<p>A direct UDS probe against the live daemon (PID <code>1085573</code>) using the<br>
+canonical frame format produced this trace:</p>
+<pre><code>connect ok in 0.3ms
+sent 81 bytes
+ERROR after 2008.5ms: TimeoutError: timed out
+</code></pre>
+<ul>
+<li><code>connect()</code> returned in 0.3 ms — proving the kernel-level accept<br>
+  queue was healthy and the socket file was bound.</li>
+<li>81-byte <code>midi_list_ports_request</code> frame was sent successfully.</li>
+<li><code>recv(4)</code> for the response length prefix timed out at 2008 ms.</li>
+</ul>
+<p>This decoupled the failure from <code>is_daemon_available()</code>'s probe<br>
+semantics: the daemon was alive enough to accept, but the inner<br>
+dispatch path never serviced the request within the 2-second<br>
+client deadline.</p>
+<h2 id="root-cause">Root cause</h2>
+<p><code>juce-engine/Source/ControllerHost/main.cpp</code> was structured as:</p>
+<pre><code class="language-cpp">listen(listen_fd, 1);                          // backlog = 1
+while (!shutdown) {
+    int client_fd = accept(listen_fd, ...);    // single client at a time
+    // ↓ EVERY accept ran this whole setup BEFORE the inner serve loop
+    Map2MidiBackend midiBackend;
+    midiBackend.probe();                       // JACK → PipeWire → ALSA seq → ALSA raw
+    ShmEventRing rtRing; rtRing.open(...);     // O(1) but still kernel-side
+    ShmEventRing controlRing; controlRing.open(...);
+    if (auto* adapter = midiBackend.adapter()) adapter-&gt;setEventRings(...);
+    // ↑ on this host, this block took &gt;2 s end-to-end
+    while (!shutdown) {
+        poll(client_fd, 1ms);
+        recv_frame(client_fd, ...);
+        // ... dispatch ...
+    }
+}
+</code></pre>
+<p>Two compounding bugs:</p>
+<ol>
+<li><strong>Per-accept heavy setup.</strong> The libremidi probe order + shm ring<br>
+   creation ran on every backend connection. Total per-accept cost<br>
+   exceeded the 2.0 s client <code>recv()</code> timeout, so the very first<br>
+   request after a backend restart timed out at the <em>client</em> side<br>
+   before the daemon even reached <code>recv_frame()</code>.</li>
+<li><strong><code>listen(backlog=1)</code>.</strong> With backlog = 1, any second probe that<br>
+   arrived while the daemon was mid-setup either piled up in a 1-slot<br>
+   accept queue or failed outright. The<br>
+<code>MidiHostClient.is_daemon_available()</code> probes are open-then-close —<br>
+   so on a wedged daemon they accumulated, defeating the probe's<br>
+   intent of distinguishing "alive" from "wedged".</li>
+</ol>
+<p>The failure was steady-state, not just startup-race: even after the<br>
+daemon had been alive for hours, a fresh backend reconnect re-paid<br>
+the whole setup cost.</p>
+<h2 id="fix">Fix</h2>
+<p>Two changes in <code>juce-engine/Source/ControllerHost/main.cpp</code>:</p>
+<ol>
+<li><strong>Hoist the heavy setup out of the accept loop.</strong> <code>Map2MidiBackend</code>,<br>
+   the probe / force-select block, the shm rings, and the<br>
+<code>setEventRings()</code> binding all now live at process scope. The<br>
+<code>Map2MappingEngine</code> was already process-scoped; this aligns the<br>
+   sibling state with it.</li>
+<li><strong>Bump <code>listen()</code> backlog from 1 → 16.</strong> Cheap kernel-side change<br>
+   that defeats probe-storm pile-ups even if a future regression<br>
+   re-introduces multi-millisecond per-accept work.</li>
+</ol>
+<p>Per-connection state (<code>port_to_controller</code>, <code>controller_keys_by_index</code>,<br>
+<code>active_controller_key</code>) intentionally stays <em>inside</em> the accept<br>
+loop — it encodes the backend's per-session expectations and must<br>
+reset on each fresh backend connection.</p>
+<h2 id="regression-tests">Regression tests</h2>
+<p><code>tests/test_controller_host_h9_no_per_connect_wedge.py</code> — 3 cases:</p>
+<ol>
+<li><code>test_back_to_back_probes_settle_under_one_second</code> — three<br>
+   connect-and-close probes + a real <code>list_ports</code> complete in &lt; 1 s.<br>
+   Catches a per-accept-setup regression.</li>
+<li><code>test_list_ports_first_request_responds_quickly</code> — the very first<br>
+<code>list_ports</code> after daemon start completes in &lt; 500 ms. Catches<br>
+   the steady-state form of the wedge.</li>
+<li><code>test_listen_backlog_accepts_concurrent_connects</code> — four<br>
+   concurrent connects all succeed. Catches a <code>listen()</code> backlog<br>
+   regression.</li>
+</ol>
+<h2 id="test-sweep-post-fix">Test sweep (post-fix)</h2>
+<pre><code>tests/test_controller_host_main_loop_t2459h3.py
+tests/test_controller_host_main_loop_t2459h3_slice5.py
+tests/test_controller_host_main_loop_t2459h3_slice6.py
+tests/test_controller_host_failure_injection.py
+tests/test_controller_host_ipc_p1_2_envelopes.py
+tests/test_controller_host_p1_2_lifecycle_dispatch_t2482.py
+tests/test_controller_host_b5_golden_t2482p1_2.py
+tests/test_controller_host_ump_roundtrip_t2459h5.py
+tests/test_controller_host_h9_no_per_connect_wedge.py
+tests/test_controller_host_ipc_schema.py
+</code></pre>
+<p>Result: <strong>58 passed in 56.00s</strong> — zero regressions across the<br>
+existing controller-host suite plus the three new H9 regressions.</p>
+<h2 id="build">Build</h2>
+<pre><code>[ 66%] Building CXX object CMakeFiles/map2-controller-host.dir/Source/ControllerHost/main.cpp.o
+[ 75%] Linking CXX executable map2-controller-host
+[100%] Built target map2-controller-host
+</code></pre>
+<h2 id="out-of-scope-filed-as-follow-ups-not-regressions">Out of scope (filed as follow-ups, not regressions)</h2>
+<ul>
+<li><strong><code>map2-controller-host.service</code> is in <code>systemd/</code> but not deployed.</strong><br>
+  The daemon today is spawned as a child of the backend via<br>
+<code>app/services/controller_host_service.py</code>; the unit file exists at<br>
+<code>systemd/map2-controller-host.service</code> (from T2482-P1.1 Gap B) but<br>
+  is never installed under <code>/etc/systemd/system/</code>. The wedge fix<br>
+  doesn't require systemd promotion. Deferred for an explicit<br>
+  operator-side decision.</li>
+<li><strong>No <code>ping</code>/<code>pong</code> handler in the protocol.</strong> <code>is_daemon_available()</code><br>
+  is still a kernel-level connect probe. With the setup hoist + larger<br>
+  backlog the probe is no longer load-bearing — but a real ping<br>
+  would be more correct. Future small slice.</li>
+<li><strong><code>wait_for_daemon()</code> helper is still unwired.</strong> The helper at<br>
+<code>app/services/midi_host_client.py:136</code> is defined but never called<br>
+  at backend startup. With H9 the daemon is up before the backend<br>
+  finishes its startup probes in normal operation, but a hostile<br>
+  startup race could still bite. Future small slice.</li>
+</ul>
+<h2 id="operator-verification-gate">Operator verification gate</h2>
+<p>This closes T2459-H9 code-side. The in-bench operator verification<br>
+gate (physical Novation Launch Control wiggle → binding lands on<br>
+<code>/midi/bindings</code> within 250 ms) is independent and is consolidated<br>
+into the existing T2459 final bench session runbook —<br>
+<a href="../../../midi/T2459_FINAL_BENCH_SESSION.md"><code>docs/midi/T2459_FINAL_BENCH_SESSION.md</code></a>.</p>

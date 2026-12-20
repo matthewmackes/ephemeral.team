@@ -1,0 +1,61 @@
+<h1 id="wl-ux-012-taskbar-session-owner-generation-binding-r550">WL-UX-012 — taskbar session-owner generation binding (r550)</h1>
+<p>Date: 2026-08-13</p>
+<h2 id="production-result">Production result</h2>
+<p>The shell session rail now has one explicit taskbar projection owner. The owner<br>
+is the exact client peer most recently projected by the taskbar or Sessions<br>
+surface, and every owner replacement advances a monotonic local generation.<br>
+Taskbar focus intents retain that owner identity/generation and the exact local<br>
+session incarnation that produced the row.</p>
+<p>Consequently:</p>
+<ul>
+<li>a session ID belonging to another seat cannot be focused;</li>
+<li>changing the projected seat revokes all queued taskbar focus authority;</li>
+<li>disconnect, non-focusable App VM state, close, or same-ID replacement revokes<br>
+  the old intent;</li>
+<li>a close/reopen cannot transfer an old click to the replacement incarnation;</li>
+<li>consuming an intent first polls the lifecycle log, so a revocation arriving<br>
+  after the click but before dispatch still wins; and</li>
+<li>each accepted intent remains one-shot.</li>
+</ul>
+<p>No broker lifecycle mutation, display fallback, duplicate taskbar owner, or<br>
+second connection path was added.</p>
+<h2 id="changed-production-scope">Changed production scope</h2>
+<ul>
+<li><code>crates/desktop/mde-shell-egui/src/session_rail.rs</code></li>
+</ul>
+<h2 id="hostile-regression">Hostile regression</h2>
+<p><code>session_rail::tests::taskbar_focus_is_revoked_across_seat_switch_and_session_replacement</code><br>
+exercises a foreign-seat ID attempt, a queued action crossing a seat-owner<br>
+switch, a disconnect racing dispatch, and a close/reopen reusing the same<br>
+public ID. Only a newly selected row owned by the current seat and exact new<br>
+incarnation may produce one focus intent.</p>
+<h2 id="gates">Gates</h2>
+<p>All heavy commands ran on the farm with explicit host and slot routing.</p>
+<ul>
+<li><code>.170</code> slot 1 — focused module-qualified regression: source compilation<br>
+  reached <code>mde-shell-egui</code>, then stopped before test execution on the unrelated<br>
+  concurrent <code>main.rs:8121</code> initializer missing <code>FrontDoorPeerAppTarget::source_revision</code>.<br>
+  This is not recorded as a pass.</li>
+<li><code>.170</code> slot 2 — <code>cargo build -p mde-shell-egui --all-targets</code>: reached the<br>
+  shell and stopped on the same unrelated <code>main.rs:8121</code> test initializer. This<br>
+  is not recorded as a pass.</li>
+<li><code>.170</code> slot 1 — strict all-target/all-feature Clippy: the changed module<br>
+  compiled without a diagnostic, then the crate stopped on the same unrelated<br>
+<code>main.rs:8121</code> error and pre-existing <code>communications/mod.rs:608</code><br>
+<code>clippy::while_let_loop</code>. This is not recorded as a pass.</li>
+<li><code>.170</code> slot 2 — package Rustfmt check: no <code>session_rail.rs</code> delta; it remained<br>
+  red only for concurrent <code>front_door.rs</code> and <code>main.rs</code> formatting drift.</li>
+<li>Local scoped <code>git diff --check</code>: passed.</li>
+</ul>
+<p>The gate failures were not corrected because those paths were explicitly<br>
+outside this slice and concurrently owned. No gate was rerun.</p>
+<h2 id="residual-acceptance">Residual acceptance</h2>
+<ul>
+<li>Execute the named hostile regression with nonzero discovery after the<br>
+  concurrent shell compile break is reconciled.</li>
+<li>Complete the separate multi-display ownership and lock-generation authority<br>
+  slices.</li>
+<li>Include the shell in the first full signed release.</li>
+<li>Perform deferred, non-blocking post-release physical lock, display<br>
+  reconfiguration, and session-switch acceptance.</li>
+</ul>

@@ -1,0 +1,38 @@
+<h1 id="wl-func-020-android-image-cache-change-time-binding-r494">WL-FUNC-020 — Android image-cache change-time binding (r494)</h1>
+<p>Date: 2026-08-13</p>
+<h2 id="slice">Slice</h2>
+<p>The production Android provider reused a cached image digest when path, length,<br>
+mtime, device, and inode matched. A same-inode, same-length image rewrite could<br>
+restore the old mtime and retain that stale signed digest, allowing provider<br>
+preflight to publish <code>Ready</code> for bytes it had not hashed.</p>
+<p><code>ProductionAndroidHostProbe</code> now includes Unix filesystem change-time seconds<br>
+and nanoseconds in <code>ImageFingerprint</code>. Any in-place content or metadata change<br>
+therefore invalidates the digest cache even when the image path, inode, length,<br>
+and mtime are preserved. The production preflight call sites already consume<br>
+this probe, so the behavior is runtime-reachable during Android placement and<br>
+provider refresh.</p>
+<p>The hostile regression writes a same-length replacement through the original<br>
+inode, restores the original access and modification times, and proves the<br>
+second admission digest is recomputed from the replacement bytes.</p>
+<h2 id="farm-evidence">Farm evidence</h2>
+<p>The isolated source workspace was based on <code>022866fd</code> and contained only this<br>
+slice; unrelated shared-worktree Clock, VDI, shell, and media changes were not<br>
+synced into these jobs.</p>
+<ul>
+<li><code>.130</code>, slot <code>func020-provider-ctime-focused-r494</code>:<br>
+<code>cargo test -p mackesd --lib production_image_probe_invalidates_cache_after_same_inode_rewrite -- --nocapture</code><br>
+  passed 1/1 with 4,933 filtered out.</li>
+<li><code>.196</code>, slot <code>func020-provider-module-r494</code>:<br>
+<code>cargo test -p mackesd --lib workers::cloud::android_provider::tests -- --nocapture</code><br>
+  passed all 6 provider tests with 4,928 filtered out.</li>
+<li><code>.90</code>, slot <code>func020-provider-ctime-clippy-r494</code>:<br>
+<code>cargo clippy -p mackesd --lib -- -D warnings</code> passed.</li>
+<li><code>.170</code>, slot <code>func020-provider-ctime-fmt-r494</code>:<br>
+  file-scoped <code>rustfmt --edition 2021 --check crates/mesh/mackesd/src/workers/cloud/android_provider.rs</code><br>
+  passed. The initial package-wide formatter exposed unrelated committed<br>
+  mackesd formatting drift, so it was replaced by the requested file gate.</li>
+</ul>
+<h2 id="remaining-epic-acceptance">Remaining epic acceptance</h2>
+<p>This closes one provider provenance/recovery gap. WL-FUNC-020 still requires<br>
+release artifacts, remote-session attachment, guest packaging, a real<br>
+nested-KVM Cuttlefish run, and the deferred post-release live Android/VDI proof.</p>

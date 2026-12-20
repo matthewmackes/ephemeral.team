@@ -1,0 +1,173 @@
+<h1 id="t2482-ship-loop-9-full-python-rtmidi-removal-plan">T2482 SHIP loop 9 — full python-rtmidi removal plan</h1>
+<p><strong>Date:</strong> 2026-05-01 (iter 81, SHIP loop 9 start).<br>
+<strong>Goal:</strong> Drop <code>python-rtmidi</code> from <code>requirements-backend-runtime.txt</code> and remove every <code>import rtmidi</code> from <code>app/</code>. Empty the iter-79 grep-fail allow-list.<br>
+<strong>Selected over:</strong> Phase 3 frontend Carbon scaffold (per user direction at SHIP-loop-8 close).</p>
+<hr>
+<h2 id="current-state-iter-81-audit">Current state (iter 81 audit)</h2>
+<p>After iters 54-78, rtmidi serves 5 narrow secondary surfaces. Each one needs a specific replacement before its <code>import rtmidi</code> line can be deleted.</p>
+<h3 id="surface-1-gcp-receive_sysex-polling-loop">Surface 1 — GCP <code>receive_sysex</code> polling loop</h3>
+<p><strong>File</strong>: <code>app/services/ground_control_pro/midi_transport.py</code><br>
+<strong>Use</strong>: <code>_make_midi_in()</code> returns a <code>rtmidi.MidiIn</code> (or test factory). <code>receive_sysex</code> polls <code>midi_in.get_message()</code> in a loop with a deadline.</p>
+<p><strong>Refactor approach</strong>: replace the polling loop with a <code>MidiHostClient.subscribe()</code> event-driven receive. The host already pushes inbound MIDI as <code>controller_event</code> IPC frames; <code>receive_sysex</code> just needs to subscribe, accumulate bytes between F0/F7, return when the envelope completes or the deadline elapses. Test factories continue to work (rtmidi-shape mock returns the same envelope).</p>
+<p><strong>Iter</strong>: 82.</p>
+<h3 id="surface-2-maschine-virtual-port-fallback">Surface 2 — Maschine virtual-port fallback</h3>
+<p><strong>File</strong>: <code>app/services/maschine/maschine_mk1_daemon.py</code><br>
+<strong>Use</strong>: <code>VirtualMidiOutput.open()</code> falls back to <code>rtmidi.MidiOut().open_virtual_port</code> when the host's <code>create_virtual_port</code> returns <code>level=error</code> or daemon unreachable.</p>
+<p><strong>Refactor approach</strong>: drop the rtmidi fallback. Iter-76 made the host path the primary; iter-86 strips the fallback so daemon-down → return False (failed open). Maschine consumers already check the open() return value. Existing dev/CI flows that ran without the daemon need to spin up the daemon (or stub <code>_get_host_client</code> / use the test idiom).</p>
+<p><strong>Iter</strong>: 86.</p>
+<h3 id="surface-3-midi_engine-persistent-live-binding">Surface 3 — <code>midi_engine</code> persistent live binding</h3>
+<p><strong>File</strong>: <code>app/services/midi_engine.py</code><br>
+<strong>Use</strong>: <code>self._midi_in = rtmidi.MidiIn()</code> opened against a discovered port for the live MIDI binding callback. Used by <code>_open_midi_input_with_rtmidi</code> and the polling loop.</p>
+<p><strong>Refactor approach</strong>: replace with <code>MidiHostClient.open_midi_input(controller_key, port_id)</code> (already exists from H3 Slice 5) + <code>MidiHostClient.subscribe()</code> (iter 44). The host's libremidi adapter owns the inbound port; events arrive as <code>controller_event</code> IPC frames. The MIDI binding callback registers as a <code>subscribe()</code> listener.</p>
+<p><strong>Iter</strong>: 83.</p>
+<h3 id="surface-4-midi_hubportspy-alsamidiportopen">Surface 4 — <code>midi_hub/ports.py</code> <code>AlsaMidiPort.open()</code></h3>
+<p><strong>File</strong>: <code>app/services/midi_hub/ports.py</code><br>
+<strong>Use</strong>: <code>MidiHub.open_port(port_id)</code> instantiates <code>AlsaMidiPort</code> for ALSA-class ports; the <code>open()</code> method does <code>rtmidi.MidiIn()</code> + <code>rtmidi.MidiOut()</code> per port handle.</p>
+<p><strong>Refactor approach</strong>: introduce <code>HostBackedMidiPort</code> — same <code>MidiPort</code> interface, but <code>open()</code> calls <code>MidiHostClient.open_midi_input(controller_key, port_id)</code>; <code>send()</code> calls <code>MidiHostClient.send_short_message</code>; <code>receive()</code> drains a per-port queue populated by a shared <code>MidiHostClient.subscribe()</code> reader. Then route <code>MidiHub.open_port</code> to construct <code>HostBackedMidiPort</code> for ALSA-class ports instead of <code>AlsaMidiPort</code>.</p>
+<p><strong>Iter</strong>: 85. Heaviest of the 4 because it changes the MidiHub class hierarchy.</p>
+<h3 id="surface-5-midi_sysex_bridge_base-simulator-poll">Surface 5 — <code>midi_sysex_bridge_base</code> simulator poll</h3>
+<p><strong>File</strong>: <code>app/services/midi_sysex_bridge_base.py</code><br>
+<strong>Use</strong>: optional rtmidi import for the IntelFX + MPX-1 simulator path. When rtmidi unavailable, the service runs in simulation mode (no real MIDI). When available, the bridge uses <code>rtmidi.MidiIn</code> for live event ingestion in the polling loop.</p>
+<p><strong>Refactor approach</strong>: drop the rtmidi import entirely; the bridge already supports a simulator mode for tests. Production MIDI ingestion goes through the controller-host like every other surface. The IntelFX + MPX-1 services will need to wire their inbound paths via <code>MidiHostClient.subscribe()</code> — but that integration is already implied by iters 54-78 (sysex_device_bridge enumeration is host-routed; the live-traffic polling path in the base class is the last rtmidi holdout).</p>
+<p><strong>Iter</strong>: 84.</p>
+<hr>
+<h2 id="per-iter-scope">Per-iter scope</h2>
+<table>
+<thead>
+<tr>
+<th>Iter</th>
+<th>File</th>
+<th>Refactor</th>
+<th>Test count target</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>81</td>
+<td>(this doc)</td>
+<td>Audit + plan</td>
+<td>0</td>
+</tr>
+<tr>
+<td>82</td>
+<td><code>ground_control_pro/midi_transport.py</code></td>
+<td><code>receive_sysex</code> → <code>subscribe()</code></td>
+<td>~6</td>
+</tr>
+<tr>
+<td>83</td>
+<td><code>midi_engine.py</code></td>
+<td>persistent binding → host-routed + <code>subscribe()</code></td>
+<td>~5</td>
+</tr>
+<tr>
+<td>84</td>
+<td><code>midi_sysex_bridge_base.py</code></td>
+<td>drop rtmidi import; simulator mode unchanged</td>
+<td>~3</td>
+</tr>
+<tr>
+<td>85</td>
+<td><code>midi_hub/ports.py</code></td>
+<td>new <code>HostBackedMidiPort</code>; route AlsaMidiPort consumers to it</td>
+<td>~6</td>
+</tr>
+<tr>
+<td>86</td>
+<td><code>maschine_mk1_daemon.py</code></td>
+<td>drop rtmidi fallback; daemon-down → failed open</td>
+<td>~3</td>
+</tr>
+<tr>
+<td>87</td>
+<td><code>requirements-backend-runtime.txt</code> + <code>app/utils/rtmidi_utils.py</code></td>
+<td>drop python-rtmidi from runtime; rtmidi_utils becomes a no-op shim</td>
+<td>~2</td>
+</tr>
+<tr>
+<td>88</td>
+<td><code>tests/test_no_new_rtmidi_imports_t2482p1_1.py</code></td>
+<td>empty <code>ALLOWED_RTMIDI_PATHS = set()</code></td>
+<td>~3</td>
+</tr>
+<tr>
+<td>89</td>
+<td><code>scripts/measure_loop9_soak.py</code></td>
+<td>end-to-end soak: every consumer green for 10 minutes</td>
+<td>~1</td>
+</tr>
+<tr>
+<td>90</td>
+<td>(worklist roll-up)</td>
+<td>SHIP loop 9 closing log</td>
+<td>0</td>
+</tr>
+</tbody>
+</table>
+<p>Estimated test-count delta: ~30 new + several rewrites of existing rtmidi-injection tests to use the host path / subscribe mock idiom.</p>
+<hr>
+<h2 id="test-idiom-shift">Test idiom shift</h2>
+<p>The existing rtmidi-injection idioms (e.g. <code>monkeypatch.setattr(&lt;module&gt;, "rtmidi", _StubRtmidi)</code>) need to become <strong>MidiHostClient mock</strong> idioms. The prior iter-66 instance-level <code>_rtmidi_module</code> escape hatch goes away because the bridge no longer has a <code>_rtmidi_module()</code> method — production code routes everything through the host client.</p>
+<p><strong>New idiom</strong>:</p>
+<pre><code class="language-python">from unittest import mock
+
+fake_client = mock.Mock()
+fake_client.is_daemon_available.return_value = True
+fake_client.list_ports.return_value = (
+    MidiBackendStatus(backend=&quot;jack_midi&quot;, degraded=False),
+    [MidiPortInfo(name=&quot;GCP In&quot;, id=&quot;gcp-in&quot;, is_input=True, is_virtual=False)],
+)
+
+with mock.patch.object(transport, &quot;_get_host_client&quot;, return_value=fake_client):
+    result = transport.list_ports()
+</code></pre>
+<p>This is already the dominant pattern in the iter-46 / iter-54 / iter-77 GCP test suites. Loop 9's per-iter test deltas extend it to the inbound side via <code>subscribe()</code> mocks (a new pattern; the iter-44 subscribe test suite has the reference shape).</p>
+<hr>
+<h2 id="risks-mitigations">Risks + mitigations</h2>
+<table>
+<thead>
+<tr>
+<th>Risk</th>
+<th>Likelihood</th>
+<th>Mitigation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>subscribe()</code> event-driven receive doesn't match the polling-loop deadline contract for <code>receive_sysex</code></td>
+<td>medium</td>
+<td>Wrap <code>subscribe()</code> in a deadline-aware accumulator; the contract returns the same envelope dict. Tests pin both paths.</td>
+</tr>
+<tr>
+<td><code>HostBackedMidiPort</code> per-port queue doesn't handle MidiHub's <code>receive(max_messages=N)</code> semantics cleanly</td>
+<td>medium</td>
+<td>Reuse the iter-44 <code>MidiEventSubscription</code> reader thread + per-port deque; iter 85 ships the queue + drain logic.</td>
+</tr>
+<tr>
+<td>Maschine fallback removal breaks dev flows where daemon isn't running</td>
+<td>low</td>
+<td>Iter 86 ships the rtmidi-removal as a single commit + the M1 user-directive SHIP-loop-9 acknowledgment is the precondition.</td>
+</tr>
+<tr>
+<td>Empty allow-list (iter 88) reveals a forgotten import elsewhere in <code>app/</code></td>
+<td>low</td>
+<td>Iter 81 audit confirms only the 5 documented files; iter 88 grep-fail catches anything missed.</td>
+</tr>
+<tr>
+<td>Cross-consumer soak (iter 89) reveals a real timing/latency regression vs the old rtmidi paths</td>
+<td>medium</td>
+<td>Iter 89 is the 10-minute end-to-end run — if a regression surfaces, queue an iter-89.5 hotfix or roll back the offending iter rather than shipping the loop-close on iter 90.</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="cross-references">Cross-references</h2>
+<ul>
+<li>iter-79 grep-fail allow-list: <code>tests/test_no_new_rtmidi_imports_t2482p1_1.py</code></li>
+<li>iter-79 requirements doc: <code>requirements-backend-runtime.txt:48</code> (multi-line comment)</li>
+<li>iter-44 subscribe API: <code>app/services/midi_host_client.py::MidiHostClient.subscribe</code></li>
+<li>iter-43 SysEx send: <code>app/services/midi_host_client.py::MidiHostClient.send_sysex</code></li>
+<li>iter-75 virtual-port IPC: <code>app/schemas/controller_host.py::MidiCreateVirtualPortRequest</code></li>
+<li>iter-50b deferral: <code>docs/fit-for-purpose-evidence/20260430/T2482_P1_1_RTMIDI_REMOVAL_READINESS.md</code></li>
+<li>iter-55 Maschine deferral: <code>docs/architecture/T2482_P1_1_MASCHINE_RTMIDI_DEFERRAL.md</code></li>
+</ul>

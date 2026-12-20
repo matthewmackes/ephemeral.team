@@ -1,0 +1,41 @@
+<h1 id="wl-func-021-s5-peer-roster-canonical-identity-audit-2026-08-07">WL-FUNC-021 S5 peer-roster canonical identity audit (2026-08-07)</h1>
+<h2 id="finding">Finding</h2>
+<p>The cross-seat handoff target admission path consumed every <code>*.json</code> file<br>
+under <code>music-state-by-peer/</code> and trusted the embedded <code>MusicState.peer</code> value.<br>
+It did not verify that the filename was the canonical snapshot path for that<br>
+peer. A stale, copied, or renamed snapshot could therefore advertise<br>
+<code>seat-15</code> while residing at <code>seat-16.json</code>; <code>playback_targets</code> and the typed<br>
+<code>transfer</code> action would treat the embedded identity as an admitted target even<br>
+though that seat did not publish the snapshot.</p>
+<h2 id="production-correction">Production correction</h2>
+<p><code>crates/services/mde-musicd/src/state.rs:139-143</code> now defines<br>
+<code>canonical_peer_state_path</code>, requiring the filename to equal<br>
+<code>&lt;embedded-peer&gt;.json</code>. <code>read_all_peer_states</code> applies that check after the<br>
+existing bounded decode and record validation (<code>state.rs:382-399</code>). A valid<br>
+canonical snapshot remains admitted; a mismatched filename is ignored.</p>
+<h2 id="focused-farm-verification">Focused farm verification</h2>
+<p>Farm lane: <code>172.20.0.50</code>, slot<br>
+<code>music-s5-peer-canonical-r1b</code>.</p>
+<pre><code class="language-text">cargo test -p mde-musicd peer_state -- --nocapture
+running 3 tests
+test state::tests::peer_state_reader_rejects_snapshot_with_mismatched_peer_filename ... ok
+test state::tests::read_all_peer_states_collects_and_sorts_snapshots ... ok
+test state::tests::peer_state_reader_keeps_newest_bounded_backlog ... ok
+test result: ok. 3 passed; 0 failed; 180 filtered out
+</code></pre>
+<p>The existing handoff regression set also passed on the same farm lane:</p>
+<pre><code class="language-text">cargo test -p mde-musicd handoff -- --nocapture
+test result: ok. 7 passed; 0 failed; 176 filtered out
+</code></pre>
+<p>The integrated state/CLI source was included in a Fedora 44 container RPM cut<br>
+on BigBoy (<code>MCNF_BUILD_SLOT=music-f44-container-rpm-state-cli-r1</code>). Release 5<br>
+payload gates passed: base 83.5 MiB and lighthouse 11.9 MiB. Pulled artifact<br>
+SHA-256 values are <code>1c152ca995c7ee29f88a50166da78a89704f66b2596796cff081b28439bb52fd</code><br>
+and <code>2662512194a72905e2f4d97381cf3402fa92e96d081e45e41d4694bf7683c3fb</code>.</p>
+<h2 id="remaining-live-proof">Remaining live proof</h2>
+<p>This proves deterministic target-roster admission and the existing handoff<br>
+unit behavior, but not a two-seat runtime transfer. Dell remains unavailable,<br>
+so the required live proof is still: publish fresh idle/playing heartbeats on<br>
+two seats, execute an authorized transfer, verify exactly one owner, preserve<br>
+the song and position, and confirm the target resumes without a duplicate<br>
+completion.</p>

@@ -1,0 +1,46 @@
+<h1 id="wl-arch-010-expired-display1-runtime-reaping-2026-08-06">WL-ARCH-010 — expired Display1 runtime reaping (2026-08-06)</h1>
+<h2 id="goal">Goal</h2>
+<p>Close the node-local Display1 resource lifecycle gap where an expired lease was<br>
+removed from the published Workload projection but the actuator still retained<br>
+the listener thread and Unix socket.</p>
+<h2 id="implementation">Implementation</h2>
+<ul>
+<li><code>crates/mesh/mackesd/src/workers/workload_compute.rs</code></li>
+<li>Added the optional <code>WorkloadActuator::reap_expired</code> lifecycle hook so<br>
+    actuators without ephemeral resources remain no-op compatible.</li>
+<li><code>SystemWorkloadActuator</code> now removes expired Display1 runtimes from its<br>
+    attachment map. Dropping the final runtime shuts down the listener and<br>
+    removes its node-local socket through the existing <code>Drop</code> path.</li>
+<li><code>WorkloadComputeWorker::tick_once</code> reaps after in-flight recovery and<br>
+    before projection, allowing a recovered in-flight lease to be refreshed<br>
+    before stale resources are removed.</li>
+<li>Added a hostile regression proving an expired runtime is removed from the<br>
+    actuator map and its Unix socket disappears.</li>
+</ul>
+<p>This preserves the single typed Workload actuator boundary. It does not add a<br>
+second cleanup authority or mutate the durable operation journal merely because<br>
+an ephemeral attachment lease expired.</p>
+<h2 id="farm-verification">Farm verification</h2>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.50 MCNF_BUILD_SLOT=arch010-display1-reap-focused-r1 \
+  install-helpers/xcp-build.sh cargo test -p mackesd --features async-services \
+  --lib workers::workload_compute::tests::expired_display1_runtime_is_reaped_and_socket_is_removed \
+  -- --nocapture
+</code></pre>
+<ul>
+<li><code>.50</code> focused regression: <strong>1 passed, 0 failed</strong>.</li>
+<li>BigBoy <code>.130</code> full <code>workers::workload_compute</code> module: <strong>21 passed, 0<br>
+  failed</strong>, with 4,386 tests filtered out.</li>
+<li><code>.90</code> <code>cargo fmt -p mackesd -- --check</code>: reports pre-existing formatting<br>
+  drift in unrelated dirty sections, including <code>display1_broker.rs</code> and<br>
+  existing portions of <code>workload_compute.rs</code>; no whole-file rewrite was made.</li>
+<li>The local host has no Rust/rustfmt installation; heavy compile/test authority<br>
+  therefore remained on the farm. No new warning was emitted for this slice.</li>
+</ul>
+<h2 id="source-hash">Source hash</h2>
+<pre><code class="language-text">b17c09e005710c38cd82b887caccf644aebf566b3368db2f0c8ab93ef5a4c8db  crates/mesh/mackesd/src/workers/workload_compute.rs
+</code></pre>
+<h2 id="remaining-authority-proof">Remaining authority proof</h2>
+<p>This closes only expired node-local Display1 runtime cleanup. Live QEMU<br>
+Display1/KMS scanout, libvirt/Quadlet recovery, caller migration, crash<br>
+recovery, Dell/seat-15 acceptance, and the remaining Workload adapters remain<br>
+open under <code>WL-ARCH-010</code>; the epic stays <code>Remaining</code>.</p>

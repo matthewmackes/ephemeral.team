@@ -1,0 +1,106 @@
+<h1 id="cluster-clone-reset-rejoin-runbook">Cluster Clone Reset + Rejoin Runbook</h1>
+<h2 id="scope">Scope</h2>
+<p>Use this runbook when a MAP2 node was cloned and now conflicts with cluster identity/trust state (duplicate node ID, stale trust entries, or failed onboarding).</p>
+<p>This operation resets local node identity artifacts and optionally re-registers the node to a management node.</p>
+<h2 id="preconditions">Preconditions</h2>
+<ul>
+<li>Operator has API access to the target node (<code>http://&lt;node&gt;:8080</code>).</li>
+<li>Target node is the one being reset, not the management node.</li>
+<li>You understand this removes local identity/trust artifacts.</li>
+<li>Audio content (presets, signal chains) is preserved by design.</li>
+</ul>
+<h2 id="endpoints">Endpoints</h2>
+<ul>
+<li>Preview: <code>GET /api/cluster/node/reset-default-rejoin/preview</code></li>
+<li>Execute: <code>POST /api/cluster/node/reset-default-rejoin</code></li>
+</ul>
+<h2 id="quick-safety-checks">Quick Safety Checks</h2>
+<ol>
+<li>Confirm current node identity and reset targets with preview.</li>
+<li>Confirm management node IP if you want immediate rejoin.</li>
+<li>Ensure cluster/network services are reachable before requesting rejoin.</li>
+</ol>
+<h2 id="procedure-api">Procedure (API)</h2>
+<ol>
+<li>Preview current state.</li>
+</ol>
+<pre><code class="language-bash">curl -sS http://127.0.0.1:8080/api/cluster/node/reset-default-rejoin/preview | jq
+</code></pre>
+<p>Expected preview payload:<br>
+- <code>status: "ok"</code><br>
+- <code>identity</code> snapshot<br>
+- <code>targets.existing</code> and <code>targets.missing</code></p>
+<ol start="2">
+<li>Execute reset + rejoin.</li>
+</ol>
+<pre><code class="language-bash">curl -sS -X POST http://127.0.0.1:8080/api/cluster/node/reset-default-rejoin \
+  -H 'Content-Type: application/json' \
+  -d '{
+    &quot;management_node_ip&quot;: &quot;10.0.0.10&quot;,
+    &quot;rejoin&quot;: true,
+    &quot;clear_registry_state&quot;: true
+  }' | jq
+</code></pre>
+<ol start="3">
+<li>Interpret result.</li>
+</ol>
+<ul>
+<li><code>status: "ok"</code> means reset and rejoin completed.</li>
+<li><code>status: "partial"</code> means reset ran but one or more post-steps failed.</li>
+<li>Review:</li>
+<li><code>files.removed</code>, <code>files.failed</code></li>
+<li><code>registry.removed_node_ids</code>, <code>registry.failed</code></li>
+<li><code>rejoin.success</code>, <code>rejoin.error</code></li>
+<li><code>warnings</code></li>
+</ul>
+<h2 id="procedure-gui">Procedure (GUI)</h2>
+<ol>
+<li>Open Cluster Dashboard.</li>
+<li>Go to advanced operations tab.</li>
+<li>Run "Reset to Default, Rejoin" preview.</li>
+<li>Confirm target files/identity are correct.</li>
+<li>Execute reset with desired options:<br>
+   - management node IP<br>
+   - rejoin on/off<br>
+   - clear local registry on/off</li>
+<li>Review structured result panel.</li>
+</ol>
+<h2 id="verification">Verification</h2>
+<p>Run these checks after execution:</p>
+<pre><code class="language-bash">curl -sS http://127.0.0.1:8080/api/cluster/status | jq
+curl -sS http://127.0.0.1:8080/api/cluster/nodes | jq
+curl -sS http://127.0.0.1:8080/api/cluster/node/reset-default-rejoin/preview | jq
+</code></pre>
+<p>Expected:<br>
+- Node appears once in cluster listings.<br>
+- Preview shows newly generated node identity.<br>
+- No repeated duplicate-ID registration flaps in logs.</p>
+<h2 id="rollback-recovery-guidance">Rollback / Recovery Guidance</h2>
+<p>If result is <code>partial</code>:</p>
+<ol>
+<li>
+<p>If identity reset succeeded but rejoin failed:<br>
+   - Fix network/reachability.<br>
+   - Re-run execute endpoint with <code>rejoin=true</code>.</p>
+</li>
+<li>
+<p>If registry cleanup failed:<br>
+   - Inspect <code>registry.failed</code>.<br>
+   - Remove stale rows via cluster admin tooling, then retry rejoin.</p>
+</li>
+<li>
+<p>If file removal failed:<br>
+   - Inspect <code>files.failed</code> paths and permissions.<br>
+   - Correct file ownership/permissions and retry.</p>
+</li>
+<li>
+<p>If you must stop before rejoin:<br>
+   - Execute with <code>rejoin=false</code>.<br>
+   - Resolve environment issues, then run again with <code>rejoin=true</code>.</p>
+</li>
+</ol>
+<h2 id="operational-notes">Operational Notes</h2>
+<ul>
+<li>Endpoint returns HTTP 200 with structured failure context for operational visibility.</li>
+<li>Treat <code>status: "partial"</code> as incomplete and follow the recovery guidance above.</li>
+</ul>

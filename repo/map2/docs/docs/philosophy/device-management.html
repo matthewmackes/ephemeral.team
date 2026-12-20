@@ -1,0 +1,147 @@
+<h1 id="philosophy-device-management">Philosophy — Device Management</h1>
+<blockquote>
+<p><strong>Audience:</strong> Anyone integrating new hardware, modifying device discovery, or building per-device UI.<br>
+<strong>Scope:</strong> From cable insertion to a panel rendered in the browser, including profile resolution, hot-plug detection, adoption across a cluster, and the Device Context Pattern.</p>
+</blockquote>
+<h2 id="1-the-thesis">1. The thesis</h2>
+<p>A device is not C++ code. A device is a <strong>YAML profile</strong> validated against a schema. The platform's job is to:</p>
+<ol>
+<li>Load every profile it can find.</li>
+<li>Recognise hardware as it appears, on whatever node sees it first.</li>
+<li>Expose a uniform interface to the rest of the system regardless of vendor.</li>
+<li>Keep operators honest about what is and isn't connected, where, and to which node.</li>
+</ol>
+<p>This is the same discipline as the MIDI subsystem applied to <em>every</em> category of hardware — audio interfaces, MIDI controllers, HID surfaces, and protocol clients (Tesira TTP, AVDECC entities).</p>
+<h2 id="2-the-four-layers">2. The four layers</h2>
+<pre><code>┌─────────────────────────────────────────────────────────────┐
+│  4 — UI:    DeviceContextBanner / Dialog / useDeviceNodeContext│
+├─────────────────────────────────────────────────────────────┤
+│  3 — API:   /api/devices/* routes, REST + assets              │
+├─────────────────────────────────────────────────────────────┤
+│  2 — Runtime: per-device services + connection detector       │
+├─────────────────────────────────────────────────────────────┤
+│  1 — Static: device-packs/ + ProfileRegistry                  │
+└─────────────────────────────────────────────────────────────┘
+</code></pre>
+<h3 id="layer-1-static-catalogue-device-packs-profileregistry">Layer 1 — Static catalogue: <code>device-packs/</code> + <code>ProfileRegistry</code></h3>
+<p><code>device-packs/</code> is the canonical home for every supported piece of hardware. Each pack has the same shape:</p>
+<pre><code>device-packs/&lt;vendor&gt;/
+├── pack.yaml                    # vendor, models, source URL, license
+├── profiles/&lt;model&gt;.audio.yaml  # ALSA cards, sample rate, loopback ports
+├── profiles/&lt;model&gt;.midi.yaml   # CC table, fast-path flags
+├── profiles/&lt;model&gt;.hid.yaml    # HID descriptors, packet parser ref
+├── overrides/                   # per-model UI overrides
+└── scripts/                     # QuickJS device-specific helpers
+</code></pre>
+<p><code>ProfileRegistry</code> (<code>app/services/controllers/profile_registry.py</code>) walks the directory at boot, validates every file against <code>device-packs/_schema/</code>, and exposes lookup by USB VID:PID, ALSA card regex, ALSA client pattern, or PipeWire node name. Mixxx XML mappings under <code>_mixx-imports/</code> are synthesised as virtual packs to preserve GPLv2-or-later attribution.</p>
+<p>The registry is <strong>non-fatal</strong>: a malformed pack is logged, marked <code>is_degraded</code>, and the rest of the catalogue continues to load. One vendor's mistake never blocks boot.</p>
+<h3 id="layer-2-runtime-per-device-services-connection-detector">Layer 2 — Runtime: per-device services + Connection Detector</h3>
+<p>Every device has either:</p>
+<ul>
+<li>A <strong>service class</strong> for SysEx-controlled devices (<code>MPX1Service</code>, <code>IntelfxService</code>, etc., all extending <code>MidiSysexBridgeBase</code>),</li>
+<li>A <strong>manager</strong> for class-compliant USB audio (<code>UsbAudioManager</code> covers Edirol, Hotone, Focusrite, Behringer, Native Instruments, M-Audio, Roland), or</li>
+<li>A <strong>protocol client</strong> for networked gear (<code>TesiraClient</code> for Biamp TTP, <code>Map2AvdeccController</code> for AVDECC entities).</li>
+</ul>
+<p>The common spine across all of them is the <strong>Connection Detector</strong> (<code>app/services/controllers/connection_detector.py</code>). It interrogates four independent sources:</p>
+<ol>
+<li>USB enumeration via <code>/sys/bus/usb/devices/*</code> — authoritative for "cable is plugged in".</li>
+<li>ALSA Sequencer via <code>aconnect -i -l</code> — authoritative for "kernel sees a MIDI endpoint".</li>
+<li>ALSA cards via <code>/proc/asound/cards</code> — audio card visibility.</li>
+<li>PipeWire graph via <code>pw-dump</code> — userspace graph availability.</li>
+</ol>
+<p>Any source can fail (container without <code>/sys</code>, missing tool, no kernel module). The detector returns the <em>union</em> of sources that worked and tags the <code>ConnectionRecord.evidence</code> field so the UI can be honest: "USB sees the device, PipeWire does not — your audio stack is wedged" is not the same surface as "device is unplugged".</p>
+<h3 id="layer-3-rest-surface-apidevices">Layer 3 — REST surface: <code>/api/devices/*</code></h3>
+<p><code>app/routes/devices.py</code> exposes a small, consistent set of endpoints:</p>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Path</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>GET</td>
+<td><code>/api/devices/packs</code></td>
+<td>Loaded packs</td>
+</tr>
+<tr>
+<td>GET</td>
+<td><code>/api/devices/profiles?kind=audio\|midi\|hid</code></td>
+<td>Profiles by kind</td>
+</tr>
+<tr>
+<td>GET</td>
+<td><code>/api/devices/profiles/{pack}/{model}/{kind}</code></td>
+<td>Profile detail</td>
+</tr>
+<tr>
+<td>GET</td>
+<td><code>/api/devices/resolve?hardware_id=…</code></td>
+<td>Match running hardware to profile</td>
+</tr>
+<tr>
+<td>POST</td>
+<td><code>/api/devices/profiles/reload/{pack}</code></td>
+<td>Hot-reload after YAML edit</td>
+</tr>
+<tr>
+<td>GET</td>
+<td><code>/api/devices/{pack}/{model}/asset/{file}</code></td>
+<td>Cached datasheets/images</td>
+</tr>
+<tr>
+<td>POST</td>
+<td><code>/api/devices/mixxx/import</code> and <code>/export</code></td>
+<td>Mixxx XML round-trip</td>
+</tr>
+</tbody>
+</table>
+<p>The recent commit "Expose legacy devices in hardware catalogue" (<code>a794284e</code>) widened this surface to include packs that were previously filtered for being "old"; the catalogue now reflects what the platform <em>can</em> drive, not just what was added this quarter.</p>
+<h3 id="layer-4-ui-the-device-context-pattern">Layer 4 — UI: the Device Context Pattern</h3>
+<p>Every device panel uses the same three pieces:</p>
+<ul>
+<li><strong><code>useDeviceNodeContext(deviceKey)</code></strong> (<code>web/src/app/hooks/useDeviceNodeContext.ts</code>) — derives a <code>DeviceNodeState</code> (<code>loading | not_found | node_offline | needs_switch | ready</code>) plus a <code>DeviceIssue[]</code> array.</li>
+<li><strong><code>DeviceContextBanner</code></strong> — surfaces the top issue with a severity icon and a single "Manage" button.</li>
+<li><strong><code>DeviceContextDialog</code></strong> — full issue detail, remediations (reassign, rediscover), node-switch confirmation.</li>
+</ul>
+<p>This pattern is a <strong>directive</strong>, not a suggestion. Inline per-device "this device is on another node" banners are forbidden. The reason: the banner and dialog know how to read cluster topology and how to drive a node switch. Every reimplementation has gotten one of those wrong.</p>
+<h3 id="layer-4-visual-contract-carbon-discipline">Layer 4 — visual contract (Carbon discipline)</h3>
+<p>The Device Context Pattern composes against the platform-wide <strong>Carbon discipline</strong> established by T2474 (the visual system sweep) and codified in <code>docs/design/CARBON_CONFORMANCE_STANDARD.md</code> §10. Every device panel must follow the same visual rules every other operator surface follows. Specifically:</p>
+<ul>
+<li><strong>Severity vocabulary.</strong> <code>DeviceContextBanner</code> routes its <code>info</code> / <code>warning</code> / <code>error</code> tones through MAP semantic alert tokens, not raw Carbon support tokens: <code>info</code> → <code>var(--cds-link-primary)</code> (operator context, not severity), <code>warning</code> → <code>var(--map2-alert-advisory)</code> (operator-correctable), <code>error</code> → <code>var(--map2-alert-blocking)</code> (prevents activation). The blocking-vs-advisory split is the canonical alert contract — operators must know at a glance whether an alert prevents work or merely informs.</li>
+<li><strong>Status pills.</strong> Device status (online / warn / critical / offline) is rendered through the canonical <code>StatusChip</code> primitive at <code>web/src/app/components/primitives/StatusChip.tsx</code>, with tones <code>ok</code> / <code>caution</code> / <code>critical</code> / <code>offline</code> from the <code>--map2-health-*</code> token group. Per-device hand-rolled chips are forbidden — the audit found nine ad-hoc reimplementations across the codebase, every one with subtly different padding, dot size, and color.</li>
+<li><strong>Node identity is owned by the global Unified Pill.</strong> Per <code>docs/CLAUDE.md</code>, the only node-identity UI on any page is the <code>NodeNavChip</code> pill in the global nav bar. A device panel does NOT render its own "this device is on node X" header. The Device Context Pattern instead surfaces the <em>node mismatch</em> (<code>needs_switch</code>) through <code>DeviceContextBanner</code>, while node identity itself stays in the pill. This is what keeps "which node am I looking at?" answerable from a single place.</li>
+<li><strong>Hardware-skin exception.</strong> Device panels that <em>deliberately reproduce physical gear</em> — MPX1Panel and its mega-menu / signal-path canvas, IntelFXPanel and its signal-path canvas, the Maschine LCD/VFD/LED display simulations — are NOT subject to Q1=A's "no decorative gradients / no skeuomorphism / no glow" rules. These are device-graphics, not UI chrome. The distinction is documented in the Carbon standard §10.5: "rendering a faithful Lexicon MPX-1 face-plate is allowed; making a device-list tile <em>look like</em> an LCD panel is not." Device-pack authors adding new vendor-specific UI MUST decide which side of that line their surface falls on, and document the choice in the per-pack README.</li>
+<li><strong>Canonical primitives.</strong> The shared primitives library at <code>web/src/app/components/primitives/</code> is the source for <code>DeviceNodeCard</code> (presence-stripe identity tile), <code>MetricCard</code> and <code>HealthMetric</code> (CPU / memory / latency readouts), <code>AlertPanel</code> (severity-typed alert), <code>DrawerPanel</code> (side-panel for inspector surfaces), <code>ActionButton</code> / <code>DangerButton</code> (intent-typed actions), <code>EmptyState</code> / <code>ErrorState</code> / <code>LoadingState</code> (lifecycle surfaces). Per-device panels SHOULD compose these instead of re-rolling local equivalents.</li>
+</ul>
+<p>The spirit of these rules is the same as the Device Context Pattern itself: <strong>every device gets the same operator story, with no per-device drift</strong>. The visual layer is just the part of that story the operator sees first.</p>
+<h2 id="3-device-adoption-single-owner-explicit-transitions">3. Device adoption — single owner, explicit transitions</h2>
+<p>Multi-node clusters need an unambiguous answer to "which node owns this device?" MAP2 enforces it at the database layer.</p>
+<p>The adoption FSM (<code>app/services/cluster/adoption.py</code>) walks each device through:</p>
+<pre><code>candidate → claimable → adopted → ready → active
+</code></pre>
+<p>The <code>adoption_records</code> table has <code>node_id TEXT UNIQUE</code>. Two management nodes cannot both claim the same device — the second insertion fails. Operators see a deterministic outcome: a candidate becomes <code>claimable</code> only after readiness checks pass, becomes <code>adopted</code> only when a management node has explicitly claimed it (interactive code or signed bootstrap token), and becomes <code>ready</code> once the local services come up green.</p>
+<p>There is <strong>no automatic failover</strong>. If node A owns a device and dies, node B does not silently take over. An operator re-adopts. This is deliberate: silent failover during a live show is worse than a visible error.</p>
+<h2 id="4-hot-plug-as-a-first-class-event">4. Hot-plug as a first-class event</h2>
+<p>A USB insertion fires a <code>udev</code> event; the connection detector picks it up on the next sweep; the matching profile is resolved by VID:PID; the per-device service is instantiated; the front-end's <code>useDeviceNodeContext</code> transitions from <code>not_found</code> to <code>ready</code>; the user sees the panel come alive. No restart, no reload.</p>
+<p>The reverse holds. A removal that breaks an active routing surfaces as a <code>node_offline</code> or <code>not_found</code> <code>DeviceIssue</code> and the banner explains the consequence ("Tesira is offline; presets cannot be recalled until it returns") rather than letting the failure manifest as a silent no-op.</p>
+<h2 id="5-why-this-shape">5. Why this shape</h2>
+<ul>
+<li><strong>YAML-first</strong> means a new vendor model is a directory commit, not a backend release.</li>
+<li><strong>Schema-validated</strong> means a typo in a profile is caught at load time, not at use time.</li>
+<li><strong>Detector union</strong> means honest UI even when half the audio stack is unavailable.</li>
+<li><strong>Single-owner adoption</strong> means cluster behaviour is predictable.</li>
+<li><strong>Device Context Pattern</strong> means every device gets the same multi-node story with no per-device implementation drift.</li>
+</ul>
+<h2 id="6-where-to-read-next">6. Where to read next</h2>
+<ul>
+<li><code>device-packs/SCHEMA.md</code> — the data model.</li>
+<li><code>docs/ADOPTION_WORKFLOW_RUNBOOK.md</code> — operator-side adoption procedures.</li>
+<li><code>app/services/controllers/profile_registry.py</code> — resolution rules.</li>
+<li><code>web/src/app/hooks/useDeviceNodeContext.ts</code> — the hook every device UI must use.</li>
+<li><code>docs/design/CARBON_CONFORMANCE_STANDARD.md</code> §10 — operator-state discipline (T2474), MAP semantic token vocabulary, canonical primitives library, hardware-skin exception. Device-pack authors must read §10.5 before adding new vendor-specific panel styling.</li>
+<li><code>web/src/app/components/primitives/</code> — canonical primitives library (StatusChip, AlertPanel, DeviceNodeCard, DrawerPanel, MetricCard, HealthMetric, etc.).</li>
+<li><code>docs/CLAUDE.md</code> Unified Pill Directive — node-identity UI rules. Device panels MUST NOT render their own "this device is on node X" header; the pill in the global nav bar owns that.</li>
+</ul>

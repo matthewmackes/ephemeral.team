@@ -1,0 +1,56 @@
+<h1 id="wl-func-011-wl-arch-009-voice-provision-bus-recovery-r36">WL-FUNC-011 / WL-ARCH-009 — voice-provision Bus recovery (r36)</h1>
+<p>Date: 2026-08-09</p>
+<p>Production source: <code>crates/mesh/mackesd/src/workers/voice_provision.rs</code></p>
+<p>Source SHA-256:<br>
+<code>a36d2485a3f5e7b29a1b4e40eaeaecd746c2d9f6c15ef65ed2bd46ccd0c80a18</code></p>
+<h2 id="correction-and-state-semantics">Correction and state semantics</h2>
+<p><code>VoiceProvisionWorker</code> no longer becomes permanently idle when its Bus root is<br>
+unresolved or unopenable. Explicit roots remain exact; otherwise normal<br>
+mde-bus resolution falls back to <code>mde_bus::SYSTEM_BUS_ROOT</code>. The same worker<br>
+retries unresolved roots, failed opens, and failed activation reads with<br>
+shutdown-aware exponential backoff bounded from 10 ms to 2 s.</p>
+<p>The four raw <code>action/voice/*</code> lanes (<code>provision</code>, <code>did-route</code>, <code>shared-config</code>,<br>
+and <code>failover</code>) are privileged transient mutations. Startup reads all four<br>
+tails into a candidate cursor map and installs it only after every tail read<br>
+succeeds. Retained provider/config effects therefore never replay. Messages<br>
+published after that activation snapshot drain from the installed tail,<br>
+including the first forward message on a lane that was empty at activation.</p>
+<p>The token-free <code>.mackesd-voice-authorized-intents.json</code> projection is durable<br>
+desired state. It is restored before Bus recovery begins and is folded with<br>
+newly authorized DID-route, failover, and shared-config intents; it is not<br>
+discarded or re-authorized from retained armed requests.</p>
+<p>Every runtime action lane is read into one candidate sweep before any cursor is<br>
+advanced, capability is consumed, durable journal is changed, provider action<br>
+runs, or state is published. A later-lane Bus read failure discards the entire<br>
+candidate sweep and defers reconciliation, so unavailable state cannot<br>
+masquerade as an empty command lane.</p>
+<h2 id="focused-farm-proof">Focused farm proof</h2>
+<p>Host: XEN-BIGBOY (<code>172.20.0.130</code>)</p>
+<p>Slot: <code>voice-provision-bus-r36</code></p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.130 MCNF_BUILD_SLOT=voice-provision-bus-r36 \
+  ./install-helpers/xcp-build.sh cargo test -q -p mackesd \
+  --features async-services --lib \
+  workers::voice_provision::tests::late_bus_recovers_without_replay_and_failed_reads_defer_full_sweep \
+  -- --exact --nocapture
+</code></pre>
+<p>Final post-format result: <code>1 passed; 0 failed; 4,465 filtered out</code>. The same<br>
+worker survived an unresolved root, an unopenable root, and a failed atomic<br>
+tail activation; skipped a retained provision request; preserved an existing<br>
+durable DID intent; staged a new forward DID intent before a later-lane read<br>
+failure without consuming or persisting it; then folded that first forward<br>
+message into the existing durable projection after reads recovered.</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.130 MCNF_BUILD_SLOT=voice-provision-bus-r36 \
+  ./install-helpers/xcp-build.sh cargo test -q -p mackesd \
+  --features async-services --lib \
+  workers::voice_provision::tests::service_bus_root_falls_back_to_the_shared_system_spool \
+  -- --exact --nocapture
+</code></pre>
+<p>Result: <code>1 passed; 0 failed; 4,465 filtered out</code>.</p>
+<p>The final source passed farm <code>rustfmt --edition 2021 --check</code>, a farm-scoped<br>
+<code>git diff --no-index --check</code>, and local scoped <code>git diff --check</code>. Existing<br>
+crate warnings were unrelated to this slice. No broad suite, package build,<br>
+live Vitelity call, or filler test was run.</p>
+<h2 id="blockers">Blockers</h2>
+<p>None for this focused startup/recovery correction. Live Vitelity credentials<br>
+and provider-side provisioning were intentionally outside this deterministic<br>
+Bus-recovery proof.</p>

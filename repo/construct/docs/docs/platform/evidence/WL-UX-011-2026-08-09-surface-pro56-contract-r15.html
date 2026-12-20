@@ -1,0 +1,477 @@
+<h1 id="wl-ux-011-surface-pro-56-shared-contract-checkpoint-r15">WL-UX-011 Surface Pro 5/6 shared contract checkpoint (r15)</h1>
+<p>Date: 2026-08-09</p>
+<h2 id="scope">Scope</h2>
+<p>This checkpoint establishes one bounded wire-contract source for Microsoft<br>
+Surface hardware observations and privileged intent, and makes the daemon's DMI<br>
+model explicitly distinguish Surface Pro 5 and Surface Pro 6 from unsupported<br>
+Surface generations. It also replaces several production stubs with bounded,<br>
+fail-closed observation paths and an explicitly gated activation path. It is a WL-UX-011 checkpoint, not<br>
+completion of image packaging or physical acceptance.</p>
+<p>Changed production paths:</p>
+<ul>
+<li><code>crates/mesh/mackes-mesh-types/src/surface_hardware.rs</code></li>
+<li><code>crates/mesh/mackes-mesh-types/src/lib.rs</code></li>
+<li><code>crates/mesh/mackesd/src/surface/mod.rs</code></li>
+<li><code>crates/mesh/mackesd/src/surface/enable.rs</code></li>
+<li><code>crates/mesh/mackesd/src/surface/mok_credential.rs</code></li>
+<li><code>crates/mesh/mackesd/src/surface/firmware.rs</code></li>
+<li><code>crates/mesh/mackesd/src/surface/verify.rs</code></li>
+<li><code>crates/mesh/mackesd/src/cli/surface_mok_mint.rs</code></li>
+<li><code>crates/mesh/mackesd/src/ipc/action_auth.rs</code></li>
+<li><code>crates/desktop/mde-shell-egui/src/surface_card.rs</code></li>
+<li><code>crates/shared/mde-egui/src/display.rs</code></li>
+<li><code>crates/shared/mde-egui/src/drm.rs</code></li>
+<li><code>crates/shared/mde-egui/src/lib.rs</code></li>
+<li><code>packaging/bootc/Containerfile</code></li>
+<li><code>packaging/bootc/README.md</code></li>
+<li><code>packaging/bootc/verify-image.sh</code></li>
+<li><code>packaging/surface/README.md</code></li>
+<li><code>packaging/surface/surface-build-inputs.f44.json</code></li>
+<li><code>packaging/surface/surface-stack.schema.json</code></li>
+<li><code>packaging/surface/surface-stack.f44.json</code></li>
+<li><code>install-helpers/collect-surface-acceptance.py</code></li>
+<li><code>install-helpers/build-surface-kernel-f44.sh</code></li>
+<li><code>install-helpers/build-surface-userspace-f44.sh</code></li>
+<li><code>install-helpers/fetch-surface-build-inputs.sh</code></li>
+<li><code>install-helpers/finalize-surface-stack.py</code></li>
+<li><code>install-helpers/mint-surface-mok-import.sh</code></li>
+<li><code>install-helpers/preflight-surface-pro56-deployment.py</code></li>
+<li><code>install-helpers/preflight-surface-ssh-console-recovery.py</code></li>
+<li><code>install-helpers/provision-surface-mok-import-credentials.sh</code></li>
+<li><code>install-helpers/record-surface-physical-acceptance.py</code></li>
+<li><code>install-helpers/verify-surface-stack.sh</code></li>
+<li><code>packaging/systemd/surface-mok-import-credential.conf</code></li>
+<li><code>docs/ops/surface-pro56-acceptance-collection.md</code></li>
+<li><code>docs/ops/surface-pro56-deployment-preflight.md</code></li>
+<li><code>docs/ops/surface-pro56-physical-acceptance.md</code></li>
+<li><code>docs/ops/surface-ssh-console-recovery.md</code></li>
+</ul>
+<p>The shared schema provides:</p>
+<ul>
+<li>an exact schema version and Pro 5 / Pro 6 generation enum;</li>
+<li>bounded node, request, model, reason, probe-row, firmware-device, and wire<br>
+  sizes;</li>
+<li>explicit observation source, publication time, and fresh/stale/unavailable<br>
+  states;</li>
+<li>shared enable and firmware action envelopes; dead verify/display action<br>
+  contracts were removed;</li>
+<li>pre-effect rejection of unknown or duplicate fields, oversized records,<br>
+  foreign-node requests, and stale or implausibly future-dated requests.</li>
+</ul>
+<p>The daemon preserves honest detection of other Surface models but records them<br>
+as <code>Unsupported</code> in this first-class Pro 5/6 contract.</p>
+<p>Real Surface Pro 5 SMBIOS identity is also admitted without relying on the<br>
+synthetic <code>"Surface Pro 5"</code> fixture name. The Wi-Fi and LTE variants both report<br>
+the generic product name <code>"Surface Pro"</code>; only exact Microsoft vendor identity<br>
+plus product SKU <code>Surface_Pro_1796</code> or <code>Surface_Pro_1807</code> promotes that generic<br>
+name into the Pro 5 action contract. A missing, partial, padded, or foreign-vendor<br>
+SKU remains unsupported. Surface Pro 6 continues to require its exact product<br>
+name. The raw SKU is retained in the DMI observation while the shared product<br>
+label is canonicalized to <code>"Surface Pro 5"</code>.</p>
+<p>The daemon enable/firmware consumers use the shared request types and perform<br>
+bounded admission before HMAC validation. The shell publishes only the firmware<br>
+request whose fresh inventory/release/checksum fields are present; ordinary<br>
+Surface activation and MOK reboot controls remain absent from the shell. An<br>
+exact-body, single-use, local authorized enable request can now retrigger only<br>
+the package-owned iptsd hidraw rule, prove an active instance, and set only the<br>
+fixed <code>balanced</code> SAM profile through <code>surface-control</code> with read-back proof.<br>
+iptsd device admission remains package-owned and rotation remains<br>
+DRM-runner-owned. The MOK sub-action is narrower: the root-only local minter<br>
+constructs one action token and sealed permit with the same node, request,<br>
+nonce, 30-second expiry, and fixed-certificate SHA-1 binding; it cannot mint a<br>
+reboot intent.</p>
+<p>Secure Boot and enrolled-key posture use fixed, bounded <code>mokutil</code> reads; module<br>
+checks are fixed sysfs reads. Pending MOK proof derives the complete SHA-1<br>
+fingerprint of the fixed DER package certificate in-process with the Rust<br>
+<code>sha1</code> crate and compares it with complete bounded <code>mokutil --list-new</code><br>
+fingerprints; malformed, duplicate, truncated, or non-UTF-8 output fails closed.<br>
+SHA-1 is used only as mokutil's certificate identifier, not as a trust primitive.<br>
+MOK import consumes a sealed permit bound to the node, request id, action-auth<br>
+nonce/expiry, and exact certificate fingerprint, then confirms that fingerprint<br>
+through <code>mokutil --list-new</code>. The packaged minter publishes a complete encrypted<br>
+credential generation atomically, shares one root lock with the activator,<br>
+bounds and reaps every helper, requires the action service to become active,<br>
+and restores the prior credential/drop-in/service state on pre-commit failure.<br>
+Reboot remains the separate typed host-state handoff.</p>
+<p>The live firmware provider now performs fixed-argv, locale-stable, 20-second<br>
+bounded <code>fwupdmgr get-devices</code> and <code>get-updates</code> JSON reads, with concurrent<br>
+256-KiB pipe caps and explicit status, UTF-8, overflow, duplicate-key, duplicate<br>
+ID, row-count, and field-bound failures. A failed updates query makes the whole<br>
+inventory unavailable; it cannot fabricate an up-to-date result. Firmware apply<br>
+now binds the selected device to a fresh inventory publication timestamp, exact<br>
+release version, and exact lowercase SHA-256. The daemon immediately re-reads<br>
+fwupd inventory and requires the same device/release/checksum tuple before the<br>
+provider seam can run. The live seam then binds the exact HTTPS location and<br>
+declared size from the refreshed release, downloads into a private bounded<br>
+stage, verifies the SHA-256 in-process, and invokes only device-scoped<br>
+<code>fwupdmgr local-install</code>; broad update, activation, and reboot are never called.</p>
+<p>Camera capability now uses fixed <code>/usr/bin/cam --list</code> enumeration with a<br>
+five-second timeout and 64-KiB caps on both pipes. It never opens a stream or<br>
+captures pixels. A strictly parsed enumerated pipeline is green for the<br>
+non-capturing provider fact, while separate privacy-armed frame proof remains<br>
+open. Fingerprint capability likewise uses only fixed read-only<br>
+<code>fprintd</code> <code>Manager.GetDevices</code>; it never claims a reader or reads enrolled-print<br>
+data. Missing, malformed, failed, ambiguous, or oversized output remains an<br>
+honest failure.</p>
+<p>The verification worker now publishes the shared bounded verify-board and fleet<br>
+summary types directly, and the shell consumes those same types instead of<br>
+private serde mirrors. Hostile or oversized state is rejected while cursors<br>
+advance, so a bad record cannot pin polling. The shell additionally rejects<br>
+foreign-node, older-than-90-second, and implausibly future publications rather<br>
+than displaying an indefinitely <code>Fresh</code> producer assertion. Contradictory<br>
+unavailable/skipped facts with healthy rows, non-neutral summaries, or firmware<br>
+devices are rejected. This Node binds only its exact local hostname and clears<br>
+retained Surface state when that local summary lane disappears; a remote Surface<br>
+topic can neither populate the card nor receive an action from it.</p>
+<p>The read-only acceptance collector records exact DMI model/SKU, F44 immutable<br>
+deployment and package NEVRAs, kernel/module signers and MOK posture, iptsd,<br>
+touch/pen/Type Cover/button candidates, MMC, SAM/IIO/platform profile, DRM,<br>
+enumeration-only cameras, identifier-free radios, projected fwupd inventory,<br>
+inventory-only audio, battery/suspend/hibernate/S0ix, and service/binary<br>
+revisions. Commands and artifacts are bounded, output is redacted and<br>
+SHA-256-bound, and the manifest always records<br>
+<code>physical_acceptance_claimed: false</code>. It cannot substitute for hands-on proof.</p>
+<p>The bootc compose no longer treats a missing release-ready linux-surface<br>
+artifact set, signing key, or RPM as a successful best-effort build. Its static<br>
+image verifier now<br>
+requires the Surface RPM set, the <code>iptsd@.service</code> per-device template, the<br>
+linux-surface Secure Boot certificate, and explicit iptsd presets for both Pro 5<br>
+and Pro 6. This deliberately exposes the current release-signing and complete<br>
+artifact gap as a compose failure instead of shipping a false support claim.<br>
+The verifier passed <code>bash -n</code>; no image compose is claimed because the complete<br>
+signed F44 artifact set is not yet available. The compose copies the governed F44 manifest and refuses to<br>
+continue while its exact status is not <code>ready</code>, preventing a later upstream<br>
+repository appearance from silently bypassing the provenance gate.</p>
+<p>The hardened provenance verifier requires exactly <code>kernel-surface</code>, <code>iptsd</code>,<br>
+<code>libwacom-surface</code>, <code>surface-control</code>, and <code>surface-secureboot</code>, including local<br>
+artifact filenames, exact whole-file hashes and NEVRAs, a pinned local RPM key,<br>
+an exact Fedora 44 bootc base digest, and required<br>
+kernel/module signer plus certificate bindings. The committed manifest is<br>
+honestly <code>blocked</code> with all unavailable immutable values null. Its blocker text<br>
+distinguishes the missing kernel signer/capacity from the unsigned userspace<br>
+producer proof; it no longer claims the locked sources themselves are<br>
+unavailable.</p>
+<p>The producer side now has a separate Fedora 44 build-input lock. It binds a<br>
+digest-pinned Fedora 44 builder image and the complete official source set:<br>
+linux-surface packaging, the exact Fedora kernel-ark tag, iptsd, the<br>
+libwacom-surface patch set plus its upstream libwacom archive, surface-control,<br>
+secureboot-mok, and the exact Surface certificate. Every input carries an<br>
+immutable commit/ref, HTTPS URL, filename, SHA-256, and license; the five package<br>
+rows map to their complete ordered input sets. This lock is not RPM readiness.</p>
+<p>The build driver now runs that strict verifier before RPM staging, registry<br>
+access, or Podman. A valid blocked manifest exits through<br>
+<code>GATED[WL-UX-011/surface-provenance]</code>; malformed provenance is a refusal. If the<br>
+manifest later becomes ready, the driver and Containerfile require its exact<br>
+Fedora 44 base digest and install only verified local RPM paths; they do not<br>
+import a mutable network key or resolve unconstrained Surface package names.<br>
+This records rather than silently settles the project-wide signing and release<br>
+artifact decision.</p>
+<p>The live mutation seams are no longer blanket stubs. Firmware apply now<br>
+re-reads updates, binds one exact device/version/SHA-256/HTTPS location/declared<br>
+size, downloads into a private bounded stage, verifies the cabinet in-process,<br>
+and invokes only device-scoped <code>fwupdmgr local-install</code>; it never invokes broad<br>
+update, reboot, or activation. MOK import now consumes a short-lived mde-seal<br>
+permit plus password from two fixed systemd credentials, binds them to the<br>
+node, request, action-auth nonce/expiry, and exact certificate, keeps the secret<br>
+off argv/environment/hashfiles, and proves the exact pending fingerprint after<br>
+<code>mokutil</code> returns. The Surface display control now queues a typed request to the<br>
+sole DRM runner, which tears down and rebuilds its existing GBM/EGL session at<br>
+an advertised connector mode, acknowledges only after committed scanout, and<br>
+rebuilds the prior mode on a pre-commit target failure.</p>
+<p>The final release boundary is now deterministic without importing signing<br>
+authority into the repository. The finalizer consumes the exact locked source<br>
+bundle, all five producer directories, the complete separately release-signed<br>
+RPM directory, the governed public RPM key, the locked Surface certificate,<br>
+and an exact Fedora 44 bootc digest. It rejects unknown, missing, renamed,<br>
+payload-changed, unsigned, or wrong-key RPMs; accepts only the tracked primary<br>
+key and its exact signing subkeys; verifies the signed checksum envelope; and<br>
+checks every kernel module signer plus the certificate packaged by<br>
+<code>surface-secureboot</code>. Tool output, duration, RPM/module counts, extraction, and<br>
+publication are bounded. Only after the existing provenance verifier accepts<br>
+the staged candidate is a new no-clobber ready directory published. This is a<br>
+promotion contract, not a claim that the absent kernel signer or release-signed<br>
+set exists.</p>
+<p>The physical handoff is likewise explicit. A read-only recorder validates the<br>
+collector's complete file set and hashes, exact Pro 6 identity on canonical<br>
+seat <code>Surface</code>, exact Pro 5 SKU on a distinct seat, installed package identity,<br>
+operator-declared 40-character revision, and twelve timestamped hands-on<br>
+observations. It never infers a pass from prose, never overwrites evidence, and<br>
+requires a validated hash-bound Pro 6 record before recording Pro 5. A separate<br>
+console recovery preflight accepts no key, path, fingerprint, password,<br>
+address, private key, or environment override. Repository audit found no<br>
+tracked approved SSH public key plus pinned OpenSSH fingerprint, so its commit<br>
+mode is intentionally non-mutating and always reports the exact blocker.</p>
+<p>The Surface card no longer displays disabled controls that imply an unavailable<br>
+generic activation or MOK reboot can be armed in the shell. It renders the<br>
+governed activation result, identifies the separate host-state reboot handoff,<br>
+wraps control and evidence rows, and uses the exact Pro 6/iptsd fixture. A<br>
+headless render regression exercises all tabs at 320, 480, and 960 pixels under<br>
+touch and mouse density, large text, and both Quazar color schemes. Live panel<br>
+capture remains unavailable until governed access to the Surface seat is<br>
+restored.</p>
+<p>On 2026-08-09, a bounded direct request for<br>
+<code>https://pkg.surfacelinux.com/fedora/f44/repodata/repomd.xml</code> returned HTTP 404.<br>
+The linux-surface package-repository branch observed at the same time was<br>
+<code>u/staging</code> commit <code>038d18390aaaa487c42fe914101c3b5dd29ec682</code>. No fallback to<br>
+the F43 repository, mutable workflow artifact, or guessed RPM identity was<br>
+admitted.</p>
+<h2 id="farm-proof">Farm proof</h2>
+<p>Shared hostile contract tests ran on build host <code>172.20.0.50</code>, slot<br>
+<code>surface-contract-r1</code>:</p>
+<pre><code class="language-text">cargo test -p mackes-mesh-types surface_hardware --locked -- --nocapture
+running 6 tests
+test result: ok. 6 passed; 0 failed; 0 ignored; 493 filtered out
+</code></pre>
+<p>The tests cover explicit Pro 5/6 admission, duplicate/unknown fields, wire and<br>
+field bounds, duplicate probe and firmware rows, stale/future/foreign action<br>
+requests, and the closed display-mode vocabulary.</p>
+<p>The focused daemon mapping test ran on build host <code>172.20.0.90</code>, slot<br>
+<code>surface-pro56-contract-r2</code> after BigBoy (<code>172.20.0.130</code>) was unavailable:</p>
+<pre><code class="language-text">cargo test -p mackesd --features async-services --lib \
+  surface::tests::surface_pro_5_and_6_map_to_the_explicit_shared_contract \
+  --locked -- --nocapture
+running 1 test
+test surface::tests::surface_pro_5_and_6_map_to_the_explicit_shared_contract ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 4632 filtered out
+</code></pre>
+<p>The daemon crate emitted its existing warning baseline; the focused test passed.<br>
+<code>git diff --check</code> also passed.</p>
+<p>Consumer gates ran on separate farm slots:</p>
+<pre><code class="language-text">172.20.0.90 / surface-enable-contract-r1
+running 6 tests
+test result: ok. 6 passed; 0 failed; 0 ignored; 4629 filtered out
+
+172.20.0.90 / surface-firmware-contract-r1
+running 10 tests
+test result: ok. 10 passed; 0 failed; 0 ignored; 4625 filtered out
+
+172.20.0.50 / surface-shell-contract-r1
+running 7 tests
+test result: ok. 7 passed; 0 failed; 0 ignored; 1508 filtered out
+</code></pre>
+<p>These cover stale/foreign enable refusal, duplicate/foreign firmware refusal,<br>
+typed arming plus exact-body HMAC enforcement, replay/cursor behavior, and shell<br>
+shared-contract round trips. All suites emitted only their existing warning<br>
+baselines.</p>
+<p>The coherent live-path suites then ran on three farm lanes:</p>
+<pre><code class="language-text">172.20.0.90 / surface-enable-r2
+running 29 tests
+test result: ok. 29 passed; 0 failed; 0 ignored; 4621 filtered out
+
+172.20.0.130 / surface-firmware-r2
+running 31 tests
+test result: ok. 31 passed; 0 failed; 0 ignored; 4619 filtered out
+
+172.20.0.50 / surface-verify-r2
+running 21 tests
+test result: ok. 21 passed; 0 failed; 0 ignored; 4629 filtered out
+</code></pre>
+<p>These prove the fail-closed activation gate, Pro 5/6-only identity gate, MOK<br>
+pending-proof refusal, bounded fwupd reads and no-apply seam, hostile inventory<br>
+admission, bounded libcamera enumeration, no-capture classification, and exact<br>
+Pro 5/6 model evidence. Targeted <code>rustfmt --check</code> passed for every changed Rust<br>
+implementation file. The repository-wide formatter still reports unrelated<br>
+pre-existing formatting drift outside this checkpoint.</p>
+<p>After replacing the synthetic Pro 5 fixture identity with the real generic<br>
+product-name plus exact SKU rule, the complete daemon Surface namespace was<br>
+rerun on <code>172.20.0.90</code>, warm slot <code>surface-mok-hardening-r1</code>:</p>
+<pre><code class="language-text">cargo test -p mackesd --features async-services --lib surface:: --locked \
+  -- --nocapture
+running 105 tests
+test result: ok. 105 passed; 0 failed; 0 ignored; 4552 filtered out
+</code></pre>
+<p>This includes positive Wi-Fi/LTE Pro 5 SKU tests, missing/near-miss/foreign<br>
+identity refusal, Pro 6 admission, all enable/MOK tests, fwupd observation and<br>
+refusal tests, and shared verification publication tests. The warning output is<br>
+the crate's existing baseline.</p>
+<p>The provenance verifier ran on <code>172.20.0.50</code>, slot <code>surface-provenance-r1</code>:</p>
+<pre><code class="language-text">Surface artifact provenance self-test passed (18 hostile fixtures rejected)
+blocked_rc=3
+BLOCKED: Fedora 44 Surface stack release provenance is incomplete
+</code></pre>
+<p><code>git diff --check</code>, shell syntax, shellcheck, and JSON parsing passed. The<br>
+blocked exit is the intended result, not a passing signed-package/image claim.<br>
+The bootc driver preflight was also exercised with a no-op Podman fixture and<br>
+returned code 3 at the Surface provenance gate before invoking Podman.</p>
+<p>The acceptance collector's local parser/admission suite passed 14 hostile<br>
+redaction, identity, and bounded-fwupd fixtures. A non-Surface dry collection<br>
+and its hash validator both returned the expected incomplete exit 3; no live<br>
+Surface bundle is claimed because governed seat access remains unavailable.</p>
+<p>The shared firmware selection cutover was then verified on <code>172.20.0.90</code>, warm<br>
+slot <code>surface-mok-hardening-r1</code>:</p>
+<pre><code class="language-text">cargo test -p mackesd --features async-services --lib \
+  surface::firmware:: --locked -- --nocapture
+running 32 tests
+test result: ok. 32 passed; 0 failed; 0 ignored; 4626 filtered out
+
+cargo test -p mde-shell-egui surface_card::tests --locked -- --nocapture
+running 8 tests
+test result: ok. 8 passed; 0 failed; 0 ignored; 1508 filtered out
+</code></pre>
+<p>These suites cover SHA-256 selection, stale/missing/mismatched binding refusal,<br>
+the immediate inventory re-read, exact seam arguments, shared publication,<br>
+wire-shape serialization, and shell refusal of hostile, foreign, future, and<br>
+aged state.</p>
+<p>The current shared Surface tree was then re-synchronized and gated as a unit:</p>
+<pre><code class="language-text">cargo test -p mackes-mesh-types surface_hardware --locked -- --nocapture
+running 10 tests
+test result: ok. 10 passed; 0 failed; 0 ignored; 493 filtered out
+
+cargo test -p mackesd --features async-services --lib surface:: --locked \
+  -- --nocapture
+running 106 tests
+test result: ok. 106 passed; 0 failed; 0 ignored; 4552 filtered out
+</code></pre>
+<p>The corrected final review wave used the exact current worktree on isolated<br>
+farm slots:</p>
+<ul>
+<li><code>172.20.0.50 / surface-final-types-r19</code>: all 10 shared hardware-contract<br>
+  tests passed after separating fresh/skipped contradiction coverage from the<br>
+  nonfresh-with-rows/device rejection cases;</li>
+<li><code>172.20.0.130 / surface-corrected-daemon-r18</code>: all 106 daemon <code>surface::</code><br>
+  tests passed;</li>
+<li><code>172.20.0.130 / surface-corrected-shell-r18</code>: all 8 shell Surface-card tests<br>
+  passed;</li>
+<li><code>172.20.0.130 / surface-final-fmt-r19</code>: exact-file <code>rustfmt --check</code> passed<br>
+  for the six changed Rust implementation modules;</li>
+<li><code>172.20.0.90 / surface-final-scripts-r19</code>: the provenance verifier rejected<br>
+  18 hostile fixtures and returned the intended blocked code 3 for the absent<br>
+  governed artifacts, while the collector rejected its 14 hostile/bounded<br>
+  fixtures; and</li>
+<li><code>172.20.0.50 / surface-final-types-r19</code>: <code>bash -n</code>, <code>shellcheck</code>, and JSON<br>
+  parsing passed for the changed packaging/verifier inputs.</li>
+<li><code>172.20.0.130 / surface-source-lock-r1</code>: the new build-input validator<br>
+  rejected 10 hostile fixtures, then fetched all eight locked upstream inputs<br>
+  and revalidated the emitted ten-file bundle with <code>sha256sum -c</code>.</li>
+<li><code>172.20.0.130 / surface-userspace-producer-r3</code>: the governed producer<br>
+  revalidated the exact eight-input bundle, built inside the digest-pinned<br>
+  Fedora 44 image, and emitted hash-checked unsigned<br>
+<code>iptsd-3.1.0-1.fc44.x86_64.rpm</code> plus its source RPM and explicit unsigned<br>
+  build manifest. Two earlier fail-closed iterations exposed and corrected the<br>
+  archive-without-Git-metadata case and deterministic Git date portability.<br>
+  Fedora build dependencies were resolved from the live F44 repositories, so<br>
+  this is hash-bound producer proof, not a hermetic or bit-reproducible claim.</li>
+<li>Follow-on isolated BigBoy producer runs emitted and hash-checked the exact<br>
+  Fedora 44 unsigned artifact sets for <code>libwacom-surface</code> (main, data, devel,<br>
+  utils, and source RPMs), <code>surface-control</code> (x86_64 and source RPMs), and<br>
+<code>surface-secureboot</code> (noarch and source RPMs). Each output includes its exact<br>
+  source rows, digest-pinned builder, <code>signed:false</code>, installed build-environment<br>
+  RPM inventory, and <code>SHA256SUMS</code>; hostile extra-directory and symlink bundle<br>
+  fixtures were refused.</li>
+<li><code>172.20.0.130 / surface-fw-exact-test-r2</code>: all 36 exact firmware inventory,<br>
+  admission, private-stage, bounded-download, hash/size, and device-scoped<br>
+  local-install tests passed.</li>
+<li><code>172.20.0.90 / surface-mok-hardening-r1</code>: all 36 Surface enable/MOK tests<br>
+  passed after the sealed credential and exact pending-certificate path landed.</li>
+<li><code>172.20.0.90 / surface-verify-contract-r2</code>: all 10 DRM display tests and all<br>
+  8 DRM-enabled Surface-card tests passed for request/commit/rollback behavior.</li>
+<li><code>172.20.0.90 / surface-coherent-daemon-r20</code>: the final synchronized<br>
+  current-tree daemon Surface suite passed all 117 tests, with 4,552 filtered<br>
+  and no failures, including the privacy-preserving camera/fprintd probes.</li>
+<li><code>172.20.0.50 / surface-coherent-shell-r20</code>: the synchronized DRM-enabled<br>
+  shell Surface-card suite passed all 8 tests, with 1,514 filtered and no<br>
+  failures.</li>
+<li><code>172.20.0.170</code>: the privacy-preserving camera/fingerprint focused suite<br>
+  passed all 26 verify tests, with 4,643 filtered and no failures; exact-file<br>
+<code>rustfmt --check</code> also passed.</li>
+<li><code>172.20.0.130 / surface-integrate-daemon-r22</code>: the final synchronized daemon<br>
+  Surface suite passed all 117 tests, with 4,552 filtered and no failures.</li>
+<li><code>172.20.0.90 / surface-integrate-drm-r22</code>: the complete DRM-enabled shared<br>
+<code>mde-egui</code> library passed all 329 tests.</li>
+<li><code>172.20.0.50 / surface-integrate-shell-r22</code>: the final synchronized<br>
+  DRM-enabled shell Surface-card suite passed all 8 tests, with 1,514 filtered<br>
+  and no failures.</li>
+<li><code>172.20.0.196 / surface-integrate-fmt-r23</code>: exact-file <code>rustfmt --check</code><br>
+  passed for all nine changed Rust implementation modules.</li>
+<li><code>172.20.0.170 / surface-integrate-packaging-r23</code> and<br>
+<code>172.20.0.50 / surface-integrate-shellcheck-r23</code>: Bash syntax, ShellCheck,<br>
+  JSON parsing, the ten-hostile-fixture source-lock self-test, and lock<br>
+  validation passed for the retained producer files.</li>
+<li><code>.90</code> kernel readiness validation: Bash syntax and all 9 hostile/structural<br>
+  fixtures passed after splitting the producer into a networked dependency-only<br>
+  phase with no mounts and a key-bearing <code>--network=none</code> phase. Local<br>
+  ShellCheck, syntax, structural fixtures, and diff checks also passed.</li>
+<li><code>.90</code> MOK activation contract: the packaged fixed-path activator/drop-in<br>
+  passed its hostile PATH/PYTHONPATH, encrypted-pair, packaging, and explicit<br>
+  no-direct-reboot assertions; the focused daemon reboot-handoff refusal test<br>
+  passed 1/1.</li>
+<li><code>.170 / surface-enable-live</code>: the final fixed-argv iptsd/SAM activation suite<br>
+  passed 36/36 twice after inherited-environment hardening; exact-file rustfmt<br>
+  also passed.</li>
+<li><code>.90 / surface-mok-minter</code>: the final focused minter suite passed 4/4 for<br>
+  exact request/token/permit binding, zeroized passphrase shape, atomic<br>
+  generation/no-overwrite behavior, and bounded TERM-to-KILL reap. The farm and<br>
+  local hostile helper suites, Bash syntax, ShellCheck, rustfmt, and scoped<br>
+  diff checks passed. No real password, MOK enrollment, or reboot was used.</li>
+<li>The fail-closed Pro 5/6 deployment preflight passed its local hostile suite<br>
+  and produced bounded valid JSON with exit 3. It rejects a dirty claimed<br>
+  revision, stale remote collector hash, inherited SSH proxy/control behavior,<br>
+  and oversized command output. The live Pro 6 LAN answered in 0.309 ms, but<br>
+  the governed root/mm key remained refused and the overlay remained<br>
+  unavailable.</li>
+<li><code>.50 / surface-card-polish</code>: the final Surface-card suite passed 9/9,<br>
+  including every tab at 320/480/960 pixels, touch/mouse density, large text,<br>
+  and Dark/Light schemes after the test exposed and corrected a real narrow<br>
+  Test-tab overflow. <code>.170</code> passed exact-file <code>rustfmt --check</code>. This is<br>
+  headless layout proof; live Surface pixels remain blocked by seat access.</li>
+<li>The physical recorder passed Python compilation and hostile duplicate,<br>
+  incomplete, contradictory, and unsafe-text admission tests. It emitted no<br>
+  acceptance record because no live collector bundle or hands-on observations<br>
+  were available. The console SSH recovery preflight passed locally and on<br>
+<code>.90 / surface-ssh-preflight</code>; commit remained deliberately blocked with<br>
+<code>mutations: 0</code> because no repository-approved key/fingerprint pair exists.</li>
+<li><code>.50 / surface-finalize</code>: the release finalizer rejected 13 hostile fixtures<br>
+  and the provenance verifier rejected 19. The same gate proved the tracked<br>
+  primary plus signing-subkey admission, per-RPM actual signer rows, exact<br>
+<code>SIGNER</code> install-lock membership, schema/mode checks, and the bootc driver's<br>
+  expected blocked-manifest exit 3. No candidate or image is claimed because<br>
+  the real kernel producer output, operator release-signed RPM set, and pinned<br>
+  production bootc digest were not available.</li>
+</ul>
+<p>The first secret-bearing kernel producer was correctly rejected because it<br>
+mounted the Secure Boot private key into a networked upstream build container.<br>
+The retained redesign prepares dependencies in a credential-free container,<br>
+commits a uniquely named ephemeral image, and runs all locked source/upstream<br>
+code with the key read-only and <code>--network=none</code>. Collision-safe cleanup removes<br>
+the container, image, scratch tree, and transient SRPM (which upstream declares<br>
+with <code>MOK.key</code> as a source) before atomic output publication. Binary RPMs are<br>
+scanned for private-key material. No kernel build or readiness green is claimed:<br>
+the matching private key is absent, BigBoy has about 19.1 GiB scratch free<br>
+versus the 45 GiB minimum, module-signer verification remains downstream, and<br>
+final RPM release signing is still required.</p>
+<p><code>git diff --check</code> passed after the exact formatter wave. These are checkpoint<br>
+gates only: the missing complete release-signed Fedora 44 artifact set and live<br>
+Surface credential still prevent image/deployment acceptance.</p>
+<h2 id="remaining-acceptance-work">Remaining acceptance work</h2>
+<ul>
+<li>Exercise the fixed iptsd/SAM activation and packaged local MOK minter on a<br>
+  recovery-ready Surface. Complete MOK enrollment still requires the operator's<br>
+  firmware interaction, and reboot remains a separate exact-body, single-use<br>
+  host-state <code>propose</code> then <code>confirm</code> pair.</li>
+<li>Run privacy-armed camera frame and fingerprint functional hardware proof; the<br>
+  production inventory probes now verify libcamera/fprintd stack enumeration<br>
+  without capture, claim, enrollment, authentication, or enrolled-print reads.<br>
+  Exercise the new firmware and DRM mutation paths in a recovery-ready Surface<br>
+  hardware window; unit/farm gates deliberately performed no firmware or KMS<br>
+  mutation.</li>
+<li>Supply the private key matching the locked Surface certificate and at least<br>
+  45 GiB scratch capacity, then run the now network-isolated kernel producer,<br>
+  verify the signer on every module, rebuild <code>surface-secureboot</code> with the same<br>
+  public certificate, sign the complete RPM set with the project release key,<br>
+  and compose/deploy the current candidate to the <code>Surface</code> Pro 6 seat. The<br>
+  existing unsigned userspace/data builds are producer proof only, and the<br>
+  compose still fails closed without the complete governed artifact set.</li>
+<li>Restore governed SSH/current-release access; the documented key is currently<br>
+  rejected on LAN and the overlay path is unavailable. On 2026-08-09 the Pro 6<br>
+  repeatedly answered LAN ICMP at <code>172.20.146.79</code> (latest 0.309 ms), but<br>
+  rejected the governed key for both <code>root</code> and <code>mm</code>; <code>10.42.0.7</code> did not answer<br>
+  ICMP.</li>
+<li>Run direct touch, pen, Type Cover, SAM, accelerometer/rotation, camera,<br>
+  Wi-Fi/Bluetooth, S0ix, fingerprint, DRM mode, audio, suspend, reboot, and<br>
+  upgrade-return proof on Surface Pro 6.</li>
+<li>Add the user's Surface Pro 5 seat when physical parity proof is required and<br>
+  run the same acceptance board there.</li>
+</ul>
+<p>No first-class Surface acceptance or active-worklist closure is claimed by this<br>
+checkpoint. The canonical worklist records this bounded checkpoint while<br>
+retaining WL-UX-011 as <code>Remaining</code>.</p>

@@ -1,0 +1,76 @@
+<h1 id="wl-arch-010-evidence-quadlet-materialization-and-backend-admission-2026-08-06">WL-ARCH-010 evidence — Quadlet materialization and backend admission (2026-08-06)</h1>
+<p>Working-tree changes are intentionally uncommitted. Dell runtime was not<br>
+mutated; review synchronization is limited to source, evidence, and handoff<br>
+files.</p>
+<h2 id="implementation-slice">Implementation slice</h2>
+<p>The sole <code>SystemWorkloadActuator</code> container path now:</p>
+<ul>
+<li>validates the promoted, non-empty regular OCI archive already required by<br>
+  the catalog boundary;</li>
+<li>checks local Podman storage and loads that exact archive when the approved<br>
+<code>name:version</code> image is absent;</li>
+<li>renders a bounded Quadlet unit from the typed Workload identity and catalog<br>
+  image, using a deterministic SHA-256 suffix so replacing <code>:</code> separators<br>
+  cannot collide;</li>
+<li>atomically installs the unit under <code>/run/containers/systemd/</code>, reloads the<br>
+  system systemd generator, and removes/reloads it at typed Destroy.</li>
+</ul>
+<p>The legacy cloud <code>container-deploy</code> handler now fails closed before parsing,<br>
+staging, or invoking Ansible. The shell Containers lens retains its local<br>
+Quadlet preview but no longer publishes a legacy lifecycle request while the<br>
+typed create declaration is not available.</p>
+<p>The mesh type contract adds <code>WorkloadStorageCapacity</code> and<br>
+<code>admit_workload_for_backend</code>, selecting independent VM or container storage<br>
+capacity and reservations. The existing mackesd live capacity probe is not<br>
+yet migrated to provide this new record; that follow-up remains open under<br>
+ARCH-010 S5.</p>
+<h2 id="farm-verification">Farm verification</h2>
+<p>All commands were run through <code>install-helpers/xcp-build.sh</code> with isolated<br>
+slots and explicit hosts:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.130 MCNF_BUILD_SLOT=arch010-quadlet-materialize-20260806-r2 \
+  ./install-helpers/xcp-build.sh cargo test --locked -p mackesd \
+  workload_compute::tests::quadlet_materialization_is_tied_to_typed_workload_identity -- --nocapture
+</code></pre>
+<p>Result: <strong>1/1 passed</strong>. The first full workload run reached 25/26 and exposed<br>
+only a fixture assertion error; it was corrected and rerun as the focused<br>
+1/1 gate. No source failure was claimed from that first run.</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.50 MCNF_BUILD_SLOT=arch010-admission-pools-20260806-r1 \
+  ./install-helpers/xcp-build.sh cargo test --locked -p mackes-mesh-types \
+  workloads::tests::backend_admission -- --nocapture
+</code></pre>
+<p>Result: <strong>2/2 passed</strong>. The exact slot was removed after the gate.</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.50 MCNF_BUILD_SLOT=arch010-container-retire-shell-20260806-r2 \
+  ./install-helpers/xcp-build.sh cargo test --locked -p mde-shell-egui \
+  iac::containers -- --nocapture
+</code></pre>
+<p>Result: <strong>4/4 passed</strong>. An earlier <code>.90</code> attempt stopped at dependency<br>
+compilation with <code>ENOSPC</code>; the exact slot was removed and the gate was rerouted<br>
+to <code>.50</code>, where it completed successfully.</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.130 MCNF_BUILD_SLOT=arch010-container-retire-20260806-r4 \
+  ./install-helpers/xcp-build.sh cargo test --locked -p mackesd \
+  workers::cloud::verbs::container::tests::retired_deploy_refuses_before_staging_or_runner_activity -- --nocapture
+</code></pre>
+<p>Result: <strong>1/1 passed</strong>. The retired cloud handler refuses before any Quadlet<br>
+staging or external runner activity.</p>
+<p>The focused cloud refusal gate above is the signed negative-path check for the<br>
+retired adapter.</p>
+<h2 id="local-gates-and-capacity">Local gates and capacity</h2>
+<pre><code class="language-text">./install-helpers/lint-worklist.sh --self-test       passed
+./install-helpers/lint-workload-authority.sh        clean
+git diff --check                                     passed
+</code></pre>
+<p>At capture, <code>.50</code> reported 3.3 GiB free and BigBoy <code>.130</code> 6.3 GiB free. The<br>
+<code>.90</code> full-home condition was handled by removing only the exact failed slot;<br>
+<code>.170</code> was not used. These are capacity-relative facts, not a claim that the<br>
+farm is idle or release-ready.</p>
+<h2 id="source-hashes-at-handoff">Source hashes at handoff</h2>
+<pre><code class="language-text">WORKLIST.md                                      2079a177d32c01b1284d2b21f201c216d5347dedbe6ffb71583a659f6fdd28a7
+workload_compute.rs                              f6ddc449a89bb390a3d8bb2abd9cdd4003a42e95f5196f0ae6f42d6240154319
+cloud/verbs/container.rs                         77d16480f4b81459af6ee300e2aadab48a69c79c09a34e54d9260a0dac4ba4d5
+mde-shell-egui/iac/containers.rs                ae186d83be4d3df86f9c961a057ae915d75ab8fec1b9730f07c26c2ef60feb96
+mackes-mesh-types/workloads.rs                   ad488f7e755ed24b4b641e7e837d49608d10e9d75a90a61c2c0306d96281e6f6
+</code></pre>
+<h2 id="remaining-acceptance">Remaining acceptance</h2>
+<p>This checkpoint does not claim live Podman/Quadlet execution, backend-specific<br>
+capacity probe wiring, restart recovery, native KMS/EGL attachment, packaging,<br>
+or Dell/seat-15 proof. Those remain Remaining under ARCH-010.</p>

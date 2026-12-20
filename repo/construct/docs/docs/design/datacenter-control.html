@@ -1,0 +1,207 @@
+<h1 id="datacenter-control-full-xen-tofu-do-control-plane-from-workbench">Datacenter Control — full Xen + Tofu + DO control plane from Workbench</h1>
+<p><strong>Status:</strong> design locked via a 100-question operator survey (2026-06-22).<br>
+<strong>Pairs with:</strong> the DEVOPS-SUBSTRATE/DS epic, <code>infra/tofu/</code> (Xen) + <code>infra/tofu/zone1-do/</code> (DO), and the zone model in <a href="zones.md"><code>zones.md</code></a>.<br>
+<strong>Master rule (AI_GOVERNANCE §0):</strong> <em>Secure, Simple, No-Fixed-Center Workgroup</em> — this design removes the center rather than building one.</p>
+<h2 id="1-summary">1. Summary</h2>
+<p>A new Workbench <strong>Datacenter</strong> plane gives the operator vSphere/XO-class control of the<br>
+whole platform — bare-metal Xen hosts, VMs, storage, networking, the UniFi gateway, and<br>
+the DigitalOcean production fleet — plus a first-class <strong>Tofu (IaC)</strong> console, all from one<br>
+surface. It is explicitly <strong>no-fixed-center</strong>: there is no single control host whose loss is<br>
+fatal. The control plane is a leader-gated mackesd worker that any eligible node can assume,<br>
+talking <strong>XAPI directly</strong> (no central XO), with <strong>mesh-replicated Tofu state</strong> and secrets in<br>
+the <strong>etcd+age</strong> store. The plane both <em>controls</em> infrastructure and <em>rolls it out</em>: XCP hosts<br>
+become a deployable platform role, and a New-Mesh wizard can <strong>give birth to a new Nebula</strong>.</p>
+<h2 id="2-zones-recap-see-zonesmd">2. Zones (recap — see <code>zones.md</code>)</h2>
+<table>
+<thead>
+<tr>
+<th>Zone</th>
+<th>Compute</th>
+<th>Workloads</th>
+<th>IaC state</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Dev</strong></td>
+<td>Xen hosts only (<strong>4</strong> XCP-ng dom0s → 4 build VMs; see <code>install-helpers/farm-topology.sh</code>)</td>
+<td>build + test/CI</td>
+<td><code>infra/tofu/</code></td>
+</tr>
+<tr>
+<td><strong>Production</strong></td>
+<td>DigitalOcean droplets + <strong>Eagle</strong> (LAN member)</td>
+<td>the real fleet (lighthouse-anchored)</td>
+<td><code>infra/tofu/zone1-do/</code></td>
+</tr>
+</tbody>
+</table>
+<p>The plane presents <strong>separate per-zone top tabs</strong> (Dev / Prod) <strong>+ a Gateway tab</strong>. Separate<br>
+Tofu states; no <code>apply</code> ever spans both zones.</p>
+<h2 id="3-the-no-fixed-center-control-plane">3. The no-fixed-center control plane</h2>
+<p>The naïve build has four hidden centers — XO on one host, Tofu state as local files, secrets in<br>
+<code>/root</code>, and a pinned worker. All four are dissolved:</p>
+<ul>
+<li><strong>Compute/control:</strong> a leader-gated <strong><code>datacenter_orchestrator</code></strong> mackesd worker (one per zone:<br>
+  a Xen-control leader among always-on <strong>on-LAN</strong> mackesd nodes, and a DO/global leader electable<br>
+  anywhere since the DO API is internet-reachable). Leader loss → any eligible survivor re-assumes<br>
+  it (same pattern as <code>farm_orchestrator</code>). dom0s can't run mackesd (XCP-6) so the worker runs on<br>
+  mesh nodes, not the hypervisors.</li>
+<li><strong>Xen API:</strong> <strong>XAPI directly</strong> to each pool master — no central XO. XAPI (LAN-only) is <strong>routed<br>
+  over the Nebula overlay</strong> so any elected leader can reach it. <em>(This supersedes the survey's<br>
+  earlier "via XO" answers — newest-wins.)</em></li>
+<li><strong>Tofu state:</strong> <strong>mesh-replicated remote backend</strong> (SUBSTRATE-V2: etcd/Syncthing) with locking, so<br>
+  any leader plans/applies against the same state. The Xen IaC migrates from the <code>xenorchestra</code><br>
+  provider to a <strong>XAPI-native provider</strong> (XO fully dropped); DO stays on the <code>digitalocean</code> provider.</li>
+<li><strong>Secrets:</strong> XAPI/DO/UniFi credentials live in the <strong>etcd+age-over-Nebula mesh secret store<br>
+  (DS-8)</strong>, replicated to every leader-eligible node. No host-local secret dependency.</li>
+<li><strong>Panel reach:</strong> any node renders state from the <strong>mesh-replicated Bus</strong>; actions are <strong>routed to<br>
+  whichever node holds that zone's leader</strong>. The GUI works everywhere; control flows to the right place.</li>
+</ul>
+<p><strong>Transport:</strong> the worker samples/poll XAPI + DO + UniFi and publishes deltas to <strong><code>event/dc/*</code></strong><br>
+(<code>hosts</code>, <code>vms</code>, <code>storage</code>, <code>net</code>, <code>tofu</code>, <code>power</code>, <code>audit</code>, <code>promote</code>); the panel <strong>subscribes</strong>.<br>
+Long operations are <strong>async jobs on the Bus</strong> (resumable across reloads, cancelable, with progress);<br>
+mutations take <strong>per-resource op-locks</strong> + state reconciliation for the multi-operator/RBAC future.</p>
+<h2 id="4-information-architecture">4. Information architecture</h2>
+<p>Top tabs: <strong>Dev (Xen)</strong> · <strong>Prod (DO)</strong> · <strong>Gateway</strong>. Each zone tab has sub-tabs:</p>
+<table>
+<thead>
+<tr>
+<th>Sub-tab</th>
+<th>Contents</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Overview</strong></td>
+<td>cross-zone capacity/health rollup, active alerts, recent Tofu runs, the <strong>Build→Eagle→DO promotion strip</strong>, and the <strong>version matrix</strong> (which RPM runs on farm/Eagle/each lighthouse)</td>
+</tr>
+<tr>
+<td><strong>Hosts</strong></td>
+<td>per-host capacity+health rollup, pools (membership/master/join), full host lifecycle (maintenance, reboot, shutdown, <strong>evacuate</strong>, patch), copy/launch-ssh console</td>
+</tr>
+<tr>
+<td><strong>VMs</strong></td>
+<td>full lifecycle (power/suspend/migrate/clone/snapshot/resize/delete); <strong>create via the golden-template wizard, Tofu-backed</strong>; <strong>embedded noVNC</strong> console; bulk actions</td>
+</tr>
+<tr>
+<td><strong>Storage</strong></td>
+<td>SRs + VDIs (attach/detach/create), <strong>scheduled snapshots w/ retention + backup target</strong>, <strong>ISO + template library</strong> (absorbs <code>images</code>), SR capacity threshold alerts</td>
+</tr>
+<tr>
+<td><strong>Network</strong></td>
+<td>full L2 (PIFs/VLANs/NIC mgmt/create), <strong>overlay management</strong>, <strong>interactive topology map</strong>, <strong>unified IP/DNS</strong> (UniFi leases ↔ DO DNS ↔ overlay IPs)</td>
+</tr>
+<tr>
+<td><strong>Tofu</strong></td>
+<td>plan/apply/destroy with streamed output, <strong>state browser + drift</strong>, <strong>per-zone workspace cards</strong>, persisted Bus <strong>run-log</strong>; <strong>plan→review-diff→explicit Apply</strong> gate</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Gateway tab</strong> (UniFi <code>172.20.0.1</code>): full control — status, DHCP leases (fleet discovery),<br>
+firewall/port-forward edits, reboot — via the worker over SSH + the UniFi API.</p>
+<p><strong>Look:</strong> card-grid layout, <strong>color-dot</strong> status (dots sourced from <code>mde-theme</code> Carbon tokens, never<br>
+raw hex, paired with a glyph/label for color-blind safety per §4), global search + per-tab filters +<br>
+saved views, graceful-degrade on unreachable (last-known + stale badge + retry), toast errors.</p>
+<h2 id="5-power-orchestration-energy-aware">5. Power orchestration (energy-aware)</h2>
+<p>Bare-metal Xen hosts are powered by demand:</p>
+<ul>
+<li><strong>Idle → shutdown</strong> immediately when a host has <strong>zero running VMs</strong> (graceful <code>host-disable</code> +<br>
+  shutdown).</li>
+<li><strong>Wake on demand:</strong> assigning a workload wakes the target host first — <strong>IPMI/iDRAC primary, WOL<br>
+  magic-packet fallback</strong> (sent from an always-on LAN peer), then poll XAPI until the toolstack is up.</li>
+<li><strong>Boot-time ETAs:</strong> every wake is timed (WOL→dom0-ready), kept as a rolling per-host average, and<br>
+  drives a <strong>phased progress bar</strong> (POST → XCP up → toolstack ready) with a live ETA — accuracy<br>
+  improves over time.</li>
+<li>Placement/scheduling integrates power state: <em>assign → wake (show boot progress) → place VM</em>.</li>
+</ul>
+<h2 id="6-provisioning-rollout-genesis">6. Provisioning, rollout &amp; genesis</h2>
+<ul>
+<li><strong>One-click flows:</strong> add a build VM, spin an ephemeral N-node test mesh (hermetic up/down, wraps<br>
+<code>farm-testbed.sh</code>), cut a new lighthouse, clone the golden template — all Tofu-backed.</li>
+<li><strong>Build-farm scaling:</strong> a scale control adjusts desired build-VM count; Tofu spreads them across hosts.</li>
+<li><strong>XCP host rollout (new platform role):</strong> XCP-ng hosts are a <strong>first-class "Hypervisor" node role</strong>.<br>
+  Deploy via a <strong>USB/ISO installer with a prebaked answerfile</strong>; the host joins the overlay as a<br>
+<strong>static-Nebula member</strong> (no mackesd on dom0, per XCP-6) managed through a mesh-side peer/agent.<br>
+  Hosts are a <strong>uniform hypervisor type</strong> — role comes from the VMs they run. Day-2 <strong>care-and-feeding</strong>:<br>
+  rolling <strong>patching</strong> (evacuate-first), health/care alerts, <strong>Nebula cert rotation</strong>, and<br>
+<strong>auto-replace</strong> (re-provision + onboard a replacement when a host dies).</li>
+<li><strong>DO provisioning:</strong> a <strong>full region picker</strong> (geo labels + latency/price hints) with a<br>
+<strong>multi-region spread recommendation</strong> for the (soon two) lighthouses; droplets use a <strong>fixed<br>
+  lighthouse profile</strong> (region is the only knob); minimal add-ons. <strong>Guided new-lighthouse</strong>:<br>
+  create droplet (Tofu) → bootstrap mackesd → found/join the prod mesh → add the DNS record.</li>
+<li><strong>Give birth to a new Nebula:</strong> a <strong>New-Mesh wizard</strong> — generate the CA, provision + found the first<br>
+  lighthouse, seed config, register DNS, hand out the first join token. The <strong>source of truth for<br>
+  genesis secrets is the mesh secret store</strong>; an optional private repo may hold only non-secret<br>
+  templates/manifests + <strong>age-encrypted</strong> key material (never plaintext).</li>
+</ul>
+<h2 id="7-enhanced-workstation-profile">7. Enhanced Workstation profile</h2>
+<p>Stack: <strong>Hardware → XCP-ng → dom0 (hidden, management-only) → Primary Desktop VM (owns<br>
+monitor/keyboard/mouse/audio/apps via PCI passthrough) → user experiences the VM as the local<br>
+desktop.</strong> The Primary Desktop VM <strong>auto-launches</strong> at boot and binds the passed-through GPU/USB/audio;<br>
+dom0 stays hidden. A small <strong>management VM mediates</strong> the console — it can reclaim the display for<br>
+recovery if the desktop VM fails to start.</p>
+<h2 id="8-promotion-pipeline">8. Promotion pipeline</h2>
+<p>The Overview strip shows the artifact moving <strong>Build (Xen) → Eagle → DO</strong>. <strong>Auto-promote on green</strong><br>
+L1–L3 tests advances Build→Eagle automatically; the <strong>DO step is gated by the prod-arm switch</strong> (armed<br>
+= green auto-promotes; disarmed = queued for arming). The <strong>version matrix</strong> makes stage drift obvious.</p>
+<h2 id="9-safety-rbac-audit">9. Safety, RBAC &amp; audit</h2>
+<ul>
+<li><strong>Confirmation:</strong> typed-name confirm for prod + destructive ops; single confirm for routine dev ops.</li>
+<li><strong>Prod guardrails:</strong> the Prod tab starts <strong>disarmed</strong>; an explicit <strong>"arm prod"</strong> toggle + typed<br>
+  confirm + audit gate every production change.</li>
+<li><strong>Impact preview:</strong> before acting, show affected VMs/expected downtime; for structural changes, the<br>
+<strong>Tofu plan diff</strong>.</li>
+<li><strong>RBAC:</strong> principals come from <strong>mesh identity (Nebula cert/peer) + a role map</strong>; <strong>mesh-authenticated<br>
+  session</strong> (being a trusted node = auth). Two effective roles ship — <strong>viewer</strong> (read) and <strong>operator</strong><br>
+  (do-all) — on an RBAC framework with <strong>admin</strong> reserved.</li>
+<li><strong>Audit:</strong> every action → <strong>append-only <code>event/dc/audit/*</code></strong> log with an in-panel viewer.</li>
+</ul>
+<h2 id="10-observability-dr">10. Observability &amp; DR</h2>
+<ul>
+<li><strong>Metrics:</strong> live XAPI query per panel load + worker-sampled <strong>short rolling history</strong> on the Bus for<br>
+  sparklines (~24–48h). <strong>Alerts</strong> (→ Bus/Notification Hub): host down, VM crash, pool degraded, drift<br>
+  detected, token/cert expiry, SR capacity.</li>
+<li><strong>Logs:</strong> host/VM/worker logs aggregated into the existing <strong>fleet_logs/Bus</strong> pipeline with a<br>
+  per-resource view.</li>
+<li><strong>Health:</strong> periodic checks (host/VM/overlay/cert) feed the existing <strong>health_check</strong> panel + alerts.</li>
+<li><strong>DR:</strong> periodic <strong>encrypted backup of Tofu state + Nebula CA + secret store</strong> to an off-fleet target,<br>
+  with a <strong>one-click restore</strong> that can rebirth the control plane.</li>
+</ul>
+<h2 id="11-acceptance-7-runtime-observable-the-done-bar">11. Acceptance (§7 — runtime-observable, the "done" bar)</h2>
+<p>From the Datacenter plane, the operator can, <strong>with each step observable on the Bus/UI</strong>:<br>
+1. Birth a new mesh (New-Mesh wizard → working lighthouse + first join token).<br>
+2. Roll out an XCP host (USB/ISO answerfile → host joins as a Hypervisor-role static-Nebula member).<br>
+3. Provision and fully control VMs, storage, and networking across both zones.<br>
+4. Run <code>tofu plan/apply/destroy</code> per zone with the review gate, against mesh-replicated state.<br>
+5. Manage the UniFi gateway (leases + firewall + reboot).<br>
+6. Promote a build Build→Eagle→DO with the version matrix reflecting it.<br>
+7. Wake/sleep hosts with accurate boot-ETA progress.<br>
+8. <strong>Kill the node currently holding a zone leader and have the control plane survive</strong> — another<br>
+   eligible node assumes it and the panel keeps working (read-via-Bus, act-via-new-leader).</p>
+<h2 id="12-phasing-big-bang-epic-foundations-sequenced-first">12. Phasing (big-bang epic, foundations sequenced first)</h2>
+<p>The operator chose a complete build; foundations are prerequisite <strong>phases</strong>, not a reduced MVP:<br>
+<strong>Phase 0 Foundations</strong> (XAPI-native Tofu provider · SUBSTRATE-V2 remote state · DS-8 secret store ·<br>
+XAPI-over-overlay) → <strong>Phase 1 Worker</strong> (<code>datacenter_orchestrator</code>, async jobs/op-locks, RBAC+audit) →<br>
+<strong>Phase 2 Plane+Tabs</strong> → <strong>Phase 3 Power</strong> → <strong>Phase 4 Rollout/Genesis/DO/Promotion</strong> →<br>
+<strong>Phase 5 Workstation+DR+Observability</strong> → <strong>Phase 6 Consolidation</strong> (absorb/deprecate the overlapping<br>
+panels — <code>compute</code>, <code>vm_wizard</code>, <code>snapshots</code>, <code>images</code>, <code>lighthouses</code>, <code>build_farm</code> — into Datacenter tabs).</p>
+<h2 id="13-risks-open-items">13. Risks &amp; open items</h2>
+<ul>
+<li><strong>XAPI-native Tofu provider</strong> maturity vs the current <code>xenorchestra</code> provider — migrating<br>
+<code>infra/tofu/</code> Xen resources is non-trivial; validate import parity before cutover.</li>
+<li><strong>XAPI-over-overlay routing</strong> adds a hop + failure mode; needs a reliable on-LAN relay peer.</li>
+<li><strong>WOL/IPMI prerequisites:</strong> BIOS/NIC WOL enabled, or out-of-band mgmt present — a per-host setup gate.</li>
+<li><strong>SUBSTRATE-V2 + DS-8 are unbuilt</strong> — Phase 0 is real, blocking work (this is the chosen sequence).</li>
+<li><strong>Mesh-birth secret boundary</strong> (Q85 "mesh store" vs Q86 "templates in repo") reconciled to:<br>
+  store = source of truth, repo = templates + age-encrypted only. Confirm before building genesis.</li>
+<li><strong>Color-dot status</strong> vs §4 — implemented through <code>mde-theme</code> tokens + glyph/label, not raw color.</li>
+</ul>
+<h2 id="14-out-of-scope">14. Out of scope</h2>
+<p>Only <strong>billing/cost management</strong> is excluded. Everything else technical (incl. non-XCP hypervisors and<br>
+clouds beyond DO) is <em>eventually</em> in scope but not part of this epic's first delivery.</p>
+<h2 id="appendix-the-100-locks">Appendix — the 100 locks</h2>
+<p>The full survey (Q1–Q100) is captured section-by-section above; the load-bearing reversals from<br>
+newest-wins reconciliation are: XO→XAPI (Q74/Q77 over Q7/Q10/Q11), live-XAPI metrics (over Q38 "XO"),<br>
+RBAC two-role (Q48 over Q42), auto-promote×prod-arm (Q43+Q50), mesh-store genesis (Q85 over Q86),<br>
+token-sourced color dots (Q66 within §4), and big-bang-with-foundations-first (Q93+Q94).</p>

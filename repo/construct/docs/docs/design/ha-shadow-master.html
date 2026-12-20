@@ -1,0 +1,136 @@
+<h1 id="ha-qnm-shared-shadow-master-2-lighthouse-minimum">HA — QNM-Shared shadow master + 2-lighthouse minimum</h1>
+<blockquote>
+<p><strong>SUPERSEDED — LizardFS is REMOVED (SUBSTRATE-6).</strong> This epic addressed the<br>
+single-LizardFS-master SPOF with a shadow-master + fenced failover. That whole<br>
+mechanism (mfsmaster/metalogger/floating-VIP/promote-shadow) went away with<br>
+LizardFS: coordination now runs on <strong>etcd</strong> (quorum leader election across all<br>
+server+lighthouse nodes), and files sync over <strong>Syncthing</strong> with no master at<br>
+all. The 2-lighthouse minimum survives as the etcd-quorum / relay-redundancy<br>
+rationale. Read the LizardFS master/shadow design below as the historical record<br>
+of the problem etcd now solves, not a live plane.</p>
+</blockquote>
+<p>Design survey locked 2026-06-17 (10-question <code>/plan</code>), prompted by the QNM-Shared<br>
+outage where the single LizardFS master (a 947 MB droplet) died and wedged the<br>
+whole mesh. The QNM-Shared master is a <strong>SPOF</strong>; this epic adds a live <strong>shadow<br>
+master</strong> with <strong>automatic, fenced failover</strong> over a <strong>floating overlay VIP</strong>, and<br>
+makes <strong>2 lighthouses a minimum</strong> for a healthy mesh.</p>
+<h2 id="locks-10">Locks (10)</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Q1</td>
+<td>Topology</td>
+<td><strong>Keep <code>45.55.33.179</code> (10.42.0.1) master; <code>159.65.183.51</code> (10.42.0.2) shadow</strong> — no migration</td>
+</tr>
+<tr>
+<td>Q2</td>
+<td>Mechanism</td>
+<td><strong>Shadow master (<code>PERSONALITY=shadow</code>, live replication, promotable) + metalogger</strong></td>
+</tr>
+<tr>
+<td>Q3</td>
+<td>Failover</td>
+<td><strong>Automatic with fencing</strong></td>
+</tr>
+<tr>
+<td>Q4</td>
+<td>Client addressing</td>
+<td><strong>Floating overlay VIP</strong> — clients mount the VIP; failover moves it → no remount</td>
+</tr>
+<tr>
+<td>Q5</td>
+<td>Failback</td>
+<td><strong>Stay</strong> — recovered master rejoins as the new shadow (no flapping)</td>
+</tr>
+<tr>
+<td>Q6</td>
+<td>Fence</td>
+<td><strong>QNM leader-lease</strong> — only the mackesd leader-lease holder may promote/claim the VIP (a partitioned shadow can't self-promote)</td>
+</tr>
+<tr>
+<td>Q7</td>
+<td>2-LH minimum</td>
+<td><strong>Warn at founding + a <code>degraded: no HA</code> health flag</strong> until a 2nd lighthouse exists (non-blocking, visible)</td>
+</tr>
+<tr>
+<td>Q8</td>
+<td>Shadow storage</td>
+<td><strong>Yes — shadow also runs a chunkserver</strong> (keeps a data replica)</td>
+</tr>
+<tr>
+<td>Q9</td>
+<td>Metadata sync</td>
+<td><strong>Live shadow replication</strong> (RPO ≈ moment of failure)</td>
+</tr>
+<tr>
+<td>Q10</td>
+<td>Surface</td>
+<td><strong>mackesd <code>ha</code> worker + Workbench Mesh Storage panel + failover bus alert</strong></td>
+</tr>
+</tbody>
+</table>
+<h2 id="architecture">Architecture</h2>
+<pre><code>   clients mount  -H &lt;VIP 10.42.0.100&gt;  (floating overlay VIP)
+                         │
+          ┌──────────────┴───────────────┐
+   45.55.33.179 / 10.42.0.1        159.65.183.51 / 10.42.0.2
+   PERSONALITY=master  ◄──live metadata stream──  PERSONALITY=shadow
+   holds the VIP                                  + metalogger (live backup)
+   + chunkserver                                  + chunkserver
+                         │
+          mackesd `ha` worker on BOTH lighthouses:
+            • watches master liveness (VIP reachable + mfsmaster alive)
+            • FENCE = QNM-Shared leader-lease — only the lease holder promotes
+            • on master-down: lease-holding shadow → promote (shadow→master)
+              + claim the VIP  (no auto-failback; old master returns as shadow)
+            • publishes HA state + fires a failover alert
+</code></pre>
+<ul>
+<li><strong>Single-master invariant:</strong> the floating VIP + the QNM leader-lease together<br>
+  guarantee one master. A shadow that loses the overlay/lease (partition) cannot<br>
+  claim the VIP and will not promote → no split-brain on a 2-node setup.</li>
+<li><strong>Transparent failover:</strong> clients mount the VIP (not a node IP), so when the VIP<br>
+  moves to the promoted shadow the existing FUSE mount keeps working (LizardFS<br>
+  reconnects to the same address).</li>
+<li><strong>2-lighthouse minimum:</strong> founding a mesh warns if only 1 lighthouse exists, and<br>
+  mesh health reports <code>degraded: no HA</code> until a 2nd is enrolled — so a single-LH<br>
+  mesh is allowed but loudly flagged as non-resilient.</li>
+</ul>
+<h2 id="tasks-ha-1ha-6-see-worklist">Tasks → HA-1..HA-6 (see WORKLIST)</h2>
+<h2 id="acceptance-runtime-observable">Acceptance (runtime-observable)</h2>
+<ul>
+<li>Kill mfsmaster (or power off the master): within the failover window the shadow<br>
+  (holding the leader-lease) promotes to master + claims the VIP; clients keep<br>
+  their mounts and QNM-Shared stays readable mesh-wide; a failover alert appears.</li>
+<li>A partitioned shadow that cannot reach the leader-lease does NOT promote (no<br>
+  split-brain).</li>
+<li>Bring the old master back: it rejoins as the shadow (no auto-failback, no flap).</li>
+<li>Founding with 1 lighthouse → <code>degraded: no HA</code>; enrolling a 2nd clears it.</li>
+<li>Mesh Storage panel shows master/shadow roles + replication state + last failover.</li>
+<li>Both lighthouse <code>/tmp</code> tmpfs sized down so a heavy transient can't OOM the<br>
+  master (HA-6, pairs with the netdata RAM gate).</li>
+</ul>
+<h2 id="risks">Risks</h2>
+<ul>
+<li><strong>Split-brain</strong> if both the VIP and the lease fence fail — mitigated by requiring<br>
+  BOTH (VIP exclusivity + lease) to promote.</li>
+<li><strong>Master fragility</strong> (947 MB) — HA reduces blast radius, but pair with the tmpfs<br>
+  shrink + the netdata RAM gate so the master isn't tipped in the first place.</li>
+<li><strong>VIP on the overlay</strong> — must be a free 10.42.0.x not assigned to any node;<br>
+  arping/GARP semantics over Nebula (point-to-point) — validate VIP reachability<br>
+  after a move.</li>
+</ul>
+<h2 id="out-of-scope-v1">Out of scope (v1)</h2>
+<ul>
+<li>3+ master quorum / Raft (2-LH + lease-fence is the target).</li>
+<li>Auto-failback (Q5 = stay).</li>
+<li>Historical metadata snapshots (Q9 = live-only; a metalogger backup exists but<br>
+  point-in-time restore is a later add).</li>
+</ul>

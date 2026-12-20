@@ -1,0 +1,43 @@
+<h1 id="adr-0009-native-alsa-sequencer-control-surface-backend">ADR-0009: Native ALSA Sequencer control-surface backend</h1>
+<ul>
+<li>Status: proposed for W083</li>
+<li>Date: 2026-08-31</li>
+</ul>
+<h2 id="decision">Decision</h2>
+<p>On Linux, MACKES will use one daemon-owned native ALSA Sequencer client with named application<br>
+input/output ports. Hardware and bridge ports are selected by stable ALSA client/port identity plus<br>
+validated device metadata, then connected with explicit sequencer subscriptions. The daemon reads<br>
+events nonblockingly from its owned queue and dispatches decoded domain events through the existing<br>
+routing boundary.</p>
+<p><code>midir</code> callback input is not the authoritative production control-surface path. PipeWire and JACK<br>
+remain optional system patch bays; the daemon does not require either service or shell utilities.</p>
+<h2 id="rationale">Rationale</h2>
+<p>The ALSA Sequencer API is designed for arbitrary application-to-device port subscriptions, dynamic<br>
+routing, scheduling, and client/port lifecycle changes. This matches a resident control-surface<br>
+daemon better than repeatedly opening ports by display name and depending on a callback-owned queue.</p>
+<h2 id="contract">Contract</h2>
+<ul>
+<li>The backend exposes stable endpoint identity, ALSA source address, direction, display metadata,<br>
+  connection state, and lifecycle reason as typed values.</li>
+<li>Discovery is descriptive only. Subscription is explicit, idempotent, direction-checked, and<br>
+  fail-closed for duplicates or ambiguity.</li>
+<li>Reads are bounded and nonblocking. Reader code decodes into existing validated MIDI 1.0 domain<br>
+  messages; it never performs routing, mapping mutation, or hardware writes.</li>
+<li>ALSA client/port numbers are volatile runtime addresses and are never persisted as identity.</li>
+<li>Client/port announcements drive reconciliation. A disconnect preserves mappings and marks the<br>
+  endpoint unavailable; reconnect revalidates identity before restoring subscriptions or LEDs.</li>
+<li>Queue overflow, malformed events, unsupported event types, and permission failures become visible<br>
+  counters/health errors and never silently route data.</li>
+<li>The service remains least privilege (<code>mackes</code> plus required audio/sequencer access); running as<br>
+  root or changing the control socket to world-writable is not an acceptable workaround.</li>
+</ul>
+<h2 id="compatibility-and-rollback">Compatibility and rollback</h2>
+<p>The existing backend-neutral adapter and domain event contracts remain available while W084–W087<br>
+land behind a mutually exclusive feature gate. No configuration, mapping, profile, or SysEx schema<br>
+may be removed until W088 confirms migration and rollback evidence. Non-Linux builds retain their<br>
+existing feature-disabled behavior.</p>
+<h2 id="verification">Verification</h2>
+<p>W084–W086 must prove the contract with fake inventories, event fixtures, and announcement streams.<br>
+W087 must prove parity through daemon/TUI tests. W088 must verify the Launch Control XL Mk2 Device<br>
+packet, controls, arrows, reconnect, duplicate-name rejection, and simultaneous <code>aseqdump</code> observation<br>
+on the Fedora host.</p>

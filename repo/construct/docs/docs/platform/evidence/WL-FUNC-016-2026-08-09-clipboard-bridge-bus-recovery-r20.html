@@ -1,0 +1,53 @@
+<h1 id="wl-func-016-wl-arch-009-clipboard-bus-recovery-r20">WL-FUNC-016 / WL-ARCH-009 — clipboard Bus recovery (r20)</h1>
+<p>Date: 2026-08-09</p>
+<p>Base commit: <code>981d2ddef7a3f248c83f74628f453e073e0019c0</code></p>
+<p>Production source: <code>crates/mesh/mackesd/src/workers/clipboard_bridge.rs</code></p>
+<p>Source SHA-256: <code>f19960779ac90bda30209f9b4b80d608feeb43f9fee8288f5131d0893c1f467e</code></p>
+<h2 id="correction">Correction</h2>
+<p><code>ClipboardBridgeWorker</code> no longer exits permanently when the Bus spool cannot<br>
+open during startup. An explicit root remains authoritative; otherwise the<br>
+shared mde-bus resolver is used, with <code>mde_bus::SYSTEM_BUS_ROOT</code> as the daemon<br>
+fallback when no user root resolves. Startup open/prime failures retry at the<br>
+configured cadence clamped to 10 ms–2 s, and shutdown interrupts every retry<br>
+wait.</p>
+<p>Cursor priming now returns an explicit failure instead of conflating an<br>
+unavailable Bus with an empty action history. The worker enters its live loop<br>
+only after a successful prime, preserving the existing rule that restart<br>
+backlog is transient and must not be re-applied. Live open/list failures likewise<br>
+retain the prior cursor and pending effects; a queued signed action is consumed<br>
+once after recovery. The exact-body authorizer, durable single-use replay<br>
+ledger, pending-before-new provider ordering, and echo/write guards are<br>
+unchanged. <code>OsClipboardAccess</code> also uses the system fallback and reports an open<br>
+failure as an error rather than reporting an absent root as an empty clipboard.</p>
+<h2 id="focused-farm-proof">Focused farm proof</h2>
+<p>Host: machine 194 (<code>172.20.0.170</code>)</p>
+<p>Slot: <code>clipboard-bridge-bus-r20</code></p>
+<p>Each command used:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.170 MCNF_BUILD_SLOT=clipboard-bridge-bus-r20 \
+install-helpers/xcp-build.sh cargo test -p mackesd --features async-services \
+--lib workers::clipboard_bridge::tests::&lt;TEST&gt; -- --exact --nocapture
+</code></pre>
+<p>Exact tests and results:</p>
+<ul>
+<li><code>clipboard_bus_root_preserves_resolved_root_and_has_system_fallback</code> —<br>
+<code>1 passed; 0 failed; 4,427 filtered out</code>.</li>
+<li><code>startup_bus_failure_recovers_forward_without_restart_and_stops_promptly</code> —<br>
+<code>1 passed; 0 failed; 4,427 filtered out</code>.</li>
+<li><code>transient_bus_read_failure_retains_cursor_and_queued_action</code> —<br>
+<code>1 passed; 0 failed; 4,427 filtered out</code>.</li>
+<li><code>run_loop_primes_past_the_backlog_and_exits_on_shutdown</code> —<br>
+<code>1 passed; 0 failed; 4,427 filtered out</code>.</li>
+<li><code>replayed_clipboard_capability_has_only_one_write_effect</code> —<br>
+<code>1 passed; 0 failed; 4,427 filtered out</code>.</li>
+</ul>
+<p>The third and subsequent checks used the already-synced slot directly after<br>
+unrelated in-progress <code>collab.rs</code> changes made the full dirty tree fail to<br>
+compile on three <code>&amp;str</code> dereferences. Only the disposable remote slot received<br>
+the compiler-suggested three-line substitution; the local unrelated file was<br>
+not edited by this correction. The clipboard source in the slot matched the<br>
+recorded SHA-256.</p>
+<pre><code class="language-text">rustfmt --edition 2021 --check \
+  crates/mesh/mackesd/src/workers/clipboard_bridge.rs
+</code></pre>
+<p>Result: passed on machine 194. Local scoped <code>git diff --check</code> also passed.<br>
+No broad suite, package build, installed-seat proof, or unrelated test was run.</p>

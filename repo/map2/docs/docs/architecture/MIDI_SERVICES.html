@@ -1,0 +1,597 @@
+<h1 id="midi-services-first-class-platform-service-offering">MIDI Services — first-class platform service offering</h1>
+<p><strong>Status</strong>: Design locked 2026-05-01. Phase 1 absorbs in-flight T2459-H work; Phases 2–4 are new.<br>
+<strong>Epic</strong>: T2482 (this is the canonical reference; <code>docs/PROJECT_WORKLIST.md</code> carries the subtask plan + status).<br>
+<strong>Subsumes</strong>: T2459 (Controller / Mapping / Device-Pack Subsystem — closed <code>[✓] Done</code> 2026-04-27), T2459-H (MIDI Backend Unification — <code>[&gt;] In Progress</code> since 2026-04-27).<br>
+<strong>Authorization mode</strong>: Phases 1–2 autonomous; Phases 3–4 per-bundle gated.<br>
+<strong>Lineage memory</strong>: <code>project_t2459_controller_layer.md</code>, <code>project_t2459h_midi_unification.md</code>, <code>project_first_class_services.md</code>.</p>
+<hr>
+<h2 id="1-the-four-services-framing">1. The four-services framing</h2>
+<p>MAP2 is <strong>four first-class platform service offerings</strong> on equal architectural footing:</p>
+<table>
+<thead>
+<tr>
+<th>Service</th>
+<th>Status as of 2026-05-01</th>
+<th>Canonical surface</th>
+<th>Canonical authority</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>MIDI Services</strong></td>
+<td>Unifying now (this doc)</td>
+<td><code>/midi</code> (this epic)</td>
+<td><code>MidiBinding</code> table (this epic)</td>
+</tr>
+<tr>
+<td><strong>AVB Services</strong></td>
+<td>Partially consolidated; epic queued</td>
+<td>TBD (likely <code>/avb</code>)</td>
+<td><code>MidiBinding</code>-equivalent for AVB streams</td>
+</tr>
+<tr>
+<td><strong>Sampler Services</strong></td>
+<td>Spread across Brain library + asset scanners; epic queued</td>
+<td>TBD (likely <code>/sampler</code>)</td>
+<td>Asset/instrument authority</td>
+</tr>
+<tr>
+<td><strong>Audio Effects Services</strong></td>
+<td>Partially unified via Snapshot Editor; epic queued</td>
+<td>TBD (likely <code>/effects</code>)</td>
+<td>Already lives in State Authority graph; needs canonical surface</td>
+</tr>
+</tbody>
+</table>
+<p><strong>MIDI Services is the template.</strong> The pattern that lands here — single canonical authority + single canonical surface + full legacy migration + provenance + reusable architectural primitives — becomes the pattern for AVB / Sampler / Audio Effects unification epics. Phase 4 of this epic explicitly extracts the template into <code>docs/architecture/FIRST_CLASS_SERVICES.md</code> so the next three epics can lift verbatim.</p>
+<p>For "first class" requirements in detail, see <code>~/.claude/projects/-home-mm-map2-audio/memory/project_first_class_services.md</code>. Short version: single store, single surface, full migration, no parallel paths, documented and traceable, anti-pattern explicitly forbidden ("we have a MIDI Hub <em>and</em> a MIDI Console <em>and</em> a MIDI Authority" — pick one).</p>
+<hr>
+<h2 id="2-the-midi-services-scope">2. The MIDI Services scope</h2>
+<h3 id="21-what-gets-unified">2.1 What gets unified</h3>
+<p>39 items identified during the 2026-05-01 inventory. Disposition:</p>
+<p><strong>Group 1 — MIDI Hub sub-pages (7 surfaces, all absorbed into the canonical <code>/midi</code> surface)</strong>:<br>
+1. MIDI Hub Connections (<code>/midi-hub/connections</code>) → MIDI Services Connections region<br>
+2. MIDI Hub Presets (<code>/midi-hub/presets</code>) → MIDI Services Presets region<br>
+3. MIDI Hub Transport (<code>/midi-hub/transport</code>) → MIDI Services Transport region<br>
+4. MIDI Hub Events (<code>/midi-hub/events</code>) → MIDI Services Events region<br>
+5. MIDI Hub Processing (<code>/midi-hub/processing</code>) → MIDI Services Processing region<br>
+6. MIDI Hub Network (<code>/midi-hub/network</code>) → MIDI Services Network region (RTP-MIDI, MIDI 2.0/UMP, Tesira TTP, GPIO, string interface)<br>
+7. MIDI Hub Lab (<code>/midi-hub/lab</code>) → MIDI Services Lab region</p>
+<p><strong>Group 2 — Standalone MIDI surfaces (3, all absorbed)</strong>:<br>
+8. MIDI Assignments walkthrough (<code>/midi/assignments</code>) → MIDI Services Assignments region<br>
+9. Legacy v1 MIDI Assignments drawer (mounted as fallback inside #8) → deleted<br>
+10. Expression pedal page (<code>/expression</code>) → MIDI Services Expression region</p>
+<p><strong>Group 3 — Per-device MIDI editors (8 control surfaces — MIDI editing absorbed; DSP/visual concerns survive)</strong>:<br>
+11. Maschine MK1 (<code>/maschine</code>) → MIDI map editor → Services; daemon status + LCD/LED preview embed as widgets<br>
+12. Maschine MIDI map (<code>/maschine/midi-map</code>) → fully absorbed<br>
+13. Mackie MCU Pro (<code>/mcu</code>) → fader/scribble/transport map → Services; scribble preview embed<br>
+14. Novation Launch Control (<code>/launch-control</code>) → template + LED assignment → Services; LED preview embed<br>
+15. MeloAudio MIDI Commander (<code>/midi-commander</code>) → button/expression assignment → Services<br>
+16. Lexicon MPX-1 (<code>/mpx1/midi-map</code> only — Panel/Editor/Library/Perform/Diag/Flow/Matrix are DSP, stay)<br>
+17. Rocktron IntelFX (same as MPX-1: MIDI map → Services; DSP sub-views stay)<br>
+18. Ableton Push (<code>/labs/push-surface</code>) → hotspot MIDI assignment → Services; visual Push render embeds<br>
+19. Voodoo Lab Ground Control Pro (<code>/ground-control-pro</code>) → SysEx mapping editor → Services; SysEx workflow stays as a specialized tool inside Services<br>
+20. Biamp Tesira (<code>/tesira</code>) → TTP↔MIDI bridge mapping → Services; AVB/EQ/mixer panels are not MIDI, stay</p>
+<p><strong>Group 4 — Snapshot Editor inline MIDI editors (3 surfaces — STAY in place; backend rewires through canonical authority)</strong>:<br>
+21. Snapshot A/B switch MIDI card → inline editor preserved; reads/writes through <code>MidiBinding</code> authority<br>
+22. Snapshot expression mappings card → inline editor preserved; reads/writes through <code>MidiBinding</code> authority<br>
+23. Snapshot block MIDI panel (per-plugin / per-effect) → inline editor preserved; reads/writes through <code>MidiBinding</code> authority</p>
+<p>The rationale for Group 4 is explicit: per-effect MIDI mapping is fundamentally a <strong>snapshot-editing concern</strong> (it lives inside the chain you're authoring), not a MIDI-operations concern. Asking the operator to leave the Snapshot Editor to bind a CC to a plugin parameter would be a worse workflow. The single-source-of-truth requirement is met at the <strong>backend authority layer</strong>, not the surface layer — every binding lives in the canonical store regardless of which surface authored it.</p>
+<p><strong>Group 5 — Brain MIDI surfaces (Brain stays, becomes a consumer)</strong>:<br>
+24. Brain Setup task (T2480 — <code>/brain?section=setup</code>) → onboarding scaffold stays under Brain; device detection, naming, registry binding writes already use the canonical authority (T2480-5 <code>bindings</code> field is the seed of the new <code>MidiBinding</code> table)<br>
+25. Brain Inputs section (<code>/brain?section=inputs</code>) → presents a <em>view</em> of MIDI input bindings; editing routes through <code>/midi</code></p>
+<p><strong>Group 6 — Cross-cutting utilities (consolidated)</strong>:<br>
+26. MIDI Learn shared button (<code>MidiLearnButton.tsx</code>) → consolidated as the canonical Learn primitive owned by MIDI Services<br>
+27. MIDI clock surfaces (multiple) → all clock authority + UI flows through Transport region<br>
+28. RTP-MIDI cluster surfaces → consolidated in Network region<br>
+29. MIDI 2.0 / UMP translation → consolidated in Network region<br>
+30. Tesira TTP↔MIDI bridge → consolidated in Network region<br>
+31. Virtual GPIO (12in/12out) → consolidated in Network region<br>
+32. String-command interface → consolidated in Network region</p>
+<p><strong>Group 7 — Backend authority (one source of truth)</strong>:<br>
+33. MIDI Hub registry (<code>app/services/midi_hub/device_registry.py</code>) → the <code>MidiDeviceState</code> + <code>MidiDeviceBinding</code> data model evolves into the canonical authority. The registry's <code>bindings</code> field added in T2480-5 is the seed.<br>
+34. MIDI Hub router (<code>app/services/midi_hub/router.py</code>) → folded into the controller-host's MappingEngine per T2459-H H5<br>
+35. T2480-5 <code>bindings</code> field → promoted to <strong>the</strong> binding model. Every consumer writes through it. Schema expanded to cover all consumer types.<br>
+36. Snapshot-side MIDI map (<code>controls.midi_map</code> in <code>unified_snapshots.py</code>) → migrated into <code>MidiBinding</code>, snapshot endpoints become projection adapters<br>
+37. Per-device MIDI mapping APIs (Maschine, MCU, Launch Control, MIDI Commander, MPX-1, IntelFX, Push, Ground Control Pro) → each becomes a device-pack-specific projection over the canonical store; routes survive for back-compat as projection helpers<br>
+38. Tesira TTP service → bridge bindings flow through canonical store<br>
+39. Virtual GPIO + string interface → bindings flow through canonical store</p>
+<h3 id="22-what-survives-standalone-and-why">2.2 What survives standalone (and why)</h3>
+<ul>
+<li><strong>MPX-1 / IntelFX DSP editors</strong> (Panel, Editor, Library, Perform, Diag, Flow, Matrix sub-views) — these are <em>audio DSP</em> tools, not MIDI tools. The MIDI Map view collapses; the rest stays.</li>
+<li><strong>Tesira AVB / DSP / EQ / mixer / preset panels</strong> — not MIDI surfaces. They will be touched by the future AVB Services epic, not this one.</li>
+<li><strong>Maschine LCD simulation, MK1 LED choreography, MCU scribble strip, Push visual render, Ground Control Pro SysEx workflow</strong> — device-specific operator displays. They become embedded widgets inside MIDI Services OR survive as device-pack-specific tools cross-linked from MIDI Services. They don't host their own MIDI editing UI — that authority is gone.</li>
+<li><strong>Brain Setup task scaffold</strong> — onboarding journey, not a MIDI editor. Survives as a consumer of MIDI Services.</li>
+</ul>
+<hr>
+<h2 id="3-architecture">3. Architecture</h2>
+<h3 id="31-the-midibinding-table-canonical-authority">3.1 The <code>MidiBinding</code> table (canonical authority)</h3>
+<p>Single store. Every MIDI binding on the platform lives here regardless of who authored it.</p>
+<p><strong>Conceptual schema</strong> (final shape locks in Phase 2; this is the design intent):</p>
+<pre><code>MidiBinding
+├── binding_id              UUID, primary key
+├── consumer_type           &quot;snapshot&quot; | &quot;brain_slot&quot; | &quot;plugin_param&quot; |
+│                           &quot;performance_preset&quot; | &quot;device_pack&quot; |
+│                           &quot;transport&quot; | &quot;tesira_ttp&quot; | &quot;gpio&quot; | &quot;macro&quot;
+├── consumer_id             scoped per consumer_type (snapshot_id, slot_id, etc.)
+├── consumer_label          human-readable for the binding row
+├── source_type             &quot;midi_cc&quot; | &quot;midi_note&quot; | &quot;midi_pc&quot; | &quot;midi_nrpn&quot; |
+│                           &quot;midi_sysex&quot; | &quot;midi_clock&quot; | &quot;midi_aftertouch&quot; |
+│                           &quot;midi_pitchbend&quot; | &quot;midi_channel_pressure&quot; |
+│                           &quot;ttp_subscription&quot; | &quot;gpio_input&quot; | &quot;string_command&quot;
+├── source_descriptor       JSONB — channel + cc/note/etc., curve, range, etc.
+├── target_type             &quot;engine_param&quot; | &quot;engine_command&quot; | &quot;snapshot_action&quot; |
+│                           &quot;brain_slot&quot; | &quot;device_command&quot; | &quot;macro&quot; | &quot;gpio_output&quot;
+├── target_descriptor       JSONB — engine target URI, plugin URI + param index, etc.
+├── device_id               FK → MidiDeviceState.device_id (nullable for &quot;any device&quot;)
+├── scope                   &quot;global&quot; | &quot;snapshot&quot; | &quot;node&quot; | &quot;cluster&quot;
+├── scope_id                snapshot_id when scope=snapshot, node_id when scope=node
+├── enabled                 bool
+├── created_at, created_by  ISO-8601 + author identifier (operator | wizard | etc.)
+├── modified_at, modified_by
+├── source                  free-form provenance (&quot;brain-setup-task&quot;, &quot;manual&quot;,
+│                           &quot;snapshot-editor&quot;, &quot;midi-assignments-walkthrough&quot;, etc.)
+└── metadata                JSONB — pack-specific fields, opt-in flags, etc.
+</code></pre>
+<p><strong>Indexes</strong>:<br>
+- <code>(consumer_type, consumer_id)</code> — point lookup from any consumer<br>
+- <code>(device_id, enabled)</code> — "what's bound to this device?"<br>
+- <code>(scope, scope_id)</code> — "what bindings apply in this snapshot/node?"<br>
+- Partial index on <code>enabled = true</code> — cheap "what's currently active?"</p>
+<p><strong>Storage layer</strong>: SQLite (current platform DB). Migrations live in <code>app/database.py</code> migrations dir.</p>
+<h3 id="32-consumer-projections">3.2 Consumer projections</h3>
+<p>Every consumer that reads MIDI bindings reads through the canonical authority via a typed projection helper, never by querying the table directly.</p>
+<pre><code>app/services/midi/
+├── authority.py           # MidiBindingAuthority — the only writer to the table
+├── projections/
+│   ├── snapshot.py        # snapshot.midi_map view — back-compat shape
+│   ├── brain.py           # brain slot bindings + inputs view
+│   ├── plugin_param.py    # per-plugin-param bindings
+│   ├── device_pack.py     # device-pack default bindings (per profile)
+│   ├── transport.py       # MIDI clock + transport bindings
+│   ├── tesira_ttp.py      # TTP bridge mappings
+│   └── gpio.py            # virtual GPIO bindings
+├── learn.py               # canonical learn flow (used by all surfaces)
+├── routes.py              # consolidated /api/midi/* endpoints
+└── migrations/
+    └── 2026_05_&lt;id&gt;_unify_midi_bindings.py
+</code></pre>
+<p>Per-device legacy APIs (e.g. <code>POST /api/maschine/midi-map</code>, <code>POST /api/mcu/projection</code>) remain as <strong>projection adapters</strong> that translate device-specific request shapes into authority writes. They do not maintain their own storage. Phase 2 deletes the storage; Phase 3 considers whether to also delete the per-device routes once the canonical surface is the documented entry point.</p>
+<h3 id="33-surface-midi">3.3 Surface (<code>/midi</code>)</h3>
+<p>Single top-level route. Carbon-disciplined. Region-based IA, NOT a tab strip — the regions are organized by <strong>operator intent</strong>, not by legacy page name:</p>
+<pre><code>/midi
+├── Overview (default landing)
+│   ├── At-a-glance: connected devices, active bindings, learn state, clock
+│   ├── Recent activity feed
+│   └── Health summary (cluster MIDI peers, TTP, RTP-MIDI)
+├── Devices region                   ← Connections + per-device MIDI maps
+│   ├── Device list (all detected, including registry projections)
+│   ├── Per-device editor pane (selected): bindings, learn, projections
+│   └── Embedded preview widgets (LCD, LED, scribble, hotspot)
+├── Bindings region                  ← Assignments walkthrough + global view
+│   ├── Filterable global binding list (by consumer, by device, by source type)
+│   ├── Authoring workflow: walkthrough OR direct edit OR learn
+│   └── Bulk operations (export, import, validate)
+├── Routing region                   ← MIDI Hub Connections + Network sub
+│   ├── Source ↔ destination matrix
+│   ├── Patchbay graph view
+│   └── Cluster MIDI peers + RTP-MIDI sessions
+├── Transport region                 ← Clock + transport
+│   ├── Clock master/slave config
+│   ├── BPM, MTC, MMC, song position
+│   └── Transport-bound bindings (start/stop/locate)
+├── Network region                   ← MIDI 2.0/UMP, Tesira TTP, GPIO, string
+│   ├── RTP-MIDI cluster
+│   ├── MIDI 2.0/UMP translation
+│   ├── Tesira TTP bridge mapping
+│   ├── Virtual GPIO (12in/12out)
+│   └── String-command interface
+├── Presets region                   ← MIDI Hub Presets + chains
+├── Events region                    ← MIDI Hub Events log + activity feed
+├── Processing region                ← Scripts, macros, scheduler, recorder
+├── Expression region                ← Expression pedal authoring + curves
+└── Lab region                       ← Experimental (was MIDI Hub Lab)
+</code></pre>
+<p><strong>Redirect map</strong> (Phase 3 ships):<br>
+- <code>/midi-hub</code> → <code>/midi</code><br>
+- <code>/midi-hub/connections</code> → <code>/midi/devices</code> (or <code>/midi/routing</code> — depends on intent)<br>
+- <code>/midi-hub/presets</code> → <code>/midi/presets</code><br>
+- <code>/midi-hub/transport</code> → <code>/midi/transport</code><br>
+- <code>/midi-hub/events</code> → <code>/midi/events</code><br>
+- <code>/midi-hub/processing</code> → <code>/midi/processing</code><br>
+- <code>/midi-hub/network</code> → <code>/midi/network</code><br>
+- <code>/midi-hub/lab</code> → <code>/midi/lab</code><br>
+- <code>/midi/assignments</code> (existing) → <code>/midi/bindings</code><br>
+- <code>/expression</code> → <code>/midi/expression</code><br>
+- <code>/maschine/midi-map</code>, <code>/mpx1/midi-map</code>, <code>/intelfx/midi-map</code> → <code>/midi/devices?device=&lt;id&gt;</code><br>
+- <code>/launch-control</code>, <code>/midi-commander</code>, <code>/mcu</code>, <code>/labs/push-surface</code>, <code>/ground-control-pro</code> for the MIDI editing parts → <code>/midi/devices?device=&lt;id&gt;</code> (the DSP/visual parts of these pages survive at their original routes)</p>
+<hr>
+<h2 id="4-phase-plan">4. Phase plan</h2>
+<h3 id="phase-1-backend-unification-autonomous-absorbs-t2459-h">Phase 1 — Backend unification (autonomous; absorbs T2459-H)</h3>
+<p>T2459-H is mid-execution as of 2026-05-01. H3, H4, H5 slices already shipped (dispatcher, SysEx-tag consolidation, route consolidation). Phase 1 carries the remaining work to completion under the MIDI Services umbrella:</p>
+<ul>
+<li><strong>P1.1 (was H1)</strong> — libremidi I/O foundation + SPSC shm event ring (host producer → JUCE consumer, &lt; 100µs p99 latency target)</li>
+<li><strong>P1.2 (was H2)</strong> — Mixxx ControllerEngine integration (QJSEngine inside controller-host, XML loader, hot-reload, B5 fixture golden tests)</li>
+<li><strong>P1.3 (was H6)</strong> — retire <code>juce-engine/Source/Controllers/Midi/Map2MidiController.cpp</code> raw-ALSA path; JUCE engine consumes shm ring exclusively; 30-min soak gate</li>
+<li><strong>P1.4 (was H7)</strong> — cluster MIDI host-to-host protocol; replaces <code>app/routes/midi_cluster_proxy.py</code></li>
+<li><strong>P1.5</strong> — finish device-pack migration of remaining devices not covered in H3/H4 (verify Maschine MK1, MPX-1, IntelFX cutovers complete; add Mackie MCU, Novation Launch Control, Ableton Push, Voodoo Ground Control Pro)</li>
+<li><strong>P1.6</strong> — confirm <code>app/services/midi_hub/</code> deletion is complete per H5; any residual files retired</li>
+<li><strong>P1.7</strong> — update <code>docs/architecture/MIDI_BACKEND.md</code> (was a T2459-H deliverable) to reflect MIDI Services framing + the consolidated controller-host</li>
+</ul>
+<p><strong>Exit criteria</strong>: every MIDI device on the platform routes through the controller-host process; <code>python-rtmidi</code>, <code>Map2MidiController.cpp</code>, <code>app/services/midi_hub/</code>, redundant SysEx parsers all deleted; <code>docs/architecture/MIDI_BACKEND.md</code> documents the unified backend.</p>
+<h3 id="phase-2-canonical-authority-migration-autonomous">Phase 2 — Canonical authority + migration (autonomous)</h3>
+<ul>
+<li><strong>P2.1</strong> — <code>MidiBinding</code> table schema + migration script (the new table; no consumer rewires yet)</li>
+<li><strong>P2.2</strong> — <code>MidiBindingAuthority</code> service (<code>app/services/midi/authority.py</code>) with CRUD + write-validation + provenance</li>
+<li><strong>P2.3</strong> — Snapshot consumer migration: <code>controls.midi_map</code> rows migrated into <code>MidiBinding</code>; <code>unified_snapshots.py</code> rewritten to read/write through the authority via <code>projections/snapshot.py</code>; round-trip test (read snapshot, modify in editor, save, read back, assert bindings identical)</li>
+<li><strong>P2.4</strong> — Brain consumer migration: <code>MidiDeviceState.bindings</code> field becomes a projection over the canonical store (migrate existing bindings, then drop the field's local storage); Brain Setup task wires through the authority</li>
+<li><strong>P2.5</strong> — Per-device consumer migrations: Maschine MK1 mappings, MCU state, Launch Control templates, MIDI Commander assignments, MPX-1 / IntelFX MIDI maps, Push hotspot bindings, Ground Control Pro SysEx field maps (the latter via projection adapter — the field-map structure survives, but the binding-level descriptor is canonical)</li>
+<li><strong>P2.6</strong> — Tesira TTP bridge bindings + virtual GPIO + string interface migrations</li>
+<li><strong>P2.7</strong> — Per-effect MIDI editors in the Snapshot Editor (Group 4): backend rewire only — A/B switch card, Expression mappings card, Block MIDI panel each consume the authority via <code>projections/snapshot.py</code> and <code>projections/plugin_param.py</code>. Inline UI surfaces unchanged.</li>
+<li><strong>P2.8</strong> — Legacy store deletion: every per-consumer storage layer dropped; verify no code path still writes to the old locations</li>
+<li><strong>P2.9</strong> — Migration verification suite: full backup of pre-migration state; replay every UI flow; assert binding counts + content match; assert no orphaned rows</li>
+</ul>
+<p><strong>Exit criteria</strong>: <code>MidiBinding</code> is the only place a binding lives. Every consumer reads/writes through <code>MidiBindingAuthority</code>. Migration suite green. Legacy storage code deleted. Snapshot editor inline MIDI editors function unchanged from operator's perspective.</p>
+<h3 id="phase-3-canonical-surface-per-bundle-gated-done-2026-05-01">Phase 3 — Canonical surface (per-bundle gated) — ✅ <strong>DONE 2026-05-01</strong></h3>
+<p><strong>Phase 3 closed in 5 SHIP loops (10–14) totaling 50 substantive iters.</strong> See <code>docs/architecture/T2482_PHASE3_DONE.md</code> for the overview and <code>docs/PROJECT_WORKLIST.md</code> for per-iter detail in the SHIP-loop closing logs.</p>
+<ul>
+<li>✅ <strong>P3.1</strong> — <code>/midi</code> mount + AppShell entry; "MIDI Hub" → "MIDI Services" rename; <code>/midi-hub/*</code> redirect map. <strong>Loop 10 iters 92–94.</strong></li>
+<li>✅ <strong>P3.2</strong> — Overview region with 5 ClickableTile cards (Devices + Bindings + Routing + Transport + Network). <strong>Loop 10 iters 95–96 + Loop 11 iter 109 + Loop 13 iter 128.</strong></li>
+<li>✅ <strong>P3.3</strong> — Devices region INDEX + read-only detail stub. Per-row binding mutation deferred. <strong>Loop 10 iters 97–99.</strong></li>
+<li>✅ <strong>P3.4</strong> — Bindings region: filter-first list + create/edit/delete + structured per-source-type / per-target-type descriptor editors. <strong>Loop 11 iters 102–106 + Loop 12 iters 112–116.</strong></li>
+<li>✅ <strong>P3.5</strong> — Routing region: source × consumer matrix UI with click-through to filtered Bindings. Cluster peer matrix deferred. <strong>Loop 12 iters 117–118.</strong></li>
+<li>✅ <strong>P3.6</strong> — Transport region dedicated <code>/midi/transport</code> sibling page. <strong>Loop 14 iter 132.</strong></li>
+<li>✅ <strong>P3.7</strong> — Network region. <strong>Loop 13 iter 122.</strong></li>
+<li>✅ <strong>P3.8</strong> — Presets / Events / Processing / Lab regions (sibling pages). Expression panel pre-existing absence. <strong>Loop 13 iters 123–126.</strong></li>
+<li>✅ <strong>P3.9</strong> — Per-device legacy reframing: 8 of 8 first-party editor pages carry <code>MidiServicesCrossLinkBanner</code> pointing to <code>/midi/devices/{profileKey}</code>. Per-device DSP editors untouched. <strong>Loop 14 iters 134–137.</strong></li>
+<li>✅ <strong>P3.10</strong> — Brain Setup + Brain Inputs reframed via the same banner with bespoke "Brain inputs are MIDI Services consumers" copy + link to <code>/midi/bindings?consumer_type=brain_slot</code>. <strong>Loop 14 iter 138.</strong></li>
+</ul>
+<p><strong>Exit criteria — all satisfied</strong>:<br>
+- ✅ Every operator-visible MIDI surface lives at or beneath <code>/midi</code>, OR carries a cross-link banner pointing back to MidiServices if it pre-existed Phase 3.<br>
+- ✅ Old routes redirect cleanly via React Router <code>&lt;Navigate&gt;</code> (verified loop 10 iter 93).<br>
+- ✅ No UI regressions in snapshot-editor inline MIDI editors (snapshot path was Phase 2 work; untouched in Phase 3).<br>
+- ✅ Per-device DSP editors untouched (1-line banner additions only — confirmed loop 14 iter 137).<br>
+- ◯ Visual-regression baselines: not run as part of T2482; defer to standing visual-regression cadence.</p>
+<p><strong>Test coverage</strong>: 64 midi-services jest tests across 7 suites. All green.</p>
+<p><strong>Acknowledged limitations</strong> carried over from per-loop closing logs are catalogued in <code>T2482_PHASE3_DONE.md</code> "What was NOT done" — separate follow-up bundles, not blockers for the epic close.</p>
+<h3 id="phase-4-first-class-services-template-extraction-per-bundle-gated">Phase 4 — First-class-services template extraction (per-bundle gated)</h3>
+<ul>
+<li><strong>P4.1</strong> — <code>docs/architecture/FIRST_CLASS_SERVICES.md</code> — the canonical reference for what "first class" means on this platform. Architecture pattern (authority + surface + migration + provenance), naming convention, mount-point convention, redirect convention, deletion discipline, anti-patterns. Lifts from this doc + <code>project_first_class_services.md</code> memory.</li>
+<li><strong>P4.2</strong> — Worklist epics opened (status <code>[ ] Todo</code>) for the next three:</li>
+<li><strong>AVB Services</strong> — unify AvbRouting workspace + la_avdecc bindings + Tesira AVB panels + AVDECC discovery into <code>/avb</code>. Subsumes any in-flight AVB work the same way Phase 1 of this epic absorbed T2459-H.</li>
+<li><strong>Sampler Services</strong> — unify Brain library scanner + asset loaders + SoundFont/SFZ/sample bindings + Synthforge into <code>/sampler</code>.</li>
+<li><strong>Audio Effects Services</strong> — formalize the State Authority graph as the canonical Audio Effects authority + name the canonical surface (likely <code>/effects</code> or similar); retire any parallel effect-state stores.</li>
+<li><strong>P4.3</strong> — Cross-service backplane note in <code>docs/architecture/FIRST_CLASS_SERVICES.md</code>: how the four services interact (e.g., a Sampler asset loaded into a Brain slot is a <em>consumer relationship</em> — Sampler is the authority, Brain is the consumer; same pattern as Snapshot ↔ MIDI bindings).</li>
+</ul>
+<p><strong>Exit criteria</strong>: <code>FIRST_CLASS_SERVICES.md</code> is the durable architectural reference. Three follow-up epics exist with concrete scope, status, and locked decisions. The pattern is reusable, not just a MIDI Services artifact.</p>
+<hr>
+<h2 id="5-migration-strategy">5. Migration strategy</h2>
+<h3 id="51-snapshot-bindings-phase-2s-largest-migration">5.1 Snapshot bindings (Phase 2's largest migration)</h3>
+<p><code>unified_snapshots.py</code> stores MIDI bindings inline in the snapshot's JSON document under <code>controls.midi_map</code>. Every snapshot in the SQLite snapshot table needs its midi_map extracted into <code>MidiBinding</code> rows.</p>
+<p>Algorithm:<br>
+1. Snapshot schema version bump (v <code>2026.05</code>).<br>
+2. Migration script enumerates every snapshot, walks <code>controls.midi_map</code>, inserts <code>MidiBinding</code> rows with <code>consumer_type="snapshot"</code>, <code>consumer_id=str(snapshot_id)</code>, <code>scope="snapshot"</code>, <code>scope_id=str(snapshot_id)</code>, <code>source="legacy-migration"</code>, <code>created_by="phase2-migration"</code>, preserving <code>created_at</code>/<code>modified_at</code> from the snapshot's own timestamps.<br>
+3. Snapshot read path: <code>controls.midi_map</code> is now derived at read-time from <code>MidiBinding</code> via <code>projections/snapshot.py</code>. The snapshot JSON document drops the field on next save.<br>
+4. Snapshot write path: <code>unified_snapshots.py</code> validates the incoming midi_map shape, then writes through <code>MidiBindingAuthority</code>, no longer to the snapshot JSON.<br>
+5. Round-trip verification: select 100 random snapshots, read midi_map (now via projection), modify, save, re-read, assert identical to the modified shape.</p>
+<h3 id="52-per-device-bindings-8-device-types">5.2 Per-device bindings (8 device types)</h3>
+<p>Each per-device store has a slightly different shape but the same migration pattern:<br>
+1. Enumerate existing rows in the device-specific table.<br>
+2. Convert each row into a <code>MidiBinding</code> with <code>consumer_type</code> matching the device class (<code>device_pack</code>, <code>performance_preset</code>, etc.) and <code>device_id</code> matching the registry's <code>MidiDeviceState.device_id</code>.<br>
+3. Update the device-specific service to write through <code>MidiBindingAuthority</code> via the relevant projection adapter.<br>
+4. Drop the device-specific table.</p>
+<h3 id="53-provenance-preservation">5.3 Provenance preservation</h3>
+<p>Every migrated row sets <code>source="legacy-migration"</code> + <code>created_by="phase2-migration"</code> + <code>metadata.legacy_table=&lt;table_name&gt;</code> + <code>metadata.legacy_row_id=&lt;id&gt;</code>. This means a future audit can always answer "where did this binding originally come from?" without source-code archaeology.</p>
+<h3 id="54-rollback">5.4 Rollback</h3>
+<p>Phase 2 migration script is forward-only by design (per the four-services discipline — no parallel paths). Rollback strategy is <strong>restore from backup</strong>, not "run the migration in reverse":<br>
+- P2.0 (implicit) — full SQLite backup before P2.1 runs. Backup retained for 30 days post-migration.<br>
+- If migration introduces a regression, the recovery path is: stop backend, restore backup, revert to pre-Phase-2 commits.</p>
+<hr>
+<h2 id="6-risk-register">6. Risk register</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Risk</th>
+<th>Likelihood</th>
+<th>Mitigation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Migration breaks an existing operator's snapshot midi_map</td>
+<td>Medium</td>
+<td>Round-trip verification suite (P2.9); 100-snapshot regression test; full backup retained</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Per-effect inline editors in Snapshot Editor regress when backend rewires</td>
+<td>Medium</td>
+<td>P2.7 keeps UI 100% unchanged; only the backend write path moves. Visual regression baseline + integration test gate.</td>
+</tr>
+<tr>
+<td>3</td>
+<td>T2459-H in-flight slices (H6, H7) discover blockers during Phase 1 absorption</td>
+<td>Medium</td>
+<td>Each P1.x subtask is independently atomic; if one blocks, the rest proceed.</td>
+</tr>
+<tr>
+<td>4</td>
+<td>The canonical <code>MidiBinding</code> schema doesn't model some legacy binding shape (e.g., Ground Control Pro SysEx field maps with offset-aligned byte layouts)</td>
+<td>High</td>
+<td><code>metadata</code> JSONB column + projection adapters explicitly accommodate device-specific structured payloads. P2.5 GCP migration is the canary; if it can't fit, schema iterates before P2.6.</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Per-device DSP editors (MPX-1 Panel, etc.) accidentally lose their MIDI status indicators when MIDI editing concerns are removed</td>
+<td>Low</td>
+<td>P3.9 explicitly preserves DSP editor functionality + adds cross-link banners; visual regression + integration tests gate.</td>
+</tr>
+<tr>
+<td>6</td>
+<td>Three follow-up epics (AVB / Sampler / Effects) discover the template doesn't fit them</td>
+<td>Medium</td>
+<td>Phase 4 explicitly seeds epic stubs; if any one of them needs to deviate, the deviation is documented in <code>FIRST_CLASS_SERVICES.md</code> rather than treated as a template failure.</td>
+</tr>
+<tr>
+<td>7</td>
+<td>Operator confusion during the transition (URLs change, editors move)</td>
+<td>Medium</td>
+<td>Redirect map preserves every old URL; cross-link banners on legacy pages; release notes call out the rename + new mount point</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="7-estimated-effort">7. Estimated effort</h2>
+<ul>
+<li><strong>Phase 1</strong>: 2–3 weeks (mostly absorbing T2459-H's ~8–10 week budget that's already mid-execution)</li>
+<li><strong>Phase 2</strong>: 3–4 weeks (new authority + 8+ consumer migrations + verification)</li>
+<li><strong>Phase 3</strong>: 4–6 weeks (canonical surface + 9 regions + redirect map + per-device reframing)</li>
+<li><strong>Phase 4</strong>: 1 week (template doc + 3 epic stubs)</li>
+</ul>
+<p><strong>Total</strong>: ~10–14 weeks. Actual cadence depends on Phase 3's per-bundle gating cadence (Phase 1–2 autonomous can ship faster than Phase 3 user-gated).</p>
+<hr>
+<h2 id="8-architectural-diagrams-finished-outcome">8. Architectural diagrams (finished outcome)</h2>
+<p>Per the 2026-05-01 user directive, every first-class service stack ships with a complete architectural diagram set. Five required views: process topology, storage layout, consumer surface, migration narrative, four-services framing position. Mermaid syntax — renders inline in GitHub/GitLab and stays in version control as plain text.</p>
+<h3 id="81-process-topology">8.1 Process topology</h3>
+<pre><code class="language-mermaid">flowchart LR
+    subgraph host[&quot;Host process — app/ (FastAPI on :8080)&quot;]
+        routes[&quot;/api/midi/* routes\n(app/services/midi/routes.py)&quot;]
+        authority[&quot;MidiBindingAuthority\n(app/services/midi/authority.py)\n— single writer&quot;]
+        projections[&quot;Per-consumer projections\n(snapshot, brain, plugin_param,\ntransport, gpio, tesira_ttp,\ndevice_pack)&quot;]
+        snapshot[&quot;Snapshot service\n(unified_snapshots.py)&quot;]
+        brain[&quot;Brain service\n(performance_brain_service.py)&quot;]
+        midihub[&quot;MIDI Hub registry\n(midi_hub/device_registry.py)&quot;]
+        bridge[&quot;InboundMidiTrafficBridge\n(midi_hub/inbound_traffic_bridge.py)&quot;]
+    end
+
+    subgraph controller_host[&quot;map2-controller-host (separate binary)&quot;]
+        libremidi[&quot;libremidi I/O\n(planned — T2482-P1.1)&quot;]
+        ctrl_engine[&quot;Mixxx ControllerEngine\n(planned — T2482-P1.2)&quot;]
+        device_packs[&quot;Device-pack JS scripts\n(device-packs/&amp;lt;vendor&amp;gt;/...)&quot;]
+    end
+
+    subgraph juce_engine[&quot;juce-engine (C++ audio)&quot;]
+        audio_callback[&quot;audio callback\n(RT thread)&quot;]
+        shm_consumer[&quot;SPSC shm event ring consumer\n(planned — replaces\nMap2MidiController.cpp in P1.3)&quot;]
+    end
+
+    routes --&gt;|reads/writes| authority
+    projections --&gt;|reads/writes| authority
+    snapshot --&gt; projections
+    brain --&gt; projections
+    midihub --&gt;|legacy bindings field\n(T2480-5 seed)| projections
+    bridge --&gt;|inbound MIDI events| midihub
+
+    libremidi -.-&gt;|UDS control plane\n(IPC, JSON frames)| host
+    libremidi --&gt;|SPSC shm\n(audio-rate)| shm_consumer
+    ctrl_engine --&gt; device_packs
+    shm_consumer --&gt; audio_callback
+
+    style authority fill:#0f62fe,color:#fff
+    style routes fill:#0f62fe,color:#fff
+    style projections fill:#a6c8ff
+</code></pre>
+<p><strong>Three processes</strong> own MIDI today (Phase 1+2 state):<br>
+- <strong>Host process (<code>app/</code>)</strong> — owns the canonical authority, routes, and per-consumer projections. Every binding read/write goes through <code>MidiBindingAuthority</code>. The MIDI Hub registry + inbound traffic bridge live here for now (P1.6 absorbs them into controller-host).<br>
+- <strong>map2-controller-host</strong> — separate C++ binary for QuickJS-driven mapping execution. P1.1/P1.2 add libremidi I/O + Mixxx ControllerEngine integration here (currently routes through <code>Map2MidiController.cpp</code> in juce-engine).<br>
+- <strong>juce-engine</strong> — audio callback consumer. P1.3 retires its raw-ALSA path and switches to consuming the SPSC shm event ring exclusively.</p>
+<h3 id="82-storage-layout">8.2 Storage layout</h3>
+<pre><code class="language-mermaid">flowchart TB
+    subgraph canonical[&quot;CANONICAL (post-T2482-P2.1)&quot;]
+        midi_bindings[(&quot;midi_bindings table\n(SQLite, migration v12)\nUUID PK + 18 columns + 3 composite indexes&quot;)]
+    end
+
+    subgraph legacy_alive[&quot;LEGACY (still on disk, no longer authoritative)&quot;]
+        snapshot_midi_maps[(&quot;snapshot_midi_maps\n(8 rows, all empty entries)&quot;)]
+        midi_mappings[(&quot;midi_mappings\n(50 rows, 1 migrated, 49 chain_id NULL)&quot;)]
+        device_state[&quot;MidiDeviceState.bindings\n(in-memory, T2480-5 seed)&quot;]
+        midi_hub_state[&quot;app/services/midi_hub/\n(29 Python files, in-memory)&quot;]
+    end
+
+    subgraph backup[&quot;BACKUP (gitignored)&quot;]
+        backup_db[(&quot;data/backups/\nmap2-pre-T2482-migration-20260501.db\n(6.1 MB, sqlite3 .backup)&quot;)]
+    end
+
+    snapshot_midi_maps -.-&gt;|P2.3 migration\n(migrate_snapshot_midi_maps_table)| midi_bindings
+    midi_mappings -.-&gt;|P2.5 migration\n(migrate_midi_mappings_table)| midi_bindings
+    device_state -.-&gt;|P2.4 projection\n(brain.py)| midi_bindings
+
+    snapshot_midi_maps --&gt;|preserved at backup time| backup_db
+    midi_mappings --&gt;|preserved at backup time| backup_db
+
+    style canonical fill:#defbe6
+    style midi_bindings fill:#198038,color:#fff
+    style legacy_alive fill:#fff8e1
+    style backup fill:#e8e8e8
+</code></pre>
+<p><strong>Live state (post-2026-05-01 production migration)</strong>:<br>
+- <code>midi_bindings</code>: 1 row (the migrated <code>Drum Machine - Volume</code> binding from <code>midi_mappings.id=2</code>).<br>
+- <code>snapshot_midi_maps</code>: 8 rows (all empty entries — correct skip).<br>
+- <code>midi_mappings</code>: 50 rows (1 migrated; 49 documented-skipped due to NULL chain_id).<br>
+- <code>MidiDeviceState.bindings</code> field: still in-memory; P2.4 projection wraps it but doesn't yet replace the in-memory storage (cutover deferred).<br>
+- <code>app/services/midi_hub/</code> (29 files): in-memory state still active; absorbed by P1.6 once P1.1/P1.2 land.</p>
+<p><strong>Provenance</strong> on every migrated binding: <code>source="legacy-migration"</code>, <code>metadata.legacy_table=&lt;table&gt;</code>, <code>metadata.legacy_row_id=&lt;id&gt;</code>. Audit trail survives indefinitely.</p>
+<h3 id="83-consumer-surface">8.3 Consumer surface</h3>
+<pre><code class="language-mermaid">flowchart TB
+    authority[&quot;MidiBindingAuthority\n(SINGLE WRITER)&quot;]
+
+    subgraph apis[&quot;Public API surfaces&quot;]
+        midi_routes[&quot;/api/midi/* routes\n(routes.py — 8 endpoints,\nlive on :8080)&quot;]
+        snapshot_api[&quot;/api/snapshots/* (legacy)\n→ rewires through projection\nin Phase 3&quot;]
+        brain_api[&quot;/api/engine/brain/* (legacy)\n→ rewires through projection\nin Phase 3&quot;]
+    end
+
+    subgraph projections[&quot;Per-consumer projections\n(app/services/midi/projections/)&quot;]
+        snapshot_proj[&quot;snapshot.py&quot;]
+        brain_proj[&quot;brain.py&quot;]
+        plugin_param_proj[&quot;plugin_param.py&quot;]
+        transport_proj[&quot;transport.py&quot;]
+        gpio_proj[&quot;gpio.py&quot;]
+        tesira_proj[&quot;tesira_ttp.py&quot;]
+        device_pack_proj[&quot;device_pack.py&quot;]
+    end
+
+    subgraph editor_surfaces[&quot;Editor UI surfaces (consume projections)&quot;]
+        snapshot_editor[&quot;Snapshot Editor inline MIDI editors\n(per-effect mapping, A/B switch,\nexpression — STAY in place per Q2)&quot;]
+        brain_setup[&quot;Brain Setup task (T2480)\n— canonical-aware via P2.4&quot;]
+        midi_console[&quot;/midi canonical surface\n(Phase 3 — gated)&quot;]
+    end
+
+    midi_routes --&gt;|read/write| authority
+    snapshot_proj --&gt; authority
+    brain_proj --&gt; authority
+    plugin_param_proj --&gt; authority
+    transport_proj --&gt; authority
+    gpio_proj --&gt; authority
+    tesira_proj --&gt; authority
+    device_pack_proj --&gt; authority
+
+    snapshot_api --&gt;|read| snapshot_proj
+    snapshot_api --&gt;|read| plugin_param_proj
+    brain_api --&gt;|read| brain_proj
+    snapshot_editor --&gt; snapshot_api
+    snapshot_editor --&gt;|via plugin_param projection| plugin_param_proj
+    brain_setup --&gt; brain_api
+    midi_console --&gt;|every region| midi_routes
+
+    style authority fill:#0f62fe,color:#fff
+    style midi_console fill:#fff8e1
+    style midi_routes fill:#198038,color:#fff
+</code></pre>
+<p><strong>No bypass paths.</strong> Every editor surface that authors a binding routes through a per-consumer projection, which routes through the authority, which is the only writer to the canonical table. There is no "the snapshot editor writes to its own midi_map directly" path; that's the four-services discipline applied.</p>
+<h3 id="84-migration-narrative">8.4 Migration narrative</h3>
+<pre><code class="language-mermaid">flowchart LR
+    subgraph t2459_h[&quot;T2459-H (in flight, mid-execution)&quot;]
+        h3[&quot;H3 dispatcher\n(SHIPPED 2026-04-28)&quot;]
+        h4[&quot;H4 SysEx consolidation\n(SHIPPED 2026-04-28)&quot;]
+        h5[&quot;H5 route consolidation\n(SHIPPED 2026-04-28)&quot;]
+        h1[&quot;H1 libremidi I/O\n(open — T2482-P1.1)&quot;]
+        h2[&quot;H2 ControllerEngine\n(open — T2482-P1.2)&quot;]
+        h6[&quot;H6 Map2MidiController retire\n(open — T2482-P1.3)&quot;]
+        h7[&quot;H7 cluster MIDI protocol\n(open — T2482-P1.4)&quot;]
+    end
+
+    subgraph t2482_p2[&quot;T2482 Phase 2 (SHIPPED 2026-05-01)&quot;]
+        p21[&quot;P2.1 schema (v12 migration)&quot;]
+        p22[&quot;P2.2 authority&quot;]
+        p23[&quot;P2.3 snapshot migration\n(0/0 in production)&quot;]
+        p25[&quot;P2.5 midi_mappings migration\n(1/50 in production;\n49 documented-skipped)&quot;]
+        p24[&quot;P2.4 brain projection&quot;]
+        p26[&quot;P2.6 transport/gpio/tesira&quot;]
+        p27[&quot;P2.7 plugin_param projection&quot;]
+        p29[&quot;P2.9 verification suite +\nend-to-end test (passed)&quot;]
+        p31_prep[&quot;P3.1 routes scaffold +\nlive on :8080&quot;]
+    end
+
+    subgraph t2482_p3[&quot;T2482 Phase 3 (NOT STARTED — user-gated)&quot;]
+        p31_ui[&quot;P3.1 frontend /midi mount + redirects&quot;]
+        p32_p38[&quot;P3.2-P3.8 region surfaces&quot;]
+        p39[&quot;P3.9 per-device legacy reframing&quot;]
+        p310[&quot;P3.10 Brain Setup/Inputs reframing&quot;]
+    end
+
+    subgraph t2482_p4[&quot;T2482 Phase 4 (NOT STARTED — user-gated)&quot;]
+        p41[&quot;P4.1 FIRST_CLASS_SERVICES.md template&quot;]
+        p42[&quot;P4.2 AVB/Sampler/Effects epic stubs&quot;]
+        p43[&quot;P4.3 cross-service backplane note&quot;]
+    end
+
+    h3 --&gt; p23
+    h4 --&gt; p25
+    h5 --&gt; p31_prep
+    h1 -.-&gt; p31_ui
+    p21 --&gt; p22
+    p22 --&gt; p23
+    p22 --&gt; p24
+    p22 --&gt; p25
+    p22 --&gt; p26
+    p22 --&gt; p27
+    p23 --&gt; p29
+    p25 --&gt; p29
+    p29 --&gt; p31_prep
+    p31_prep --&gt; p31_ui
+    p31_ui --&gt; p32_p38
+    p32_p38 --&gt; p39
+    p39 --&gt; p310
+    p310 --&gt; p41
+    p41 --&gt; p42
+    p42 --&gt; p43
+
+    style t2459_h fill:#fff8e1
+    style t2482_p2 fill:#defbe6
+    style t2482_p3 fill:#e8e8e8
+    style t2482_p4 fill:#e8e8e8
+    style p23 fill:#198038,color:#fff
+    style p25 fill:#198038,color:#fff
+    style p29 fill:#198038,color:#fff
+</code></pre>
+<p><strong>Where we are</strong>: every shipping-green box (Phase 2) is done. Live production migration ran 2026-05-01. Phase 3 (frontend) and Phase 4 (template extraction) await user gating per Q5/D.</p>
+<h3 id="85-four-services-framing-position">8.5 Four-services framing position</h3>
+<pre><code class="language-mermaid">flowchart TB
+    subgraph platform[&quot;MAP2 Audio Platform&quot;]
+        midi[&quot;MIDI Services\n(T2482, Phase 2 SHIPPED)\n• MidiBinding authority\n• /midi (Phase 3)\n• 7 consumer projections\n• Live: 1 binding&quot;]
+        avb[&quot;AVB Services\n(epic queued)\n• la_avdecc backend\n• AvbRouting workspace\n• needs canonical authority\n  + canonical surface&quot;]
+        sampler[&quot;Sampler Services\n(epic queued)\n• Brain library scanner\n• SoundFont/SFZ/sample\n• Synthforge\n• needs canonical authority\n  + canonical surface&quot;]
+        effects[&quot;Audio Effects Services\n(epic queued)\n• State Authority graph\n• Snapshot Editor\n• needs canonical surface\n  + parallel-store retire&quot;]
+    end
+
+    template[&quot;docs/architecture/\nFIRST_CLASS_SERVICES.md\n(P4.1 — template extracted\nfrom MIDI Services)&quot;]
+
+    midi --&gt;|template lifts to| avb
+    midi --&gt;|template lifts to| sampler
+    midi --&gt;|template lifts to| effects
+
+    midi -.-&gt;|defines pattern| template
+    template -.-&gt;|reused by| avb
+    template -.-&gt;|reused by| sampler
+    template -.-&gt;|reused by| effects
+
+    sampler --&gt;|consumed by| midi
+    avb --&gt;|consumed by| effects
+
+    style midi fill:#198038,color:#fff
+    style avb fill:#fff8e1
+    style sampler fill:#fff8e1
+    style effects fill:#fff8e1
+    style template fill:#0f62fe,color:#fff
+</code></pre>
+<p><strong>Cross-service consumer relationships</strong> (the platform's four pillars are not isolated — they consume each other):<br>
+- <strong>Sampler → MIDI</strong>: a sample-based instrument loaded into a Brain slot is bound via MIDI Services bindings (e.g., a key press triggers a sample). Sampler is the asset authority; MIDI Services is the binding consumer.<br>
+- <strong>AVB → Audio Effects</strong>: an AVB stream feeds the chain graph as an input or absorbs chain output. AVB is the transport authority; Audio Effects is the routing consumer.<br>
+- <strong>MIDI → Audio Effects</strong>: the most common pattern — MIDI bindings drive plugin parameters in the chain graph (the <code>plugin_param</code> consumer in MIDI Services). Audio Effects is the parameter authority; MIDI is the input consumer.</p>
+<p>The four-services architecture is intentionally NOT a strict layering. Each service owns its concept canonically, and other services consume it through the authority. No service writes into another's storage. No service has a parallel implementation of another's concept.</p>
+<hr>
+<h2 id="9-references">9. References</h2>
+<ul>
+<li><strong>This doc</strong> — <code>docs/architecture/MIDI_SERVICES.md</code> (canonical design reference)</li>
+<li><strong>Worklist epic</strong> — <code>docs/PROJECT_WORKLIST.md</code> <code>T2482</code> (canonical subtask + status)</li>
+<li><strong>Lineage memory</strong>:</li>
+<li><code>~/.claude/projects/-home-mm-map2-audio/memory/project_first_class_services.md</code> — the four-services platform directive</li>
+<li><code>~/.claude/projects/-home-mm-map2-audio/memory/project_t2459_controller_layer.md</code> — historical reference (subsumed)</li>
+<li><code>~/.claude/projects/-home-mm-map2-audio/memory/project_t2459h_midi_unification.md</code> — historical reference (subsumed)</li>
+<li><strong>Predecessor doc</strong> — <code>docs/architecture/CONTROLLER_LAYER.md</code> (T2459 locked decisions; subsumed but preserved as historical reference)</li>
+<li><strong>Predecessor doc (planned)</strong> — <code>docs/architecture/MIDI_BACKEND.md</code> (was a T2459-H deliverable; updated in P1.7 to reflect MIDI Services framing)</li>
+<li><strong>Successor doc (planned)</strong> — <code>docs/architecture/FIRST_CLASS_SERVICES.md</code> (P4.1 deliverable; the reusable template for AVB / Sampler / Effects)</li>
+</ul>

@@ -1,0 +1,235 @@
+<h1 id="sampler-services-first-class-platform-service-offering-epic-stub">Sampler Services — first-class platform service offering (epic stub)</h1>
+<p><strong>Status</strong>: Epic stub — full design + execution pending. Architecture doc + 5 architectural diagrams provided as the starting point for the future epic per the 2026-05-01 user directive.<br>
+<strong>Template</strong>: This doc lifts the structure from <code>docs/architecture/MIDI_SERVICES.md</code> (the reference implementation) and customizes for Sampler. See <code>FIRST_CLASS_SERVICES.md</code> for the unification pattern + the 9-step process for opening a first-class-services epic.</p>
+<hr>
+<h2 id="1-the-four-services-framing-position">1. The four-services framing position</h2>
+<p>Sampler is one of the four first-class platform service offerings (MIDI / AVB / <strong>Sampler</strong> / Audio Effects). It owns sample assets and sample-based instruments — SoundFonts, SFZ instruments, raw samples, drum kits, NAM models, Synthforge parts, the asset library scanner, and asset → instrument loading.</p>
+<p><strong>Today's state</strong> (2026-05-01):<br>
+- <strong>Backend (scattered)</strong>:<br>
+  - <code>app/services/performance_brain_service.py</code> — Brain library scanner (<code>_load_library_*</code> methods scan <code>/home/mm/.map2/brain-library/</code> for SoundFont/SFZ/sample/kit assets).<br>
+  - <code>app/services/performance_brain/models.py</code> — <code>BrainLibraryAssetModel</code>, <code>BrainLibraryCollectionModel</code>, <code>BrainLibraryStateModel</code>. Asset shape: <code>asset_id</code>, <code>name</code>, <code>asset_type</code> ∈ {soundfont,sfz,sample,kit,patch}, <code>path</code>, <code>tags</code>, <code>authored_with_devices</code>.<br>
+  - <code>app/routes/synthforge.py</code> — Synthforge integration (16 parts, patch loading).<br>
+  - <code>juce-engine/Source/Brain/PerformanceBrainProcessor.cpp</code> — Brain audio processor; today only generates sine test tones (<code>audioCallback</code> lines 142, 151) — <strong>does not actually load samples</strong>. Brain slot population is ad-hoc; no canonical loader.<br>
+  - NAM model loader: <code>map2:fx:nam</code> URI in <code>state_authority_uri_catalog.py</code>; ships empty (operator loads <code>.nam</code> files later).<br>
+- <strong>Frontend</strong>:<br>
+  - Brain library section at <code>/brain?section=library</code> — surfaces asset collections.<br>
+  - Brain Setup task (T2480) — Phase 4 scans the library, auto-picks first asset, populates Brain slot.<br>
+  - No standalone Sampler surface today.</p>
+<p><strong>Cross-service consumer relationships</strong>:<br>
+- <strong>MIDI consumes Sampler</strong>: a MIDI binding can target a Sampler instrument (key press → sampler trigger). Brain slot bindings are the most common path.<br>
+- <strong>Audio Effects can consume Sampler</strong>: a sampler output can feed a chain (effects in-line with the sampler).</p>
+<hr>
+<h2 id="2-unification-scope-when-the-epic-opens">2. Unification scope (when the epic opens)</h2>
+<p><strong>Canonical authority</strong>:<br>
+- <code>SampleAsset</code> table — every loadable sound source has a canonical row. Columns: <code>asset_id</code> (UUID PK), <code>name</code>, <code>asset_type</code>, <code>path</code> (absolute), <code>format</code> (e.g., "sf2", "sfz", "wav"), <code>size_bytes</code>, <code>duration_ms</code>, <code>sample_rate</code>, <code>bit_depth</code>, <code>channels</code>, <code>tags</code> (JSON array), <code>provenance</code> fields per the four-services template.<br>
+- <code>SamplerInstrument</code> table — operator-instantiated instruments backed by an asset. Columns: <code>instrument_id</code> (UUID PK), <code>asset_id</code> (FK), <code>name</code>, <code>params</code> (JSON — per-instrument config), <code>created_by</code>, <code>source</code>, <code>metadata</code>.</p>
+<p><strong>Canonical surface</strong>: <code>/sampler</code> mount (final naming TBD). Single entry point for library browsing, asset inspector (waveform preview, format details, embedded sample-pack metadata), version management, format conversions, instrument instantiation. Old <code>/brain?section=library</code> becomes a Brain-side projection over Sampler Services.</p>
+<p><strong>Migration</strong>:<br>
+- Lift the Brain library scanner's in-memory asset list into <code>SampleAsset</code> rows.<br>
+- Lift Synthforge part configs into <code>SamplerInstrument</code> rows.<br>
+- Lift any <code>BrainSlotModel.asset_path</code> references into <code>SamplerInstrument</code> rows + replace the slot's <code>asset_path</code> with an <code>instrument_id</code> foreign key.</p>
+<p><strong>Inventory (preliminary)</strong>:<br>
+- Brain library scanner → absorbed; library state lives in canonical authority<br>
+- Brain library section UI → reframed as a Sampler region cross-linked from Brain<br>
+- Synthforge integration → reframed as a Sampler instrument backend (Synthforge becomes one of several supported instrument engines)<br>
+- NAM model loader → reframed as a Sampler instrument backend (NAM is just one instrument type)<br>
+- Brain Setup task's library-scan + asset-pick step → consumes Sampler Services API instead of Brain library directly</p>
+<hr>
+<h2 id="3-architectural-diagrams-5-required-views">3. Architectural diagrams (5 required views)</h2>
+<h3 id="31-process-topology">3.1 Process topology</h3>
+<pre><code class="language-mermaid">flowchart LR
+    subgraph host[&quot;Host process — app/ (FastAPI on :8080)&quot;]
+        sampler_routes[&quot;/api/sampler/* routes\n(planned)&quot;]
+        sampler_authority[&quot;SampleAssetAuthority +\nSamplerInstrumentAuthority\n(planned — single writers)&quot;]
+        sampler_projections[&quot;Per-consumer projections\n(brain_slot, synthforge,\nnam_model, snapshot)&quot;]
+        library_scanner[&quot;Brain library scanner\n(performance_brain_service.py)\n— current home&quot;]
+        synthforge_routes[&quot;/api/synthforge/* (legacy)\n— rewires through projection&quot;]
+    end
+
+    subgraph filesystem[&quot;Filesystem (~/.map2/brain-library/)&quot;]
+        soundfonts[(&quot;SoundFont files\n(.sf2)&quot;)]
+        sfz_files[(&quot;SFZ files\n(.sfz + .wav samples)&quot;)]
+        nam_files[(&quot;NAM models\n(.nam)&quot;)]
+        kits[(&quot;Drum kit packs&quot;)]
+    end
+
+    subgraph juce_engine[&quot;juce-engine (C++ audio)&quot;]
+        nam_loader[&quot;NAM model loader\n(map2:fx:nam URI)&quot;]
+        synthforge_engine[&quot;Synthforge engine\n(16 parts)&quot;]
+        future_sampler[&quot;SoundFont/SFZ sampler engines\n(planned — currently absent;\nBrain processor only generates\nsine test tones)&quot;]
+        audio_callback[&quot;audio callback\n(samples → output)&quot;]
+    end
+
+    sampler_routes --&gt;|reads/writes| sampler_authority
+    sampler_projections --&gt; sampler_authority
+    library_scanner --&gt; filesystem
+    library_scanner -.-&gt;|future projection| sampler_projections
+    synthforge_routes -.-&gt;|future rewire| sampler_projections
+
+    soundfonts -.-&gt;|future load path| future_sampler
+    sfz_files -.-&gt;|future load path| future_sampler
+    nam_files --&gt; nam_loader
+    kits -.-&gt;|future load path| future_sampler
+    nam_loader --&gt; audio_callback
+    synthforge_engine --&gt; audio_callback
+    future_sampler --&gt; audio_callback
+
+    style sampler_authority fill:#0f62fe,color:#fff
+    style sampler_routes fill:#0f62fe,color:#fff
+    style sampler_projections fill:#a6c8ff
+    style future_sampler fill:#fff8e1
+</code></pre>
+<h3 id="32-storage-layout">3.2 Storage layout</h3>
+<pre><code class="language-mermaid">flowchart TB
+    subgraph canonical[&quot;CANONICAL (post-Sampler-Services-P2.1)&quot;]
+        sample_assets[(&quot;sample_assets table\n(planned — every loadable source)&quot;)]
+        sampler_instruments[(&quot;sampler_instruments table\n(planned — operator-instantiated)&quot;)]
+    end
+
+    subgraph legacy[&quot;LEGACY (in-memory + scattered)&quot;]
+        brain_library_state[&quot;Brain library scanner\nin-memory asset list&quot;]
+        brain_slot_paths[&quot;BrainSlotModel.asset_path\n(direct path strings, no FK)&quot;]
+        synthforge_parts[&quot;Synthforge part configs\n(in-memory, file-backed)&quot;]
+    end
+
+    subgraph filesystem[&quot;~/.map2/brain-library/ (filesystem, unchanged)&quot;]
+        files[(&quot;SoundFont / SFZ / sample\n/ kit / NAM files&quot;)]
+    end
+
+    files --&gt;|scanned by| brain_library_state
+    files -.-&gt;|scanned by\n(planned)| sample_assets
+
+    brain_library_state -.-&gt;|future migration| sample_assets
+    brain_slot_paths -.-&gt;|future migration| sampler_instruments
+    synthforge_parts -.-&gt;|future migration| sampler_instruments
+
+    style canonical fill:#defbe6
+    style sample_assets fill:#fff8e1
+    style sampler_instruments fill:#fff8e1
+    style legacy fill:#fff8e1
+</code></pre>
+<h3 id="33-consumer-surface">3.3 Consumer surface</h3>
+<pre><code class="language-mermaid">flowchart TB
+    sample_authority[&quot;SampleAssetAuthority\n+ SamplerInstrumentAuthority\n(SINGLE WRITERS, planned)&quot;]
+
+    subgraph apis[&quot;Public API surfaces&quot;]
+        sampler_routes[&quot;/api/sampler/* routes (planned)&quot;]
+        brain_routes[&quot;/api/engine/brain/library\n(legacy, rewires through projection)&quot;]
+        synthforge_routes[&quot;/api/synthforge/* (legacy,\nrewires through projection)&quot;]
+    end
+
+    subgraph projections[&quot;Per-consumer projections (planned)&quot;]
+        brain_slot_proj[&quot;brain_slot.py&quot;]
+        snapshot_proj[&quot;snapshot.py&quot;]
+        midi_binding_proj[&quot;midi_binding.py\n(MIDI bindings target instruments)&quot;]
+    end
+
+    subgraph editor_surfaces[&quot;Editor UI surfaces&quot;]
+        sampler_console[&quot;/sampler canonical surface (planned)&quot;]
+        brain_library_section[&quot;Brain library section\n(stays in /brain?section=library;\nrewires backend through Sampler)&quot;]
+        brain_setup_task[&quot;Brain Setup task (T2480)\n— consumes Sampler API&quot;]
+        synthforge_panels[&quot;Synthforge panels (kept)&quot;]
+    end
+
+    sampler_routes --&gt; sample_authority
+    brain_slot_proj --&gt; sample_authority
+    snapshot_proj --&gt; sample_authority
+    midi_binding_proj --&gt; sample_authority
+
+    brain_routes --&gt; brain_slot_proj
+    synthforge_routes --&gt; sampler_routes
+    brain_library_section --&gt; brain_routes
+    brain_setup_task --&gt; sampler_routes
+    synthforge_panels --&gt; synthforge_routes
+    sampler_console --&gt; sampler_routes
+
+    style sample_authority fill:#0f62fe,color:#fff
+    style sampler_console fill:#fff8e1
+    style sampler_routes fill:#fff8e1
+</code></pre>
+<h3 id="34-migration-narrative">3.4 Migration narrative</h3>
+<pre><code class="language-mermaid">flowchart LR
+    subgraph today[&quot;TODAY (2026-05-01)&quot;]
+        library_scanner_done[&quot;Brain library scanner\nactive (in-memory)&quot;]
+        synthforge_done[&quot;Synthforge integration\nactive (16 parts)&quot;]
+        nam_done[&quot;NAM model loader\nactive (map2:fx:nam URI)&quot;]
+        brain_setup_done[&quot;Brain Setup task (T2480)\nuses library scanner&quot;]
+        gap[&quot;GAP: SoundFont/SFZ sampler\nengine MISSING in juce-engine\n(Brain processor generates\nsine test tones only)&quot;]
+    end
+
+    subgraph future_p1[&quot;Sampler Services Phase 1&quot;]
+        backend_audit[&quot;Backend audit:\nlibrary state + Synthforge +\nNAM + sampler engine gap&quot;]
+        engine_decision[&quot;Decision: build native sampler\nOR adopt existing (juce_audio_basics\nSFZSampler? Aubio? polyphone?)&quot;]
+        canonical_design[&quot;SampleAsset + SamplerInstrument\nschema design&quot;]
+    end
+
+    subgraph future_p2[&quot;Sampler Services Phase 2&quot;]
+        authority[&quot;SampleAssetAuthority +\nSamplerInstrumentAuthority&quot;]
+        migration[&quot;Migration scripts\n(library state → canonical;\nBrainSlotModel.asset_path → instrument_id)&quot;]
+        verification[&quot;Verification suite&quot;]
+    end
+
+    subgraph future_p3[&quot;Sampler Services Phase 3 (frontend)&quot;]
+        canonical_surface[&quot;/sampler canonical mount&quot;]
+        brain_library_reframe[&quot;Brain library section\nreframed as Sampler consumer&quot;]
+    end
+
+    subgraph future_p4[&quot;Sampler Services Phase 4&quot;]
+        template_lift[&quot;Template lifted from\nFIRST_CLASS_SERVICES.md&quot;]
+    end
+
+    library_scanner_done --&gt; backend_audit
+    synthforge_done --&gt; backend_audit
+    nam_done --&gt; backend_audit
+    gap --&gt; engine_decision
+    backend_audit --&gt; canonical_design
+    engine_decision --&gt; canonical_design
+    canonical_design --&gt; authority
+    authority --&gt; migration
+    migration --&gt; verification
+    verification --&gt; canonical_surface
+    canonical_surface --&gt; brain_library_reframe
+    brain_library_reframe --&gt; template_lift
+
+    style today fill:#defbe6
+    style gap fill:#ffd6d6
+    style future_p1 fill:#fff8e1
+    style future_p2 fill:#fff8e1
+    style future_p3 fill:#e8e8e8
+    style future_p4 fill:#e8e8e8
+</code></pre>
+<p>(Red box = critical gap. Sampler Services Phase 1 has to decide whether to build a native SoundFont/SFZ sampler engine in C++ OR adopt a third-party library; today the platform's "Brain plays samples" claim is essentially unimplemented at the audio engine layer — the Brain processor only generates sine tones.)</p>
+<h3 id="35-four-services-framing-position">3.5 Four-services framing position</h3>
+<pre><code class="language-mermaid">flowchart TB
+    subgraph platform[&quot;MAP2 Audio Platform&quot;]
+        midi[&quot;MIDI Services\n(T2482 Phase 2 SHIPPED)&quot;]
+        avb[&quot;AVB Services\n(epic queued)&quot;]
+        sampler[&quot;Sampler Services\n(this doc — epic queued)\n• Brain library scanner\n• Synthforge integration\n• NAM model loader\n• needs canonical authority\n  + canonical surface\n• needs sampler engine\n  in audio callback&quot;]
+        effects[&quot;Audio Effects Services\n(epic queued)&quot;]
+    end
+
+    template[&quot;FIRST_CLASS_SERVICES.md\n(template established)&quot;]
+
+    midi -.-&gt;|template lifts to| sampler
+    template -.-&gt;|reused by| sampler
+
+    sampler --&gt;|consumed by| midi
+    sampler -.-&gt;|optional| effects
+
+    style midi fill:#defbe6
+    style avb fill:#e8e8e8
+    style sampler fill:#fff8e1
+    style effects fill:#e8e8e8
+    style template fill:#0f62fe,color:#fff
+</code></pre>
+<hr>
+<h2 id="4-references">4. References</h2>
+<ul>
+<li><code>docs/architecture/FIRST_CLASS_SERVICES.md</code> — the template this doc lifts from</li>
+<li><code>docs/architecture/MIDI_SERVICES.md</code> — reference implementation</li>
+<li><code>app/services/performance_brain_service.py</code> — current Brain library scanner</li>
+<li><code>app/services/performance_brain/models.py</code> — <code>BrainLibraryAssetModel</code> shape</li>
+<li><code>app/routes/synthforge.py</code> — current Synthforge integration</li>
+<li><code>juce-engine/Source/Brain/PerformanceBrainProcessor.cpp</code> — Brain audio processor (the sampler engine gap)</li>
+<li><code>~/.claude/projects/-home-mm-map2-audio/memory/MEMORY.md</code> — Brain notes</li>
+</ul>

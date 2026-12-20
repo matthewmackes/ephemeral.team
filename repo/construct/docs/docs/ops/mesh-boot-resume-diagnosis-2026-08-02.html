@@ -1,0 +1,67 @@
+<h1 id="mesh-boot-sleep-resume-diagnosis-2026-08-02">Mesh boot / sleep-resume diagnosis — 2026-08-02</h1>
+<h2 id="live-evidence">Live evidence</h2>
+<h2 id="current-regression-audit-2026-08-03">Current regression audit — 2026-08-03</h2>
+<p>The earlier recovery below is no longer the live state. The three public<br>
+lighthouses and seat-15 were restored again on 2026-08-03 and now form a<br>
+healthy three-member etcd quorum; seat-15 is <code>10.42.0.5</code> and reaches all three<br>
+lighthouse overlays. Dell is not currently present in the etcd peer directory:<br>
+its overlay <code>10.42.0.4</code>, LAN <code>172.20.146.225</code>, and direct address<br>
+<code>172.20.146.2</code> are unreachable, so the prior Dell-online statements must be<br>
+treated as historical evidence. Seat-15 still has no <code>/dev/kvm</code> or VDI<br>
+listener. No Dell Browser VM publication or live Chromium acceptance is<br>
+claimed until Dell returns to the mesh.</p>
+<p>The affected live workstation (<code>Basement-Test-Workstation</code>, <code>.15</code>) had<br>
+<code>nebula.service</code> and <code>mackesd.service</code> running, but all configured etcd<br>
+endpoints were unhealthy. <code>etcd.service</code> was skipped because this workstation<br>
+is a client-only node and has no <code>/etc/etcd/etcd.env</code>. Consequently, peer<br>
+heartbeats, the etcd watch, and leader election repeatedly failed; the peer<br>
+directory could not repopulate after a boot or wake.</p>
+<p>The workstation also has a stale identity/configuration collision: its active<br>
+certificate is named <code>peer:Basement-Test-Workstation</code> but claims<br>
+<code>10.42.0.1/17</code>, the founding lighthouse address, and its generated config says<br>
+<code>am_lighthouse: true</code>. The live mesh inventory reserves <code>10.42.0.1</code> for the<br>
+founding lighthouse. Do not repair this by editing the certificate in place;<br>
+re-enroll the workstation with a newly allocated peer address after the<br>
+coordination quorum is healthy.</p>
+<p>Nebula's journal also recorded invalid-certificate handshakes for a lighthouse<br>
+address, consistent with the duplicate overlay identity. This is sufficient to<br>
+explain peers being unreachable or rejected after boot/wake.</p>
+<h2 id="code-correction-made">Code correction made</h2>
+<p><code>install-helpers/mesh-health-check.sh</code> previously exited unless the legacy<br>
+flat <code>/etc/nebula/host.crt</code> existed. Current enrollment stores the active<br>
+certificate at <code>/etc/nebula/identity/current/host.crt</code>, so the watchdog was a<br>
+no-op on migrated laptops. The check now accepts either layout.</p>
+<p><code>packaging/systemd/mackesd.service</code> now orders <code>mackesd</code> after<br>
+<code>nebula.service</code> while keeping Nebula a soft dependency. This removes the boot<br>
+race against creation of <code>nebula1</code> without preventing degraded startup.</p>
+<h2 id="required-operator-recovery">Required operator recovery</h2>
+<ol>
+<li>Restore a healthy etcd quorum on the three lighthouse members and verify<br>
+<code>etcdctl endpoint health</code> from the workstation.</li>
+<li>Re-enroll <code>.15</code> as an ordinary peer so its certificate receives a unique<br>
+<code>10.42.0.x</code> address and renders <code>am_lighthouse: false</code>.</li>
+<li>Reboot and perform a suspend/resume proof. Check <code>nebula1</code>, peer handshakes,<br>
+   etcd health, Syncthing connections, and <code>verify-boot-recovery.sh</code>.</li>
+</ol>
+<p>Do not record SSH, HTTP, CA, or MG90 credentials here.</p>
+<h2 id="recovery-completed-for-bug-testing">Recovery completed for bug testing</h2>
+<p>The live recovery was completed on 2026-08-02:</p>
+<ul>
+<li>Lighthouse <code>.1</code> <code>104.236.118.177</code>, <code>.2</code> <code>46.101.219.245</code>, and <code>.3</code><br>
+<code>64.23.131.57</code> now have cross-lighthouse Nebula maps and a healthy<br>
+  three-member etcd quorum.</li>
+<li><code>Basement-Test-Workstation</code> was re-enrolled as a workstation at <code>10.42.0.5</code><br>
+  and its tunnel was fully restarted, rather than hot-reloaded across the<br>
+  address change.</li>
+<li>The seat reaches all three current lighthouse overlay addresses and reports<br>
+  them through the coordination plane. Its mackesd, Nebula, Syncthing, and<br>
+  mesh-health timer are active.</li>
+<li>The old seat relay-authority files and pre-recovery Nebula configuration were<br>
+  retained with <code>.pre-reenroll-20260802</code> / <code>.pre-recovery-20260802</code> suffixes;<br>
+  no credentials were copied into the repository.</li>
+</ul>
+<p>The seat still reports a degraded disk-headroom alarm; this is independent of<br>
+the overlay return path and should remain visible during testing.</p>
+<p>Dell (<code>DELL-LAPTOP</code>, LAN <code>172.20.146.225</code>, overlay <code>10.42.0.4</code>) was online at<br>
+the time of this earlier recovery, but that condition has since regressed; see<br>
+the current regression audit above.</p>

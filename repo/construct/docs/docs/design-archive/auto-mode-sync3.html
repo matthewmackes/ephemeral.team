@@ -1,0 +1,177 @@
+<blockquote>
+<p><strong>HISTORICAL / SUPERSEDED (2026-07-22):</strong> interface-paradigm design retired by the PLATFORM-INTERFACES standard (Apple-HIG-principled Construct + Car); see <a href="../design/platform-interfaces.md">docs/design/platform-interfaces.md</a>. Archived; do not implement from this document.</p>
+</blockquote>
+<h1 id="auto-mode-the-ford-sync-3-in-vehicle-interface">Auto Mode — the Ford SYNC 3 in-vehicle interface</h1>
+<p><strong>Goal (operator, 2026-07-20):</strong> a first-class <strong>Auto Mode</strong> (Car Mode) across every<br>
+application relevant in a vehicle, skinned to match the <strong>Ford SYNC 3 dark interface</strong><br>
+(black / white / blue), driven by a <strong>physical USB keyboard</strong> with keys assigned directly<br>
+to actions, plus a <strong>Key Mapping</strong> page in Settings to configure those bindings.</p>
+<p>This is an <em>evolution</em>, not a greenfield build: the shell already has a <code>LayoutProfile::Car</code><br>
+profile (Touch density, persisted to disk), a 5-tile Car HUD overlay (<code>mount_car_hud</code>), and a<br>
+hardcoded physical-key→surface router (<code>apply_car_keyboard_routes</code> / <code>CarKeyRoute</code>). Auto Mode<br>
+lifts each of those from scaffold to product.</p>
+<h2 id="design-language-ford-sync-3-dark-black-white-blue">Design language — Ford SYNC 3 dark (black / white / blue)</h2>
+<p>SYNC 3's dark interface is a <strong>near-black ground</strong> (glare-free at night), <strong>pure-white<br>
+glanceable text</strong>, and a <strong>bright sky/cyan blue accent</strong> on tiles, headers, and active<br>
+states. The reconciliation with the platform's Quasar-dark lock (which is "dark only, no<br>
+switcher") is that Auto Mode is a <strong>mode-scoped skin</strong>, not a global theme: it is installed<br>
+<em>only</em> while <code>LayoutProfile::Car</code> is active and reverts to the operator's Dark/Light pick on<br>
+exit. It is therefore deliberately <strong>absent from the Personalization theme picker</strong><br>
+(<code>StyleColorScheme::ALL</code>) — Car Mode installs it, the operator never picks it manually.</p>
+<p>The skin lives as a third <code>StyleColorScheme::AutoSync3</code> in <code>mde_egui::style</code>, beside the<br>
+existing <code>Dark</code> (Construct) and <code>Light</code> (Windows-2000) schemes — the same proven<br>
+install→visuals→per-shape-remap path. Palette tokens (<code>SYNC3_*</code>):</p>
+<table>
+<thead>
+<tr>
+<th>Token</th>
+<th>Value</th>
+<th>Role</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>SYNC3_BG</code></td>
+<td><code>#04070B</code></td>
+<td>near-black ground (blacker than Construct <code>#16161A</code>)</td>
+</tr>
+<tr>
+<td><code>SYNC3_SURFACE</code></td>
+<td><code>#12171E</code></td>
+<td>raised tile / card</td>
+</tr>
+<tr>
+<td><code>SYNC3_SURFACE_HI</code></td>
+<td><code>#1C242E</code></td>
+<td>hovered tile</td>
+</tr>
+<tr>
+<td><code>SYNC3_BORDER</code></td>
+<td><code>#2B3540</code></td>
+<td>cool hairline</td>
+</tr>
+<tr>
+<td><code>SYNC3_TEXT</code></td>
+<td><code>#FFFFFF</code></td>
+<td>pure-white glanceable text</td>
+</tr>
+<tr>
+<td><code>SYNC3_TEXT_DIM</code></td>
+<td><code>#A6B4C2</code></td>
+<td>cool secondary text</td>
+</tr>
+<tr>
+<td><code>SYNC3_ACCENT</code></td>
+<td><code>#2E9BE6</code></td>
+<td>bright Ford SYNC blue</td>
+</tr>
+<tr>
+<td><code>SYNC3_ACCENT_HI</code></td>
+<td><code>#5FB8F2</code></td>
+<td>accent highlight (pressed ring)</td>
+</tr>
+</tbody>
+</table>
+<p>Density is already handled: <code>LayoutProfile::Car</code> maps to <code>Density::Touch</code> (44px hit targets,<br>
+1.5× spacing) — the glanceable-at-speed sizing comes for free.</p>
+<h2 id="the-apps-that-matter-in-a-vehicle">The apps that matter in a vehicle</h2>
+<p>Auto Mode curates the existing surfaces into a driver-first set. The seed is the existing<br>
+<code>CarKeyRoute</code> table:</p>
+<table>
+<thead>
+<tr>
+<th>Auto app</th>
+<th>Surface</th>
+<th>Car treatment</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Navigation</strong></td>
+<td><code>MapsLocation</code></td>
+<td>already the Drive HUD (Waze/GMaps grammar, live MG90 fold); collapse the tab rail under <code>is_car()</code> so it is full-bleed</td>
+</tr>
+<tr>
+<td><strong>Media</strong></td>
+<td><code>Media</code> / <code>Music</code></td>
+<td>enlarge the existing transport (<code>player_view</code>) — big play/pause/skip, big now-playing</td>
+</tr>
+<tr>
+<td><strong>Phone</strong></td>
+<td><code>Voice</code></td>
+<td>large dialer + already-large Answer/Decline; favorites</td>
+</tr>
+<tr>
+<td><strong>Comms</strong></td>
+<td><code>Communications</code></td>
+<td>the Alerts inbox + persistent call bar as the glanceable pieces</td>
+</tr>
+<tr>
+<td><strong>Vehicle</strong></td>
+<td><code>MapsLocation</code> › Vehicle</td>
+<td>live MG90 telematics (voltage / ignition / cellular)</td>
+</tr>
+<tr>
+<td><strong>Settings</strong></td>
+<td><code>System</code></td>
+<td>Car Mode + Key Mapping pages</td>
+</tr>
+</tbody>
+</table>
+<h2 id="physical-keyboard-action">Physical keyboard → action</h2>
+<p>Car Mode assumes a <strong>physical USB keyboard</strong> mounted in the vehicle with keys assigned to<br>
+actions (jump to Nav, play/pause, answer/decline a call, …). egui distinguishes letters,<br>
+digits, and <strong>F1–F35</strong> cleanly (media keys need the evdev <code>hostkeys</code> side-channel), so the<br>
+binding surface is those physical keys. The current router hardcodes <code>Num1-5 / F1-5</code>; Auto<br>
+Mode replaces that with a <strong>persisted, editable binding map</strong>.</p>
+<ul>
+<li><code>CarAction</code> — a unified action enum: surface jumps (Nav/Media/Phone/Comms/Vehicle/Home) +<br>
+  transport (play-pause/next/prev) + call (answer/decline/hang-up), dispatched through the<br>
+  existing <code>apply_nav</code> / <code>apply_hotkey</code> effect executors.</li>
+<li><code>CarKeyBindings</code> — <code>egui::Key → CarAction</code>, serialized by <strong>stable string names</strong> (since<br>
+<code>Surface</code>/<code>HotkeyAction</code> are not <code>serde</code>), persisted to <code>settings-car-keys.json</code> via the<br>
+  atomic tmp+rename idiom used by <code>AppearanceConfig</code>. Defaults reproduce the current<br>
+<code>Num1-5 / F1-5</code> map so behavior is unchanged until the operator rebinds.</li>
+<li><strong>Key Mapping</strong> settings page — <code>SettingsSection::KeyMapping</code>, an editable grid evolved<br>
+  from the read-only <code>hotkeys_section</code>, with a <strong>press-a-key-to-bind capture control</strong> (the<br>
+  one genuinely-new widget) + reset-to-default.</li>
+</ul>
+<h2 id="units-e12-polish-auto-mode">Units (E12-POLISH · Auto Mode)</h2>
+<p>Foundation is shared-kit (serializes); the shell spine concentrates in <code>main.rs</code> +<br>
+<code>system/mod.rs</code> (serializes on those files); per-app treatments are disjoint crates (fan out).</p>
+<ul>
+<li><strong>AUTO-THEME-1</strong> ✅ — <code>StyleColorScheme::AutoSync3</code> + <code>SYNC3_*</code> palette + all match arms +<br>
+  test. <code>mde-egui/style.rs</code>.</li>
+<li><strong>AUTO-THEME-2</strong> — install <code>AutoSync3</code> when <code>layout_profile.is_car()</code>. <code>system/mod.rs</code><br>
+<code>apply_appearance</code>.</li>
+<li><strong>AUTO-HOME</strong> — evolve <code>mount_car_hud</code> into a glanceable, <strong>clickable</strong> Sync-3 home<br>
+  (Nav/Media/Phone/Comms/Vehicle/Settings tiles routing <code>nav.surface</code>, live glance data).<br>
+<code>main.rs</code>.</li>
+<li><strong>AUTO-KEYMAP-MODEL</strong> — <code>CarAction</code> + <code>CarKeyBindings</code> + <code>settings-car-keys.json</code> persist +<br>
+  defaults. New <code>car_keymap.rs</code>.</li>
+<li><strong>AUTO-KEYMAP-INPUT</strong> — rewire <code>apply_car_keyboard_routes</code> to the persisted bindings.<br>
+<code>main.rs</code>.</li>
+<li><strong>AUTO-KEYMAP-SETTINGS</strong> — <code>SettingsSection::KeyMapping</code> + editable grid + key-capture<br>
+  widget. <code>system/mod.rs</code> (+ a shared capture widget in <code>mde-egui/widgets.rs</code>).</li>
+<li><strong>AUTO-MEDIA</strong> — Car transport in <code>mde-media-egui</code> <code>player_view</code> under <code>is_car()</code>.</li>
+<li><strong>AUTO-VOICE</strong> — Car dialer/favorites in <code>mde-voice-egui</code>.</li>
+<li><strong>AUTO-MAPS</strong> — collapse the rail under <code>is_car()</code> so the Drive HUD is full-bleed.</li>
+<li><strong>AUTO-COMMS</strong> — Car Alerts + call-bar treatment in <code>mde-collab-egui</code>.</li>
+</ul>
+<h2 id="verification">Verification</h2>
+<p>Per <code>/polish</code> §7 + the visual gate: each crate farm-green (<code>build</code> + <code>test</code> + style-leak grep<br>
+clean); the shell launches and Car Mode installs Sync-3 (black ground, white text, blue<br>
+accent) with Touch density; the Key Mapping page rebinds a key and it persists across restart;<br>
+finally deploy to the physical <code>.15</code> seat, enter Car Mode, and judge the black/white/blue<br>
+glanceable look on the dash against how Ford SYNC 3 actually looks — with the live MG90 fold<br>
+driving the Nav/Vehicle glance data.</p>
+<h2 id="key-files">Key files</h2>
+<ul>
+<li><code>crates/shared/mde-egui/src/style.rs</code> — <code>StyleColorScheme::AutoSync3</code> + <code>SYNC3_*</code> (done).</li>
+<li><code>crates/desktop/mde-shell-egui/src/system/mod.rs</code> — theme scoping (<code>apply_appearance</code>) +<br>
+  the Key Mapping / Car Mode settings sections.</li>
+<li><code>crates/desktop/mde-shell-egui/src/main.rs</code> — <code>mount_car_hud</code> (→ Auto Home) +<br>
+<code>apply_car_keyboard_routes</code> / <code>CarKeyRoute</code> (→ persisted bindings).</li>
+<li><code>crates/desktop/mde-shell-egui/src/car_keymap.rs</code> — NEW: <code>CarAction</code> / <code>CarKeyBindings</code>.</li>
+<li><code>crates/desktop/mde-{media,voice,maps-location,collab}-egui/</code> — per-app Car treatments.</li>
+</ul>

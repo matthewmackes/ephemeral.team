@@ -1,0 +1,164 @@
+<h1 id="the-desktop-chooser-a-picker-for-every-discovered-desktop">The Desktop Chooser — a picker for every discovered desktop</h1>
+<blockquote>
+<p><strong>Design-standard note (2026-07-22):</strong> look-and-feel guidance in this doc is subordinate to the platform interface standard — see <a href="platform-interfaces.md">platform-interfaces.md</a> (Apple-HIG-principled Construct + Car). Feature/behavior content remains authoritative.</p>
+</blockquote>
+<p><em>Operator directive 2026-07-02: "When remote Desktops, Local KVM Desktops, Spice, VNC,<br>
+RDP are discovered, they must be presented via a Chooser." Locked via a 15-question<br>
+survey.</em></p>
+<p>A shell surface that aggregates <strong>every</strong> discovered desktop source — remote mesh-peer<br>
+desktops, local KVM (libvirt/QEMU-KVM) VM consoles, and RDP/VNC/Spice endpoints — into<br>
+one live card grid and lets the operator pick + connect. It composes with the BRAND-1<br>
+empty-desktop backdrop (cards float over the centered logo) and drives the existing<br>
+VDI attach path (<code>vdi.rs</code> <code>ConnectRequest</code>/<code>Session</code>, <code>mde-vdi-rdp</code>/<code>-vnc</code> + a new<br>
+<code>mde-vdi-spice</code>).</p>
+<h2 id="locks-15-q-survey">Locks (15-Q survey)</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Question</th>
+<th>Decision</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Placement</td>
+<td><strong>Auto-popup on new discovery</strong> — the Chooser surfaces itself when a new desktop source appears (also the default over the empty-desktop backdrop + a dock/Workbench action).</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Layout</td>
+<td><strong>Grid of live-thumbnail cards</strong> — name, node, protocol badge, status pip, click-to-connect.</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Grouping</td>
+<td><strong>One unified view, grouped by node/host</strong>, protocol as a per-card badge.</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Spice</td>
+<td><strong>New <code>mde-vdi-spice</code> crate</strong> (Spice→egui), matching <code>mde-vdi-rdp</code>/<code>-vnc</code>.</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Discovery</td>
+<td><strong>All</strong> — mesh registry (peers advertise desktops) + mDNS (LAN RDP/VNC/Spice) + local KVM enumeration (libvirt/QEMU-KVM) + manual host:port add.</td>
+</tr>
+<tr>
+<td>6</td>
+<td>Protocol</td>
+<td><strong>Always ask which protocol</strong> when a source offers several.</td>
+</tr>
+<tr>
+<td>7</td>
+<td>Thumbnails</td>
+<td><strong>Periodic preview thumbnails</strong> (peer-published / local-VM framebuffer snapshot / cheap probe) with a graceful protocol/OS-icon fallback.</td>
+</tr>
+<tr>
+<td>8</td>
+<td>Auth</td>
+<td><strong>Mesh-identity SSO for peers</strong> + <strong>saved creds sealed in the secret store</strong> (reuse FILEMGR-6 sealing) for external RDP/VNC/Spice.</td>
+</tr>
+<tr>
+<td>9</td>
+<td>Connect UX</td>
+<td><strong>Choose fullscreen or windowed per connection</strong> (fullscreen under the thin chrome bar = the E12 VDI idiom).</td>
+</tr>
+<tr>
+<td>10</td>
+<td>KVM lifecycle</td>
+<td><strong>Full</strong> — start/stop/pause a local VM + open its console, from the card (drives the mackesd <code>vm_lifecycle</code> worker).</td>
+</tr>
+<tr>
+<td>11</td>
+<td>Card actions</td>
+<td><strong>Full</strong> — connect, favorite/pin, edit, remove (manual sources), (KVM) power.</td>
+</tr>
+<tr>
+<td>12</td>
+<td>Multi-monitor</td>
+<td><strong>Per-connection choice</strong> — span all displays or a single one.</td>
+</tr>
+<tr>
+<td>13</td>
+<td>Find</td>
+<td><strong>Full</strong> — search + filter (node/protocol/status/OS) + sort.</td>
+</tr>
+<tr>
+<td>14</td>
+<td>Offline</td>
+<td><strong>Shown greyed with a reason, never blocking</strong> — reachability from roster/state, no hanging probe; retry.</td>
+</tr>
+<tr>
+<td>15</td>
+<td>Persistence</td>
+<td><strong>Synced across the mesh</strong> — favorites/recents/manual sources bind to the mesh identity and follow the operator between seats.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="architecture">Architecture</h2>
+<ul>
+<li><strong><code>mde-shell-egui</code> Chooser surface</strong> (<code>chooser.rs</code>) — the card grid, grouped by<br>
+  node/host, over the BRAND-1 backdrop when empty; auto-popups on a new-source event;<br>
+  status pips + protocol badges + periodic thumbnails; search/filter/sort; per-card<br>
+  context menu. Emits <code>vdi.rs</code> <code>ConnectRequest</code>s (protocol chosen, fullscreen/windowed,<br>
+  monitor span) and <code>vm_lifecycle</code> actions.</li>
+<li><strong>mackesd desktop-source discovery aggregator</strong> — collects sources from the mesh<br>
+  registry (peers advertise their desktops), mDNS (<code>mdns_relay</code> — RDP 3389 / VNC 5900 /<br>
+  Spice), and local KVM enumeration (<code>kvm.rs</code>/<code>vm_lifecycle</code>), plus manually-added<br>
+  sources; publishes <code>state/desktops/sources</code> with per-source protocol(s), reachability,<br>
+  node, OS, and thumbnail refs. §6 mesh-side.</li>
+<li><strong>Protocol clients</strong> — <code>mde-vdi-rdp</code> (ironrdp, exists), <code>mde-vdi-vnc</code> (exists), + a<br>
+  new <strong><code>mde-vdi-spice</code></strong> (Spice→egui; airgap-verify the Spice crate, honest VNC<br>
+  fallback if unfetchable).</li>
+<li><strong>Auth</strong> — mesh-peer desktops use the node's mesh identity (no separate login);<br>
+  external endpoints' creds sealed in the secret store (reuse FILEMGR-6's seal/derive).</li>
+<li><strong>Thumbnails</strong> — mesh peers publish a small periodic snapshot; local VMs snapshot the<br>
+  framebuffer; external endpoints get a cheap one-frame probe; fallback to a protocol/OS<br>
+  icon.</li>
+<li><strong>Persistence</strong> — favorites/recents/manual sources bound to the mesh identity + synced<br>
+  via Syncthing (like bookmarks / MEDIA session-roaming).</li>
+</ul>
+<h2 id="worklist-chooser-19">Worklist (CHOOSER-1..9)</h2>
+<ul>
+<li>[ ] <strong>CHOOSER-1: mackesd desktop-source discovery aggregator.</strong> Collect desktop sources from the mesh registry (peer-advertised), mDNS (RDP/VNC/Spice on the LAN, reuse <code>mdns_relay</code>), and local KVM enumeration (<code>kvm.rs</code>/<code>vm_lifecycle</code>), + manual sources; publish <code>state/desktops/sources</code> (per-source: node, protocols, reachability, OS, thumbnail ref). Unit-tested discovery/merge folds; §6 mesh-side.</li>
+<li>[ ] <strong>CHOOSER-2: the Chooser surface (<code>mde-shell-egui</code>, Carbon §4).</strong> A live card grid grouped by node/host, protocol badges + status pips, over the BRAND-1 backdrop when empty; auto-popups on a new-source event; renders <code>state/desktops/sources</code>. §4 tokens (no raw hex); egui snapshot + headless mount tests (empty, populated, offline-greyed).</li>
+<li>[ ] <strong>CHOOSER-3: live thumbnails.</strong> Periodic preview thumbnails — mesh peers publish a small snapshot, local VMs snapshot the framebuffer, external endpoints a cheap probe — with a graceful protocol/OS-icon fallback; bounded refresh + cache. Tested source→thumbnail plumbing + fallback.</li>
+<li>[ ] <strong>CHOOSER-4: connect flow (protocol picker + display options).</strong> On connect: <strong>always-ask protocol</strong> picker when several are offered; fullscreen-or-windowed choice; multi-monitor span/single choice; route to <code>mde-vdi-rdp</code>/<code>-vnc</code>/<code>-spice</code> via a <code>vdi.rs</code> <code>ConnectRequest</code>. Tested request construction folds.</li>
+<li>[ ] <strong>CHOOSER-5: <code>mde-vdi-spice</code> client crate (Spice→egui).</strong> A first-class Spice client rendered egui-native like the RDP/VNC crates; airgap-verify the Spice crate (add+vendor, honest VNC-fallback note if unfetchable); connects to a KVM VM's Spice console. Headless: connect→a frame arrives. New crate, workspace member.</li>
+<li>[ ] <strong>CHOOSER-6: auth.</strong> Mesh-peer desktops authenticate with the node's mesh identity (SSO, no prompt); external RDP/VNC/Spice creds sealed in the secret store (reuse FILEMGR-6 seal/derive), prompted once; never a plaintext credential on disk/logs. Tested seal/read + the SSO path.</li>
+<li>[ ] <strong>CHOOSER-7: local-KVM lifecycle from cards.</strong> Start/stop/pause a discovered local VM + open its console, driving the mackesd <code>vm_lifecycle</code> worker; card reflects live power state. Tested action dispatch + state reflection; honest-gated where no local hypervisor.</li>
+<li>[ ] <strong>CHOOSER-8: card actions + find + states.</strong> Per-card context menu (connect, favorite/pin, edit, remove manual, KVM power); search + filter (node/protocol/status/OS) + sort; offline/unreachable sources shown greyed with a reason + retry, never a blocking probe. Tested filter/sort + the non-blocking offline model.</li>
+<li>[ ] <strong>CHOOSER-9: mesh-synced favorites/recents/manual sources.</strong> Favorites, recents, and manual sources bound to the mesh identity + synced via Syncthing (like bookmarks); they follow the operator between seats. Two-seat test: pin at one seat → visible at another. §6 mesh-side.</li>
+</ul>
+<h2 id="acceptance-top-level-7-runtime-observable">Acceptance (top-level, §7 runtime-observable)</h2>
+<ul>
+<li>With no desktop attached, the Chooser card grid shows over the logo backdrop; a newly<br>
+  discovered source pops the Chooser and adds its card (live thumbnail, node group,<br>
+  protocol badge, status pip).</li>
+<li>Clicking a card asks the protocol (when several), then fullscreen/windowed + monitor<br>
+  span, then connects via the right VDI client; a mesh peer connects with no credential<br>
+  prompt; an external endpoint prompts once then remembers (sealed).</li>
+<li>A stopped local VM starts from its card and connects; an offline peer's card is greyed<br>
+  with a reason and never hangs the UI.</li>
+<li>A pinned favorite at one seat appears at another seat the operator logs into.</li>
+<li>Per unit: <code>build/test/clippy -p &lt;crate&gt;</code> green, Carbon check (no raw hex),<br>
+<code>lint-layered-tiers.sh</code> clean.</li>
+</ul>
+<h2 id="out-of-scope">Out of scope</h2>
+<ul>
+<li>A general remote-desktop <em>server</em> (this is the client/chooser; serving desktops is the<br>
+  VDI-broker's job).</li>
+<li>Session recording of remote desktops.</li>
+</ul>
+<h2 id="risks">Risks</h2>
+<ul>
+<li><strong>Spice crate airgap add</strong> (Q4/CHOOSER-5): verify early; honest VNC fallback rather<br>
+  than silently dropping Spice.</li>
+<li><strong>Thumbnail cost</strong> (Q7): periodic previews must be cheap + bounded — never a full<br>
+  decode per card per frame; cache + throttle.</li>
+<li><strong>Non-blocking discovery</strong> (Q14): reachability must come from roster/state, never a<br>
+  synchronous probe that stalls the grid.</li>
+</ul>

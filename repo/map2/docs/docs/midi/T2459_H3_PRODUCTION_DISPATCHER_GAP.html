@@ -1,0 +1,72 @@
+<h1 id="t2459-h3-production-dispatcher-status">T2459-H3 — Production Dispatcher Status</h1>
+<p><strong>Status:</strong> Production dispatcher is SHIPPED on <code>master</code>. Doc updated 2026-05-05 to correct the cycle-59 gap-scoping that incorrectly claimed the dispatcher only existed in a parallel worktree. Inspecting master revealed slices 3, 5, and 6 had already landed by that date — the dispatcher entries (<code>script_load_request</code>, <code>mapping_activate</code>, <code>midi_open_input_request</code>) and the live ring-drain dispatch path are present in <code>juce-engine/Source/ControllerHost/main.cpp</code>. Only the bench-HIL evidence run with physical hardware remains.</p>
+<h2 id="background">Background</h2>
+<p>T2459-H3 converts the hardcoded 669-line <code>MELOAUDIO_COMMANDER_PROFILE</code> Python dict into a device-pack pair:</p>
+<ul>
+<li><code>device-packs/meloaudio/midi-commander/pack.yaml</code></li>
+<li><code>device-packs/meloaudio/midi-commander/profiles/midi-commander.midi.yaml</code></li>
+<li><code>device-packs/meloaudio/midi-commander/scripts/commander.js</code></li>
+</ul>
+<h2 id="pipeline-status">Pipeline status</h2>
+<pre><code>[device-pack on disk]
+  → ProfileRegistry resolution                  ✓ Slice 1 (master)
+  → Python host-client serializes descriptor    ✓ Slice 2 (master)
+  → IPC frame to map2-controller-host           ✓ Slice 2 (master)
+  → host main-loop dispatches script_load       ✓ Slice 3 (master, main.cpp:925)
+  → host caches/loads JS via QuickJS engine     ✓ Slice 3 + Slice 5 (master)
+  → libremidi events flow through script        ✓ Slice 5 (master, drain_ring_and_dispatch)
+  → host emits engine_command UDS frames        ✓ Slice 5 (master)
+  → multi-controller routing per Slot::ctrl_idx ✓ Slice 6 (master)
+  → JUCE engine handles the action              ✓ pre-existing
+  → Bench HIL with MeloAudio Commander          ✗ HARDWARE GATE
+</code></pre>
+<h2 id="source-layout-master-verified-2026-05-05">Source layout (master, verified 2026-05-05)</h2>
+<p><code>grep -n "script_load_request\|mapping_activate\|midi_open_input_request" juce-engine/Source/ControllerHost/main.cpp</code>:</p>
+<ul>
+<li><code>main.cpp:409</code> — <code>parse_mapping_activate_frame()</code> definition</li>
+<li><code>main.cpp:533</code> — <code>drain_ring_and_dispatch()</code> (live MIDI → planDispatch → dispatch → engine_command emission)</li>
+<li><code>main.cpp:600..612</code> — <code>js().drainEngineCommands()</code> / <code>drainShortMidi()</code> drain into UDS frames</li>
+<li><code>main.cpp:766..777</code> — RT and control ring drains in the main poll loop</li>
+<li><code>main.cpp:825..873</code> — <code>midi_open_input_request</code> handler (libremidi adapter open)</li>
+<li><code>main.cpp:925..947</code> — <code>script_load_request</code> handler (controller-keyed script cache)</li>
+<li><code>main.cpp:953..</code> — <code>mapping_activate</code> handler (descriptor parse, script resolve, <code>Map2MappingEngine::loadDescriptor</code>, <code>log_event</code> / <code>script_error</code> response)</li>
+</ul>
+<p>Python sender side: <code>app/services/midi_host_client.py</code> (Slice 2) — <code>load_script(...)</code>, <code>activate_mapping(...)</code>, <code>open_midi_input(...)</code>, <code>send_ump(...)</code> all in tree.</p>
+<p>IPC schema: <code>app/schemas/controller_host.py</code> + <code>juce-engine/Source/ControllerHost/IpcMessages.h</code> — both kept in sync via <code>tests/test_controller_host_ipc_schema.py::test_python_manifest_matches_cpp</code>.</p>
+<h2 id="test-coverage">Test coverage</h2>
+<ul>
+<li><code>tests/test_controller_host_main_loop_t2459h3.py</code> — 4 cases. Real <code>map2-controller-host</code> binary spun up over a tmp UDS socket; asserts <code>script_load_request</code> + <code>mapping_activate</code> are consumed; rejects unresolved-script descriptors with <code>script_error</code>.</li>
+<li><code>tests/test_controller_host_main_loop_t2459h3_slice5.py</code> — 3 cases. Asserts <code>midi_open_input_request</code> for an unknown port returns a typed error log, host stays responsive after a load+activate+open round, and the schema manifest carries <code>MidiOpenInputRequest</code>.</li>
+<li><code>tests/test_controller_host_main_loop_t2459h3_slice6.py</code> — 2 cases. Two distinct controllers each load + activate + open without state drift; index-reuse path (same controller_key, second port) is crash-free.</li>
+<li><code>tests/test_controller_host_ipc_schema.py</code> — Python ↔ C++ manifest parity guard.</li>
+</ul>
+<p>All nine integration cases pass when the host binary is built (<code>pytest -q tests/test_controller_host_main_loop_t2459h3*.py</code> → <strong>9 passed in 3.05s</strong> on 2026-05-05).</p>
+<p>The fixtures skip ONLY if the host binary isn't on disk — they are not HIL-gated in the bench-hardware sense. CI build → CI test pipeline can run them end-to-end.</p>
+<p>C++ side: <code>juce-engine/tests/Map2MappingEngineTests.cpp</code> carries Slice 5 + Slice 6 cases (CC byte sequences pushed through <code>LibremidiAdapter::pushMessage</code> → ring drain → dispatch → assert <code>EngineCommand</code> + outbound short MIDI got queued); <code>juce-engine/tests/ShmEventRingTests.cpp</code> carries 3 UMP cases + <code>Slot::controllerIndex</code> round-trip cases.</p>
+<h2 id="what-remains-for-full-t2459-h3-acceptance">What remains for full T2459-H3 acceptance</h2>
+<p>The original H3 acceptance (worklist line 114) reads:</p>
+<blockquote>
+<p>physical MeloAudio Commander on the bench drives a chain bypass + a tuner-on action through the new path with bit-identical CC mappings to the legacy Python profile; legacy <code>MELOAUDIO_COMMANDER_PROFILE</code> deleted with a stub redirect for any in-flight callers; one HIL evidence run captured under <code>docs/fit-for-purpose-evidence/&lt;YYYYMMDD&gt;/t2459h3-meloaudio-commander/</code>.</p>
+</blockquote>
+<p>Code-side gates are met. Hardware-gated remainder:</p>
+<ol>
+<li><strong>Bench HIL run.</strong> Plug a MeloAudio Commander into the bench, run <code>map2-controller-host</code> with the device-pack profile loaded, capture the CC stream as the operator presses bypass + tuner, diff against the legacy profile's expected CC mappings, write the evidence directory.</li>
+<li><strong>Legacy profile deletion.</strong> Once the HIL run confirms parity, delete the legacy hardcoded behavior (the loader already prefers the device-pack — <code>app/services/midi_device_profiles.py</code> legacy alias <code>meloaudio_commander → meloaudio_midi_commander</code> can shrink to a deprecation shim once no in-flight caller uses it; verify with a code search before deleting).</li>
+</ol>
+<h2 id="why-this-cant-ship-in-an-autonomous-loop-cycle">Why this can't ship in an autonomous-loop cycle</h2>
+<ul>
+<li><strong>HIL hardware required.</strong> The acceptance gate is bench-side with the physical MIDI Commander. Autonomous-loop cycles can verify the code paths via integration tests (which already pass), but they can't drive a physical pedal.</li>
+<li><strong>No source-of-truth split.</strong> Everything the autonomous-loop session can do is already on master. There is no parallel worktree fork to merge.</li>
+</ul>
+<h2 id="recommended-next-move">Recommended next move</h2>
+<p>The next focused operator session should:</p>
+<ol>
+<li>Plug a MeloAudio Commander into the bench.</li>
+<li>Build the host: <code>cmake --build juce-engine/build --target map2-controller-host</code>.</li>
+<li>Start <code>map2-controller-host</code> against the device-pack profile (procedure: <code>docs/midi/MIDI_BACKEND.md</code> operator runbook).</li>
+<li>Press bypass + tuner footswitches; capture the engine_command stream from the host's UDS output.</li>
+<li>Compare against the legacy <code>MELOAUDIO_COMMANDER_PROFILE</code> expected mappings (one CC for bypass, one CC for tuner per the original profile dict).</li>
+<li>Write evidence to <code>docs/fit-for-purpose-evidence/&lt;YYYYMMDD&gt;/t2459h3-meloaudio-commander/</code>.</li>
+<li>If parity holds, file the legacy-profile deletion follow-up; flip H3 to <code>[✓] Done</code> once the deletion lands.</li>
+</ol>
+<p>Until the bench session lands, T2459-H3 stays <code>[&gt;] In Progress</code> with all code-side slices shipped and the bench acceptance gate explicitly documented here.</p>

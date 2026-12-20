@@ -1,0 +1,205 @@
+<h1 id="wl-func-021-cast-and-handoff-runtime-audit-2026-08-06">WL-FUNC-021 cast and handoff runtime audit — 2026-08-06</h1>
+<p>Status: audit complete. This file records the current acceptance boundary; it<br>
+does not promote WL-FUNC-021, which remains <code>Remaining</code>.</p>
+<h2 id="scope-and-safety-boundary">Scope and safety boundary</h2>
+<p>This was a read-only audit of the cast and peer-handoff boundary. No package<br>
+was installed, no service was restarted, no seat was rebooted, and no Dell or<br>
+seat runtime state was changed. No cast, transfer, play, or handoff mutation<br>
+was sent to a live seat. The only repository write from this audit is this<br>
+evidence file; <code>docs/platform/WORKLIST.md</code> and source files were not edited.</p>
+<h2 id="governing-worklist-state">Governing worklist state</h2>
+<p>The current <code>WL-FUNC-021</code> entry says that bounded cast proofs pass but live<br>
+renderer, Chromecast, mesh-owner, seat-handoff, live network-loss recovery,<br>
+full rendered acceptance, and installed-seat package proof remain open. The<br>
+existing loopback evidence makes the same limitation explicit. This audit<br>
+confirmed that boundary against the current source and live seats rather than<br>
+upgrading fixture results into live acceptance.</p>
+<h2 id="what-the-current-source-proves">What the current source proves</h2>
+<p>The inspected contracts are internally coherent and fail closed:</p>
+<ul>
+<li><code>crates/desktop/mde-media-core/src/cast.rs</code> bounds discovery to 64 targets<br>
+  and one SSDP collection to 64 KiB. <code>SsdpProbe</code> sends a real<br>
+<code>M-SEARCH</code> for <code>MediaRenderer</code> to <code>239.255.255.250:1900</code> and returns an empty<br>
+  discovery result when the probe has no replies.</li>
+<li><code>NetworkCaster</code> performs real DLNA/UPnP device-description lookup followed by<br>
+<code>SetAVTransportURI</code>, <code>Play</code>, and an optional finite <code>Seek</code>. Empty, negative,<br>
+  non-finite, and over-seven-day resume positions are rejected before network<br>
+  access.</li>
+<li>The same implementation returns typed <code>CastError::Gated</code> for Chromecast<br>
+  (<code>CASTV2</code> launch handshake still required) and mesh-node casting (a target<br>
+  mesh cast-receiver worker still required). It cannot report those paths as a<br>
+  successful cast.</li>
+<li><code>crates/desktop/mde-music-egui/src/app.rs</code> only enables <code>Send</code> for an<br>
+  available <code>mesh_seat</code> with an authenticated Construct-shell publisher. Local<br>
+  and DLNA targets remain browse-only until their typed adapters exist.</li>
+<li><code>crates/services/mde-musicd/src/bus_responder.rs</code> pauses the owner, writes the<br>
+  song and exact position, writes a completion, and clears the intent only<br>
+  after durable writes succeed. The target requires a queue match, an admitted<br>
+  source/cache candidate, and successful native-engine start at the saved<br>
+  position before it clears the completion. Peer targets are derived only from<br>
+  bounded peer heartbeats; stale or currently-owning peers are unavailable.</li>
+</ul>
+<h2 id="current-automated-evidence">Current automated evidence</h2>
+<p>Commands were run against the current dirty source through the build farm where<br>
+the test was more than a tiny local probe.</p>
+<pre><code class="language-text">bash -n install-helpers/verify-music-cast-loopback.sh &amp;&amp; \
+  install-helpers/verify-music-cast-loopback.sh --self-test
+verify-music-cast-loopback: self-test passed
+</code></pre>
+<p>The current cast suite was run on BigBoy:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.130 \
+MCNF_BUILD_SLOT=music-cast-runtime-audit-20260806-r1 \
+./install-helpers/xcp-build.sh cargo test -p mde-media-core cast -- --nocapture
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 222 filtered out
+</code></pre>
+<p>The current handoff suite was run on the farm:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.90 \
+MCNF_BUILD_SLOT=music-handoff-runtime-audit-20260806-r1 \
+./install-helpers/xcp-build.sh cargo test -p mde-musicd handoff -- --nocapture
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 171 filtered out
+</code></pre>
+<p>These tests prove fixture/contract behavior only. They do not prove a live<br>
+renderer, cross-seat network delivery, audible continuity, or a rendered frame<br>
+on the destination seat.</p>
+<h2 id="read-only-seat-capability-checks">Read-only seat capability checks</h2>
+<p>The reusable read-only gate was run without its optional play probe:</p>
+<pre><code class="language-text">install-helpers/verify-music-live-seat.sh
+== Music live seat verification (mm@172.20.0.15) ==
+[OK] mde-musicd.service active (NRestarts=0)
+[OK] mde-musicd ping answered
+[OK] action/music/get-state answered on /run/mde-bus
+[OK] action/music/list-albums answered on /run/mde-bus
+[INFO] play probe disabled (pass --play-probe SONG_ID to enable)
+verify-music-live-seat: PASS
+</code></pre>
+<p>The equivalent direct read-only check on Dell (<code>172.20.146.225</code>) also<br>
+reported the user <code>mde-musicd.service</code> active, <code>MainPID=1386</code>, <code>NRestarts=0</code>,<br>
+the Airsonic endpoint reachable at <code>http://172.20.0.2:4040</code> (API v1.15.0), and<br>
+<code>action/music/get-state</code> answered. Seat 15 reported <code>MainPID=1288</code>,<br>
+<code>NRestarts=0</code>, the same Airsonic endpoint, and an answered <code>get-state</code>.<br>
+Neither command sent a playback or transfer action.</p>
+<h2 id="physical-renderer-and-chromecast-probes">Physical renderer and Chromecast probes</h2>
+<p>From both seats, a bounded in-memory Python socket probe was run over SSH:</p>
+<pre><code class="language-text">timeout 12s ssh -i /root/.ssh/mackes_mesh_ed25519 -o BatchMode=yes \
+  -o ConnectTimeout=5 mm@&lt;seat&gt; python3 -
+</code></pre>
+<p>The probe sent exactly one SSDP request with <code>MX: 1</code>:</p>
+<pre><code class="language-text">M-SEARCH * HTTP/1.1
+HOST: 239.255.255.250:1900
+MAN: &quot;ssdp:discover&quot;
+MX: 1
+ST: urn:schemas-upnp-org:device:MediaRenderer:1
+</code></pre>
+<p>It listened for three seconds, then sent one mDNS PTR query for<br>
+<code>_googlecast._tcp.local</code> to <code>224.0.0.251:5353</code> and listened for three seconds.<br>
+Results:</p>
+<pre><code class="language-json">{
+  &quot;seat15&quot;: {
+    &quot;ssdp_media_renderer&quot;: {&quot;packets&quot;: 0, &quot;records&quot;: []},
+    &quot;mdns_googlecast&quot;: {
+      &quot;packets&quot;: 2,
+      &quot;records&quot;: [
+        {&quot;source&quot;: &quot;172.20.0.15&quot;, &quot;flags&quot;: &quot;0x0&quot;, &quot;qr&quot;: false, &quot;questions&quot;: 1, &quot;answers&quot;: 0},
+        {&quot;source&quot;: &quot;172.20.146.225&quot;, &quot;flags&quot;: &quot;0x0&quot;, &quot;qr&quot;: false, &quot;questions&quot;: 1, &quot;answers&quot;: 0}
+      ],
+      &quot;answer_packets&quot;: []
+    }
+  },
+  &quot;dell&quot;: {
+    &quot;ssdp_media_renderer&quot;: {&quot;packets&quot;: 0, &quot;records&quot;: []},
+    &quot;mdns_googlecast&quot;: {
+      &quot;packets&quot;: 1,
+      &quot;records&quot;: [
+        {&quot;source&quot;: &quot;172.20.146.225&quot;, &quot;flags&quot;: &quot;0x0&quot;, &quot;qr&quot;: false, &quot;questions&quot;: 1, &quot;answers&quot;: 0}
+      ],
+      &quot;answer_packets&quot;: []
+    }
+  }
+}
+</code></pre>
+<p>The mDNS packets were query echoes (<code>QR=0</code>, zero answers), not Chromecast<br>
+service records. No physical DLNA/UPnP renderer answered either M-SEARCH. A<br>
+read-only <code>ss -lntup</code> sample also showed no local TCP <code>:8009</code> Chromecast<br>
+receiver or UDP <code>:1900</code> renderer endpoint. These are bounded observations on<br>
+the current network segment, not a claim that no renderer can ever exist.</p>
+<h2 id="current-mesh-target-and-handoff-state">Current mesh-target and handoff state</h2>
+<p>The latest retained <code>state/music/workspace</code> record was read without changing<br>
+it. The safe projection (identity, kind, availability, and refusal reason<br>
+only) was:</p>
+<pre><code class="language-text">seat 15: revision=12964, workspace_files=151, target_count=0, targets=[]
+Dell:    revision=3269,  workspace_files=29,  target_count=0, targets=[]
+</code></pre>
+<p>Thus neither current workspace exposes a local or remote target that could be<br>
+selected for a live transfer. This is consistent with the source contract:<br>
+the target projection does not manufacture a renderer when no local audio or<br>
+fresh peer-heartbeat target is admitted.</p>
+<h2 id="findings">Findings</h2>
+<table>
+<thead>
+<tr>
+<th>Boundary</th>
+<th>Current result</th>
+<th>Acceptance classification</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>DLNA discovery/control</td>
+<td>SSDP returned zero physical renderers; source and fixture path are green</td>
+<td>Fixture/source proven; live renderer unavailable</td>
+</tr>
+<tr>
+<td>Chromecast discovery/control</td>
+<td>No mDNS answer records; CASTV2 path is typed <code>Gated</code></td>
+<td>Not proven; infrastructure unavailable</td>
+</tr>
+<tr>
+<td>Mesh-node cast receiver</td>
+<td>Source returns typed <code>Gated</code>; no receiver target was projected</td>
+<td>Not proven; receiver worker unavailable</td>
+</tr>
+<tr>
+<td>Owner yield</td>
+<td>Farm contract tests pass; no live transfer was sent</td>
+<td>Not proven live</td>
+</tr>
+<tr>
+<td>Target resume</td>
+<td>Farm contract tests pass; no live target/source/engine continuity was exercised</td>
+<td>Not proven live</td>
+</tr>
+<tr>
+<td>Audio/video continuity</td>
+<td>Existing seat audio/DRM evidence is local playback only</td>
+<td>Does not prove cast/handoff continuity</td>
+</tr>
+<tr>
+<td>Dell/seat package acceptance</td>
+<td>Both seats expose the installed <code>12.1.6-4</code> runtime, but current-source package/handoff proof is not established</td>
+<td>Open</td>
+</tr>
+</tbody>
+</table>
+<h2 id="named-blockers-and-required-next-evidence">Named blockers and required next evidence</h2>
+<ol>
+<li>A reachable physical DLNA/UPnP MediaRenderer must answer SSDP and accept<br>
+   the complete description → <code>SetAVTransportURI</code> → <code>Play</code> → finite <code>Seek</code><br>
+   exchange.</li>
+<li>A Chromecast target and a CASTV2/receiver implementation are required for<br>
+   Chromecast acceptance; the current source intentionally reports this as a<br>
+   gate.</li>
+<li>At least two live mesh seats with fresh heartbeats, an idle target, an<br>
+   admitted source/cache path, and authenticated action delivery are required<br>
+   to prove owner yield, target resume, and position continuity.</li>
+<li>Destination-side PipeWire/audio evidence, a nonblank rendered frame, and<br>
+   operator-reviewed continuity evidence are required; local playback evidence<br>
+   cannot substitute for this.</li>
+<li>The current source must be installed or otherwise exercised through a<br>
+   controlled live/package path before claiming installed-seat authorization<br>
+   or rotation acceptance.</li>
+</ol>
+<p>Conclusion: the cast and handoff contracts are bounded, tested, and honest,<br>
+but the requested live cast/handoff acceptance boundary is unavailable on the<br>
+current seats and network. WL-FUNC-021 must remain <code>Remaining</code>.</p>

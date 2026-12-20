@@ -1,0 +1,101 @@
+<h1 id="mesh-recovery-losing-a-lighthouse">Mesh Recovery — Losing a Lighthouse</h1>
+<p>The Lighthouse is your mesh's relay, Nebula CA, and leader control plane. Losing<br>
+the <strong>only</strong> one is the single painful failure in a small workgroup, because new<br>
+enrollments and cert signing need a CA, and peers behind NAT may need the relay.<br>
+This runbook covers preventing it, recovering when a second lighthouse exists, and<br>
+rebuilding when none does.</p>
+<blockquote>
+<p><strong>Prevent it first.</strong> As soon as your mesh has a few peers, promote a second<br>
+node to Lighthouse. With two, the loss of one is a non-event — the survivor<br>
+keeps relaying, signing, and leading.</p>
+</blockquote>
+<h2 id="production-recovery-contract">Production recovery contract</h2>
+<p>The production baseline is three lighthouses and three workstations. Losing one<br>
+lighthouse must trigger automatic relay/path failover and a visible degraded<br>
+state; it must not require routine operator promotion. Manual promotion below<br>
+is the recovery fallback when automatic failover or leadership cannot complete.<br>
+Failed nodes are repaired forward: revoke the failed identity, preserve its<br>
+diagnostics, re-enroll a corrected node, and verify the role/topology contract.<br>
+Rollback is not a required recovery path.</p>
+<h2 id="triage">Triage</h2>
+<pre><code class="language-bash">meshctl fleet status        # which nodes are up, who's a lighthouse
+meshctl test connectivity   # overlay reachability verdict
+meshctl doctor              # on each surviving node
+</code></pre>
+<p>If peers still reach each other (a second lighthouse or direct paths exist), you<br>
+are not in a hard outage — go to <strong>Case A</strong>. If nothing reaches anything and your<br>
+only lighthouse is gone, go to <strong>Case B</strong>. In either case, record the incident<br>
+with <code>meshctl doctor</code>, <code>meshctl fleet status</code>, and the audit timeline before<br>
+making corrective changes.</p>
+<h2 id="case-a-a-second-lighthouse-exists-or-you-can-promote-one">Case A — a second lighthouse exists (or you can promote one)</h2>
+<ol>
+<li>Confirm automatic re-home and that a survivor is acting as leader/CA:<br>
+<code>bash
+   meshctl fleet status
+   meshctl test connectivity</code></li>
+<li>If automatic failover did not establish a surviving lighthouse, promote a<br>
+   healthy Workstation as the documented fallback:<br>
+<code>bash
+   # On the chosen node:
+   meshctl install --role lighthouse
+   mackesd take-leadership          # claim the leader lease</code><br>
+   The Nebula supervisor writes the role marker and starts the<br>
+   lighthouse + relay units; peers re-home to it on their next tick.</li>
+<li>Verify enrollment works again by minting a token and re-checking:<br>
+<code>bash
+   mackesd enroll-token --mesh-id &lt;mesh&gt;
+   meshctl test connectivity</code></li>
+</ol>
+<h2 id="case-b-the-only-lighthouse-is-gone">Case B — the only lighthouse is gone</h2>
+<p>You must rebuild the control plane. The mesh's <strong>storage</strong> (Syncthing) and the<br>
+<strong>replicated fleet state</strong> survive on the peers — every node holds its own replica<br>
+of <code>/mnt/mesh-storage</code>, so there is no central storage master to restore. What<br>
+you're restoring is the <strong>CA</strong>.</p>
+<ol>
+<li><strong>Pick a new lighthouse host</strong> (a healthy peer, or a fresh install):<br>
+<code>bash
+   meshctl install --role lighthouse</code></li>
+<li><strong>Restore the CA</strong> from the most recent <code>state-backup.enc</code> that replicated off<br>
+   the dead node into the local store:<br>
+<code>bash
+   mackesd state-restore --passphrase-stdin &lt;path/to/state-backup.enc&gt;</code><br>
+   The files on <code>/mnt/mesh-storage</code> need no restore step — they live on every<br>
+   surviving peer and re-converge over Syncthing once the new lighthouse is up.</li>
+<li><strong>Re-establish the CA + overlay.</strong> If the CA material did not replicate, mint a<br>
+   fresh mesh on this lighthouse and <strong>re-enroll</strong> the surviving peers (their old<br>
+   certs were signed by the lost CA):<br>
+<code>bash
+   meshctl mesh init
+   mackesd enroll-token --mesh-id &lt;mesh&gt;   # issue one token per surviving peer
+   # On each peer:
+   meshctl join --token &lt;token&gt;</code><br>
+   Re-enrolling rotates every peer onto the new CA; the old certs stop being<br>
+   trusted, which is the correct security outcome after a CA loss.</li>
+<li>
+<p><strong>Verify the rebuild:</strong><br>
+<code>bash
+   meshctl doctor
+   meshctl fleet status
+   meshctl test connectivity</code></p>
+</li>
+<li>
+<p><strong>Correct forward:</strong> replace any failed or untrusted node from the corrected<br>
+   artifact, revoke its old certificate, and enroll it with a fresh one-time<br>
+   token. Do not restore an old node into the production topology without<br>
+   checking its role, capability tags, package compatibility, and health state.</p>
+</li>
+</ol>
+<h2 id="after-recovery">After recovery</h2>
+<ul>
+<li><strong>Complete the three-lighthouse baseline</strong> before declaring production<br>
+  readiness; two lighthouses are a degraded recovery posture, not the target.</li>
+<li>Confirm Syncthing replication health (<code>systemctl status syncthing</code> on each peer;<br>
+  the mesh-health watchdog also alerts on an out-of-sync file plane).</li>
+<li>The lifecycle operations (re-mint, re-enroll, leadership change) are recorded<br>
+  on the hash-chained audit timeline — <code>mackesd audit-log</code> / <code>mackesd
+  audit-verify</code> (also surfaced in the shell's Workbench).</li>
+</ul>
+<h2 id="what-you-cannot-recover">What you cannot recover</h2>
+<p>Data that was only ever on the dead node and never replicated (goal 1, or written<br>
+between the last snapshot and the loss) is gone. The mesh is not a backup — keep<br>
+external backups of anything you cannot lose, per <code>DISCLAIMER.md</code>.</p>

@@ -1,0 +1,90 @@
+<h1 id="zones-promotion-pipeline">Zones &amp; promotion pipeline</h1>
+<p>Operator-locked, 2026-06-22. The platform runs in <strong>two separate zones</strong>. Dev<br>
+builds on Xen; releases are <strong>promoted</strong> to the production zone (Eagle, then the<br>
+DigitalOcean lighthouses). The two zones are independent meshes with independent<br>
+IaC state — no single <code>tofu apply</code> ever spans both.</p>
+<h2 id="the-two-zones">The two zones</h2>
+<table>
+<thead>
+<tr>
+<th></th>
+<th><strong>DEV</strong></th>
+<th><strong>PRODUCTION</strong></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Compute</td>
+<td><strong>Xen only</strong> — 4 XCP-ng dom0s</td>
+<td><strong>DigitalOcean</strong> droplets <strong>+ Eagle</strong></td>
+</tr>
+<tr>
+<td>Hosts</td>
+<td>XEN-HOME-SERVICES, KVM-XCP1, XEN-BIGBOY, XEN-194</td>
+<td><code>lighthouse-01</code> (live), <code>lighthouse-02</code> (soon), <strong>Eagle</strong> (LAN, production member)</td>
+</tr>
+<tr>
+<td>Workloads</td>
+<td>build + test / CI only</td>
+<td>the real fleet (lighthouse-anchored)</td>
+</tr>
+<tr>
+<td>IaC</td>
+<td><code>infra/tofu/</code> (xenorchestra) + Ansible</td>
+<td><code>infra/tofu/zone1-do/</code> (digitalocean) + <code>doctl</code></td>
+</tr>
+<tr>
+<td>Tofu state</td>
+<td><code>infra/tofu/terraform.tfstate</code></td>
+<td><code>infra/tofu/zone1-do/terraform.tfstate</code></td>
+</tr>
+</tbody>
+</table>
+<p>Eagle is a <strong>production</strong> node (the operator-review machine), not a dev/test box.<br>
+It joins the production mesh anchored by the DO lighthouse(s).</p>
+<p>The dev-zone build farm is <strong>4 dom0s / 9 heavy build slots</strong> (XEN-HOME-SERVICES/.50,<br>
+KVM-XCP1/.90, XEN-BIGBOY/.130, XEN-194/.170) — canonical roster in<br>
+<code>install-helpers/farm-topology.sh</code>.</p>
+<h2 id="promotion-pipeline">Promotion pipeline</h2>
+<pre><code>        ┌──────────────┐      promote       ┌──────────────┐      promote       ┌──────────────┐
+        │   1. BUILD   │ ─────────────────▶ │  2. EAGLE    │ ─────────────────▶ │   3. DO      │
+        │   Dev / Xen  │                    │  Production  │                    │  Production  │
+        └──────────────┘                    └──────────────┘                    └──────────────┘
+  cut next-version RPM on the          install RPM on the operator-          roll the lighthouse
+  build farm (.50/.90/.130/.170);      review node; join the                 droplet(s) to the new
+  L0 build+unit → L1 install →         production mesh; operator             version
+  L2 feature → L3 stability            reviews
+  on the snapshot-reset pool
+</code></pre>
+<table>
+<thead>
+<tr>
+<th>Stage</th>
+<th>Zone</th>
+<th>Action</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1. Build</td>
+<td>Dev / Xen</td>
+<td>cut the RPM on the farm, run the L0–L3 test pyramid on the snapshot-reset pool</td>
+</tr>
+<tr>
+<td>2. Promote → Eagle</td>
+<td>Production</td>
+<td>install on Eagle, join the production mesh, operator review</td>
+</tr>
+<tr>
+<td>3. Promote → DO</td>
+<td>Production</td>
+<td>roll the DigitalOcean lighthouse droplet(s)</td>
+</tr>
+</tbody>
+</table>
+<h2 id="opentofu-management">OpenTofu management</h2>
+<p>OpenTofu manages <strong>all</strong> resources in both zones (operator: "OpenTofu can manage<br>
+all resource"). The DigitalOcean half lives in <code>infra/tofu/zone1-do/</code> and was<br>
+imported from the live account — <code>tofu plan</code> is clean. The API token is kept<br>
+off-repo (<code>/root/.mcnf-do-token</code>, <code>0600</code>); <code>doctl</code> (imperative) and Tofu<br>
+(declarative) share it. See <code>infra/tofu/zone1-do/README.md</code>.</p>

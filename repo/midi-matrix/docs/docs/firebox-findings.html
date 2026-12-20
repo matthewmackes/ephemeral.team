@@ -1,0 +1,141 @@
+<h1 id="atomic-ampli-firebox-v1-transport-research">Atomic Ampli-Firebox V1 transport research</h1>
+<blockquote>
+<p><strong>Retired product record:</strong> Firebox has been removed from MACKES product scope. This file is<br>
+preserved only as historical research under W097. No current profile, connector, command,<br>
+capability, web card, or future implementation task is authorized by the notes below.</p>
+</blockquote>
+<h2 id="outcome">Outcome</h2>
+<p>The original Atomic Ampli-Firebox should not be modeled as an ordinary MIDI endpoint. The V1<br>
+manual documents USB editor, preset/IR transfer, backup/restore, and firmware functions, but no<br>
+DIN MIDI connector or MIDI implementation. The official Windows editor uses a vendor-defined USB<br>
+HID transport. On the local Fedora host the connected unit confirms that design:</p>
+<ul>
+<li>product: <code>Atomic Amplifiers AmpliFireBox</code></li>
+<li>USB identity: <code>04d8:003f</code></li>
+<li>interface: vendor-defined HID (<code>/sys/class/hidraw/hidraw3</code> during observation)</li>
+<li>HID descriptor: one 64-byte input report and one 64-byte output report, with no report ID</li>
+<li>USB endpoints: interrupt IN <code>0x81</code> and interrupt OUT <code>0x01</code>, each 64 bytes at interval <code>1</code></li>
+<li>ALSA MIDI endpoint: none observed</li>
+</ul>
+<p>The former prototype proposed a discovery-only <code>atomic.ampli-firebox.v1</code> profile using<br>
+<code>ControlTransport::UsbVendor</code>. Neither that profile nor a Firebox connector exists in the current<br>
+workspace or release.</p>
+<h2 id="realtime-communication-requirement">Realtime communication requirement</h2>
+<p>Realtime editor behavior requires listening continuously to the HID input report stream. The<br>
+official editor contains an <code>AmplifireUSBPacketIO</code> implementation backed by HID read/write calls,<br>
+and its release instructions say the editor synchronizes after USB connection. A MIDI-port listener<br>
+cannot observe this traffic because the device does not enumerate as ALSA MIDI.</p>
+<p>A future adapter needs a dedicated bounded HID worker that:</p>
+<ol>
+<li>opens only USB <code>04d8:003f</code> after product-string and descriptor confirmation;</li>
+<li>continuously reads complete 64-byte reports on a nonblocking or bounded-timeout path;</li>
+<li>records direction, monotonic timestamp, report length, and raw bytes before decoding;</li>
+<li>correlates host requests with device responses without treating unsolicited reports as replies;</li>
+<li>publishes decoded state only after repeated captures establish stable semantics;</li>
+<li>keeps all output reports disabled until reviewed fixtures prove command framing and safety.</li>
+</ol>
+<p>The existing MIDI input provisioning in <code>mackesd</code> is not reusable for this transport. It discovers<br>
+ALSA MIDI through <code>midir</code>; the Firebox requires a separate HID adapter feeding the same bounded<br>
+daemon event/state boundary after decoding.</p>
+<h2 id="capture-plan">Capture plan</h2>
+<p>Use the official V1 editor and the connected pedal for two independent capture sessions. Begin<br>
+with a read-only baseline, then change exactly one reversible control at a time:</p>
+<ol>
+<li>editor launch and initial synchronization with no user interaction;</li>
+<li>one hardware knob movement while the editor is open;</li>
+<li>one editor knob movement and return to its original value;</li>
+<li>one preset selection and restoration;</li>
+<li>one effect enable toggle and restoration;</li>
+<li>editor disconnect/reconnect without firmware update, backup restore, IR upload, or preset save.</li>
+</ol>
+<p>Capture USB HID reports with timestamps and preserve firmware <code>3.3.0</code>, editor <code>3.3.2.1</code>, USB<br>
+identity, descriptor digest, and before/after state. Firmware update, system restore, preset writes,<br>
+and cabinet IR transfer remain excluded until ordinary read/write framing is understood.</p>
+<h2 id="evidence">Evidence</h2>
+<ul>
+<li>Atomic support page: <a href="https://atomicamps.com/atomic-amps-support/">https://atomicamps.com/atomic-amps-support/</a></li>
+<li>Official V1 manual: <a href="https://atomicamps.com/wp-content/uploads/2017/10/ATM_Ampli-FireBox-Manual-V1.1.1_10.16.17.pdf">https://atomicamps.com/wp-content/uploads/2017/10/ATM_Ampli-FireBox-Manual-V1.1.1_10.16.17.pdf</a></li>
+<li>Official V1 release notes: <a href="https://atomicamps.com/wp-content/uploads/2019/01/AFB-Release-Notes-3.3.2.1.pdf">https://atomicamps.com/wp-content/uploads/2019/01/AFB-Release-Notes-3.3.2.1.pdf</a></li>
+<li>Official editor package inspected: <code>AmpliFireboxEditor_3_3_2_1_Win.zip</code>, SHA-256<br>
+<code>15c81c321c72131f2ded57d3df33fe4b48087b299b20b8e8435f61568f6ac8a2</code></li>
+</ul>
+<p>The editor binary contains source-path and diagnostic strings for <code>AmplifireUSBPacketIO.cpp</code>,<br>
+<code>hid_read</code>, <code>hid_read_timeout</code>, <code>hid_write</code>, and 64-byte HID packet handling. This establishes the<br>
+transport family but not command semantics.</p>
+<p>A disassembly pass initially appeared to show packet-construction routines beginning with<br>
+<code>0xB2</code>, <code>0xB1</code>, <code>0xC4</code>, <code>0xC2</code>, <code>0xC0</code>, and <code>0xC5</code>. The Mac build resolves the ambiguity: these<br>
+values are used as parameter IDs in a metadata table, with associated default IEEE-754 values.<br>
+They are not authorized USB command opcodes.</p>
+<p>The observed parameter metadata is:</p>
+<p>| Parameter ID | Static metadata |<br>
+| --- | --- | --- |<br>
+| <code>B1</code>, <code>C0</code>, <code>C2</code>, <code>C4</code>, <code>C5</code> | Parameter-table entries, with values populated by the editor’s preset metadata |<br>
+| <code>B2</code> | Also appears in the parameter table; earlier payload interpretation was withdrawn |</p>
+<p>This evidence is not sufficient to authorize writes: the actual USB framing, command semantics,<br>
+and response/CRC rules still need to be tied to an observed editor transaction.</p>
+<p>The official Mac editor was also obtained from Atomic’s V1 support link. Its Mach-O executable<br>
+(<code>AmpliFireboxEditor.app/Contents/MacOS/AmpliFireboxEditor</code>) is 64-bit and hashes to<br>
+<code>e13f38ef3c4c51f33e6b9cade23013f17a87693ad0ec4e5fef0d1fa6508c404f</code>. It retains the same<br>
+<code>AmplifireUSBPacketIO.cpp</code> diagnostics and protocol error strings as the Windows build, but is<br>
+stripped and exposes no additional command semantics or standalone firmware image.</p>
+<h2 id="historical-linux-prototype-status">Historical Linux prototype status</h2>
+<p>The untracked <code>mackes-firebox</code> prototype previously provided raw hidraw capture and experimental<br>
+request/response tools. W097 removed it. The following describes historical output only:</p>
+<p>The former <code>firebox-monitor</code> emitted timestamps, changed offsets, correlated analog/switch deltas,<br>
+and complete raw reports without opening a writer. It is not an installed product command.</p>
+<ol>
+<li>report sequence;</li>
+<li>monotonic elapsed microseconds;</li>
+<li>changed zero-based byte offsets;</li>
+<li>named analog values (<code>Gain</code> through <code>Presence</code>);</li>
+<li>named raw switch fields for offsets 10 and 11; and</li>
+<li>the complete 64-byte report as hexadecimal.</li>
+</ol>
+<p>The analog and switch fields are correlations from live captures. Position labels are not<br>
+assigned where the captures did not prove them. No output report is emitted by this connector.</p>
+<p>The official V1.2 manual identifies three physical three-position toggles: STYLE, CHANNEL, and<br>
+CAB 1/4-inch/CAB XLR. STYLE and CHANNEL select one of nine preset slots; CAB selects cabinet IR<br>
+routing for the 1/4-inch output, both outputs, or the XLR output. The manual describes USB as the<br>
+editor path for preset editing, cabinet-IR upload, and firmware, and does not document a MIDI<br>
+interface for the Firebox. These documented identities do not yet establish their raw HID byte<br>
+offsets or position encodings.</p>
+<h3 id="retired-prototype-commands">Retired prototype commands</h3>
+<p>These historical commands are unavailable and must not be presented as operator instructions:</p>
+<pre><code class="language-text">cargo run -p mackes-firebox --bin firebox-capture -- 100
+cargo run -p mackes-firebox --bin firebox-sync
+cargo run -p mackes-firebox --bin firebox-request -- c5w:01:000000
+</code></pre>
+<p>The former <code>firebox-raw</code> accepted a complete 128-character hexadecimal report. No current release<br>
+contains this tool or authorizes report replay.</p>
+<p>The official editor trace also captured one reversible parameter transaction: the editor logged<br>
+<code>setParameterValue(113, 21.360001)</code>, emitted <code>C7 08 71 00 00 00 48 E1 AA 41</code> (zero-padded to the<br>
+64-byte HID report), and received a <code>C0 01 C7</code> acknowledgment. Historical prototype replay used<br>
+<code>firebox-request -- c7f:71:41aae148</code>; this confirmed frame and acknowledgment transport only. The<br>
+parameter identity, complete range map, and persistence semantics remain unassigned, so the<br>
+global vendor-write authorization stays disabled.</p>
+<p>The Mac binary also exposes useful class-level names such as <code>AmplifireProtocol::readData</code>,<br>
+<code>sendData</code>, <code>setCurrentPreset</code>, <code>getCurrentPreset</code>, <code>ping</code>, and <code>getFirmwareVersionInfo</code>, plus<br>
+<code>FireboxParamMap</code>. These names establish the operation boundary for a future protocol codec, but<br>
+the stripped binary still does not reveal the underlying request bytes or response checksum.</p>
+<p>Further Mac disassembly identified one higher-confidence frame candidate: a protocol helper writes<br>
+the two-byte buffer <code>CE 00</code> and submits it through the packet-transaction virtual call, with a<br>
+nearby bounded structured-response path. The helper’s exact class method could not be recovered<br>
+from the stripped symbol table, so <code>CE 00</code> remains an unverified request candidate only; it has<br>
+not been sent to the unit.</p>
+<p>The only recovered call site for this helper lies in the editor’s connect/refresh workflow, near<br>
+the paths that report failed preset refresh and firmware/version status. This raises confidence<br>
+that <code>CE 00</code> is control-plane traffic, but does not distinguish ping, preset request, or version<br>
+query; no connector operation is assigned to it.</p>
+<p>Native Linux sequence replay established stateful behavior: <code>B5 00</code> returns <code>C0 07 B5</code>, <code>B4 00</code><br>
+returns <code>C0 01 B4</code>, and after <code>C5 05 01 00</code>, <code>C0 00</code> returns a <code>C3 3E</code> response containing<br>
+structured fields with IEEE-754-looking values. The same <code>C0 00</code> request times out when isolated.<br>
+This is evidence of a preset-read transaction sequence; field meanings and write semantics remain<br>
+unassigned.</p>
+<p>The editor’s internal API supplies logical lengths to <code>hid_write</code>, while the Linux connector<br>
+currently emits the device’s negotiated 64-byte output report. The short C5 payload is therefore<br>
+zero-padded at the report boundary; this transport choice is validated for the observed V1 HID<br>
+descriptor, but larger transfer framing still requires separate qualification.</p>
+<p>An additional public search found no independent USB command implementation. Atomic’s product<br>
+page confirms that USB is used for deep editing, preset backup/restore, footswitch customization,<br>
+and preset import, while the V1.2 manual defines the physical preset selection and CAB routing but<br>
+does not publish a USB packet specification.</p>

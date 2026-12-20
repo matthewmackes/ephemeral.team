@@ -1,0 +1,65 @@
+<h1 id="control-vm-tofu-root-devops-automation-rebuild-dar-121314">Control-VM Tofu root — DEVOPS-AUTOMATION-REBUILD (DAR-12/13/14)</h1>
+<p>The deploy unit of the per-mesh DevOps backoffice (design:<br>
+<code>docs/design/devops-automation-rebuild.md</code> §2.1). This root creates <strong>ONE</strong><br>
+dedicated XCP-NG control VM on the <strong>founding dom0</strong>, enrolled as a full mesh<br>
+peer (<code>--role server</code>), that carries the IaC/CI/build/DR control plane. It<br>
+supersedes the hand-built LAN control node — the backoffice now comes along when<br>
+founding a new Nebula.</p>
+<h2 id="what-it-builds">What it builds</h2>
+<ul>
+<li>A single <code>xenserver_vm</code> cloned from the canonical golden template<br>
+<strong><code>MDE-VM-golden</code></strong> (§2.8 GAP 5 — the name the template-builder produces and the<br>
+  live build VMs clone; the <code>-tc</code> variant is retired). The same baked-toolchain<br>
+  template the farm uses.</li>
+<li>Sized by <code>backoffice_tier</code>: <strong>minimal</strong> = 4 vCPU / 8 GiB / 60 GiB; <strong>full</strong> =<br>
+  8 / 16 / 120.</li>
+<li>Seeded with <code>cloud-init/control-vm.yaml.tftpl</code>: the NM static-IP keyfile fix<br>
+  (reused verbatim from <code>build-vm.yaml.tftpl</code>), a tier-aware <code>/etc/mackesd/site.yml</code>,<br>
+  and a runcmd that enrolls + self-keys + converges the tier's units.</li>
+</ul>
+<h2 id="pattern-reuse">Pattern reuse</h2>
+<ul>
+<li><strong>Provider:</strong> ONE aliased <code>xenserver</code> provider (<code>xenserver.founder</code>) aimed at the<br>
+  founding dom0 — the XAPI-native, no-XO pattern proven in <code>../xen-xapi/</code>.</li>
+<li><strong>Cloud-init seam:</strong> the 0.2.x <code>xenserver_vm</code> resource has no first-class<br>
+<code>cloud_config</code> (that is the <code>xenorchestra</code> provider). Its only injection point is<br>
+<code>other_config</code>, so the rendered user-data is delivered via<br>
+<code>other_config["vm-data/user-data"]</code> (XCP-NG NoCloud-via-other-config). The 0.2.x<br>
+  create-with-seed path is the <strong>CONTROLVM-9</strong> risk — verify the seed actually<br>
+  attaches on a throwaway clone (live, operator-gated) before relying on it.</li>
+</ul>
+<h2 id="secret-handling-lock-8-verified-not-asserted">Secret handling (lock 8 — verified, not asserted)</h2>
+<ul>
+<li>The XAPI password and the join token are the only credentials. Both are<br>
+<strong>sensitive</strong> vars sourced from the mesh secret store via <code>env.sh</code><br>
+  (<code>TF_VAR_xapi_password</code> / <code>TF_VAR_join_token</code>) — <strong>NEVER a literal</strong> in any<br>
+  tracked <code>.tf</code>/<code>.tftpl</code>/tfvars.</li>
+<li><strong>NO</strong> <code>write_files</code> entry for <code>/root/.mcnf-age-key</code> and <strong>NO</strong> templated unseal<br>
+  passphrase. The VM <strong>mints its own</strong> age identity at first boot<br>
+  (<code>mcnf-secret.sh init-self</code>); the private key never leaves the VM and never<br>
+  enters tofu state. An operator/leader <code>mcnf-secret.sh reseal-to &lt;recipient&gt;</code><br>
+  grants it read access.</li>
+<li>Acceptance (§5): a <code>grep</code> of the produced <code>terraform.tfstate</code> shows NO age<br>
+  private key, NO unseal passphrase, NO plaintext provider token. The <code>other_config</code><br>
+  map is marked sensitive so the token-bearing rendered user-data is redacted from<br>
+  plan/CLI output.</li>
+</ul>
+<h2 id="state-backend-no-fixed-center-no-literal-address">State backend (no fixed center, no literal address)</h2>
+<p>State lives at <code>/state/control-vm</code> in the etcd-backed http state service. The<br>
+backend block carries ONLY the lock methods — the address is supplied per-mesh at<br>
+init (OpenTofu backends can't interpolate vars, so a literal <code>.192</code> would not come<br>
+along and can't be shadowed):</p>
+<pre><code class="language-bash">gen-backend-config.sh --control-ip &lt;overlay-ip&gt;   # writes control-vm.backend.hcl (DAR-8)
+tofu init -backend-config=control-vm.backend.hcl
+</code></pre>
+<h2 id="use">Use</h2>
+<pre><code class="language-bash">cp env.sh.example env.sh           # sources both secrets from the store
+source ./env.sh
+# tfvars are GENERATED from mesh identity (gen-tfvars.sh, DAR-33), never hand-edited.
+tofu init -backend-config=control-vm.backend.hcl
+tofu validate
+tofu plan                          # 1 xenserver_vm to add, 0 to destroy
+</code></pre>
+<p><code>tofu apply</code> (creating the real VM) is <strong>LIVE-GATED</strong> (operator-run via<br>
+<code>control-vm-provision.sh</code>, DAR-19) — this root is the HCL only.</p>
+<p><code>env.sh</code>, <code>*.backend.hcl</code>, <code>*.auto.tfvars</code>, state, and <code>.terraform/</code> are gitignored.</p>

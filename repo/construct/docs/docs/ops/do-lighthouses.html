@@ -1,0 +1,70 @@
+<h1 id="on-demand-digitalocean-lighthouses-option-a-doctl-cloud-init">On-demand DigitalOcean lighthouses (Option A: doctl + cloud-init)</h1>
+<blockquote>
+<p><strong>HISTORICAL / SUPERSEDED (2026-07-30):</strong> This DO-specific bootstrap recipe<br>
+predates the current provider-neutral Workloads and up-to-12-node operating<br>
+model. Retain it as deployment history; use current enrollment and farm<br>
+guidance for supported operations.</p>
+</blockquote>
+<p>Stand up a MCNF founding lighthouse on a fresh DO Fedora droplet with one<br>
+command. Each droplet founds its <strong>own</strong> mesh — <code>AI_GOVERNANCE.md</code> §8 (one<br>
+founding lighthouse per mesh, ≤8 flat-trust peers). "Replicate lighthouses on<br>
+demand" = spin up the Nth independent mesh; it is <strong>not</strong> multiple lighthouses<br>
+for one mesh (that needs the out-of-scope multi-lighthouse roster work).</p>
+<h2 id="pieces">Pieces</h2>
+<ul>
+<li><strong><code>install-helpers/do-lighthouse-cloudinit.sh</code></strong> — the cloud-init user-data DO<br>
+  runs as root on first boot: read the droplet's public IP from the DO metadata<br>
+  service → install <code>magic-mesh-lighthouse</code> (+ <code>nebula</code>) → <code>mackesd found &lt;mesh&gt;
+  --external-addr &lt;public-ip&gt;</code> → open <code>4242/udp</code> + <code>&lt;enroll-port&gt;/tcp</code> +<br>
+<code>443/tcp</code> → <code>systemctl enable --now mackesd</code> (activates the <code>/enroll</code><br>
+  listener) → write the v3 join token to <code>/root/mesh-join-token.txt</code>.</li>
+<li><strong><code>install-helpers/do-lighthouse-up.sh</code></strong> — the operator-side <code>doctl</code> wrapper:<br>
+  render the cloud-init, ensure a DO Cloud Firewall for the ports, create the<br>
+  droplet with the user-data, wait for bootstrap, and print the IP + join token.</li>
+</ul>
+<h2 id="use">Use</h2>
+<pre><code class="language-sh">doctl auth init                       # once
+./install-helpers/do-lighthouse-up.sh acme-mesh \
+    --region nyc3 --size s-1vcpu-1gb --image fedora-43-x64
+</code></pre>
+<p>Output ends with a ready-to-paste line:</p>
+<pre><code>mackesd join 'mesh:acme-mesh@&lt;ip&gt;:4243#&lt;bearer&gt;?fp=&lt;sha256&gt;'
+</code></pre>
+<p>Run that on any joining box (with the new build), or <code>mde-enroll</code> and paste it.</p>
+<p>Options: <code>--region --size --image --ssh-key --repo-baseurl --rpm-url
+--enroll-port --tag --keep-on-fail</code> (see <code>--help</code>). The wrapper rejects every<br>
+role other than the thin <code>lighthouse</code> control-plane role.</p>
+<p>The default is the small control-plane profile documented in<br>
+<a href="../design/digitalocean-lighthouse-small.md"><code>docs/design/digitalocean-lighthouse-small.md</code></a>.<br>
+Provisioning applies its cgroup, swap, journal, weak-dependency, and<br>
+optional-service guardrails automatically. Media and file-sharing lighthouses<br>
+are retired; place those duties on a non-lighthouse node instead.</p>
+<h2 id="the-glibc-image-prerequisite-important">The glibc / image prerequisite (important)</h2>
+<p>The mesh binaries are portable — the F44-built <code>mackesd</code> runs on F43 (glibc<br>
+2.42) unchanged. What blocks a plain <code>dnf install</code> on an <strong>older</strong> DO Fedora<br>
+image is the RPM's auto-generated <code>Requires</code> pinning a newer glibc symbol<br>
+version, not a real runtime incompatibility. So:</p>
+<ul>
+<li>If the dnf channel has a <code>fedora-&lt;releasever&gt;-x86_64/</code> dir matching the DO<br>
+  image, <code>dnf install magic-mesh-lighthouse</code> just works.</li>
+<li>For an older DO image without a matching channel dir, pass a <strong>portable thin<br>
+  lighthouse RPM</strong> (ONBOARD-7) via <code>--rpm-url &lt;url&gt;</code>; the cloud-init installs it<br>
+  directly. Do not pass a base or server RPM URL.</li>
+</ul>
+<p>Pick a <code>--image</code> whose Fedora version you publish a channel for, or finish<br>
+ONBOARD-7 and point <code>--rpm-url</code> at the portable build.</p>
+<h2 id="firewall">Firewall</h2>
+<p>The droplet must accept inbound <code>4242/udp</code> (Nebula), <code>&lt;enroll-port&gt;/tcp</code> (the<br>
+<code>/enroll</code> endpoint, default 4243), and <code>443/tcp</code> (covert tunnel). The up-script<br>
+creates a DO Cloud Firewall <code>magic-mesh-&lt;tag&gt;</code> bound to the droplet's tag; the<br>
+cloud-init also opens firewalld host-side as a backstop.</p>
+<h2 id="token-retrieval-teardown">Token retrieval &amp; teardown</h2>
+<p>The join token lands at <code>/root/mesh-join-token.txt</code>; the up-script fetches it<br>
+over SSH (it needs your DO ssh-key's private half locally). Re-fetch any time:<br>
+<code>ssh root@&lt;ip&gt; cat /root/mesh-join-token.txt</code>. Mint more single-use tokens with<br>
+<code>mackesd enroll-token</code> on the lighthouse. Tear down with <code>doctl compute droplet
+delete lh-&lt;mesh&gt;-&lt;n&gt;</code> (and the firewall if no droplets remain on the tag).</p>
+<h2 id="next-option-d">Next (Option D)</h2>
+<p>When this becomes a recurring platform need, fold it into a product verb —<br>
+<code>magic-fleet lighthouse up &lt;mesh-id&gt;</code> wrapping the DO API + this cloud-init +<br>
+firewall + token capture — so provisioning is a feature, not ops glue.</p>

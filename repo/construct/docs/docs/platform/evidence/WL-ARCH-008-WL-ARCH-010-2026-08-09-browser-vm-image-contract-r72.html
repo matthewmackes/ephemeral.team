@@ -1,0 +1,142 @@
+<h1 id="browser-vm-imageprofile-identity-contract-r72">Browser VM image/profile identity contract (R72)</h1>
+<p>Date: 2026-08-09<br>
+Worklist: <code>WL-ARCH-008</code>, <code>WL-ARCH-010</code><br>
+Base commit: <code>16b37d2a83c4128aadcd378bb36b204b507c302d</code></p>
+<h2 id="s4-audit-result">S4 audit result</h2>
+<p>The existing Browser VM source profile and image recipe already enforce the<br>
+following production properties:</p>
+<ul>
+<li>exactly 4 vCPU, 8192 MiB memory, and a 64-GiB qcow2/raw virtual disk;</li>
+<li>Fedora bootc with guest-owned Chromium and Sway, with<br>
+<code>BROWSER_VM_HOST_BROWSER=false</code>;</li>
+<li>PipeWire, PipeWire-Pulse, WirePlumber, ALSA support, and bounded media/runtime<br>
+  evidence;</li>
+<li>qemu-guest-agent plus the retained SPICE guest agent;</li>
+<li>xrdp as the implemented and preferred Browser VDI endpoint; and</li>
+<li>a pinned bootc base and bootc-image-builder container.</li>
+</ul>
+<p>The resource verifier previously admitted values above the profile floors. It<br>
+now requires the governed values exactly, preventing nominally compatible but<br>
+unreviewed 5-vCPU, larger-memory, or alternate-size identities from sharing the<br>
+same profile ID.</p>
+<p>The requested Sunshine alternate is not implemented. The image has no<br>
+Sunshine endpoint and Construct has no admitted Moonlight decoder. The current<br>
+<code>rdp,spice</code> profile remains honest: RDP is the preferred production path and<br>
+SPICE is a compatibility/recovery path. This slice does not rename SPICE to<br>
+Sunshine or claim S4 live closure.</p>
+<h2 id="production-correction">Production correction</h2>
+<p>Before R72, a built qcow2/raw image had an operator-computed SHA-256 but no<br>
+single bounded artifact that tied those bytes to the profile, image version,<br>
+resource shape, source revision, and exact runtime build inputs. A Workload<br>
+admitter would have needed to infer or duplicate that identity.</p>
+<p><code>verify-image-manifest.py</code> is now the sole Browser VM disk-artifact manifest<br>
+authority. <code>build-image.sh --disk ...</code> writes one canonical sidecar named<br>
+<code>&lt;artifact&gt;.mcnf-manifest.json</code>, then immediately checks it through both<br>
+<code>verify-profile.sh</code> and <code>verify-image.sh --artifact</code>.</p>
+<p>The schema is capped at 64 KiB and has exact top-level/nested fields. It binds:</p>
+<ul>
+<li>complete artifact SHA-256, apparent byte count, format, filename, and<br>
+  qcow2/raw virtual size;</li>
+<li><code>browser-vm-chromium-v1</code>, profile/image IDs, exact 4/8192/64 resources,<br>
+  source commit, profile SHA-256/bytes, <code>host_browser</code>, and transport policy;</li>
+<li>a fixed, ordered set of bounded source assets copied or compiled into the<br>
+  guest, each with its relative path, byte count, and SHA-256.</li>
+</ul>
+<p>Creation and verification reject non-regular or symlinked inputs, writable<br>
+group/other inputs, oversized files/manifests, malformed UTF-8/JSON, duplicate<br>
+or unknown fields, noncanonical sidecar names, unsupported formats, wrong<br>
+virtual size, image truncation or byte mismatch, and stale profile/runtime<br>
+identity. The final image digest remains the complete runtime binding; the<br>
+asset records make its derivation independently reviewable without creating a<br>
+second lifecycle or profile authority.</p>
+<p>An OCI image produced without <code>--disk</code> remains an intermediate builder input,<br>
+not a Workload-admissible Browser VM artifact.</p>
+<h2 id="iso-output-review-correction">ISO output review correction</h2>
+<p>The first R72 draft treated <code>anaconda-iso</code> as if the pinned<br>
+bootc-image-builder wrote <code>$OUT/anaconda-iso/disk.iso</code>. No ISO build had proved<br>
+that path, and the pinned builder image was not cached on machine194 for<br>
+digest-specific inspection. The authoritative Red Hat image-mode instructions<br>
+instead show the boot ISO at <code>output/bootiso/install.iso</code>; the upstream<br>
+bootc-image-builder project also identifies <code>anaconda-iso</code> as an output type<br>
+without establishing the draft's <code>anaconda-iso/disk.iso</code> layout.</p>
+<p>References:</p>
+<ul>
+<li><a href="https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/10/html-single/using_image_mode_for_rhel_to_build_deploy_and_manage_operating_systems/using_image_mode_for_rhel_to_build_deploy_and_manage_operating_systems">Red Hat RHEL image-mode documentation</a></li>
+<li><a href="https://github.com/osbuild/bootc-image-builder">Upstream bootc-image-builder repository</a></li>
+</ul>
+<p>R72 therefore does not guess a replacement path. <code>build-image.sh</code> now admits<br>
+only its proven qcow2/raw artifact lanes and rejects <code>--disk anaconda-iso</code> with<br>
+status 2 before Podman resolution or any build mutation. The focused aggregate<br>
+contract gate executes that early rejection. This removes the unsupported ISO<br>
+claim while retaining the existing bounded qcow2/raw manifest authority.</p>
+<h2 id="focused-machine194-verification">Focused machine194 verification</h2>
+<p>Host: machine194 (<code>172.20.0.170</code>)<br>
+Slot: <code>browser-vm-image-contract-r72</code></p>
+<p>The explicit helper sync was:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.170 \
+MCNF_BUILD_SLOT=browser-vm-image-contract-r72 \
+install-helpers/xcp-build.sh sync
+</code></pre>
+<p>The completed prior <code>node-grade-bus-r66</code> farm workspace was removed first<br>
+because machine194 was below the helper's 8-GiB sync safety floor. It contained<br>
+only a prior-task farm copy/cache; no source of record or unrelated slot was<br>
+removed.</p>
+<p>Focused hostile verifier self-tests:</p>
+<pre><code class="language-text">packaging/browser-vm/verify-profile.sh --self-test
+# Browser VM profile/manifest self-tests passed
+
+packaging/browser-vm/verify-image.sh --self-test
+# Browser VM image provenance/manifest self-tests passed
+</code></pre>
+<p>These execute valid creation/verification, then reject a truncated image, an<br>
+unknown manifest field, stale profile identity, truncated JSON, and a symlinked<br>
+manifest. The existing profile contract gate additionally rejects malformed,<br>
+missing, duplicate and unknown profile fields plus symlinked profile input.</p>
+<p>A sparse qcow2 fixture exercised the real qemu metadata path without building<br>
+an operating-system image:</p>
+<pre><code class="language-text">qemu-img create -q -f qcow2 &quot;$fixture/disk.qcow2&quot; 64G
+packaging/browser-vm/verify-image-manifest.py create \
+  --repo-root &quot;$PWD&quot; --profile packaging/browser-vm/profile.env \
+  --image &quot;$fixture/disk.qcow2&quot; --format qcow2 \
+  --manifest &quot;$fixture/disk.qcow2.mcnf-manifest.json&quot;
+packaging/browser-vm/verify-profile.sh --source \
+  --manifest &quot;$fixture/disk.qcow2.mcnf-manifest.json&quot; \
+  --image &quot;$fixture/disk.qcow2&quot; packaging/browser-vm/profile.env
+packaging/browser-vm/verify-image.sh --artifact \
+  &quot;$fixture/disk.qcow2&quot; &quot;$fixture/disk.qcow2.mcnf-manifest.json&quot;
+</code></pre>
+<p>Result: passed. A copied noncanonical manifest name and a subsequently<br>
+truncated qcow2 were both rejected.</p>
+<p>The focused aggregate source/contract gate also passed:</p>
+<pre><code class="language-text">packaging/browser-vm/verify-contract.sh
+# Browser VM contract checks passed
+</code></pre>
+<p>This gate includes shell syntax checks, Python compilation, exact profile<br>
+admission, manifest/profile/image self-tests, activation/session/runtime input<br>
+contracts, unsupported-ISO early rejection, and existing bounded evidence<br>
+verifier self-tests. The direct rejection result was:</p>
+<pre><code class="language-text">packaging/browser-vm/build-image.sh --disk anaconda-iso
+# FATAL: unsupported disk output type: anaconda-iso
+# status=2
+</code></pre>
+<p>No full image, RPM, container, broad workspace, or live-seat test was run.</p>
+<h2 id="remaining-imagelive-gap">Remaining image/live gap</h2>
+<p>No cached promoted Browser VM image existed in this slot, so this slice did not<br>
+perform a bootc OS image build. Closure still requires one real qcow2 produced<br>
+by the updated builder, retention of its matching manifest, catalog/Workload<br>
+admission of that exact pair, VM boot with the 4/8/64 shape, and the existing<br>
+composite live acceptance bundle for frame, input, reconnect, GPU decode,<br>
+playback, and capture. Sunshine/Moonlight additionally requires both guest and<br>
+Construct implementations before it can replace SPICE as the alternate.<br>
+An install/boot ISO is not an R72 build output; adding one later requires a<br>
+pinned-builder output-layout test and a separate review of its admission and<br>
+size semantics.</p>
+<h2 id="source-hashes">Source hashes</h2>
+<pre><code class="language-text">8abbed8185c6f084bad8a3bcb5437ea157754c449a7f3776b8917765b05dc460  packaging/browser-vm/README.md
+fbf1bff5c0851fd73c4001db269f5103bc9cdb34b354fd4d0d8327ffdc1de137  packaging/browser-vm/build-image.sh
+b507d0c802f6b2a1fa5e72aad5e8d98b908452be4fa0ecffe95f6fb00ec92a64  packaging/browser-vm/verify-contract.sh
+e348c65118f1271d4a3b254fcbdf56df45c8553449554c2f6d5e98df05c17461  packaging/browser-vm/verify-image.sh
+cce0cdfe4b30d3cd32859d49e196680a93f5398eb9ec23a078fec6561ee9c56c  packaging/browser-vm/verify-image-manifest.py
+fba02774dc2d64a115e143d522c9efc4c63a791f6f02cc281590951544df1150  packaging/browser-vm/verify-profile.sh
+</code></pre>
+<p>No WORKLIST edit, commit, push, or unrelated local-file change was made.</p>

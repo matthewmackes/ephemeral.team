@@ -1,0 +1,26 @@
+<h1 id="wl-func-021-alert-relay-startup-phase-2026-08-07">WL-FUNC-021 — alert-relay startup phase (2026-08-07)</h1>
+<h2 id="finding">Finding</h2>
+<p><code>AlertRelayWorker</code> used the same <code>tokio::time::sleep(2s)</code> boundary on every<br>
+seat. When daemons started together, each seat performed the alert-directory<br>
+<code>read_dir</code> sweep together, creating avoidable common-mode filesystem work even<br>
+when no alert was present.</p>
+<h2 id="change">Change</h2>
+<p><code>crates/mesh/mackesd/src/workers/alert_relay.rs</code> now derives a stable phase from<br>
+<code>MACKESD_NODE_ID</code>, <code>HOSTNAME</code>, or <code>/etc/hostname</code>. The first sweep waits for the<br>
+configured tick minus that phase; the phase is bounded to half the configured<br>
+tick and at most one second. Therefore the first poll is no later than the<br>
+previous two-second freshness boundary, while identical daemon startups are<br>
+spread across that boundary. Subsequent polls remain on the existing cadence.<br>
+Shutdown remains selected during the initial delay and every recurring wait.</p>
+<h2 id="farm-verification">Farm verification</h2>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.90
+MCNF_BUILD_SLOT=alert-relay-phase-r1
+install-helpers/xcp-build.sh cargo test -p mackesd --lib alert_relay \
+  --features async-services --locked -- --nocapture
+</code></pre>
+<p>Result: <strong>13 passed, 0 failed, 4,390 filtered out</strong> on the Fedora farm VM<br>
+<code>.90</code>.</p>
+<h2 id="caveat">Caveat</h2>
+<p>This is source-level and farm-test evidence only. It does not prove live<br>
+five-seat CPU reduction or alert latency on installed hardware; those require<br>
+the authorized live-seat acceptance run when the target is reachable.</p>

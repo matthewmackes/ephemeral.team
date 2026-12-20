@@ -1,0 +1,47 @@
+<h1 id="wl-func-017-navigation-reroute-lineage-r502">WL-FUNC-017 navigation reroute lineage — r502</h1>
+<p>Date: 2026-08-13</p>
+<h2 id="production-gap-closed">Production gap closed</h2>
+<p><code>NavigationConsumer::request_route</code> previously retracted an active route from<br>
+the Maps projection but always serialized the replacement as<br>
+<code>RouteRequestKind::Route</code> with no <code>replaces_route_id</code>. That bypassed the typed<br>
+reroute lineage required by the daemon and made an operator replacement<br>
+indistinguishable from a new route request.</p>
+<p>The consumer now captures the active daemon-projected route identity before<br>
+retracting its geometry. It emits <code>Reroute</code> with that exact route ID; requests<br>
+made without an active route remain <code>Route</code> with no replacement lineage. The<br>
+existing replacement-flow regression now decodes the wire action and proves<br>
+the kind and route identity as well as generation and destination.</p>
+<h2 id="acceptance-audit">Acceptance audit</h2>
+<ul>
+<li>Origin and destination remain typed <code>RouteEndpoint</code> values and are validated<br>
+  by <code>RouteRequest::validate_at</code> before publication.</li>
+<li>Replacement/reroute now carries the exact active route identity and expected<br>
+  daemon generation. The old geometry is retracted immediately.</li>
+<li>Cancellation already targets the latest accepted daemon generation and is<br>
+  retained byte-for-byte until Bus publication succeeds.</li>
+<li>Maps remains a consumer only: it queues typed actions and folds validated,<br>
+  host-scoped, monotonic <code>NavigationSnapshot</code> projections. Provider work and<br>
+  route authority remain in <code>mackesd</code>.</li>
+<li>Wrong-host, stale, conflicting, and malformed snapshots fail closed without<br>
+  replacing the last accepted state. An <code>InterruptedByRestart</code> daemon snapshot<br>
+  projects an explicit unavailable state; retained actions cannot rebind to a<br>
+  foreign host after restart.</li>
+</ul>
+<h2 id="farm-verification">Farm verification</h2>
+<ul>
+<li>BigBoy <code>.130</code>, slot <code>func017-nav-route</code>:<br>
+<code>MCNF_BUILD_HOST=172.20.0.130 MCNF_BUILD_SLOT=func017-nav-route install-helpers/xcp-build.sh cargo test -p mde-maps-location-egui</code><br>
+  — passed, 319 tests, 0 failed.</li>
+<li><code>.50</code>, slot <code>func017-nav-clippy</code>:<br>
+<code>MCNF_BUILD_HOST=172.20.0.50 MCNF_BUILD_SLOT=func017-nav-clippy install-helpers/xcp-build.sh cargo clippy -p mde-maps-location-egui --all-targets -- -D warnings</code><br>
+  — passed.</li>
+</ul>
+<p>The first invocation of each gate used the Rust crate identifier<br>
+<code>mde_maps_location_egui</code>; Cargo rejected both before compilation and suggested<br>
+the canonical hyphenated package name used by the successful reruns above.</p>
+<h2 id="remaining-acceptance">Remaining acceptance</h2>
+<p>WL-FUNC-017 still requires the integrated first-release evidence bundle and<br>
+post-release live online/offline/reconnect navigation traces, Maps/Car proof,<br>
+MG90/provider-loss and restart/sleep/rejoin proof, package identity, and the<br>
+deferred direct-DRM review. Those release proofs are not inferred from this<br>
+focused farm gate.</p>

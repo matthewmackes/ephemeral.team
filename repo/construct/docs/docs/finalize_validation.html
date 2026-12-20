@@ -1,0 +1,78 @@
+<h1 id="mediagpu-validation-runbook">Media/GPU Validation Runbook</h1>
+<p>Status: draft, 2026-07-06.</p>
+<p>Use this after the media GPU pipeline is wired. It is deliberately staged so we<br>
+can promote from fixture to farm to live seat without claiming production media<br>
+support from a narrow test.</p>
+<h2 id="preconditions">Preconditions</h2>
+<ul>
+<li>Release build enables the real media engine, not <code>FakeMpv</code>.</li>
+<li>Farm image has the libmpv development package available.</li>
+<li>Workstation RPM has runtime libmpv and codec dependencies.</li>
+<li>A short test media set exists:</li>
+<li>AV1 + Opus in Matroska;</li>
+<li>H.264 + AAC in MP4;</li>
+<li>H.265 + AAC or Opus where hardware permits;</li>
+<li>subtitle sidecar <code>.srt</code>;</li>
+<li>a short HLS URL fixture or local mock.</li>
+</ul>
+<h2 id="stage-1-staticbuild-proof">Stage 1: Static/Build Proof</h2>
+<p>Commands:</p>
+<pre><code class="language-bash">./install-helpers/xcp-build.sh cargo test -p mde-media-core
+./install-helpers/xcp-build.sh cargo test -p mde-media-egui
+MCNF_BUILD_SHAPE=big ./install-helpers/xcp-build.sh rpm
+rpm -qlp ~/mcnf-release-artifacts/magic-mesh-*.rpm | rg 'mde-shell-egui|mde-media|mde-shell-egui.service'
+</code></pre>
+<p>Evidence required:</p>
+<ul>
+<li>tests pass;</li>
+<li>release build uses the real media feature;</li>
+<li>RPM contains the shell and media assets;</li>
+<li>no packaging path points at a missing binary.</li>
+</ul>
+<h2 id="stage-2-fixture-runtime-proof">Stage 2: Fixture Runtime Proof</h2>
+<p>Run on a farm or dev host with libmpv:</p>
+<ul>
+<li>load each fixture through the real <code>MpvEngine</code>;</li>
+<li>capture frame checksums before and after playback starts;</li>
+<li>assert checksums are nonblank and change over time;</li>
+<li>assert play/pause/seek changes the reported player state;</li>
+<li>assert subtitle and track-selection commands reach mpv;</li>
+<li>record whether hwdec is <code>auto-safe</code>, <code>vaapi</code>, or software.</li>
+</ul>
+<p>Pass condition:</p>
+<ul>
+<li>at least one frame is decoded and displayed through the frame sink for every<br>
+  fixture format, or the test reports a typed environment gate.</li>
+</ul>
+<h2 id="stage-3-live-seat-proof">Stage 3: Live Seat Proof</h2>
+<p>Target: Eagle <code>.13</code> or clean <code>.2</code> Workstation seat.</p>
+<p>Steps:</p>
+<ol>
+<li>Install the candidate RPM.</li>
+<li>Reboot if validating boot-to-seat and media together.</li>
+<li>Open the Media surface from the shell.</li>
+<li>Play the AV1/Opus/Matroska sample from <code>~/Downloads</code>.</li>
+<li>Verify:<br>
+   - visible video changes;<br>
+   - audio plays through PipeWire;<br>
+   - OSD overlays above video;<br>
+   - seek/pause/fullscreen work;<br>
+   - engine log names real mpv, not FakeMpv;<br>
+   - hwdec/overlay mode is logged honestly.</li>
+</ol>
+<p>Pass condition:</p>
+<ul>
+<li>the operator can watch the local video with audio and controls from the Construct<br>
+  shell without launching an external player.</li>
+</ul>
+<h2 id="stage-4-promotion-evidence">Stage 4: Promotion Evidence</h2>
+<p>Record in <code>docs/WORKLIST.md</code>:</p>
+<ul>
+<li>RPM filename and build host;</li>
+<li><code>rpm -qlp</code> lines proving media and shell assets;</li>
+<li>farm test commands and counts;</li>
+<li>live seat, date, sample format, engine mode, and observed result;</li>
+<li>any honest fallback, e.g. "texture mode active; overlay plane unavailable".</li>
+</ul>
+<p>Do not close the media/video bug if only model tests pass. Completion requires a<br>
+real frame path and live-seat proof.</p>

@@ -1,0 +1,126 @@
+<h1 id="t055-analog-loopback-latency-validation-2026-03-07">T055 Analog Loopback Latency Validation (2026-03-07)</h1>
+<h2 id="scope">Scope</h2>
+<ul>
+<li>Objective: measure true UA-1000 analog round-trip latency before/after period tuning with repeated runs.</li>
+<li>Conditions:</li>
+<li>Tuned: Pro Audio + WirePlumber override (<code>period-size=64</code>, <code>period-num=2</code>, <code>headroom=0</code>).</li>
+<li>Rollback: Pro Audio without override (<code>period-size=64</code>, <code>period-num=3</code>, <code>headroom=0</code>).</li>
+</ul>
+<h2 id="measurement-harness-hardening">Measurement harness hardening</h2>
+<ul>
+<li>Updated <code>scripts/measure_latency.sh</code> to support real PipeWire/JACK port names on this host.</li>
+<li>Root cause fixed:</li>
+<li>Previous script attempted <code>jack_iodelay:output/input</code> and <code>system:playback_1/capture_1</code>.</li>
+<li>Actual runtime ports are <code>jack_delay:out/in</code> and <code>EDIROL UA-1000 Pro:playback_AUX0/capture_AUX0</code>.</li>
+<li>Added script options:</li>
+<li><code>--jack-playback-port</code></li>
+<li><code>--jack-capture-port</code></li>
+<li>Added port auto-detection and embedded selected JACK ports into JSON outputs.</li>
+</ul>
+<h2 id="ab-setup-verification">A/B setup verification</h2>
+<ul>
+<li>Tuned condition evidence:</li>
+<li><code>tuned/node-58-before-trials.txt</code> and <code>tuned/node-59-before-trials.txt</code> show <code>api.alsa.period-num=2</code>.</li>
+<li>Rollback condition evidence:</li>
+<li><code>rollback/node-58-before-trials.txt</code> and <code>rollback/node-59-before-trials.txt</code> show <code>api.alsa.period-num=3</code>.</li>
+</ul>
+<h2 id="trial-results-jack-iodelay-15s-each">Trial results (JACK iodelay, 15s each)</h2>
+<h3 id="tuned-period-num2">Tuned (<code>period-num=2</code>)</h3>
+<ul>
+<li><code>tuned/trial1.json</code>: <code>status=failed</code> (<code>No loopback signal detected</code>)</li>
+<li><code>tuned/trial2.json</code>: <code>status=failed</code> (<code>No loopback signal detected</code>)</li>
+<li><code>tuned/trial3.json</code>: <code>status=failed</code> (<code>No loopback signal detected</code>)</li>
+</ul>
+<h3 id="rollback-period-num3">Rollback (<code>period-num=3</code>)</h3>
+<ul>
+<li><code>rollback/trial1.json</code>: <code>status=failed</code> (<code>No loopback signal detected</code>)</li>
+<li><code>rollback/trial2.json</code>: <code>status=failed</code> (<code>No loopback signal detected</code>)</li>
+<li><code>rollback/trial3.json</code>: <code>status=failed</code> (<code>No loopback signal detected</code>)</li>
+</ul>
+<p>All trial files include detected routing ports:<br>
+- <code>iodelay_output=jack_delay:out</code><br>
+- <code>iodelay_input=jack_delay:in</code><br>
+- <code>playback=EDIROL UA-1000 Pro:playback_AUX0</code><br>
+- <code>capture=EDIROL UA-1000 Pro:capture_AUX0</code></p>
+<h2 id="outcome">Outcome</h2>
+<ul>
+<li>No measured analog round-trip values were produced in either condition because no return signal was detected.</li>
+<li><code>T055</code> cannot complete acceptance criteria (avg/p95 RTT comparison) until physical loopback signal is present.</li>
+</ul>
+<h2 id="post-run-platform-state">Post-run platform state</h2>
+<ul>
+<li>Low-latency override restored (steady state remains tuned):</li>
+<li><code>node-58-post-restore.txt</code> / <code>node-59-post-restore.txt</code> show <code>period-num=2</code>.</li>
+<li>Service health artifacts captured:</li>
+<li><code>latency-post-restore.json</code></li>
+<li><code>pipewire-latency-post-restore.json</code></li>
+<li><code>xruns-post-restore.json</code></li>
+<li><code>internal-estimate-smoke.json</code> (software estimate sanity-check only; not physical loopback)</li>
+<li><code>wpctl-status-post-restore.txt</code></li>
+</ul>
+<h2 id="unblock-action">Unblock action</h2>
+<ul>
+<li>Connect physical analog loopback cable on UA-1000 (output AUX0 -&gt; input AUX0).</li>
+<li>Re-run:</li>
+<li><code>bash scripts/measure_latency.sh --jack --duration 15 --json</code></li>
+<li>Repeat 3x for tuned and 3x for rollback, then compute avg/p95 RTT.</li>
+</ul>
+<h2 id="2026-03-07-cabled-recheck-user-confirmed-aux0-aux0-patch">2026-03-07 Cabled Recheck (User-confirmed AUX0-&gt;AUX0 patch)</h2>
+<ul>
+<li>Re-ran direct <code>jack_iodelay</code> probe with explicit ports:</li>
+<li>playback: <code>EDIROL UA-1000 Pro:playback_AUX0</code></li>
+<li>capture: <code>EDIROL UA-1000 Pro:capture_AUX0</code></li>
+<li>result: <code>No loopback signal detected</code>.</li>
+<li>Executed exhaustive pair scan across all pro channels:</li>
+<li>playback <code>AUX0..AUX3</code> x capture <code>AUX0..AUX3</code> (<code>16</code> combinations)</li>
+<li>result: <code>16/16 NO_SIGNAL</code>, <code>0/16 MEASURED</code>.</li>
+<li>Additional sanity check: <code>speaker-test</code> playback reached UA-1000 output ports, while <code>pw-record</code> capture RMS remained <code>0.000000</code> on all recorded channels.</li>
+</ul>
+<h3 id="new-evidence-files">New evidence files</h3>
+<ul>
+<li><code>aux-pair-scan-cabled.txt</code></li>
+<li><code>t055-cabled-retry-scan-summary.json</code></li>
+</ul>
+<h2 id="2026-03-07-interface-switch-recheck-jogg-usb-audio">2026-03-07 Interface Switch Recheck (Jogg USB Audio)</h2>
+<ul>
+<li>User switched from UA-1000 to <code>Jogg USB Audio</code> and requested a fresh start.</li>
+<li>Detected I/O topology on the new device:</li>
+<li>playback: <code>Jogg USB Audio Analog Stereo:playback_FL</code>, <code>...:playback_FR</code></li>
+<li>capture: <code>Jogg USB Audio Mono:capture_MONO</code></li>
+<li>Re-ran <code>jack_iodelay</code> loopback probes on both available playback paths:</li>
+<li><code>playback_FL -&gt; capture_MONO</code>: <code>status=failed</code> (<code>No loopback signal detected</code>)</li>
+<li><code>playback_FR -&gt; capture_MONO</code>: <code>status=failed</code> (<code>No loopback signal detected</code>)</li>
+</ul>
+<h3 id="new-evidence-files_1">New evidence files</h3>
+<ul>
+<li><code>jogg-usb-restart/probe-playback_FL-to-capture_MONO.json</code></li>
+<li><code>jogg-usb-restart/probe-playback_FR-to-capture_MONO.json</code></li>
+<li><code>jogg-usb-restart/combined.txt</code></li>
+<li><code>jogg-usb-restart/summary.json</code></li>
+</ul>
+<h2 id="2026-03-07-post-cable-change-recheck-output-left-input">2026-03-07 Post-cable-change Recheck (<code>Output Left -&gt; Input</code>)</h2>
+<ul>
+<li>User reported a new cable change with left output patched to input.</li>
+<li>Re-ran targeted probe on the expected left path:</li>
+<li><code>playback_FL -&gt; capture_MONO</code>: <code>status=failed</code> (<code>No loopback signal detected</code>)</li>
+<li>Ran cross-check in case of channel mapping mismatch:</li>
+<li><code>playback_FR -&gt; capture_MONO</code>: <code>status=failed</code> (<code>No loopback signal detected</code>)</li>
+</ul>
+<h3 id="new-evidence-files_2">New evidence files</h3>
+<ul>
+<li><code>jogg-usb-restart/probe-output-left-to-input-latest.json</code></li>
+<li><code>jogg-usb-restart/probe-crosscheck-FR-to-MONO-latest.json</code></li>
+</ul>
+<h2 id="2026-03-07-immediate-retry-same-cable-state">2026-03-07 Immediate Retry (same cable state)</h2>
+<ul>
+<li>Re-ran loopback after user requested another attempt.</li>
+<li>Results:</li>
+<li><code>playback_FL -&gt; capture_MONO</code>: <code>status=measured</code>, <code>round_trip_ms=23.202</code> (<code>1113.714</code> frames @ <code>48kHz</code>)</li>
+<li><code>playback_FR -&gt; capture_MONO</code>: <code>status=failed</code> (<code>No loopback signal detected</code>)</li>
+<li>Interpretation: current physical patch is reaching the mono input from left output path only.</li>
+</ul>
+<h3 id="new-evidence-files_3">New evidence files</h3>
+<ul>
+<li><code>jogg-usb-restart/retry-20260307-204731-FL-to-MONO.json</code></li>
+<li><code>jogg-usb-restart/retry-20260307-204731-FR-to-MONO.json</code></li>
+</ul>

@@ -1,0 +1,230 @@
+<h1 id="wl-func-021-music-mutation-authorization-delivery-audit-2026-08-06">WL-FUNC-021 Music mutation authorization delivery audit (2026-08-06)</h1>
+<p>Status: evidence/design record only. This note does not change the active<br>
+worklist, the authorization implementation, a unit file, or any credential.</p>
+<h2 id="executive-finding">Executive finding</h2>
+<p>The current Music Bus mutation verifier is intentionally fail-closed, but its<br>
+production delivery path is incomplete for a user service:</p>
+<ul>
+<li><code>mde-musicd</code> verifies the same short-lived, exact-body HMAC capability format<br>
+  used by <code>mackesd</code>, and looks for <code>cloud-arm-key</code> below<br>
+<code>$CREDENTIALS_DIRECTORY</code>.</li>
+<li>The packaged <code>mde-musicd.service</code> is a user unit. It sets the shared Bus root<br>
+  and starts <code>mde-musicd serve</code>, but has no <code>LoadCredential*</code> directive.</li>
+<li>The existing provisioning helper materializes the encrypted root credential<br>
+  and installs its drop-in only for <code>mackesd.service</code> and the root DRM shell.</li>
+<li>Therefore the user service has no <code>CREDENTIALS_DIRECTORY/cloud-arm-key</code> and<br>
+  cannot verify an armed Music mutation. An unsigned request is correctly<br>
+  refused; the root cloud-arm secret must not be copied into the user unit.</li>
+</ul>
+<p>The safe implementation choice is still open. The preferred boundary is a<br>
+root-mediated Music authorization path or a new asymmetric contract with a<br>
+public verifier in <code>mde-musicd</code>. A separate per-seat Music-only credential is a<br>
+possible lower-assurance alternative, but it must never reuse <code>cloud-arm-key</code><br>
+and requires an explicit seat-user trust decision.</p>
+<h2 id="implemented-facts">Implemented facts</h2>
+<h3 id="music-daemon-verifier-and-mutation-scope">Music daemon verifier and mutation scope</h3>
+<p><code>crates/services/mde-musicd/src/bus_responder.rs:40-56</code> documents that the<br>
+daemon intentionally duplicates the <code>mackesd::ipc::action_auth</code> wire contract:<br>
+schema version 1, canonical request digest, v2 armed tokens, a 30-second<br>
+maximum lifetime, and durable nonce claims. The verifier names its credential<br>
+<code>cloud-arm-key</code> at <code>:52-56</code>.</p>
+<p><code>crates/services/mde-musicd/src/bus_responder.rs:114-128</code> constructs the<br>
+production authorizer. <code>load_production_key()</code> requires an absolute<br>
+<code>CREDENTIALS_DIRECTORY</code>, reads <code>cloud-arm-key</code> from that private directory, and<br>
+decodes exactly 32 HMAC bytes (<code>:190-214</code> in the same file). If loading fails,<br>
+the authorizer logs that Music mutations are disabled and keeps no key.</p>
+<p><code>crates/services/mde-musicd/src/bus_responder.rs:2373-2384</code> maps each mutable<br>
+Music verb to <code>music-&lt;verb&gt;</code>, the local node, and a closed target scope such as<br>
+<code>queue</code>, <code>transport</code>, <code>playlists</code>, or <code>peer-takeover</code>. Read-only browse/state<br>
+verbs do not enter this authorization gate. Missing, malformed, expired,<br>
+wrong-scope, body-tampered, or replayed tokens are rejected before mutation.</p>
+<p><code>crates/services/mde-musicd/src/main.rs:166-176</code> starts the responder through<br>
+<code>mde-musicd serve</code>; the packaged daemon therefore owns the <code>action/music/*</code><br>
+responder but does not own the root signing authority.</p>
+<h3 id="root-signing-authority">Root signing authority</h3>
+<p><code>crates/desktop/mde-shell-egui/src/iac/mod.rs:93-112</code> makes the production<br>
+cloud signer root-only, requires an absolute <code>CREDENTIALS_DIRECTORY</code>, reads<br>
+<code>cloud-arm-key</code>, decodes it with the shared cloud type, and refuses otherwise.<br>
+The bounded reader at <code>:114-180</code> rejects non-regular files, follows no final<br>
+Linux symlink, and caps the read.</p>
+<p><code>crates/desktop/mde-shell-egui/src/iac/mod.rs:182-242</code> mints a v2 token with a<br>
+random nonce, 30-second expiry, exact verb/node/target, and the canonical<br>
+request digest. Tests use a deterministic fixture key only under <code>cfg(test)</code>;<br>
+production uses the root/systemd loader.</p>
+<p>The shared wire shape is implemented in<br>
+<code>crates/mesh/mackes-mesh-types/src/cloud.rs:1196-1374</code>:<br>
+<code>CloudArmedToken</code>, <code>CloudArmSigner</code>, <code>cloud_request_digest</code>, and the<br>
+<code>armed_token</code> encoding. The root verifier is separately implemented in<br>
+<code>crates/mesh/mackesd/src/ipc/action_auth.rs:17-160</code>; the Music copy is required<br>
+to remain byte-compatible while it exists.</p>
+<h3 id="package-and-provisioning-boundary">Package and provisioning boundary</h3>
+<p><code>packaging/systemd/mde-musicd.service:8-27</code> is a user-manager unit. Its only<br>
+relevant environment setting is <code>MDE_BUS_ROOT=/run/mde-bus</code> (<code>:17-22</code>); there<br>
+is no <code>User=</code>, <code>CREDENTIALS_DIRECTORY</code>, <code>LoadCredential=</code>, or<br>
+<code>LoadCredentialEncrypted=</code> line. <code>packaging/README.md:14-23</code> explicitly calls<br>
+it a user unit wanted by <code>default.target</code>.</p>
+<p>The root credential drop-in is exactly<br>
+<code>packaging/systemd/cloud-arm-credential.conf:1-4</code>:</p>
+<pre><code class="language-ini">[Service]
+LoadCredentialEncrypted=cloud-arm-key:/etc/credstore.encrypted/cloud-arm-key
+</code></pre>
+<p><code>install-helpers/provision-cloud-arm-credential.sh:7-11</code> names the mesh-wide<br>
+secret and root ciphertext. Its materialization uses a root-only temporary<br>
+directory and <code>systemd-creds encrypt</code> (<code>:85-123</code>). Its install loop at<br>
+<code>:126-140</code> writes the drop-in only for <code>mackesd.service</code> and<br>
+<code>mde-shell-egui.service</code>; <code>mde-musicd.service</code> is deliberately absent.<br>
+<code>packaging/systemd/mcnf-cloud-arm-credential.service:1-23</code> runs this helper as<br>
+a best-effort root post-start provisioning step.</p>
+<p><code>packaging/bootc/units/mde-shell-egui.service:60-71</code> records the current<br>
+policy: the root DRM shell is the only production token minter, and its<br>
+credential drop-in appears only after host ciphertext exists.</p>
+<h3 id="why-the-user-unit-cannot-load-the-root-encrypted-key">Why the user unit cannot load the root encrypted key</h3>
+<p>The failure is a service-manager and trust-boundary mismatch, not an Airsonic<br>
+credential problem:</p>
+<ol>
+<li><code>/etc/credstore.encrypted/cloud-arm-key</code> is host-bound encrypted material<br>
+   owned by <code>root:root</code> with mode <code>0600</code> on the observed workstation. Its<br>
+   ciphertext is not a user-service input.</li>
+<li><code>LoadCredentialEncrypted=</code> creates a private credential directory for the<br>
+   service manager that successfully loads the directive and then exposes its<br>
+   path through <code>CREDENTIALS_DIRECTORY</code>. It is not a global environment<br>
+   variable and is not inherited from <code>mackesd.service</code> or the DRM shell.</li>
+<li>The current provisioning helper installs the directive only in the two<br>
+   root system-service drop-ins listed above. The user <code>mde-musicd</code> manager has<br>
+   neither that directive nor a usable credential directory.</li>
+<li>A read-only user-manager smoke test on the non-production seat attempted<br>
+   to load the root ciphertext with:</li>
+</ol>
+<p><code>sh
+   systemd-run --user --wait --pipe \
+     -p LoadCredentialEncrypted=cloud-arm-key:/etc/credstore.encrypted/cloud-arm-key \
+     /usr/bin/sh -c 'test -r "$CREDENTIALS_DIRECTORY/cloud-arm-key"'</code></p>
+<p>It returned <code>243/CREDENTIALS</code>. No key bytes were printed or copied. The<br>
+   installed <code>mde-musicd</code> journal separately reports<br>
+<code>music mutation authorization unavailable; mutations are disabled</code>, which<br>
+   is the expected fail-closed result.</p>
+<p>Adding the same line to the user unit is not an approved fix: it would still<br>
+need a credential that the user manager can decrypt/read, and granting the<br>
+user service the root cloud-arm key would give a seat-user process the mesh-wide<br>
+root mutation capability. Copying the ciphertext or plaintext to a user path,<br>
+putting it in an environment variable, or weakening the verifier would violate<br>
+the current boundary.</p>
+<p>The Airsonic provider credential is a distinct path. <code>crates/services/mde-musicd/src/creds.rs:36-55</code><br>
+loads the seat user's <code>~/.local/share/mde/airsonic-creds.json</code> and validates<br>
+provider configuration; it is not a Bus mutation signing credential and must<br>
+not be repurposed as one.</p>
+<h2 id="safe-options-and-exact-codepackage-boundaries">Safe options and exact code/package boundaries</h2>
+<p>These are design candidates, not implemented changes.</p>
+<h3 id="option-a-root-mediated-music-authorization-preferred-if-hmac-is-retained">Option A — root-mediated Music authorization (preferred if HMAC is retained)</h3>
+<p>Keep <code>cloud-arm-key</code> exclusively inside root <code>mackesd</code>/the root shell. Add a<br>
+narrow Music authorization endpoint owned by a root component that authenticates<br>
+the local seat peer, validates the closed Music verb/target/body contract, and<br>
+returns or forwards only the authorized typed result. <code>mde-musicd</code> must not<br>
+receive the root HMAC key.</p>
+<p>Likely boundaries:</p>
+<ul>
+<li>Add the request/reply contract and peer-identity checks under<br>
+<code>crates/mesh/mackesd/src/ipc/</code> (or a dedicated root worker), reusing the<br>
+  existing <code>crates/mesh/mackesd/src/ipc/action_auth.rs</code> verifier and the<br>
+<code>mackes-mesh-types</code> canonical digest types.</li>
+<li>Change the Music mutation ingress in<br>
+<code>crates/services/mde-musicd/src/bus_responder.rs</code> only at the trust boundary;<br>
+  queue/provider/playback logic remains owned by <code>mde-musicd</code>.</li>
+<li>Change the shell/UI publisher path in<br>
+<code>crates/desktop/mde-shell-egui/src/</code> to call the narrow Music endpoint rather<br>
+  than minting a token for a user daemon.</li>
+<li>Package a private root IPC endpoint or root worker with the existing<br>
+<code>mackesd.service</code> boundary. Do not add <code>cloud-arm-key</code> to<br>
+<code>packaging/systemd/mde-musicd.service</code>.</li>
+</ul>
+<p>Required proof: same-body authorization, wrong verb/target, replay, expiry,<br>
+seat-identity mismatch, malformed JSON, and broker-unavailable refusal. The<br>
+broker must never accept an arbitrary action topic or return the root key.</p>
+<h3 id="option-b-asymmetric-per-seat-verification-preferred-if-music-must-verify-locally">Option B — asymmetric per-seat verification (preferred if Music must verify locally)</h3>
+<p>Replace the shared HMAC requirement for the Music lane with a versioned<br>
+signature contract: a root-only private signer remains in <code>mackesd</code>/the shell,<br>
+while <code>mde-musicd</code> receives only a non-secret public verification key. This<br>
+preserves local exact-body, scope, expiry, and replay checks without giving the<br>
+user service a signing secret.</p>
+<p>Likely boundaries:</p>
+<ul>
+<li>Add a new versioned Music capability/signature type—not an ad hoc change to<br>
+<code>CloudArmedToken</code>—under <code>crates/mesh/mackes-mesh-types/src/cloud.rs</code> or a<br>
+  dedicated shared auth module.</li>
+<li>Update the root producer in<br>
+<code>crates/mesh/mackesd/src/ipc/action_auth.rs</code> and<br>
+<code>crates/desktop/mde-shell-egui/src/iac/mod.rs</code> to sign with a private,<br>
+  root-only credential.</li>
+<li>Update <code>crates/services/mde-musicd/src/bus_responder.rs</code> to verify the public<br>
+  key and retain the existing bounded body, exact scope, TTL, and nonce ledger.</li>
+<li>Package the public key as non-secret, revisioned data readable by the user<br>
+  daemon; keep private-key provisioning in a new root-only helper/drop-in<br>
+  adjacent to <code>install-helpers/provision-cloud-arm-credential.sh</code>, not in the<br>
+  Music user unit.</li>
+</ul>
+<p>Required proof includes key-rotation/version skew, wrong public key, signature<br>
+tampering, replay, expiry, and a secret scan proving no private key reaches the<br>
+user package, Bus body, environment, catalog, or logs. This is a cryptographic<br>
+contract change and needs review before implementation.</p>
+<h3 id="option-c-separate-music-only-seat-credential-simpler-lower-assurance">Option C — separate Music-only seat credential (simpler, lower assurance)</h3>
+<p>Issue a new credential with a new name and key material exclusively for Music<br>
+mutations. Deliver it through a user-readable, mode-0600 seat credential path<br>
+or a user-manager credential source that the selected seat user can actually<br>
+read. It must authorize only the closed <code>music-*</code> verbs and Music scopes; it<br>
+must not verify cloud, workload, firmware, or other root actions.</p>
+<p>Likely boundaries:</p>
+<ul>
+<li>Add a distinct credential name and verifier contract in<br>
+<code>crates/services/mde-musicd/src/bus_responder.rs</code> (or shared types), with<br>
+  explicit Music-only domain separation in the signed payload.</li>
+<li>Add a new, separately reviewed provisioning helper and user-unit drop-in;<br>
+  do not extend <code>install-helpers/provision-cloud-arm-credential.sh</code> or<br>
+<code>packaging/systemd/cloud-arm-credential.conf</code>.</li>
+<li>Keep the existing root cloud signer and root drop-ins unchanged.</li>
+<li>Add package tests for ownership/mode, missing credential, rotation, scope<br>
+  confusion, replay, and no secret-bearing Bus/catalog output.</li>
+</ul>
+<p>This option makes the seat user's trust boundary explicit: any process already<br>
+trusted as that seat user could potentially use the Music-only credential.<br>
+It is acceptable only if that is the intended authority. It is not an<br>
+acceptable way to make the existing root cloud capability available to<br>
+<code>mde-musicd</code>.</p>
+<h3 id="rejected-delivery-shortcuts">Rejected delivery shortcuts</h3>
+<p>The following are not safe options and are intentionally not implemented:</p>
+<ul>
+<li>adding <code>LoadCredentialEncrypted=cloud-arm-key:...</code> to the user unit;</li>
+<li>copying <code>/etc/credstore.encrypted/cloud-arm-key</code> or decrypted key bytes into<br>
+  a user home, <code>/run/user</code>, an environment variable, or the Bus;</li>
+<li>allowing unsigned Music mutations because the daemon is “local”;</li>
+<li>reusing <code>airsonic-creds.json</code> as a signing key;</li>
+<li>running the whole Music daemon as root merely to inherit the cloud credential.</li>
+</ul>
+<h2 id="proposed-next-step-sequence">Proposed next-step sequence</h2>
+<ol>
+<li>Choose Option A, B, or C with an explicit seat-user threat model and owner.</li>
+<li>Freeze a Music-only capability contract: version, verbs, targets, exact-body<br>
+   digest, expiry, nonce/replay store, key rotation, and audit fields.</li>
+<li>Implement the smallest producer, verifier, and package changes within the<br>
+   boundaries above; preserve unsigned/refusal behavior while the credential is<br>
+   unavailable.</li>
+<li>Add focused hostile tests before any farm gate: no credential, wrong scope,<br>
+   body tamper, expiry, replay, rotation, and credential-path permissions.</li>
+<li>Run package/unit verification and a non-production seat proof covering one<br>
+   authorized mutation plus the complete refusal matrix. Record source hashes<br>
+   and never include key contents.</li>
+</ol>
+<h2 id="tiny-checks-and-evidence-commands">Tiny checks and evidence commands</h2>
+<p>The audit used repository-only inspection commands such as:</p>
+<pre><code class="language-sh">rg -n '(cloud-arm|CREDENTIALS_DIRECTORY|LoadCredential|authorize_root_mutation_body|music_action_auth)' \
+  crates packaging install-helpers
+sed -n '1,80p' packaging/systemd/mde-musicd.service
+sed -n '40,220p' crates/services/mde-musicd/src/bus_responder.rs
+sed -n '90,245p' crates/desktop/mde-shell-egui/src/iac/mod.rs
+sed -n '1,150p' install-helpers/provision-cloud-arm-credential.sh
+</code></pre>
+<p>The only post-edit local checks for this design record were:</p>
+<pre><code class="language-sh">bash -n install-helpers/provision-cloud-arm-credential.sh
+git diff --check
+</code></pre>
+<p>No worklist edit, service restart, credential provisioning, secret readout,<br>
+farm build, or remote deployment was performed for this audit.</p>

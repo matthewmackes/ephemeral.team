@@ -1,0 +1,390 @@
+<blockquote>
+<p><strong>HISTORICAL / SUPERSEDED (2026-07-22):</strong> interface-paradigm design retired by the PLATFORM-INTERFACES standard (Apple-HIG-principled Construct + Car); see <a href="../design/platform-interfaces.md">docs/design/platform-interfaces.md</a>. Archived; do not implement from this document.</p>
+</blockquote>
+<h1 id="motion-unified-motion-refresh-visual-feedback-system-design">MOTION — unified motion, refresh &amp; visual-feedback system (design)</h1>
+<blockquote>
+<p><strong>HISTORICAL / SUPERSEDED IN PART (2026-07-19):</strong> the motion <em>principles</em> here still guide the shell, but they were specced against the retired iced/<code>libcosmic</code>/<code>mde-workbench</code> GUIs. The live desktop is the egui-native, DRM-native shell <code>mde-shell-egui</code> with motion in the shared <code>mde-egui</code> <code>Motion</code> module — see <a href="quasar-vdi-desktop.md"><code>quasar-vdi-desktop.md</code></a>. The toolkit APIs and crate paths below are stale.</p>
+</blockquote>
+<p><strong>Status:</strong> design locked (operator prompt, 2026-06-19). No survey forks — the<br>
+operator's brief is fully prescriptive (8 epics, fixed item structure); this doc<br>
+captures it against the real MCNF codebase and lifts it to a worklist.<br>
+<strong>Trigger:</strong> Operator — make MCNF "a smooth, consistent, motion-rich shell where<br>
+objects feel alive, fluid, responsive, and in action" — not decorative animation,<br>
+but motion that <em>communicates state</em> and <em>masks latency</em> during slow renders,<br>
+network refreshes, and background work.<br>
+<strong>Scope/version:</strong> a cross-cutting feature epic; lands incrementally, <strong>11.0+</strong>.</p>
+<h2 id="foundation-that-already-exists-reuse-6-glue-not-reimplementation">Foundation that already exists (reuse — §6 glue, not reimplementation)</h2>
+<p>The motion <em>primitives</em> are already in <code>mde-theme</code> but are <strong>not wired into the<br>
+GUI view layer</strong> (the <code>motion</code> module was even slimmed to a private 2-fn stub in<br>
+GUI-5 — i.e. dead). This epic's job is to <strong>complete + wire</strong> them, not invent<br>
+them:</p>
+<ul>
+<li><strong><code>crates/shared/mde-theme/src/motion.rs</code></strong> — IBM Carbon v11 motion tokens:<br>
+  duration scale (<code>DURATION_FAST_01</code> 70 ms … <code>DURATION_SLOW_02</code> 700 ms),<br>
+<code>EASING_STANDARD/ENTRANCE/EXIT</code> béziers, presets (<code>Motion::panel_mount</code>,<br>
+<code>dialog_mount</code>, <code>notification_pulse</code>, <code>tooltip_fade</code>), list-stagger,<br>
+  skeleton-shimmer (1200 ms), selection-slide, icon fill-morph timings.</li>
+<li><strong><code>crates/shared/mde-theme/src/animation.rs</code></strong> — <code>Tween</code>, <code>LoopingTween</code>,<br>
+<code>ease()</code>, <code>lerp_f32()</code>, <code>pulse_scale()</code>; <code>Tween::static_frame()</code> for<br>
+  reduce-motion. Pure math, no toolkit dep.</li>
+<li><strong><code>crates/shared/mde-theme/src/accessibility.rs</code></strong> — <code>A11y { reduce_motion,
+  high_contrast, colorblind_safe }</code>, <code>transition_duration_ms()</code> (caps to 80 ms<br>
+  under reduce-motion); sourced from <code>MDE_REDUCE_MOTION</code> + <code>preferences.toml</code>.</li>
+<li><strong><code>crates/workbench/mde-workbench/src/panel_chrome.rs</code></strong> — <code>empty_state</code> +<br>
+<code>error_state</code> renderers + status badge; the shared loading/empty/error surface.</li>
+<li><strong>Subscription tick pattern</strong> — <code>cosmic::iced::time::every(Duration).map(..)</code><br>
+  in <code>app.rs</code> / the applets (focus drain 200 ms, bell 5 s, beacon beam 150 ms,<br>
+  compute sampling). The established way to drive repaints.</li>
+<li><strong>Already-filed, fold in (don't duplicate):</strong> <code>MUSIC-RESPONSIVE-6</code> (skeletons),<br>
+<code>MUSIC-RESPONSIVE-8</code> (optimistic transport), <code>APPS-FX-1</code> (launcher open/close +<br>
+  hover), <code>NOTIFY-FX-1</code> (Hub motion). These become the first concrete consumers<br>
+  of the unified system.</li>
+</ul>
+<h2 id="motion-language-the-locked-principles">Motion language (the locked principles)</h2>
+<ol>
+<li><strong>Purposeful, never decorative</strong> — every animation communicates state,<br>
+   hierarchy, focus, loading, progress, or completion.</li>
+<li><strong>One vocabulary everywhere</strong> — the same interaction animates the same way in<br>
+   every surface; all timings/easings come from <code>mde-theme</code> tokens (§4 single<br>
+   source), never one-off literals.</li>
+<li><strong>Latency-masking first</strong> — motion exists primarily to make slow renders /<br>
+   network refreshes / background work feel continuously active, never frozen.</li>
+<li><strong>Never blocks input or work</strong> — animation is presentation-only; it never<br>
+   gates a click, delays a request, or hides a real error.</li>
+<li><strong>Compositor-friendly</strong> — transform/opacity-style changes, damage-aware,<br>
+   frame-paced; animation <strong>ticks only when something is actually animating</strong> and<br>
+   the surface is visible (no idle/offscreen CPU/GPU burn).</li>
+<li><strong>Accessible</strong> — fully honors reduce-motion (snap to end / crossfade-only),<br>
+   no flashing, every loading/refresh state has a <strong>non-motion</strong> indicator too.</li>
+<li><strong>Distinct states</strong> — the user can always tell idle vs loading vs refreshing<br>
+   vs degraded vs offline vs failed vs complete.</li>
+</ol>
+<h2 id="subsystems-the-operators-ticket-grouping">Subsystems (the operator's ticket grouping)</h2>
+<table>
+<thead>
+<tr>
+<th>Subsystem</th>
+<th>Epics</th>
+<th>Home</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>motion-core</code></td>
+<td>Epic 1 (tokens), Epic 2 (infra)</td>
+<td><code>crates/shared/mde-theme</code> + a new <code>mde-motion</code> iced glue (or a module in each app)</td>
+</tr>
+<tr>
+<td><code>shell-components</code></td>
+<td>Epic 3 (feedback), Epic 5 (transitions)</td>
+<td><code>mde-workbench</code>, <code>mde-files</code>, <code>mde-music</code>, the applets</td>
+</tr>
+<tr>
+<td><code>network-state</code></td>
+<td>Epic 4</td>
+<td>the data layers + <code>panel_chrome</code> state renderers</td>
+</tr>
+<tr>
+<td><code>wayland-performance</code></td>
+<td>Epic 6</td>
+<td>subscription/redraw discipline across all GUIs</td>
+</tr>
+<tr>
+<td><code>accessibility</code></td>
+<td>Epic 7</td>
+<td><code>mde-theme/accessibility.rs</code> + every consumer</td>
+</tr>
+<tr>
+<td>(cross)</td>
+<td>Epic 8 (audit)</td>
+<td>whole shell</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="epic-1-mcnf-motion-system-foundation-motion-core">Epic 1 — MCNF Motion System Foundation (<code>motion-core</code>)</h2>
+<p><strong>Goal:</strong> one complete, documented token + primitive set so every animation in<br>
+the shell is configured from <code>mde-theme</code>, reduce-motion-aware, with no literals.</p>
+<ul>
+<li><strong>MOTION-CORE-1 — Complete + un-private the motion token module.</strong><br>
+<strong>Problem:</strong> <code>motion.rs</code> tokens exist but GUI-5 slimmed the module to a private<br>
+  stub; tokens aren't a public, complete, single source. <strong>Goal:</strong> a public,<br>
+  exhaustive token set (durations, easings, enter/exit, hover/focus/press,<br>
+  loading, refresh, error/success, stagger) consumed by every GUI. <strong>Impl:</strong><br>
+  promote/extend <code>mde-theme::motion</code>; add any missing presets (hover-lift,<br>
+  press-depress, refresh-spin, success-check, error-shake-subtle); export a<br>
+<code>Motion</code> API returning <code>(duration, easing)</code> pairs. <strong>Affected:</strong> <code>mde-theme</code>.<br>
+<strong>Acceptance:</strong> every token has a <code>mde-theme</code> test asserting its value (§4); no<br>
+  motion literal exists outside <code>mde-theme</code> (a lint check greps the GUIs);<br>
+  reduce-motion variants resolve through <code>accessibility.rs</code>. <strong>Testing:</strong> unit<br>
+  tests per token; a grep gate in <code>install-helpers</code>. <strong>Priority:</strong> P0.<br>
+<strong>Deps:</strong> none.</li>
+<li><strong>MOTION-CORE-2 — Spring/curve primitives + reduce-motion contract.</strong><br>
+<strong>Problem:</strong> only cubic easing + linear tween exist; no spring feel, and<br>
+  reduce-motion isn't a hard contract. <strong>Goal:</strong> spring-like critically-damped<br>
+  interpolation for press/hover where appropriate, and a single<br>
+<code>resolve(duration, a11y)</code> that ALL consumers must call. <strong>Impl:</strong> extend<br>
+<code>animation.rs</code> (<code>spring()</code>, <code>Tween::resolved(a11y)</code>); reduce-motion → snap or<br>
+  ≤80 ms crossfade only. <strong>Affected:</strong> <code>mde-theme</code>. <strong>Acceptance:</strong> a spring<br>
+  settles monotonically without overshoot past tolerance (test); under<br>
+  reduce-motion every primitive returns its terminal value within ≤80 ms (test).<br>
+<strong>Testing:</strong> property tests on settle/monotonicity. <strong>Priority:</strong> P0.<br>
+<strong>Deps:</strong> MOTION-CORE-1.</li>
+<li><strong>MOTION-CORE-3 — Global animation config + kill switch.</strong><br>
+<strong>Problem:</strong> no single place to disable/scale motion globally. <strong>Goal:</strong> a<br>
+  config (<code>preferences.toml [motion]</code>) for enable/disable + a global speed scale,<br>
+  plus the env override. <strong>Impl:</strong> add to <code>prefs.rs</code>; thread into the resolver.<br>
+<strong>Affected:</strong> <code>mde-theme</code>, all GUIs. <strong>Acceptance:</strong> setting motion off makes<br>
+  every surface render terminal frames (no ticks scheduled); a speed scale of<br>
+  0.5/2.0 measurably changes durations; env overrides file. <strong>Testing:</strong> resolver<br>
+  unit tests. <strong>Priority:</strong> P1. <strong>Deps:</strong> MOTION-CORE-1,2.</li>
+</ul>
+<h2 id="epic-2-cosmicrust-animation-infrastructure-motion-core">Epic 2 — COSMIC/Rust Animation Infrastructure (<code>motion-core</code>)</h2>
+<p><strong>Goal:</strong> the iced-side machinery to run consistent motion with zero redundant<br>
+redraws.</p>
+<ul>
+<li><strong>MOTION-INFRA-1 — Central animation state + driver.</strong><br>
+<strong>Problem:</strong> each surface hand-rolls ad-hoc <code>time::every</code> ticks; no shared<br>
+  animation clock or registry. <strong>Goal:</strong> a reusable <code>Animator</code> (a small module,<br>
+  e.g. <code>mde-motion</code> or per-app) holding active <code>Tween</code>s keyed by id, advanced by<br>
+  one subscription, that reports "any active?" so the tick can stop. <strong>Impl:</strong><br>
+  wrap the <code>mde-theme</code> tweens; expose <code>start(id, motion)</code>, <code>value(id)</code>,<br>
+<code>on_tick(now)</code>, <code>is_idle()</code>. <strong>Affected:</strong> new glue module + each app's<br>
+<code>update</code>/<code>subscription</code>. <strong>Acceptance:</strong> N concurrent animations run off ONE<br>
+  subscription; when all settle the subscription yields nothing (verified: no<br>
+<code>time::every</code> firing at idle). <strong>Testing:</strong> unit tests on the registry +<br>
+  is_idle. <strong>Priority:</strong> P0. <strong>Deps:</strong> Epic 1.</li>
+<li><strong>MOTION-INFRA-2 — Reusable transition helpers (enter/exit/crossfade).</strong><br>
+<strong>Problem:</strong> no shared "animate this element in/out" helper. <strong>Goal:</strong> helpers<br>
+  that wrap an <code>Element</code> with opacity/translate/scale driven by an <code>Animator</code><br>
+  value (Wayland-friendly: transform/opacity only). <strong>Impl:</strong> <code>fade_in</code>,<br>
+<code>slide_in</code>, <code>crossfade(old,new)</code>, <code>lift_on_hover</code>; pure presentation.<br>
+<strong>Affected:</strong> glue module. <strong>Acceptance:</strong> a panel mount fades+slides per the<br>
+  token; reduce-motion collapses to instant/crossfade; no layout reflow during<br>
+  the transition (transform/opacity only). <strong>Testing:</strong> render-logic tests on the<br>
+  interpolated values. <strong>Priority:</strong> P0. <strong>Deps:</strong> MOTION-INFRA-1.</li>
+<li><strong>MOTION-INFRA-3 — Frame-pacing + redundant-redraw avoidance + debug timing.</strong><br>
+<strong>Problem:</strong> naive <code>time::every(16ms)</code> burns CPU even when idle/offscreen.<br>
+<strong>Goal:</strong> tick only while animating AND visible; instrument frame time. <strong>Impl:</strong><br>
+  gate the animation subscription on <code>Animator::is_idle()</code> + a visibility flag;<br>
+  add a debug overlay / log of frame interval behind a flag. <strong>Affected:</strong> all<br>
+  GUIs' <code>subscription()</code>. <strong>Acceptance:</strong> at rest the app schedules zero<br>
+  animation ticks (measured); an offscreen/hidden popup animates nothing; the<br>
+  debug timer reports per-frame ms. <strong>Testing:</strong> assert is_idle gating; manual<br>
+  frame-time capture. <strong>Priority:</strong> P0. <strong>Deps:</strong> MOTION-INFRA-1.</li>
+</ul>
+<h2 id="epic-3-shell-wide-visual-feedback-shell-components">Epic 3 — Shell-Wide Visual Feedback (<code>shell-components</code>)</h2>
+<p><strong>Goal:</strong> consistent hover/focus/press/selection/state feedback on every common<br>
+component, all from the shared system.</p>
+<ul>
+<li><strong>MOTION-FEEDBACK-1 — Buttons, tabs, nav items, toolbar: hover/focus/press.</strong><br>
+<strong>Problem:</strong> components are static (no press depress, hover lift, focus ring<br>
+  motion). <strong>Goal:</strong> uniform hover-lift, press-depress, animated 2 px Carbon focus<br>
+  ring, selection slide. <strong>Impl:</strong> apply MOTION-INFRA helpers in the shared<br>
+  button/nav/tab builders (<code>panel_chrome</code>, header, applet tiles). <strong>Affected:</strong><br>
+<code>mde-workbench</code> (header, nav, panel_chrome), the applets, <code>mde-files</code>,<br>
+<code>mde-music</code>. <strong>Acceptance:</strong> every interactive control shows the same<br>
+  hover/focus/press motion; reduce-motion keeps the visual state change without<br>
+  movement; input never delayed (press fires on down). <strong>Testing:</strong> state-machine<br>
+  tests on the interaction → animation mapping. <strong>Priority:</strong> P0. <strong>Deps:</strong> Ep 2.</li>
+<li><strong>MOTION-FEEDBACK-2 — Cards, lists, tables: selection + row state.</strong><br>
+<strong>Problem:</strong> selection/insert/remove are instant + jarring. <strong>Goal:</strong> selection<br>
+  slide/accent, subtle row hover, staggered list reveal (≤8-cap per the token).<br>
+<strong>Impl:</strong> MOTION-INFRA in list/table builders; reuse list-stagger token.<br>
+<strong>Affected:</strong> workbench panels, <code>mde-files</code>, <code>mde-music</code> grids/lists.<br>
+<strong>Acceptance:</strong> selecting a row animates the accent; a freshly-loaded list<br>
+  staggers in (capped); reduce-motion → instant. <strong>Testing:</strong> logic tests on<br>
+  stagger indices/timing. <strong>Priority:</strong> P1. <strong>Deps:</strong> MOTION-FEEDBACK-1.</li>
+<li><strong>MOTION-FEEDBACK-3 — Menus, modals, drawers, notifications: enter/exit.</strong><br>
+<strong>Problem:</strong> popups/menus/Hub appear/disappear instantly. <strong>Goal:</strong> consistent<br>
+  fade/scale-in + exit, matching <code>Motion::dialog_mount</code>/<code>panel_mount</code>. <strong>Impl:</strong><br>
+  wrap popup/menu/drawer content via MOTION-INFRA; <strong>this is where <code>APPS-FX-1</code> +<br>
+<code>NOTIFY-FX-1</code> land</strong> (folded in, not duplicated). <strong>Affected:</strong> apps applet,<br>
+  notify-center/Hub, workbench dialogs/drawers. <strong>Acceptance:</strong> the launcher,<br>
+  power menu, Hub, and dialogs all use the SAME enter/exit vocabulary;<br>
+  reduce-motion → crossfade only. <strong>Testing:</strong> shared-helper reuse asserted.<br>
+<strong>Priority:</strong> P1. <strong>Deps:</strong> MOTION-FEEDBACK-1.</li>
+</ul>
+<h2 id="epic-4-network-refresh-background-work-ux-network-state">Epic 4 — Network Refresh &amp; Background-Work UX (<code>network-state</code>)</h2>
+<p><strong>Goal:</strong> every async/network state is visually distinct and latency-masked.</p>
+<ul>
+<li><strong>MOTION-NET-1 — Canonical async state model.</strong><br>
+<strong>Problem:</strong> panels carry ad-hoc <code>busy</code>/<code>load_error</code>/<code>loading</code> flags with no<br>
+  shared vocabulary for refreshing vs degraded vs offline vs stale. <strong>Goal:</strong> one<br>
+<code>LoadState { Idle, Loading, Refreshing{stale}, Degraded, Offline, Failed{err},
+  Loaded }</code> reused across surfaces. <strong>Impl:</strong> a shared enum + a <code>panel_chrome</code><br>
+  renderer mapping each to a distinct visual (and a non-motion label). <strong>Affected:</strong><br>
+<code>panel_chrome</code>, workbench panels, <code>mde-music</code>, applets. <strong>Acceptance:</strong> each of<br>
+  the 7 states renders distinctly; the difference is legible without motion too<br>
+  (text/icon), satisfying a11y. <strong>Testing:</strong> a render test per state. <strong>Priority:</strong><br>
+  P0. <strong>Deps:</strong> Epic 1.</li>
+<li><strong>MOTION-NET-2 — Skeletons + shimmer/pulse placeholders.</strong><br>
+<strong>Problem:</strong> slow loads show blank or a "Loading…" string. <strong>Goal:</strong> greyed<br>
+  Carbon skeleton tiles/rows (known column/row count) with a subtle shimmer while<br>
+  loading. <strong>Impl:</strong> a <code>skeleton()</code> component driven by the shimmer token via<br>
+  MOTION-INFRA; <strong>folds in <code>MUSIC-RESPONSIVE-6</code>.</strong> <strong>Affected:</strong> <code>panel_chrome</code>,<br>
+<code>mde-music</code>, list/grid panels. <strong>Acceptance:</strong> a slow first load shows<br>
+  skeletons matching the eventual layout; shimmer stops when data lands;<br>
+  reduce-motion → static grey (no shimmer). <strong>Testing:</strong> skeleton count matches<br>
+  target layout. <strong>Priority:</strong> P0. <strong>Deps:</strong> MOTION-NET-1, Epic 2.</li>
+<li><strong>MOTION-NET-3 — Stale-while-refreshing + smooth data replacement.</strong><br>
+<strong>Problem:</strong> a refresh blanks the view then repaints. <strong>Goal:</strong> keep stale data<br>
+  visible (dimmed) with a background-refresh indicator, then crossfade to fresh.<br>
+<strong>Impl:</strong> <code>Refreshing{stale}</code> keeps the last <code>Loaded</code> content + an inline<br>
+  progress affordance; crossfade on arrival. <strong>Affected:</strong> workbench panels,<br>
+<code>mde-music</code> home/stats. <strong>Acceptance:</strong> a refresh never blanks the panel; the<br>
+  old→new swap crossfades; a background-refresh indicator is visible + dismissible.<br>
+<strong>Testing:</strong> state-transition tests. <strong>Priority:</strong> P1. <strong>Deps:</strong> MOTION-NET-1,2.</li>
+<li><strong>MOTION-NET-4 — Optimistic updates + graceful retry.</strong><br>
+<strong>Problem:</strong> transport/actions feel laggy waiting on the round-trip. <strong>Goal:</strong><br>
+  apply the intended state immediately, reconcile from the async result, and show<br>
+  a clear retry on failure. <strong>Impl:</strong> optimistic apply + revert-on-error; a retry<br>
+  affordance for <code>Failed</code>/<code>Degraded</code>; <strong>folds in <code>MUSIC-RESPONSIVE-8</code>.</strong><br>
+<strong>Affected:</strong> <code>mde-music</code> transport, action buttons across panels. <strong>Acceptance:</strong><br>
+  a transport toggle flips instantly + reconciles; a failed action reverts +<br>
+  offers retry without losing context. <strong>Testing:</strong> optimistic-then-revert tests.<br>
+<strong>Priority:</strong> P1. <strong>Deps:</strong> MOTION-NET-1.</li>
+<li><strong>MOTION-NET-5 — Background-poll &amp; connection-degraded indicators.</strong><br>
+<strong>Problem:</strong> background polling + degraded mesh/bus connectivity are invisible.<br>
+<strong>Goal:</strong> a subtle, consistent "working in background" indicator + a degraded/<br>
+  offline banner. <strong>Impl:</strong> tie to the existing bus-liveness probe + poll<br>
+  subscriptions; a shared status affordance. <strong>Affected:</strong> workbench header,<br>
+  applets, <code>mde-music</code>. <strong>Acceptance:</strong> background refresh shows a non-blocking<br>
+  indicator; bus/mesh down shows a degraded state that recovers automatically.<br>
+<strong>Testing:</strong> indicator reflects probe state. <strong>Priority:</strong> P2. <strong>Deps:</strong><br>
+  MOTION-NET-1.</li>
+</ul>
+<h2 id="epic-5-page-layout-transitions-shell-components">Epic 5 — Page &amp; Layout Transitions (<code>shell-components</code>)</h2>
+<p><strong>Goal:</strong> large view changes feel intentional + smooth.</p>
+<ul>
+<li><strong>MOTION-TRANS-1 — Route/panel switch transitions.</strong> <strong>Problem:</strong> switching<br>
+  panels/pages is an instant cut. <strong>Goal:</strong> a consistent crossfade/slide on<br>
+  view change. <strong>Impl:</strong> MOTION-INFRA crossfade on the workbench content area +<br>
+  music page switch. <strong>Affected:</strong> <code>mde-workbench</code> app.rs, <code>mde-music</code>.<br>
+<strong>Acceptance:</strong> panel switches crossfade; reduce-motion → instant; no input<br>
+  delay. <strong>Testing:</strong> transition trigger test. <strong>Priority:</strong> P1. <strong>Deps:</strong> Ep 2.</li>
+<li><strong>MOTION-TRANS-2 — Panel expand/collapse, drawer + modal open/close.</strong><br>
+<strong>Problem:</strong> expanders/drawers/modals pop. <strong>Goal:</strong> height/opacity ease for<br>
+  expanders, slide for drawers, scale+fade for modals (tokens). <strong>Impl:</strong><br>
+  MOTION-INFRA helpers. <strong>Affected:</strong> workbench drawers/dialogs, Hub.<br>
+<strong>Acceptance:</strong> each uses its token preset consistently; reduce-motion safe.<br>
+<strong>Testing:</strong> helper reuse. <strong>Priority:</strong> P2. <strong>Deps:</strong> MOTION-FEEDBACK-3.</li>
+<li><strong>MOTION-TRANS-3 — List insert/remove + table refresh transitions.</strong><br>
+<strong>Problem:</strong> rows appear/vanish abruptly on refresh. <strong>Goal:</strong> animated<br>
+  insert/remove + a smooth table refresh (tie to MOTION-NET-3). <strong>Impl:</strong><br>
+  keyed-diff reveal/collapse via MOTION-INFRA. <strong>Affected:</strong> lists/tables shell-<br>
+  wide. <strong>Acceptance:</strong> inserted rows reveal, removed rows collapse; a table<br>
+  refresh doesn't jump scroll. <strong>Testing:</strong> diff→animation mapping. <strong>Priority:</strong><br>
+  P2. <strong>Deps:</strong> MOTION-FEEDBACK-2, MOTION-NET-3.</li>
+<li><strong>MOTION-TRANS-4 — Split-pane + window-resize polish (Wayland).</strong> <strong>Problem:</strong><br>
+  resize feels janky / full-redraw. <strong>Goal:</strong> smooth split-pane drag + clean<br>
+  resize without full-window thrash. <strong>Impl:</strong> damage-aware redraw, debounce<br>
+  layout. <strong>Affected:</strong> workbench split panes, music dock. <strong>Acceptance:</strong> resize<br>
+  stays smooth under compositor load; no full-window flash. <strong>Testing:</strong> manual<br>
+  on a Wayland compositor. <strong>Priority:</strong> P3. <strong>Deps:</strong> Epic 6.</li>
+</ul>
+<h2 id="epic-6-performance-wayland-optimization-wayland-performance">Epic 6 — Performance &amp; Wayland Optimization (<code>wayland-performance</code>)</h2>
+<p><strong>Goal:</strong> motion never makes the shell slower; correct on Wayland/HiDPI.</p>
+<ul>
+<li><strong>MOTION-PERF-1 — Idle/offscreen tick suppression (the core perf guard).</strong><br>
+<strong>Problem:</strong> animation subscriptions can run forever. <strong>Goal:</strong> zero ticks at<br>
+  rest, none when a surface is hidden/offscreen. <strong>Impl:</strong> MOTION-INFRA-3's<br>
+  is_idle gating, audited across every <code>subscription()</code>. <strong>Affected:</strong> all GUIs.<br>
+<strong>Acceptance:</strong> <code>top</code>/frame-log shows no animation wakeups at idle; a closed<br>
+  popup animates nothing. <strong>Testing:</strong> idle-wakeup assertion. <strong>Priority:</strong> P0.<br>
+<strong>Deps:</strong> MOTION-INFRA-3.</li>
+<li><strong>MOTION-PERF-2 — Transform/opacity-only + no layout thrash.</strong> <strong>Problem:</strong><br>
+  animating layout properties reflows. <strong>Goal:</strong> animate transform/opacity where<br>
+  possible; avoid per-frame layout. <strong>Impl:</strong> prefer the MOTION-INFRA opacity/<br>
+  transform helpers; flag layout-animating code. <strong>Affected:</strong> all consumers.<br>
+<strong>Acceptance:</strong> profiling shows no per-frame relayout during transitions.<br>
+<strong>Testing:</strong> review + a debug counter. <strong>Priority:</strong> P1. <strong>Deps:</strong> Epic 2.</li>
+<li><strong>MOTION-PERF-3 — Frame-time + redraw-frequency instrumentation.</strong> <strong>Problem:</strong><br>
+  no visibility into motion cost. <strong>Goal:</strong> a debug flag logging frame interval +<br>
+  redraw count per surface. <strong>Impl:</strong> extend MOTION-INFRA-3. <strong>Affected:</strong> glue<br>
+  module. <strong>Acceptance:</strong> the flag yields per-surface frame timing; off by<br>
+  default, zero cost when off. <strong>Testing:</strong> flag on/off. <strong>Priority:</strong> P2.<br>
+<strong>Deps:</strong> MOTION-INFRA-3.</li>
+<li><strong>MOTION-PERF-4 — HiDPI / fractional-scaling correctness + stress validation.</strong><br>
+<strong>Problem:</strong> motion may break at fractional scale / under load. <strong>Goal:</strong><br>
+  transitions correct at 1.0/1.25/1.5/2.0 scale and smooth under GPU/CPU/network<br>
+  stress. <strong>Impl:</strong> scale-aware sizing (reuse the cosmic-randr scale handling<br>
+  from APPS-FIT); validate on a real cosmic session. <strong>Affected:</strong> all GUIs.<br>
+<strong>Acceptance:</strong> no clipping/blurring/jitter at fractional scale; motion stays<br>
+  smooth under stress. <strong>Testing:</strong> on-Cosmic at multiple scales + a stress run.<br>
+<strong>Priority:</strong> P1. <strong>Deps:</strong> Epic 2.</li>
+</ul>
+<h2 id="epic-7-accessibility-user-controls-accessibility">Epic 7 — Accessibility &amp; User Controls (<code>accessibility</code>)</h2>
+<p><strong>Goal:</strong> professional, accessible motion.</p>
+<ul>
+<li><strong>MOTION-A11Y-1 — Wire reduce-motion through every consumer.</strong> <strong>Problem:</strong><br>
+<code>A11y::reduce_motion</code> exists but isn't wired into view rendering. <strong>Goal:</strong><br>
+  every animation resolves through the reduce-motion contract (snap / ≤80 ms<br>
+  crossfade). <strong>Impl:</strong> thread <code>A11y</code> into the <code>Animator</code>/helpers; forbid any<br>
+  un-resolved duration. <strong>Affected:</strong> all GUIs. <strong>Acceptance:</strong> with<br>
+<code>MDE_REDUCE_MOTION=1</code> no surface moves (crossfade/instant only), and every<br>
+  loading/refresh state still reads via text/icon. <strong>Testing:</strong> a reduce-motion<br>
+  render test per surface. <strong>Priority:</strong> P0. <strong>Deps:</strong> Epic 1, Epic 2.</li>
+<li><strong>MOTION-A11Y-2 — Disable non-essential motion + respect system prefs.</strong><br>
+<strong>Problem:</strong> no user control beyond all/nothing. <strong>Goal:</strong> a setting to drop<br>
+  decorative motion while keeping state-communicating motion; respect a system<br>
+  reduce-motion signal if/when Cosmic exposes one (GUI-9 noted Cosmic doesn't<br>
+  today — keep local config authoritative). <strong>Impl:</strong> classify each animation<br>
+  essential/decorative; gate decorative on the setting. <strong>Affected:</strong> <code>mde-theme</code></li>
+<li>consumers. <strong>Acceptance:</strong> decorative-off removes lifts/shimmer but keeps<br>
+  loading/progress/state cues. <strong>Testing:</strong> classification test. <strong>Priority:</strong> P2.<br>
+<strong>Deps:</strong> MOTION-A11Y-1.</li>
+<li><strong>MOTION-A11Y-3 — No flashing / no excessive pulse + keyboard/SR semantics.</strong><br>
+<strong>Problem:</strong> pulses/shimmer could flash or break a11y semantics. <strong>Goal:</strong><br>
+  bounded pulse rates (no &gt;3 Hz flashing), motion never changes focus order or<br>
+  screen-reader semantics. <strong>Impl:</strong> clamp pulse frequency; ensure animated<br>
+  elements keep their accesskit roles/labels. <strong>Affected:</strong> all consumers.<br>
+<strong>Acceptance:</strong> no animation exceeds the flash threshold; keyboard focus +<br>
+  accesskit tree unchanged during motion. <strong>Testing:</strong> frequency assertion +<br>
+  a11y-tree snapshot. <strong>Priority:</strong> P1. <strong>Deps:</strong> MOTION-A11Y-1.</li>
+</ul>
+<h2 id="epic-8-consistency-audit-refactor-cross-cutting">Epic 8 — Consistency Audit &amp; Refactor (cross-cutting)</h2>
+<p><strong>Goal:</strong> remove inconsistent/one-off behavior; document the approved patterns.</p>
+<ul>
+<li><strong>MOTION-AUDIT-1 — Inventory static/dull + no-feedback components.</strong><br>
+<strong>Problem:</strong> unknown coverage. <strong>Goal:</strong> a list of every interactive component<br>
+  lacking the standard feedback. <strong>Impl:</strong> a sweep (like <code>/audit</code>) over the GUIs.<br>
+<strong>Affected:</strong> all. <strong>Acceptance:</strong> a checklist of gaps, each lifted to a<br>
+  MOTION-FEEDBACK/TRANS task. <strong>Testing:</strong> n/a (report). <strong>Priority:</strong> P1.<br>
+<strong>Deps:</strong> Epics 3,5.</li>
+<li><strong>MOTION-AUDIT-2 — Replace duplicate/one-off animation logic with the shared<br>
+  primitives.</strong> <strong>Problem:</strong> ad-hoc <code>time::every</code> ticks + bespoke transitions.<br>
+<strong>Goal:</strong> all motion routes through MOTION-INFRA; no isolated one-screen<br>
+  effects. <strong>Impl:</strong> refactor each ad-hoc tick onto the <code>Animator</code>. <strong>Affected:</strong><br>
+  all GUIs. <strong>Acceptance:</strong> grep finds no bespoke animation literal/tick outside<br>
+  the shared module (a lint gate). <strong>Testing:</strong> the lint gate. <strong>Priority:</strong> P1.<br>
+<strong>Deps:</strong> Epic 2.</li>
+<li><strong>MOTION-AUDIT-3 — Document the motion language + contributor examples.</strong><br>
+<strong>Problem:</strong> no reference for future work. <strong>Goal:</strong> a <code>docs/</code> motion guide +<br>
+  copy-paste examples per pattern. <strong>Impl:</strong> write it from the shipped helpers.<br>
+<strong>Affected:</strong> docs. <strong>Acceptance:</strong> the guide covers every pattern with a<br>
+  working snippet; referenced from <code>AI_GOVERNANCE</code> §4. <strong>Testing:</strong> snippets<br>
+  compile. <strong>Priority:</strong> P2. <strong>Deps:</strong> Epics 1–7.</li>
+</ul>
+<h2 id="hard-rules-carried-from-the-brief-enforced-in-acceptance">Hard rules (carried from the brief — enforced in acceptance)</h2>
+<p>No vague items · no cosmetic-only tickets · no motion that hides errors · never<br>
+block input while animating · no heavy/idle animation loops · no isolated<br>
+one-screen effects · no stubs (§7) · every item has measurable acceptance + a<br>
+performance + accessibility consideration.</p>
+<h2 id="acceptance-standard">Acceptance standard</h2>
+<p>MCNF feels like a unified, polished, Wayland-native shell: the user always knows<br>
+whether the system is idle, working, refreshing, degraded, offline, failed, or<br>
+complete; the UI never feels frozen during slow renders/refreshes; motion is<br>
+smooth, subtle, consistent, purposeful — and fully reduce-motion-safe.</p>
+<h2 id="risks-notes">Risks / notes</h2>
+<ul>
+<li><strong>iced/libcosmic transform support</strong> — opacity/translate/scale must be done via<br>
+  what the vendored iced fork actually exposes; where a true transform isn't<br>
+  available, prefer crossfade/size-ease over faking layout.</li>
+<li><strong>Token literal lint</strong> — the §4 "no raw literals outside mde-theme" gate must<br>
+  extend to motion durations/easings (new lint).</li>
+<li><strong>Don't regress the perf win</strong> — the whole point is masking latency without<br>
+  adding cost; MOTION-PERF-1 (idle suppression) is P0 and gates the rest.</li>
+<li><strong>GUI-5 removed dead motion widgets once already</strong> — revive only what gets<br>
+  wired this time (§7 — no dead <code>pub</code> modules).</li>
+</ul>

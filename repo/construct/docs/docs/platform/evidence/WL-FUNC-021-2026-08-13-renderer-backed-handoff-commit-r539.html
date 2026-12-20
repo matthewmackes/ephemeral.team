@@ -1,0 +1,43 @@
+<h1 id="wl-func-021-renderer-backed-handoff-commit-r539">WL-FUNC-021 — renderer-backed handoff commit (r539)</h1>
+<p>Date: 2026-08-13</p>
+<h2 id="executable-gap">Executable gap</h2>
+<p>The target-side Music handoff previously published <code>playing=true</code> and consumed<br>
+its one-use intent/completion immediately after spawning the decoder. A valid<br>
+source could therefore buffer audio, fail before the physical output callback,<br>
+and still appear to have completed the cross-seat handoff.</p>
+<h2 id="production-result">Production result</h2>
+<ul>
+<li><code>EngineHandle</code> now exposes a monotonic count of frames actually emitted by<br>
+  the physical renderer callback.</li>
+<li>Target handoff is a two-phase commit: it retains the exact completion and<br>
+  prior queue after decoder start, then publishes ownership and consumes the<br>
+  authorization only after that renderer generation advances.</li>
+<li>Renderer revocation or silent source termination before the first emitted<br>
+  frame stops the attempted playback, restores the prior queue, and retains the<br>
+  transfer for an honest retry/source-side lease recovery.</li>
+<li>Ordinary playback heartbeat/workspace publication is suppressed while the<br>
+  target commit is pending, so no parallel projection can bypass the emitted<br>
+  audio requirement.</li>
+</ul>
+<h2 id="farm-gates">Farm gates</h2>
+<ul>
+<li><code>.50</code>, slot <code>func021-handoff-r539</code>: focused regression<br>
+<code>cargo test -p mde-musicd bus_responder::tests::target_handoff_commits_only_after_physical_renderer_progress -- --exact --nocapture</code><br>
+  passed 1/1.</li>
+<li><code>.90</code>, slot <code>func021-handoff-clippy-r539</code>: strict production-library Clippy<br>
+<code>cargo clippy -p mde-musicd --lib -- -D warnings</code> passed.</li>
+<li><code>.170</code>, slot <code>func021-handoff-build-r539</code>: relevant all-target build<br>
+<code>cargo build -p mde-musicd --all-targets</code> passed.</li>
+<li>Scoped <code>git diff --check</code> passed for both modified production files.</li>
+<li><code>cargo fmt -p mde-musicd -- --check</code> was run on <code>.50</code>; it reports existing<br>
+  formatting drift in untouched regions of <code>bus_responder.rs</code>, <code>domain.rs</code>,<br>
+<code>engine.rs</code>, and <code>state.rs</code>. No broad formatting rewrite was made because<br>
+  this slice owns only the handoff behavior. Strict all-target Clippy likewise<br>
+  reached eight existing test-only warnings outside this slice; the strict<br>
+  production-library gate above is green.</li>
+</ul>
+<h2 id="remaining-acceptance">Remaining acceptance</h2>
+<p>FUNC-021 still needs the first-release-installed physical renderer/audio proof,<br>
+DLNA and Chromecast loopback/hardware proof, and one-node seat handoff/recovery<br>
+acceptance. Those live proofs remain deferred and non-blocking until after the<br>
+first full release. This slice does not claim that hardware acceptance.</p>

@@ -1,0 +1,159 @@
+<h1 id="main-worklist-completed-claim-audit-2026-07-11">MAIN-WORKLIST COMPLETED-Claim Audit (2026-07-11)</h1>
+<p><strong>Finding:</strong> PR-5.3 (Platform Review 2026-07-11) — <em>Audit MAIN-WORKLIST COMPLETED claims.</em><br>
+<strong>Auditor:</strong> Claude (read-only code audit)<br>
+<strong>Scope:</strong> The pre-2026-07-11 "Current Interface Refactoring Work" section and the<br>
+<code>INT-*</code> task entries marked ✅ COMPLETED in <code>MAIN-WORKLIST.md</code>. The freshly-done<br>
+"Platform Review 2026-07-11 — Remediation Worklist" (<code>PR-*</code>) rows are out of scope<br>
+here — they are separately verified in the review pass.</p>
+<h2 id="method">Method</h2>
+<p>For each significant COMPLETED claim I located the implementing code and, where<br>
+applicable, a test that exercises it, then assigned a verdict:</p>
+<ul>
+<li><strong>CONFIRMED</strong> — runtime-reachable implementation exists and I can point at the<br>
+  code and/or a test that exercises it.</li>
+<li><strong>PARTIAL</strong> — implemented but with a material gap between the claim's language<br>
+  and what the code actually does, or a checked criterion that is not<br>
+  reproducibly evidenced from the repo.</li>
+<li><strong>UNSUBSTANTIATED</strong> — no code found backing the claim.</li>
+</ul>
+<p>GOVERNANCE forbids completion claims without evidence, so "CONFIRMED" here means<br>
+I actually cite the code or test. No claim was rubber-stamped from its checkbox.</p>
+<p>Line references are to the working tree at audit time and are indicative<br>
+(±a few lines as files change).</p>
+<h2 id="results">Results</h2>
+<table>
+<thead>
+<tr>
+<th>Claim (task)</th>
+<th>Status</th>
+<th>Evidence (file:line / test)</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Template extraction to <code>templates/</code> with a loader (INT-001)</td>
+<td>CONFIRMED</td>
+<td><code>templates/{main,login,terminal}.html</code> exist; <code>src/console/handlers/template_handler.py:21</code> (<code>render</code>), <code>:29</code> (<code>_script_safe_json</code>); imported at <code>image-studio.py:29</code>; <code>tests/test_template_handler.py</code></td>
+<td>All three templates are filesystem-backed and served through <code>TemplateHandler</code>.</td>
+</tr>
+<tr>
+<td>Monolith split into handler/service boundaries (INT-002)</td>
+<td>CONFIRMED</td>
+<td><code>image-studio.py:25-34</code> imports 35 <code>src.console.*</code> handlers/services; <code>StudioHandler</code> (<code>image-studio.py:1603</code>) is the only remaining handler and delegates; former in-file functions are thin wrappers (<code>image-studio.py:390-394</code>, <code>:1053-1058</code>)</td>
+<td>Extraction is genuinely wired, not just parallel modules. Caveat: <code>image-studio.py</code> is still ~1864 lines and residual <code>image-studio.py</code>/<code>src</code> duplication is acknowledged (tracked as PR-6.3); "thin orchestration" is <em>mostly</em> true, not fully.</td>
+</tr>
+<tr>
+<td>Health/readiness/version/metrics endpoints (INT-006)</td>
+<td>CONFIRMED</td>
+<td>Route table <code>image-studio.py:1699-1707</code> (<code>/health</code>,<code>/ready</code>,<code>/version</code>,<code>/metrics</code>); <code>src/console/services/health.py</code>; <code>tests/test_health_service.py</code></td>
+<td>Prometheus text metrics + readiness composed in <code>ConsoleHealthService</code>.</td>
+</tr>
+<tr>
+<td>WebSocket terminal polish: resize/ping-pong/cleanup (INT-007)</td>
+<td>CONFIRMED</td>
+<td><code>src/console/services/websocket.py:41-93</code> (frame opcodes 8/9/10, <code>send_control</code>), <code>:95</code> (<code>set_pty_size</code> ioctl); <code>src/console/handlers/websocket_handler.py</code>; <code>tests/test_websocket_service.py:57</code> (ping/close), <code>tests/test_websocket_handler.py:117</code> (dimension clamp/fallback)</td>
+<td>Ping/pong control frames, dimension clamps, and cleanup-reason tests all present.</td>
+</tr>
+<tr>
+<td>API versioning <code>/api/v1/*</code> + deprecation/negotiation (INT-008)</td>
+<td>CONFIRMED</td>
+<td><code>src/console/handlers/api_versioning.py:10,25,35,51</code> (header negotiation, v1 mapping, unsupported error); <code>tests/test_api_versioning.py</code></td>
+<td>Legacy <code>/api/*</code> still routes with deprecation semantics.</td>
+</tr>
+<tr>
+<td>Console API rate limiting (INT-009)</td>
+<td>CONFIRMED</td>
+<td><code>src/console/services/rate_limit.py</code>; <code>tests/test_rate_limit_service.py</code>; <code>tests/test_console_smoke.py:262</code> (429 + quota headers over HTTP)</td>
+<td>Fixed-window, actor/token keyed, structured 429.</td>
+</tr>
+<tr>
+<td>JWT/session auth with refresh + revoke (INT-010)</td>
+<td>CONFIRMED</td>
+<td><code>src/console/services/auth_session.py:20-92</code> (HMAC-signed tokens, <code>create_session</code>, refresh jti, <code>revoked</code>); <code>tests/test_auth_session_service.py</code></td>
+<td>Std-lib HMAC JWT; sessions persisted and revocable.</td>
+</tr>
+<tr>
+<td>Model registry as single source of truth + serverless catalog + <code>/v1/models?available</code> (INT-015)</td>
+<td>CONFIRMED</td>
+<td><code>src/console/services/model_registry.py</code>, <code>serverless_catalog.py</code>; proxy filter <code>do-anthropic-proxy.py:1450</code> (<code>_models_payload</code>, <code>availability_filter</code>); <code>tests/test_proxy_registry_reload.py</code>, <code>test_serverless_catalog_service.py</code>, <code>test_model_registry.py</code></td>
+<td>Proxy reload + availability filtering + catalog sync all covered by tests.</td>
+</tr>
+<tr>
+<td>Dedicated lifecycle: budget guard, idle teardown, keep-alive, unhealthy countdown, 30-day archive (INT-016)</td>
+<td>CONFIRMED (code) / PARTIAL (live checkboxes)</td>
+<td><code>src/console/services/dedicated.py:269</code> (<code>budget_state</code>), <code>:306-340</code> (<code>effective_deadline</code>/keep-alive), <code>:345</code> (<code>unhealthy_policy_state</code>), <code>:173-208</code> (gzip archive); 15+ tests in <code>tests/test_dedicated_service.py</code> (idle, keep-alive, unhealthy, budget, archive, reconcile)</td>
+<td>Feature code + tests are strong. But two checked criteria — "Live DO account/token/scopes verified against a real Dedicated build" and "endpoint request shape verified against the deployed model runtime" — rest on now-torn-down runtime state (build IDs in progress notes) and are not reproducible from the repo. Operator-evidence only.</td>
+</tr>
+<tr>
+<td>Trace-first observability + redaction policy (INT-020)</td>
+<td>CONFIRMED</td>
+<td><code>src/console/services/traces.py:18</code> (<code>summarize_messages</code>, privacy-safe preview), <code>:41</code> (<code>append</code>); <code>docs/trace-redaction-policy.md</code>; <code>/api/traces</code> at <code>src/console/handlers/api_handler.py:118</code>; <code>tests/test_trace_service.py</code> (+ chat trace tests)</td>
+<td>Caveat: <code>TraceService.append</code> writes whatever record it is given — redaction (storing summaries, not full prompts) is enforced by <em>convention at each call site</em>, not centrally. Policy doc + summarizer exist, so the intent is realized, but there is no single choke-point guaranteeing no caller ever logs raw content.</td>
+</tr>
+<tr>
+<td>AI gateway: failover, circuit breaker, cache, rate limits (INT-022)</td>
+<td>CONFIRMED</td>
+<td><code>do-anthropic-proxy.py:1026</code> (rate-limit error), <code>:1076</code> (cache), <code>:1145</code> (circuit policy), <code>:1230-1247</code>/<code>:2100-2247</code> (serverless failover); <code>tests/test_proxy_registry_reload.py:252-417</code> (rate-limit, cache hit/expire, circuit open/clear, failover on/off)</td>
+<td>All four criteria implemented and tested. Caveat: <code>config/gateway-policy.json</code> advertises a <code>budget</code> object and <code>retries.max_retries</code>/<code>backoff_seconds</code> that are never read (<code>do-anthropic-proxy.py:65-67</code> are the only occurrences). Dead advertised config — already tracked as PR-1.10.</td>
+</tr>
+<tr>
+<td>Enterprise RBAC + audit logging (INT-023)</td>
+<td>CONFIRMED</td>
+<td><code>src/console/handlers/auth_handler.py:7</code> (<code>ROLE_PERMISSIONS</code>), <code>:119</code> (<code>permission_for</code>), <code>:127</code> (<code>has_permission</code>); <code>src/console/services/audit.py:16</code> (<code>redact</code>), <code>:27</code> (<code>append</code>); <code>tests/test_auth_http_enforcement.py</code> (viewer→403 on sensitive routes, route-permission parity)</td>
+<td>Scoped role tokens, permission-gated POSTs, secret-redacting JSONL audit.</td>
+</tr>
+<tr>
+<td>Analytics dashboard + export (INT-013)</td>
+<td>CONFIRMED</td>
+<td><code>src/console/services/analytics.py</code>; <code>/api/analytics</code> at <code>src/console/handlers/api_handler.py:86</code>; <code>tests/test_analytics_service.py:37</code> (aggregation + CSV)</td>
+<td>Trace/usage aggregation, model table, CSV export.</td>
+</tr>
+<tr>
+<td>Plugin system with lifecycle + third-party support (INT-011)</td>
+<td>PARTIAL</td>
+<td><code>src/console/services/plugins.py:18</code> (docstring: "Load plugin manifests <strong>without executing third-party code</strong>"), <code>:76</code> (<code>plugins()</code> lists manifests only); example <code>plugins/example-console-panel.json</code>; <code>tests/test_plugin_service.py</code></td>
+<td>The delivered artifact is a manifest <em>catalog</em> surfaced at <code>/api/plugins</code>. Extension points are declared strings; nothing consumes them, and there is no load/activate/deactivate lifecycle or code execution. The narrower checkboxes (framework, extension points, example, docs, tests) pass, but the Description's "Plugin lifecycle management" and "Third-party plugin support" overstate what runs.</td>
+</tr>
+<tr>
+<td>Comprehensive test suite / 80%+ coverage goal (INT-005)</td>
+<td>PARTIAL</td>
+<td>40 test modules under <code>tests/</code>; <code>scripts/release-check.sh</code>; <code>scripts/coverage-report.py</code></td>
+<td>Infrastructure criteria (dir, runner, coverage report, CI, release gate, headless browser smoke) are all met and CONFIRMED. But the stated "80%+ code coverage" goal is not reached — measured coverage was 13% then floored at 45% (PR-0.9) and is ~55% (PR-3.1). Treat 80% as an unmet goal, not a delivered result.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Totals:</strong> 14 claims audited — <strong>12 CONFIRMED</strong>, <strong>2 PARTIAL</strong>, <strong>0 UNSUBSTANTIATED</strong>.<br>
+(INT-016 is CONFIRMED for code/tests with a PARTIAL caveat on its two live-DO<br>
+verification checkboxes; counted as CONFIRMED above.)</p>
+<h2 id="re-open-evidence-list-finish-remove-accepted-per-docscompliancemd">Re-open / evidence list (<code>FINISH</code> / <code>REMOVE</code> / <code>ACCEPTED</code> per <code>docs/COMPLIANCE.md</code>)</h2>
+<ul>
+<li><strong>INT-011 Plugin system — RESOLVED by downgrade.</strong> The task and docs now<br>
+  describe the delivered read-only manifest catalog/inventory, not an executable<br>
+  plugin lifecycle or third-party runtime. (<code>src/console/services/plugins.py</code>)</li>
+<li><strong>INT-005 80% coverage goal — FINISH (raise coverage) or REMOVE the number.</strong><br>
+  Keep the CONFIRMED test infrastructure, but the "80%+ code coverage" goal is<br>
+  unmet (~55%). Either drive coverage up or restate the target to the real,<br>
+  gated floor (45%) so the worklist is not implicitly claiming 80%.</li>
+<li><strong>INT-016 live-DigitalOcean verification — ACCEPTED (as operator-gated).</strong> The<br>
+  two "verified against a real Dedicated build/runtime" checkboxes cannot be<br>
+  reproduced from the repo (state is runtime/cache, servers torn down). This is<br>
+  legitimately live-resource work; record it under <code>docs/NEEDS-OPERATOR.md</code> as<br>
+  operator-attested rather than repo-reproducible, and rely on the code+tests as<br>
+  the standing evidence.</li>
+<li><strong>INT-022 advertised-but-dead gateway config — REMOVE (or wire).</strong> The<br>
+<code>budget</code> object and <code>retries.max_retries</code>/<code>backoff_seconds</code> keys in<br>
+<code>config/gateway-policy.json</code> are advertised but never consumed<br>
+  (<code>do-anthropic-proxy.py:65-67</code>). This is already captured as PR-1.10; noting<br>
+  it here for traceability from the COMPLETED claim.</li>
+<li><strong>INT-020 trace redaction — ACCEPTED with a follow-up note.</strong> Redaction is<br>
+  correct but enforced by convention at call sites, not a central choke-point.<br>
+  Acceptable for the current trust model; a single redacting entry point would<br>
+  be a defense-in-depth FINISH item if traces ever gain full-content modes.</li>
+</ul>
+<h2 id="bottom-line">Bottom line</h2>
+<p>The older <code>INT-*</code> COMPLETED claims held up well against the code: nothing was<br>
+UNSUBSTANTIATED, and the two PARTIAL items (INT-011 plugins, INT-005 coverage<br>
+goal) are over-statements of scope rather than missing features. The most<br>
+defensible gap for GOVERNANCE purposes is INT-011, whose COMPLETED language<br>
+implies a running plugin system that does not exist.</p>

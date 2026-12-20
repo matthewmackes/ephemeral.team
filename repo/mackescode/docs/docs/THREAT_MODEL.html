@@ -1,0 +1,131 @@
+<h1 id="threat-model">Threat Model</h1>
+<p>Scope: the local proxy, web console, embedded tmux terminal, model registry,<br>
+DigitalOcean Serverless/Dedicated integrations, traces, usage/cost logs, and<br>
+runtime state.</p>
+<p>This is a living security contract. If a change alters authentication,<br>
+authorization, terminal exposure, model routing, trace contents, cloud resource<br>
+lifecycle, or token handling, update this file and <code>SECURITY.md</code>.</p>
+<h2 id="trust-boundaries">Trust Boundaries</h2>
+<table>
+<thead>
+<tr>
+<th>Component</th>
+<th>Trust</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>do-anthropic-proxy.py</code></td>
+<td>Trusted local service</td>
+<td>Translates Anthropic-style requests to OpenAI-compatible upstream calls and records usage.</td>
+</tr>
+<tr>
+<td>React V2 Console</td>
+<td>Trusted operator UI</td>
+<td>Exposes model management, terminal control, Dedicated lifecycle, billing, traces, chat, research, image creation, and operations workflows through <code>matts-v2-console.py</code> and <code>/v2/*</code>.</td>
+</tr>
+<tr>
+<td><code>image-studio.py</code> service adapter</td>
+<td>Trusted local composition layer</td>
+<td>Supplies shared service functions imported by the V2 backend; not a supported standalone V1 UI.</td>
+</tr>
+<tr>
+<td>Browser session</td>
+<td>Partially trusted</td>
+<td>Must authenticate with owner/scoped token or JWT. Browser scripts can be affected by local cache/extensions.</td>
+</tr>
+<tr>
+<td>Embedded tmux terminal</td>
+<td>High risk trusted action</td>
+<td>Sends operator input to local shell/Claude Code sessions. Treat as command execution.</td>
+</tr>
+<tr>
+<td>DigitalOcean APIs</td>
+<td>External privileged service</td>
+<td>Can create/destroy paid cloud resources and reveal account/billing metadata.</td>
+</tr>
+<tr>
+<td>LLM providers/models</td>
+<td>External inference boundary</td>
+<td>Prompts, code, and outputs cross the provider boundary according to selected route.</td>
+</tr>
+<tr>
+<td>Runtime cache/log files</td>
+<td>Sensitive local state</td>
+<td>May contain prompts, usage, traces, cloud identifiers, generated assets, and session metadata.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="attack-surface">Attack Surface</h2>
+<ul>
+<li>Unauthenticated or over-exposed console/proxy ports.</li>
+<li>Console token leakage through URLs, logs, screenshots, browser history, or<br>
+  shared terminals.</li>
+<li>Scoped role mistakes that allow model registry, billing, terminal, or<br>
+  Dedicated actions to a viewer.</li>
+<li>Embedded terminal writes and tmux session controls.</li>
+<li>Malicious or malformed upstream responses from model endpoints or<br>
+  DigitalOcean APIs.</li>
+<li>Cost abuse through repeated Serverless calls or orphaned Dedicated Inference<br>
+  resources.</li>
+<li>Trace/log leakage of prompts, source code, routing metadata, endpoint ids, or<br>
+  billing/account data.</li>
+<li>Registry drift where Code/Create selectors offer models the proxy cannot<br>
+  route or the key cannot access.</li>
+<li>Browser JavaScript failure that leaves controls stale or misleading.</li>
+</ul>
+<h2 id="controls">Controls</h2>
+<ul>
+<li>Proxy binds to <code>127.0.0.1</code> by default. Non-loopback proxy binds require<br>
+<code>MATTS_PROXY_AUTH_TOKEN</code> / <code>--inbound-auth-token</code> and <code>x-matts-proxy-token</code><br>
+  or <code>Authorization: Bearer ...</code> on inbound requests, unless the operator uses<br>
+  the explicit unauthenticated-remote override.</li>
+<li>Console uses generated owner token authentication by default, optional scoped<br>
+  role tokens, and short-lived JWT sessions with rotating refresh tokens.</li>
+<li>Sensitive actions are permission checked and written to the audit log.</li>
+<li>Runtime state is separated from release-owned config and should not be<br>
+  committed.</li>
+<li>Model access audit marks allowed/forbidden/probe-failed states in the global<br>
+  registry.</li>
+<li>Registry/proxy sync checks prevent newly selected stale models from being<br>
+  silently routed.</li>
+<li>Dedicated builds are budget guarded, audit logged, and surfaced with<br>
+  human-readable lifecycle state.</li>
+<li>Idle/unhealthy teardown policies limit cost exposure.</li>
+<li>Default traces avoid full prompts and full assistant responses; see<br>
+<code>docs/trace-redaction-policy.md</code>.</li>
+<li>Release checks include unit tests, syntax checks, React build/bundle/audit<br>
+  checks, and V2 browser smoke when Playwright is available.</li>
+</ul>
+<h2 id="accepted-residual-risks">Accepted Residual Risks</h2>
+<ul>
+<li>This is a private-operator tool. A local user with shell access can usually<br>
+  read runtime state, tmux sessions, and token files owned by that user.</li>
+<li>The console binds to <code>0.0.0.0</code> by default for headless access; token auth is<br>
+  therefore mandatory for any non-local network.</li>
+<li>Browser URLs may contain console tokens briefly during bootstrap; the V2<br>
+  frontend stores discovered tokens in browser storage, scrubs them after<br>
+  discovery, and uses header auth for fetch requests. Native WebSocket clients<br>
+  still use query-token compatibility fallback because browser WebSocket APIs<br>
+  cannot set arbitrary headers.</li>
+<li>LLM prompts and code sent to external providers follow the chosen model route.<br>
+  The platform can show routing proof, but it cannot make external inference<br>
+  private after the request is sent.</li>
+<li>DigitalOcean API shape and capacity availability can change. The platform<br>
+  should fail human-readably and avoid hiding cloud-side uncertainty.</li>
+<li>Billing/prepay details may be incomplete if the token lacks scope or the API<br>
+  omits account-specific fields.</li>
+</ul>
+<h2 id="security-review-triggers">Security Review Triggers</h2>
+<p>Run a focused security review for changes that touch:</p>
+<ul>
+<li>auth token or JWT session lifecycle</li>
+<li>role permissions or audit logging</li>
+<li>terminal/tmux send, attach, stop, or launch behavior</li>
+<li>DigitalOcean token discovery, Dedicated build/teardown, or access-token<br>
+  creation</li>
+<li>model registry source-of-truth behavior</li>
+<li>trace payload shape or log retention</li>
+<li>browser-visible routing/cost/detail panels</li>
+</ul>

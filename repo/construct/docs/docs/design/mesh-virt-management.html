@@ -1,0 +1,176 @@
+<h1 id="mesh-virtualization-management-same-stack-design-lock">Mesh virtualization management + same-stack — design lock</h1>
+<blockquote>
+<p><strong>PARTIALLY HISTORICAL / SUPERSEDED (2026-07-22):</strong> Pillar 1's<br>
+<code>cloud-hypervisor</code> choice, the mesh-native scheduler, and the later<br>
+Nova/Kolla replacement are all retired. The VM plane is provider-neutral<br>
+Workloads over OpenTofu + Ansible + local libvirt/QEMU-KVM. Still standing<br>
+from this doc: the <strong>two-role model</strong>, <strong>same stack on every machine / role is<br>
+configuration</strong>, the XCP-ng demotion to day-2 adoption, and the Podman<br>
+container plane.</p>
+</blockquote>
+<p><strong>Status:</strong> LOCKED 2026-06-30 (operator: "Go Option B", "same stack on all machines", "lock it").<br>
+<strong>Companion:</strong> <code>docs/design/onboarding-wizard.md</code> (the 2-role model + onboarding flow).</p>
+<h2 id="the-three-pillars-locked-here">The three pillars locked here</h2>
+<ol>
+<li>
+<p><strong>Hypervisor = Fedora + KVM, not XCP-ng (Option B).</strong> The host hypervisor is<br>
+<strong>libvirt/QEMU-KVM on Fedora</strong> (provider-neutral Workloads; <code>cloud-hypervisor</code><br>
+   is retired), so one OS family runs every role while the VM plane is driven by<br>
+   the same typed Workloads contracts. <strong>XCP-ng is demoted from a role to a day-2 "adopt external<br>
+   hypervisor capacity" action</strong> — magic-mesh can still enroll + drive an existing<br>
+   XCP-ng host (as the live build farm does via <code>xe</code>/tofu), but our installer never<br>
+   produces one. <em>(XCP-ng is its own XenServer-lineage OS; our Fedora ISO can't make<br>
+   one — that conflation was the original <code>XCP-NG</code>-role flaw.)</em></p>
+</li>
+<li>
+<p><strong>Two roles only — Lighthouse and Workstation.</strong> "Headless" is <strong>not</strong> a role: a<br>
+   headless machine is a <strong>Workstation without a local display</strong> (it runs the daemon<br>
+   stack — <code>mackesd</code> + libvirt/QEMU-KVM + Podman — and serves VMs/containers to the<br>
+   mesh; managed from a peer's Workbench; the egui-DRM shell simply doesn't start<br>
+   with no seat). See <code>onboarding-wizard.md</code>.</p>
+</li>
+<li>
+<p><strong>Same stack on every machine.</strong> One identical image; <strong>role is configuration,<br>
+   not a different build.</strong> Path: <strong>Option 1 now → Option 2 over time.</strong><br>
+   - <strong>Option 1 (now): uniform image, role = a config flag.</strong> Every box ships the<br>
+     complete stack; <code>role=lighthouse|workstation</code> masks/starts systemd units. A<br>
+     Lighthouse runs the same bits as a Workstation with the desktop units off.<br>
+     Payoff: one build, one update, and <strong>role becomes re-configurable</strong> — flip a<br>
+     flag (+ attach a monitor) to re-role a box, <em>no reinstall</em> (this supersedes the<br>
+     onboarding survey's "reinstall to change role", lock #29).<br>
+   - <strong>Option 2 (target): features-as-workloads.</strong> As the management layer matures,<br>
+     role-specific features (media/Navidrome, back-office services, VMs) become<br>
+<strong>Podman/VM workloads the management layer schedules</strong>, shrinking the base. The<br>
+<strong>egui-DRM shell is the one host binary</strong> (it owns the seat — the Construct<br>
+     premise — so it can't be a workload); it lights up only where a display exists.<br>
+     Everything else a role does is a managed workload.</p>
+</li>
+</ol>
+<h2 id="the-management-layer-no-center-kvm-podman">The management layer — no-center KVM + Podman</h2>
+<p><strong>Requirement:</strong> manage <strong>KVM VMs + Podman containers</strong> across the mesh, <strong>no single<br>
+center</strong> (§0), open-source.</p>
+<h3 id="options-surveyed">Options surveyed</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Option</th>
+<th>KVM+Podman</th>
+<th>No center</th>
+<th>OSS</th>
+<th>Verdict</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td><strong>Incus</strong> (LXD fork)</td>
+<td>VMs + LXC/OCI (not Podman per se)</td>
+<td>✅ floating Raft leader</td>
+<td>✅ Apache-2.0</td>
+<td>strong adopt-alternative</td>
+</tr>
+<tr>
+<td>2</td>
+<td><strong>Nomad</strong></td>
+<td>✅ <code>qemu</code>+<code>podman</code> drivers (best literal fit)</td>
+<td>⚠️ soft (Raft quorum)</td>
+<td>❌ <strong>BUSL</strong>, no fork</td>
+<td>excluded on license + lost VDI fast-path</td>
+</tr>
+<tr>
+<td>3</td>
+<td>KubeVirt on K3s</td>
+<td>VMs + CRI (not Podman)</td>
+<td>❌ k8s control plane</td>
+<td>✅</td>
+<td>too centralized/heavy</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Proxmox VE</td>
+<td>KVM + LXC</td>
+<td>✅ multi-master</td>
+<td>✅ AGPL</td>
+<td>wrong OS family (Debian)</td>
+</tr>
+<tr>
+<td>5</td>
+<td><strong>Mesh-native</strong></td>
+<td>✅ libvirt/QEMU-KVM + Podman direct</td>
+<td>✅ the mesh <em>is</em> the plane</td>
+<td>✅ (own code)</td>
+<td><strong>CHOSEN</strong></td>
+</tr>
+</tbody>
+</table>
+<h3 id="locked-direction-5-mesh-native-evolving-with-option-2">Locked direction: #5 (mesh-native), evolving with Option 2</h3>
+<p><strong>Don't adopt a heavyweight orchestrator.</strong> Each node runs a thin <code>mackesd</code> worker<br>
+driving the <strong>local libvirt/QEMU-KVM + Podman sockets</strong>; desired-state<br>
++ placement live in the <strong>etcd/Syncthing state already running over Nebula</strong>; <strong>any<br>
+node can schedule</strong> — there is no orchestrator to centralize, so "no center" is<br>
+structural, not configured. Cockpit's interim per-node console is retired; the<br>
+Workbench Cloud plane plus native VDI viewers own console access.<br>
+- <strong>Adopt-fallback: Incus (#1)</strong> if building the scheduler proves too costly — it's<br>
+  genuinely no-master and one clean tool, at the cost of using its OCI runtime<br>
+  instead of Podman.<br>
+- <strong>Why not Nomad:</strong> perfect literal fit, but <strong>BUSL (source-available, no community<br>
+  fork)</strong> undercuts "open source", it's a soft center, and its <code>qemu</code> driver exposes<br>
+  VMs over VNC/SPICE — it would <em>lose</em> the virtio-gpu→egui fast path. Viable only as<br>
+  a Server-side container/VM scheduler if the license is ever acceptable.</p>
+<h2 id="architecture">Architecture</h2>
+<ul>
+<li><strong><code>mackesd</code> is the universal core</strong> on every node: mesh/relay/CA(+media on a<br>
+  Lighthouse) + the <strong>vm-lifecycle + container (Podman) workers</strong> that ARE the<br>
+  management layer. It reads/writes desired-state in the shared etcd/Syncthing.</li>
+<li><strong>Executors are battle-tested:</strong> libvirt/QEMU-KVM for VMs, Podman for<br>
+  containers — <code>mackesd</code> orchestrates, it doesn't reimplement them (§6).</li>
+<li><strong>The egui shell</strong> is the one display-conditional host binary; the Workbench is the<br>
+  human front-end that submits desired-state (start this VM / run this service).</li>
+<li><strong>No new consensus:</strong> reuse the etcd you already run; don't add Nomad/k8s Raft.</li>
+</ul>
+<h2 id="per-node-kvm-service-set-the-recipe-infraansiblenode-virtyml">Per-node KVM service set (the recipe — <code>infra/ansible/node-virt.yml</code>)</h2>
+<p>The Fedora+KVM replacement for the XCP-ng 16-service toolstack. Only ~4 packages are<br>
+<em>added</em>; the kernel + the mesh + systemd cover the rest. Encoded as idempotent ansible.</p>
+<ul>
+<li><strong>Install:</strong> <code>qemu-kvm</code> (VMM) · <code>libvirt</code> (+ qemu/network/storage drivers =<br>
+<code>xapi</code>+<code>xenopsd</code>+<code>sm</code>+<code>xcp-networkd</code>) · <code>virt-install</code>/<code>libguestfs-tools</code> ·<br>
+<strong><code>podman</code></strong> (new).</li>
+<li><strong>Enable:</strong> <code>libvirtd.service</code> · <code>podman.socket</code> + the default<br>
+  libvirt network (autostart) + a <code>default</code> dir storage pool + the mesh user in the<br>
+<code>libvirt</code> group.</li>
+<li><strong>Add nothing for:</strong> <code>xen</code>/<code>xenstored</code>/<code>xenconsoled</code> (in-kernel KVM) · <code>squeezed</code><br>
+  (virtio-balloon) · <code>stunnel</code> (Nebula) · <code>xha</code> (the mesh) · <code>v6d</code> (no licensing) ·<br>
+<code>message-switch</code>/<code>forkexecd</code> (systemd/D-Bus/<code>mde-bus</code>) · <code>xcp-rrdd</code>/<code>perfmon</code> (a<br>
+<code>mackesd</code> metrics worker, MV-2).</li>
+</ul>
+<p>This list IS the <code>KVM_SERVICES</code> catalog (worklist MV-1); the <code>kvm-host-health</code> worker<br>
+(MV-2) surfaces it to <code>event/kvm/services</code>; the Datacenter panels (MV-6) drive it.</p>
+<h2 id="acceptance-runtime-observable-7">Acceptance (runtime-observable, §7)</h2>
+<ul>
+<li>One image installs on a box; <code>role=lighthouse</code> brings up the thin relay/control-plane/CA stack with no<br>
+  desktop; the <em>same</em> image with <code>role=workstation</code> (+ a display) brings up the egui<br>
+  shell — <strong>no separate build</strong> (Option 1).</li>
+<li>From any Workstation's Workbench, "run a Podman service" and "boot a VM" both land<br>
+  on a chosen mesh node and appear in the mesh map; <strong>no central scheduler</strong> is<br>
+  required (any node accepts the desired-state).</li>
+<li>A Lighthouse and a Workstation run <strong>byte-identical</strong> <code>mackesd</code>; only their active<br>
+  units/workloads differ.</li>
+<li>An existing XCP-ng host can be <strong>adopted</strong> (day-2) and contribute VM capacity<br>
+  without being a role.</li>
+</ul>
+<h2 id="risks-open">Risks / open</h2>
+<ul>
+<li>Building the placement/health/migration scheduler is real work (mitigated by the<br>
+  Workbench Cloud plane and typed verbs; Incus is the escape hatch).</li>
+<li>Option-1 uniform image carries inert GUI/VDI weight on cloud Lighthouses (a few<br>
+  hundred MB + attack surface — units off, not active); Option-2 migration is what<br>
+  retires that weight.</li>
+<li>Live migration / shared storage are not free on KVM the way XCP-ng gives them; the<br>
+<strong>mesh</strong> provides node-loss resilience (sessions roam) instead of hypervisor HA.</li>
+</ul>
+<h2 id="out-of-scope">Out of scope</h2>
+<ul>
+<li>Adopting Nomad/k8s/Proxmox (surveyed, rejected above).</li>
+<li>Installing XCP-ng from our media (adopt-only).</li>
+</ul>

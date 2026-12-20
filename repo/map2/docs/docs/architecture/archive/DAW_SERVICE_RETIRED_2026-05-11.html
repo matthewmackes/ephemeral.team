@@ -1,0 +1,273 @@
+<h1 id="daw-service-map2-native-architecture-retired-2026-05-11">DAW Service (MAP2-native) — Architecture [RETIRED 2026-05-11]</h1>
+<blockquote>
+<p><strong>STATUS — RETIRED.</strong> This document describes the T2503 DAW Service epic that was cancelled on 2026-05-11. The reframed successor — <strong>T2504 Multi-Track Recorder &amp; Playback (snapshot-bound)</strong> — supersedes every architectural decision below. Read <code>docs/PROJECT_WORKLIST.md</code> § T2504 for the current design.<br>
+<strong>Retirement task:</strong> T2505 (phase 1 of T2504). Code-side artefacts removed from <code>juce-engine/Source/</code>, <code>app/</code>, <code>tests/</code>, and <code>scripts/</code>; the original tree is preserved at <code>juce-engine/Source/_archive/Daw_2026-05-11/</code> for salvage reference.<br>
+<strong>Why retired:</strong> the platform's snapshot graph already owns rig topology, plugin chains, and AVB routing. Layering a second timeline-based authority (DAW projects + tracks + clips + cues) duplicated state and forked the engine. T2504 collapses the two: the recorder is a snapshot-bound capture surface; the DAW timeline went away.<br>
+<strong>Salvage map:</strong> the <code>MultiTrackRecorderShell</code> React route from T2503 Set 10 is salvaged under T2509. <code>juce-engine/Source/_archive/Daw_2026-05-11/Deck/</code> patterns may still inform T2511 playback engine work.</p>
+</blockquote>
+<hr>
+<blockquote>
+<p><strong>Original status block (preserved for history):</strong><br>
+Filed 2026-05-09 under T2503 Epic. Pivoted 2026-05-10 from Tracktion Engine to a MAP2-native core built on <code>juce::AudioProcessorGraph</code>. Code-side delivery in 10 ship cycles.<br>
+<strong>License posture:</strong> AGPLv3 (no new external dependency). See <a href="../LICENSE_COMPATIBILITY.md"><code>LICENSE_COMPATIBILITY.md</code></a>.<br>
+<strong>Build flag (retired):</strong> <code>-DMAP2_DAW_MODE=ON</code> — removed from <code>juce-engine/CMakeLists.txt</code> under T2505.</p>
+</blockquote>
+<hr>
+<h2 id="1-service-identity">1. Service identity</h2>
+<p>The <strong>DAW</strong> service is a tier-1 platform service offering, peer to:</p>
+<ul>
+<li>MIDI Services</li>
+<li>AVB Services</li>
+<li>Sampler</li>
+<li>Audio Effects Services</li>
+</ul>
+<p>Each service has a single canonical authority, a single canonical surface, and zero parallel implementations. The DAW service follows that pattern: <strong>one engine</strong> (MAP2-native, built on <code>juce::AudioProcessorGraph</code> inside <code>juce-engine/</code>), <strong>one IPC channel</strong> (the existing <code>engine_command</code> bus, extended with <code>daw.*</code> verbs), <strong>one on-disk authority</strong> (the MAP2 State Authority graph; <code>~/.map2/daw/&lt;project&gt;/project.json</code> is canonical).</p>
+<p>The <strong>React UI is a non-tier-1 reference surface</strong>. The tier-1 surfaces for DAW control are MIDI control surfaces (NI Maschine MK1, Mackie Control Universal protocol surfaces, generic MIDI learn).</p>
+<hr>
+<h2 id="2-process-and-engine-model">2. Process and engine model</h2>
+<h3 id="embedding">Embedding</h3>
+<p>The DAW core is <strong>embedded inside <code>juce-engine/</code></strong> alongside the existing <code>Map2AudioEngine</code>. There is no separate <code>map2-daw-host</code> process. This keeps the DAW signal path inside the same address space as the live-mode engine and avoids adding a third audio process to coordinate against PipeWire.</p>
+<p>The build flag <code>-DMAP2_DAW_MODE=ON</code> controls inclusion. With the flag OFF (default), <code>juce-engine/Source/Daw/</code> compiles to nothing and the live engine is byte-identical to a pre-T2503 build.</p>
+<h3 id="why-map2-native-rather-than-tracktion">Why MAP2-native rather than Tracktion?</h3>
+<p>The original T2503 plan (filed 2026-05-09) embedded Tracktion Engine. The Set 2 implementation surfaced a hard version-coordination problem: Tracktion's <code>develop</code> HEAD tracks JUCE <code>develop</code> HEAD, while the live engine pins JUCE 8.0.0; intermediate Tracktion tags (v3.2.0) had a JUCE 8.x patch range that didn't intersect with anything we could build cleanly. Bumping JUCE for the entire engine had unbounded blast radius on AVB/AVDECC/audio I/O. Operator made the call (2026-05-10) to drop Tracktion entirely.</p>
+<p>The MAP2-native replacement uses what's already in tree:</p>
+<ul>
+<li><strong><code>juce::AudioProcessorGraph</code></strong> for the signal graph (the live engine already uses it for the plugin chain).</li>
+<li><strong><code>juce::AudioFormatManager</code> + <code>BufferingAudioSource</code> + <code>AudioTransportSource</code></strong> for clip playback and disk streaming.</li>
+<li><strong><code>juce::MidiBuffer</code> + <code>MidiMessageSequence</code></strong> for MIDI clips.</li>
+<li><strong>Mixxx clip/deck patterns</strong> (already vendored at <code>device-packs/_mixx-imports/</code>, GPLv2-or-later) for clip-launcher behavior, beat-sync, deck cueing.</li>
+</ul>
+<p>No new external dependency. No version-coordination headaches. Every line of the DAW core lives in the MAP2 source tree.</p>
+<h3 id="callback-ownership">Callback ownership</h3>
+<p>When DAW mode is engaged, <strong>the DAW signal graph owns the audio device callback</strong>. The transition is a <strong>hard mode switch</strong>:</p>
+<pre><code>Live mode                                    DAW mode
+─────────                                    ────────
+Map2AudioEngine.callback (RT)                DawDeviceManager.callback (RT)
+   │                                            │
+   └─── audio device (UA-1000 @ 64/48k) ───────┘
+        single-owner; transition is              single-owner; transition is
+        Stop → Release → Init                    Init → Open → Run
+</code></pre>
+<p>A brief audio dropout during transition is acceptable (v1). Hot-swap with no dropout is <strong>out of scope</strong>.</p>
+<h3 id="buffer-math">Buffer math</h3>
+<p>The Tier-A locked device callback is <strong>64 samples / 48 kHz / 1.33 ms</strong> (<code>juce-engine/Source/Common.h::DEFAULT_BUFFER_SIZE</code>). That invariant is preserved in DAW mode. To give the graph realistic plugin-scheduling and disk-streaming headroom, the DAW signal graph runs internally at <strong>128 samples</strong> through <code>BufferingAudioSource</code>. The device callback consumes the buffered output at 64 samples — the buffer absorbs the difference.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Live mode</th>
+<th>DAW mode</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Device callback</td>
+<td>64 samples / 48 kHz</td>
+<td>64 samples / 48 kHz (Tier A locked)</td>
+</tr>
+<tr>
+<td>Internal graph</td>
+<td>64 samples (direct)</td>
+<td>128 samples (<code>BufferingAudioSource</code>)</td>
+</tr>
+<tr>
+<td>Soak gate</td>
+<td>0 xruns / &lt;0.35 ms peak jitter (existing)</td>
+<td>0 xruns / &lt;1 ms peak jitter / 30 min (T2503 Set 10)</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="3-state-authority-and-on-disk-format">3. State authority and on-disk format</h2>
+<h3 id="authority">Authority</h3>
+<p><strong>MAP2 State Authority is the source of truth.</strong> The DAW core holds an in-memory projection of the relevant State Authority subgraph and rebuilds the <code>juce::AudioProcessorGraph</code> whenever that subgraph mutates. There is no separate on-disk DAW format — <code>project.json</code> is the only file.</p>
+<pre><code>MAP2 graph (project.json)  ←── authoritative, on-disk
+        │
+        │ subscribed (one-way)
+        ▼
+DawService (in-memory: AudioProcessorGraph, ClipLaunchers, AutomationLanes)
+</code></pre>
+<p>This honors locked decisions A7, A8, A12, A25 of the original T2503 plan: the on-disk MAP2 representation is portable and versioned by State Authority migrations.</p>
+<h3 id="filesystem-layout">Filesystem layout</h3>
+<p>Sessions live under <code>~/.map2/daw/&lt;project&gt;/</code> (matching the <a href="./CONFIGURATION_AUTHORITY_MODEL.md">Configuration Authority Model</a> — user/operator/session-scoped state):</p>
+<pre><code>~/.map2/daw/&lt;project&gt;/
+├── project.json                  # MAP2 State Authority graph (authoritative)
+├── audio/                        # recorded takes
+│   └── &lt;track-id&gt;/&lt;take-id&gt;.wav
+├── render/                       # bounce / mixdown output
+└── .lock                         # single-writer lock
+</code></pre>
+<h3 id="sync-direction">Sync direction</h3>
+<p>State Authority → DAW core is the <strong>only</strong> sync direction. DAW mutations flow through <code>engine_command</code> <code>daw.*</code> verbs, the State Authority graph mutates, the DAW core re-projects in-memory. No file gets written outside <code>project.json</code> (and the audio/render dirs).</p>
+<hr>
+<h2 id="4-control-plane">4. Control plane</h2>
+<h3 id="tier-1-surfaces">Tier-1 surfaces</h3>
+<ol>
+<li><strong>NI Maschine MK1</strong> — DAW-mode overlay added to existing <code>device-packs/native-instruments/maschine-mk1/</code> (additive, mode-switched).</li>
+<li><strong>Mackie Control Universal (MCU) protocol</strong> — <code>device-packs/mackie/mcu-protocol/</code> device-pack. Unlocks any MCU-compatible surface (X-Touch, Behringer XR, etc.).</li>
+<li><strong>Generic MIDI Learn</strong> — extended <code>app/services/midi_learn_service.py</code> with a typed DAW target group.</li>
+</ol>
+<h3 id="routing">Routing</h3>
+<p>All control flows through <strong><code>map2-controller-host</code> → <code>engine_command</code> IPC → DAW handlers</strong>. This preserves single-source-of-truth mapping in the controller-host (per <a href="./CONTROLLER_LAYER.md"><code>CONTROLLER_LAYER.md</code></a>) and avoids fragmenting MIDI ownership.</p>
+<pre><code>MIDI surface
+   │
+   ▼
+map2-controller-host (libremidi + Mixxx ControllerEngine)
+   │
+   ▼ engine_command frame: { verb: &quot;daw.transport.play&quot;, args: {} }
+   │
+   ▼ via shm event ring (audio-rate) or UDS control plane (everything else)
+   │
+   ▼
+juce-engine
+   │
+   ▼ DawCommandRouter dispatches to DawService method
+   │
+   ▼
+juce::AudioProcessorGraph
+</code></pre>
+<h3 id="verb-surface">Verb surface</h3>
+<p>Set 4 introduces 17 <code>daw.*</code> verbs covering transport, project lifecycle, tracks, clips, automation, and plugin slots. Each verb has:</p>
+<ul>
+<li>A C++ handler in <code>Daw/DawCommandRouter.cpp</code> (one function per verb, no dynamic dispatch).</li>
+<li>A Python-side wrapper in <code>app/services/engine_command_handlers.py</code> for testability.</li>
+<li>A REST shape under <code>/api/v1/daw/*</code> for the React reference UI.</li>
+</ul>
+<hr>
+<h2 id="5-transport-and-sync">5. Transport and sync</h2>
+<h3 id="master">Master</h3>
+<p><strong>MAP2's platform clock is canonical.</strong> The DAW core's transport position chases the platform clock; position is sample-accurate at 48 kHz.</p>
+<p>This inverts the typical DAW arrangement (where the DAW would be master). The reason: MAP2's tempo service (<code>app/services/tempo_service.py</code>) is already the master for the live engine, MIDI Hub, Sampler, and other services. Adding a second master in DAW mode would violate the "one master clock" invariant called out in CLAUDE.md <em>Common Pitfalls</em>.</p>
+<h3 id="external-sync-sources">External sync sources</h3>
+<p>The tempo service is extended with a sync-source state machine:</p>
+<table>
+<thead>
+<tr>
+<th>Source</th>
+<th>Role</th>
+<th>Mutual exclusion</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>internal</code></td>
+<td>platform-generated clock (default)</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>midi_clock_in</code></td>
+<td>external MIDI Clock from peer</td>
+<td>excludes <code>midi_clock_out</code></td>
+</tr>
+<tr>
+<td><code>mtc</code></td>
+<td>MIDI Time Code quarter-frame</td>
+<td>excludes <code>ltc</code></td>
+</tr>
+<tr>
+<td><code>ltc</code></td>
+<td>Linear Time Code (SMPTE)</td>
+<td>excludes <code>mtc</code></td>
+</tr>
+</tbody>
+</table>
+<p>The DAW core does not see the source choice; it always follows the platform clock.</p>
+<h3 id="outbound">Outbound</h3>
+<p><code>Daw/MidiClockOut</code> emits MIDI Clock at platform tempo through the controller-host MIDI router. <code>MtcLtcBridge</code> emits MTC quarter-frame and LTC.</p>
+<hr>
+<h2 id="6-plugin-hosting">6. Plugin hosting</h2>
+<h3 id="inventory">Inventory</h3>
+<p>A <strong>single shared plugin scanner</strong> (<code>Daw/PluginScanner</code>) produces one inventory consumed by both the live engine and the DAW service. Owned by <code>app/services/plugin_inventory_service.py</code> and projected over WebSocket as <code>plugin_inventory.changed</code> events.</p>
+<h3 id="formats-day-one-scope">Formats (day-one scope)</h3>
+<ul>
+<li><strong>LV2</strong> (native Linux ecosystem)</li>
+<li><strong>Native MAP2 plugins</strong> (NAM, Cabinet IR, Reverb IR, JUCE-internal effects)</li>
+</ul>
+<p>VST3, CLAP, VST2 are explicitly deferred to a separate epic. JUCE supports all three; adding them is mechanical once the scanner abstraction is in place.</p>
+<h3 id="avb-streams-as-graph-nodes">AVB streams as graph nodes</h3>
+<p>AVB streams are exposed to the DAW graph as <strong>dedicated <code>AudioProcessorGraph</code> nodes</strong> (<code>Daw/AvbBusNode</code>). One stream descriptor = one node. The node appears in track plugin browsers as <code>MAP2 ▸ AVB Bus</code>. <code>processBlock</code> reads/writes the existing AVB ring buffers.</p>
+<hr>
+<h2 id="7-sampler-service-interaction">7. Sampler service interaction</h2>
+<p>The MAP2 Sampler service stays platform-native. Original A15 (re-platform on Tracktion's sampler core) was cancelled with the Tracktion drop on 2026-05-10. The Sampler service and the DAW service are peers; the DAW core can host the Sampler as a plugin via the shared plugin scanner.</p>
+<p>The Audio Effects service likewise stays platform-native (per A16).</p>
+<hr>
+<h2 id="8-clip-launcher-deck-patterns">8. Clip launcher / deck patterns</h2>
+<p>Set 8 implements the clip-launcher and deck patterns adapted from Mixxx (vendored at <code>device-packs/_mixx-imports/</code>, GPLv2-or-later). Mixxx's deck model (cue, hot-cue, sync, beat-grid, slip mode) is mature and well-tested upstream; re-implementing those patterns in MAP2's DAW core is faster and more reliable than reinventing them.</p>
+<p>The implementation is a <strong>clean re-implementation in MAP2 source</strong>, not copy-paste. Per the standing rule in <code>.gemini/instructions.md</code>, attribution is preserved in source comments wherever a Mixxx-derived pattern is named (e.g., the cue-mode state machine).</p>
+<hr>
+<h2 id="9-rt-contract-and-soak-gate">9. RT contract and soak gate</h2>
+<h3 id="rt-gate">RT gate</h3>
+<table>
+<thead>
+<tr>
+<th>Metric</th>
+<th>Threshold</th>
+<th>Source</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>xruns over 30 min</td>
+<td>0</td>
+<td>adapted soak harness</td>
+</tr>
+<tr>
+<td>Peak block jitter</td>
+<td>&lt; 1 ms</td>
+<td>adapted soak harness</td>
+</tr>
+<tr>
+<td>Internal graph size</td>
+<td>128 samples</td>
+<td><code>Daw/DawDeviceManager</code></td>
+</tr>
+<tr>
+<td>Device callback size</td>
+<td>64 samples</td>
+<td>Tier A locked (<code>Common.h</code>)</td>
+</tr>
+<tr>
+<td>Sample rate</td>
+<td>48 kHz</td>
+<td>Tier A locked</td>
+</tr>
+</tbody>
+</table>
+<h3 id="soak">Soak</h3>
+<p><code>.codex/skills/daw-soak/</code> (shipped under T2503 Set 10) replicates the <code>juce-random-effects-soak</code> pattern: random clip launches, plugin reorder, tempo nudge, all over 30 minutes. Output to <code>docs/fit-for-purpose-evidence/&lt;date&gt;/t2503-daw-soak/</code>.</p>
+<p>The harness (<code>.codex/skills/daw-soak/scripts/run_daw_soak.py</code>) supports:</p>
+<ul>
+<li><strong>Dry-run mode</strong> (<code>--dry-run</code>): exercises verb dispatch + scheduling without an engine; useful for verifying the harness itself doesn't drop frames.</li>
+<li><strong>Live mode</strong>: drives the FastAPI surface against a running backend on <code>--api-base</code> (default <code>http://127.0.0.1:8080</code>). Requires Set 7+ to wire <code>DawDeviceManager</code> into real audio.</li>
+</ul>
+<p>The soak gate is <strong>mandatory</strong> before declaring DAW tier-1. Until the operator captures a clean live run on the UA-1000, the service ships as <code>[&gt;] In Progress, code-side complete, bench-gate t2503-daw-soak</code>. Pass criteria are encoded in <code>SKILL.md</code> and enforced by the harness's exit code.</p>
+<hr>
+<h2 id="10-react-reference-ui-scope">10. React reference UI scope</h2>
+<p>Per locked decision A23, the React UI provides <strong>full editing parity</strong> (timeline, plugin params, automation curves) but is explicitly tagged a <strong>non-tier-1 surface</strong>. It exists as:</p>
+<ul>
+<li>A reference implementation that proves the verb surface is complete and round-trippable.</li>
+<li>A debugging tool when MIDI surface state diverges from engine state.</li>
+<li>An onboarding aid for operators who haven't yet provisioned a MIDI surface.</li>
+</ul>
+<p>It is <strong>not</strong> the recommended day-to-day surface. Operators run DAW mode through MIDI control. Documentation and onboarding flows must reinforce this — <code>/daw</code> carries an "Reference UI — control via MIDI surface" badge in the page header.</p>
+<hr>
+<h2 id="11-open-questions-future-work">11. Open questions / future work</h2>
+<ul>
+<li><strong>VST3 / CLAP / VST2</strong> — separate epic. Pull in once the LV2 path validates the scanner abstraction.</li>
+<li><strong>Ableton Link</strong> — separate epic. Network peer-to-peer sync is convenient for ad-hoc jams but not required for studio recording.</li>
+<li><strong>Hot-swap mode transitions</strong> — v1 ships hard switch (audio dropout). A buffer-aligned hot swap is feasible but adds substantial state-machine complexity; defer until operator demand surfaces.</li>
+<li><strong>Multi-project active sessions</strong> — v1 supports one open project at a time. Multi-project would require a project-scoped State Authority subgraph and is deferred.</li>
+<li><strong>Tracktion re-evaluation</strong> — if upstream stabilizes its JUCE pin, Tracktion remains a candidate to replace the MAP2-native core in a future epic. The MAP2-native implementation is a sustainable forever-home, but the option to revisit is preserved.</li>
+</ul>
+<hr>
+<h2 id="12-references">12. References</h2>
+<ul>
+<li>License audit: <a href="./LICENSE_COMPATIBILITY.md"><code>LICENSE_COMPATIBILITY.md</code></a></li>
+<li>Controller layer: <a href="./CONTROLLER_LAYER.md"><code>CONTROLLER_LAYER.md</code></a></li>
+<li>Configuration authority: <a href="./CONFIGURATION_AUTHORITY_MODEL.md"><code>CONFIGURATION_AUTHORITY_MODEL.md</code></a></li>
+<li>AVB services (peer): <a href="./AVB_SERVICES.md"><code>AVB_SERVICES.md</code></a></li>
+<li>Audio Effects services (peer): <a href="./AUDIO_EFFECTS_SERVICES.md"><code>AUDIO_EFFECTS_SERVICES.md</code></a></li>
+<li>Worklist epic entry: <a href="../PROJECT_WORKLIST.md"><code>../PROJECT_WORKLIST.md</code></a> (T2503)</li>
+<li>JUCE AudioProcessorGraph reference: https://docs.juce.com/master/classAudioProcessorGraph.html</li>
+<li>Mixxx (clip-launcher pattern reference): https://github.com/mixxxdj/mixxx</li>
+</ul>

@@ -1,0 +1,258 @@
+<h1 id="maschine-mk1-hidusb-control-surface-migration-t2459-h4-slice-10">Maschine MK1 HID/USB Control Surface Migration (T2459-H4 Slice 10+)</h1>
+<p><strong>Owner:</strong> Claude<br>
+<strong>Status:</strong> [&gt;] In Progress (slice 10 — scope + audit-test pin shipped 2026-05-06)<br>
+<strong>Worklist task:</strong> T2459-H4 (the last code-side slice of the H4 device-pack epic)</p>
+<p>This document is the canonical plan for retiring the Python-side<br>
+USB/HID transport in <code>app/services/maschine/</code> and routing the<br>
+Maschine MK1's HID input + bulk display output through the<br>
+<code>map2-controller-host</code> daemon (the T2459-A6 process). It is the<br>
+T2459-H4 analog of <code>MAP2MIDICONTROLLER_RETIREMENT.md</code> for the C++<br>
+ALSA controller — same pattern: caller audit, build-time gate,<br>
+deletion procedure, definition of done.</p>
+<p>The Python daemon (<code>maschine_mk1_daemon.py</code>, 3 297 LoC) does <strong>not</strong><br>
+go away. After this migration it becomes a thin render-loop process<br>
+that reads framebuffer state from the host's bulk-display channel<br>
+and reads HID events from the host's HID input channel, instead of<br>
+talking directly to the USB device.</p>
+<h2 id="0-why-migrate">0. Why migrate</h2>
+<ul>
+<li><strong>Single MIDI/HID I/O backend.</strong> T2459-H1 made libremidi the only<br>
+  MIDI backend; T2459-H4 should make the controller-host the only<br>
+  process that opens the Maschine USB device. Today, the daemon<br>
+  opens <code>0x17CC:0x0808</code> directly via <code>mk1_usb_transport.py</code>, in<br>
+  parallel with whatever the host owns. That's the same parallel-<br>
+  store pattern AVB Services + MIDI Services already retired.</li>
+<li><strong>Crash isolation.</strong> The daemon currently couples USB transport<br>
+  errors to the render loop. Once the host owns USB, a transient<br>
+  device hotplug failure can't crash the daemon's display thread.</li>
+<li><strong>MAP2 platform discipline.</strong> The four first-class service<br>
+  offerings (MIDI, AVB, Sampler, Audio Effects) all converge on<br>
+  "single canonical authority + single canonical surface + no<br>
+  parallel I/O." The Maschine HID/USB path is the most visible<br>
+  remaining violation of that rule.</li>
+</ul>
+<h2 id="1-module-level-inventory">1. Module-level inventory</h2>
+<table>
+<thead>
+<tr>
+<th>Module</th>
+<th>LoC</th>
+<th>Disposition</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>maschine_mk1_daemon.py</code></td>
+<td>3 297</td>
+<td><strong>Stays Python</strong> (slimmed)</td>
+<td>Render loop, profile system, admin console, framebuffer composition, LED choreography.</td>
+</tr>
+<tr>
+<td><code>mk1_usb_transport.py</code></td>
+<td>266</td>
+<td><strong>Retire</strong></td>
+<td>Direct USB transport — replace with host-client transport.</td>
+</tr>
+<tr>
+<td><code>mk1_host_client_transport.py</code></td>
+<td>~250</td>
+<td><strong>Stays Python</strong></td>
+<td>New (slice 11). Drop-in replacement for <code>mk1_usb_transport.py</code>; delegates to controller-host over UDS.</td>
+</tr>
+<tr>
+<td><code>mk1_protocol.py</code></td>
+<td>596</td>
+<td><strong>Move to host</strong></td>
+<td>HID parsing — moves to <code>juce-engine/Source/ControllerHost/Hid/Map2MaschineMK1.{h,cpp}</code> (or via device-pack JS).</td>
+</tr>
+<tr>
+<td><code>transport.py</code></td>
+<td>783</td>
+<td><strong>Stays Python</strong></td>
+<td>Operator-facing transport state (clock, BPM, tap tempo); reads from host MIDI events but isn't transport-level.</td>
+</tr>
+<tr>
+<td><code>led_animations.py</code></td>
+<td>192</td>
+<td><strong>Stays Python</strong></td>
+<td>Frame composition; output goes through bulk channel.</td>
+</tr>
+<tr>
+<td><code>led_choreography.py</code></td>
+<td>293</td>
+<td><strong>Stays Python</strong></td>
+<td>Same.</td>
+</tr>
+<tr>
+<td><code>admin_console.py</code></td>
+<td>382</td>
+<td><strong>Stays Python</strong></td>
+<td>Operator console UI; stays in daemon.</td>
+</tr>
+<tr>
+<td><code>boot_sequence.py</code> / <code>shutdown_sequence.py</code></td>
+<td>small</td>
+<td><strong>Stays Python</strong></td>
+<td>Render-side.</td>
+</tr>
+<tr>
+<td><code>incident_log.py</code></td>
+<td>small</td>
+<td><strong>Stays Python</strong></td>
+<td>Operator state.</td>
+</tr>
+<tr>
+<td><code>long_op_feedback.py</code></td>
+<td>413</td>
+<td><strong>Stays Python</strong></td>
+<td>Render-side.</td>
+</tr>
+<tr>
+<td><code>screensaver.py</code></td>
+<td>142</td>
+<td><strong>Stays Python</strong></td>
+<td>Render-side.</td>
+</tr>
+<tr>
+<td><code>onboarding.py</code></td>
+<td>172</td>
+<td><strong>Stays Python</strong></td>
+<td>Render-side.</td>
+</tr>
+<tr>
+<td><code>midi_map_config.py</code></td>
+<td>323</td>
+<td><strong>Already covered</strong> by T2459-H4 slice 6 (Maschine MK1 MIDI mode device-pack). The daemon's MIDI emission goes through the host already.</td>
+<td></td>
+</tr>
+<tr>
+<td><code>render/</code>, <code>fonts/</code>, <code>profiles/</code></td>
+<td>~1 100</td>
+<td><strong>Stays Python</strong></td>
+<td>Pure render.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Net code-move scope:</strong><br>
+- Python deletions/retirements: <code>mk1_usb_transport.py</code> (266 LoC).<br>
+- Python additions: thin host-client transport facade (~150 LoC).<br>
+- C++ additions: Maschine HID parser (<code>Map2MaschineMK1.cpp</code>, target ~400 LoC ported from <code>mk1_protocol.py</code>) + bulk display sink hook in <code>Map2BulkController</code>.<br>
+- IPC additions: <code>maschine_hid_event</code> framed message; <code>maschine_bulk_frame</code> framed message. Both are extensions of the existing controller-host UDS protocol.</p>
+<h2 id="2-caller-audit-load-bearing-references">2. Caller audit (load-bearing references)</h2>
+<p>The migration must preserve every existing operator-visible behavior.<br>
+The daemon's outbound surfaces are:</p>
+<ol>
+<li><strong>MIDI events</strong> → already routed through <code>MidiHostClient.send_*</code> (T2459-H4 slice 6 confirmed).</li>
+<li><strong>WebSocket events</strong> to <code>/ws/maschine/*</code> → emitted from the daemon's render loop; stays Python.</li>
+<li><strong>Profile activation events</strong> → already <code>PlatformEvent</code> consumers.</li>
+</ol>
+<p>The daemon's inbound surfaces are:</p>
+<ol>
+<li><strong>USB HID input from <code>0x17CC:0x0808</code></strong> — this is the surface the<br>
+   migration replaces. Currently entered via <code>mk1_usb_transport.py</code>'s<br>
+<code>read()</code> loop running on a background thread.</li>
+<li><strong>WebSocket commands</strong> (e.g., admin-console clicks, profile set<br>
+   requests) — stays Python.</li>
+<li><strong>Configuration polling</strong> — stays Python.</li>
+</ol>
+<h3 id="inbound-hid-call-sites-in-the-daemon-greppable">Inbound HID call sites in the daemon (greppable)</h3>
+<pre><code>self._transport: Maschine_MK1_USB_Transport          # construction site
+self._transport.read(...)                            # read loop
+self._transport.write(...)                           # display write
+self._transport.send_initialization_packet(...)      # boot sequence
+</code></pre>
+<p>Every replacement site goes through a new<br>
+<code>MaschineHostClientTransport</code> facade that:<br>
+- delegates <code>read()</code> to a UDS subscription on <code>maschine_hid_event</code> from the host,<br>
+- delegates <code>write(framebuffer)</code> to a UDS publish on <code>maschine_bulk_frame</code>,<br>
+- delegates initialization to a <code>maschine_init</code> UDS request.</p>
+<h2 id="3-slice-plan-t2459-h4-slices-11n">3. Slice plan (T2459-H4 slices 11..N)</h2>
+<p>Slices are atomic and ship one per cycle. Each slice has its own<br>
+worklist completion note.</p>
+<ul>
+<li><strong>Slice 10</strong> (this cycle, 2026-05-06) — Scope doc + audit-test pin<br>
+  (a regression-guard test that fails when a new file is added to<br>
+<code>app/services/maschine/</code> without classification). <strong>No daemon<br>
+  code changes.</strong></li>
+<li><strong>Slice 11</strong> — Add <code>MaschineHostClientTransport</code> facade (Python),<br>
+  defaults to OFF behind <code>MAP2_MASCHINE_HOST_CLIENT_TRANSPORT=1</code>,<br>
+  matches the <code>Maschine_MK1_USB_Transport</code> interface byte-for-byte.</li>
+<li><strong>Slice 12</strong> — Wire the daemon's <code>_transport</code> constructor to pick<br>
+  the host-client facade when the env flag is set; default still off.</li>
+<li><strong>Slice 13</strong> — IPC contract additions on the engine side:<br>
+<code>maschine_hid_event</code> outbound + <code>maschine_bulk_frame</code> inbound +<br>
+<code>maschine_init</code> request/response. Schema-pinned by an existing-<br>
+  manifest-style test.</li>
+<li><strong>Slice 14</strong> — Engine-side HID parser stub (<code>Map2MaschineMK1.cpp</code>)<br>
+  that re-uses <code>mk1_protocol.py</code>'s frame-parsing semantics ported<br>
+  byte-for-byte to C++.</li>
+<li><strong>Slice 15</strong> — Engine-side bulk-display sink that forwards bytes<br>
+  to the device. <strong>Shipped 2026-05-06 (cycle 17)</strong>: <code>Map2MaschineMK1Router.h</code><br>
+  routes <code>MaschineBulkFrame</code> envelopes to EP_CONTROL_OUT (led) /<br>
+  EP_DISPLAY_OUT (display), handles <code>maschine_init</code> requests, and<br>
+  consumes raw HID input buffers via the slice-14 decoders to publish<br>
+<code>MaschineHidEvent</code> records. Header-only, transport-injectable for<br>
+  unit testability. 13 Catch2 cases + 11 Python regression-pin cases.</li>
+<li><strong>Slice 16</strong> — Caller-audit pin test. <strong>Shipped 2026-05-06 (cycle 18)</strong>:<br>
+<code>tests/test_maschine_mk1_caller_audit_t2459h4.py</code> enumerates every<br>
+  load-bearing reference to <code>mk1_usb_transport</code> (1 daemon import + 12<br>
+  bench-script imports + 2 parity-test imports = 15 total), pins each<br>
+  category, and fails if a new unaudited importer lands. The<br>
+  build-time <code>MAP2_USE_MASCHINE_USB_DIRECT</code> env flag is no longer<br>
+  needed: the slice-12 <code>MAP2_MASCHINE_HOST_CLIENT_TRANSPORT</code> flag<br>
+  already controls the runtime selection, so the cleaner approach is<br>
+  the audit pin (no build-system surface change needed). Slice 18<br>
+  drops the daemon's import + this entry from <code>EXPECTED_DAEMON_CALLERS</code><br>
+  in the same atomic commit.</li>
+<li><strong>Slice 17</strong> — Bench HIL evidence run with a physical Maschine<br>
+  MK1 + the host owning USB; capture the LED/pad/encoder round-trip<br>
+  latency under the new path.</li>
+<li><strong>Slice 18</strong> — Atomic deletion PR: drop <code>mk1_usb_transport.py</code> +<br>
+  the daemon's direct-USB code path + the env flag + the audit-test<br>
+  EXPECTED set entry.</li>
+</ul>
+<p>Each slice is shippable independently; the migration can pause at<br>
+any boundary without breaking master.</p>
+<h2 id="4-definition-of-done-for-the-deletion-pr">4. Definition of Done for the deletion PR</h2>
+<ul>
+<li>[ ] Bench HIL soak passes: 30 min of pad/encoder/transport activity<br>
+      with no frame drops, no LED desync, no spurious disconnects.</li>
+<li>[ ] <code>mk1_usb_transport.py</code> deleted from disk.</li>
+<li>[ ] Daemon <code>_transport</code> construction exclusively goes through<br>
+<code>MaschineHostClientTransport</code>.</li>
+<li>[ ] <code>MAP2_USE_MASCHINE_USB_DIRECT</code> env flag removed.</li>
+<li>[ ] Audit test <code>tests/test_maschine_mk1_module_inventory_t2459h4.py</code><br>
+      EXPECTED set updated to drop the retired module.</li>
+<li>[ ] No imports of <code>mk1_usb_transport</code> survive in <code>app/services/</code>.</li>
+<li>[ ] Docs updated: this file flips to "Status: ✓ Done" + closeout<br>
+      under <code>docs/fit-for-purpose-evidence/&lt;YYYYMMDD&gt;/maschine-host-usb-migration/</code>.</li>
+<li>[ ] Commit message references the bench evidence directory.</li>
+</ul>
+<h2 id="5-why-were-confident-this-can-land-autonomously">5. Why we're confident this can land autonomously</h2>
+<ul>
+<li><strong>Every step is reversible.</strong> Each slice toggles via env flag; no<br>
+  user-visible behavior changes until the operator flips the flag.</li>
+<li><strong>Shape-pinned by tests at every slice.</strong> The audit test (this<br>
+  cycle) is the regression mechanism that prevents drift; every<br>
+  later slice ships with its own focused test.</li>
+<li><strong>Pattern is proven.</strong> <code>MAP2MIDICONTROLLER_RETIREMENT.md</code> did the<br>
+  exact same shape for the C++ ALSA controller (T2459-H6). That<br>
+  retirement has slice 1 + slice 2 already on master and the deletion<br>
+  PR queued. This migration mirrors it for Python USB.</li>
+</ul>
+<h2 id="6-cross-references">6. Cross-references</h2>
+<ul>
+<li><code>docs/midi/MAP2MIDICONTROLLER_RETIREMENT.md</code> — the C++ ALSA-side<br>
+  template for this migration.</li>
+<li><code>juce-engine/Source/ControllerHost/Hid/Map2HidController.{h,cpp}</code> —<br>
+  the existing host-side HID surface this migration plugs into.</li>
+<li><code>juce-engine/Source/ControllerHost/Bulk/Map2BulkController.h</code> —<br>
+  the existing host-side bulk surface for display output.</li>
+<li><code>app/services/midi_host_client.py</code> — the existing UDS client<br>
+  pattern that <code>MaschineHostClientTransport</code> will mirror.</li>
+<li><code>device-packs/native-instruments/maschine-mk1/</code> — the device-pack<br>
+  that already covers the MIDI-mode mapping (T2459-H4 slice 6).</li>
+<li><code>tests/test_maschine_mk1_module_inventory_t2459h4.py</code> — the audit<br>
+  test shipped in this slice (slice 10).</li>
+</ul>

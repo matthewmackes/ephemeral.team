@@ -1,0 +1,122 @@
+<h1 id="curtain-the-secure-loginlock-curtain-construct-shell">CURTAIN — the secure login/lock curtain (Construct shell)</h1>
+<blockquote>
+<p><strong>Design-standard note (2026-07-22):</strong> look-and-feel guidance in this doc is subordinate to the platform interface standard — see <a href="platform-interfaces.md">platform-interfaces.md</a> (Apple-HIG-principled Construct + Car). Feature/behavior content remains authoritative.</p>
+</blockquote>
+<p>Operator-locked 2026-07-04 (10-Q <code>/plan</code> survey). The platform boots the DRM shell<br>
+straight to the desktop with <strong>no login prompt</strong> (lightdm removed; no display manager<br>
+by design). CURTAIN adds the missing gate: a full-screen <strong>secure login page that is<br>
+also the lock screen</strong> — raising and lowering like a theater curtain, Carbon-styled,<br>
+acting as a full-screen clock with embedded media playback controls.</p>
+<h2 id="locked-decisions">Locked decisions</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Auth</td>
+<td><strong>PAM, system password</strong> — unlocking authenticates THE seat user via PAM (the <code>login</code>-class service; the same credentials as SSH/sudo). No parallel password store; fails closed.</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Triggers</td>
+<td><strong>Boot + lock + idle + lid</strong> — the curtain gates the desktop at system start (the login), on <strong>Super+L</strong>, on the POWER-5 idle timeout via a new <strong>Lock</strong> idle action, on lid-close when the lid action is Lock, and on logind's <code>Lock</code> session signal. One curtain for all of it.</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Locked media</td>
+<td><strong>Playback only</strong> — play/pause/next/prev + volume + track info work without auth (the phone-lockscreen model); every other interaction requires unlock.</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Locked content</td>
+<td><strong>Status glanceables only</strong> — battery, mesh/network health, date; <strong>no message content</strong> (chat previews stay private until unlock).</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Motion</td>
+<td><strong>Slide + settle bounce</strong> — lock: the curtain drops from the top edge with a slight settle/overshoot; unlock: it lifts up and out. Motion tokens, ~300ms ease.</td>
+</tr>
+<tr>
+<td>6</td>
+<td>Clock face</td>
+<td><strong>Giant digital HH:MM + date</strong> — huge thin-weight Carbon type centered-high, date beneath (matches the tray's stacked clock).</td>
+</tr>
+<tr>
+<td>7</td>
+<td>Media wiring</td>
+<td><strong>Unified now-playing</strong> — one transport strip driving whichever player is active/most-recent (mde-music Subsonic or mde-media mpv) via their existing in-shell transport state.</td>
+</tr>
+<tr>
+<td>8</td>
+<td>Unlock UX</td>
+<td><strong>Two-stage reveal</strong> — the curtain rests as the clock face; any key/click slides in the password field; Esc drops back.</td>
+</tr>
+<tr>
+<td>9</td>
+<td>User model</td>
+<td><strong>Single seat user</strong> — PAM for the configured session user; no user chooser, no multi-user session switching.</td>
+</tr>
+<tr>
+<td>10</td>
+<td>Hardening</td>
+<td><strong>Backoff + dim + no-bypass</strong> — 5 failed attempts → a 30s cooldown with an honest countdown; the curtain dims to near-black after idle (clock stays faint); input fully grabbed while locked (the shell owns the seat — nothing routes past the curtain; a tty switch remains root's domain). Media transport exempt per #3.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="architecture">Architecture</h2>
+<p>New <code>crates/desktop/mde-shell-egui/src/curtain.rs</code> (+ <code>pam_auth.rs</code>):<br>
+- <strong>State machine:</strong> <code>Unlocked → Dropping → Locked(face) → Revealing(password) →
+  Verifying → (Lifting | Backoff)</code>; the curtain renders as a full-screen top layer that<br>
+  slides via the Motion tokens (settle-bounce on drop). While not <code>Unlocked</code>, the<br>
+  curtain consumes ALL input first (the shell is the compositor — the grab is simply<br>
+  "the curtain handles events exclusively"), except the media-transport hit areas (#3).<br>
+- <strong>PAM (<code>pam_auth.rs</code>):</strong> a real PAM conversation for the seat user (a <code>pam</code>-binding<br>
+  crate over libpam; <code>unix_chkpwd</code> handles shadow access for the non-root shell).<br>
+  Blocking auth runs OFF the render thread (channel bridge, like the pairing dialog);<br>
+  failures count toward the backoff state. Probe libpam builds on the farm EARLY.<br>
+- <strong>Triggers:</strong> boot-locked when the (persisted) <code>require_login_at_boot</code> config is on —<br>
+  the shell starts in <code>Locked</code> before any surface renders; <code>Super+L</code> in the shell<br>
+  hotkeys; POWER-5's honorer gains <strong>Lock</strong> as an idle action + routes lid-Lock to the<br>
+  curtain in-process; a logind <code>Lock</code>/<code>Unlock</code> signal listener raises/lifts it.<br>
+- <strong>The face:</strong> giant digital clock + date; a status row (battery/mesh health) reusing<br>
+  the tray's fold helpers; the unified now-playing strip (title/artist +<br>
+  play/pause/next/prev + volume) driving the existing music/media transport seams;<br>
+  idle-dim after ~30s (clock faint, wake on input).<br>
+- <strong>Backoff:</strong> per-boot failed-attempt counter → cooldown with a visible countdown;<br>
+  the field disables during cooldown.</p>
+<h2 id="acceptance-runtime-observable">Acceptance (runtime-observable)</h2>
+<ul>
+<li>Boot (with require-login on) lands on the curtain — the desktop is not visible or<br>
+  interactable until the seat user's real password passes PAM.</li>
+<li>Super+L / the idle Lock action / lid-close(Lock) / <code>loginctl lock-session</code> all drop<br>
+  the curtain with the settle-bounce; unlock lifts it.</li>
+<li>Any key reveals the password field (two-stage); a wrong password errors honestly;<br>
+  5 fails → a counted-down cooldown.</li>
+<li>While locked: the clock + date + status row render; play/pause/next/prev + volume<br>
+  control the live player; NOTHING else responds; chat content never shows.</li>
+<li>The curtain dims after idle and wakes on input; all styling via Carbon tokens (§4).</li>
+</ul>
+<h2 id="risks">Risks</h2>
+<ul>
+<li><strong>PAM linkage on the airgapped farm</strong> (libpam headers) — probe first; shell-out to<br>
+<code>unix_chkpwd</code>-style helpers is the fallback discussion if bindings won't build.</li>
+<li><strong>mde-shell-egui contention</strong> — curtain.rs is new but triggers touch main.rs /<br>
+  hotkeys.rs / power_honor.rs → serialize with other shell work in flight.</li>
+<li><strong>True no-bypass</strong> depends on the shell owning the seat exclusively (it does — DRM<br>
+  master + evdev via the shell); tty switching is a root/console concern, documented.</li>
+<li>Boot-locked must not break the <code>.13</code>-style autostart (the service still starts the<br>
+  shell; the shell just starts locked).</li>
+</ul>
+<h2 id="out-of-scope">Out of scope</h2>
+<ul>
+<li>Multi-user session switching / user chooser (#9).</li>
+<li>Fingerprint/hardware tokens; remote unlock; Wayland lockers (no compositor).</li>
+<li>Notification content on the curtain (#4 — counts live in a later NOTIFY pass if wanted).</li>
+</ul>
+<h2 id="tasks-docsworklistmd-curtain-14">Tasks → <code>docs/WORKLIST.md</code> CURTAIN-1..4.</h2>

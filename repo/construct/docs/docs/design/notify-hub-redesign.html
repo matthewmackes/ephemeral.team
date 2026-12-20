@@ -1,0 +1,125 @@
+<h1 id="notification-hub-redesign-mesh-clipboard-notify-hub-clip">Notification Hub redesign + mesh Clipboard (NOTIFY-HUB / CLIP)</h1>
+<blockquote>
+<p><strong>Design-standard note (2026-07-22):</strong> look-and-feel guidance in this doc is subordinate to the platform interface standard — see <a href="platform-interfaces.md">platform-interfaces.md</a> (Apple-HIG-principled Construct + Car). Feature/behavior content remains authoritative.</p>
+</blockquote>
+<p>Goal: make the <strong>Notification Hub</strong> flow with the redesigned <strong>Start Menu</strong><br>
+(APPS-STYLE-2), add a synced <strong>Clipboard Viewer</strong>, and animate the list.<br>
+Target: <code>mde-notify-center</code> (the Hub) + a clipboard mesh-sync path. Survey locks<br>
+(5 questions, 2026-06-18):</p>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Clipboard sync</td>
+<td><strong>Auto-sync every copy</strong> — every local text clip broadcasts to all nodes (operator accepted: incl. anything that looks like a password).</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Clipboard data</td>
+<td><strong>Text only, rolling last 50, persisted on QNM-Shared</strong> (<code>/mnt/mesh-storage/clipboard/</code>), visible mesh-wide, survives reboot.</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Clipboard actions</td>
+<td><strong>Click = copy to this node</strong> + per-entry <strong>delete</strong> + <strong>pin</strong> (pinned survive the cap) + <strong>Clear all</strong>.</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Hub style</td>
+<td><strong>Full Start-Menu adoption</strong> — Carbon header, sectioned zebra rows, same row/avatar/accent styling + sizing, light + dark via mde-theme.</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Animation</td>
+<td><strong>Full set</strong> — a new item slides in from the right + blinks 2× in its severity colour; existing items slide down; same-source notifications <strong>stack</strong> (collapse to one card with a count, expandable).</td>
+</tr>
+</tbody>
+</table>
+<h2 id="hub-section-order-top-bottom">Hub section order (top → bottom)</h2>
+<p>Notifications list (animated) → <strong>Clipboard Viewer</strong> → Music Player → SIP Phone<br>
+status. (Operator: clipboard is "the very last area above the Music Player and<br>
+SIP Phone status".)</p>
+<h2 id="architecture">Architecture</h2>
+<ul>
+<li><strong>CLIP-SYNC</strong> — a clipboard mesh-sync path: watch local clipboard changes<br>
+  (wl-paste/clipd), publish each text clip on a bus topic + append to the<br>
+  QNM-Shared history (<code>clipboard/history.json</code>, last 50 + pinned). All nodes tail<br>
+  it. Click in the viewer → <code>wl-copy</code> to this node; delete/pin/clear edit the<br>
+  shared history (leader-safe write). <strong>No secret filtering</strong> (auto-sync-all lock).</li>
+<li><strong>NOTIFY-HUB</strong> — rebuild <code>mde-notify-center</code>'s view with the Start-Menu idiom<br>
+  (header + zebra sectioned rows + Carbon tokens, light+dark) and a tick-driven<br>
+  animation layer (per-item slide-in offset + blink phase; insert pushes others<br>
+  down; same-source collapse with a count).</li>
+</ul>
+<h2 id="clipboard-operational-locks-survey-round-1-2026-06-18">Clipboard operational locks (survey round 1, 2026-06-18)</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>O1</td>
+<td>Capture mechanism</td>
+<td><strong>Cosmic clipboard-manager hook</strong> (integrate the compositor's clipboard history); fall back to <code>wl-paste --watch</code> where no hook is exposed.</td>
+</tr>
+<tr>
+<td>O2</td>
+<td>Echo-loop prevention</td>
+<td><strong>Debounce identical content</strong> within a window (drop a copy matching a recent clip) — covers the click-to-load echo without origin-tagging.</td>
+</tr>
+<tr>
+<td>O3</td>
+<td>Duplicate handling</td>
+<td><strong>Dedup — move the existing entry to the top</strong> (one entry per unique text).</td>
+</tr>
+<tr>
+<td>O4</td>
+<td>Per-clip size cap</td>
+<td><strong>No cap</strong> — sync any text regardless of size. ⚠ Interacts with [[BUS-RUN-FULL]]: large clips inflate the bus + QNM history on small nodes — the bus retention worker (BUS-RUN-FULL-1) MUST bound this, and the QNM history stays at 50+pinned.</td>
+</tr>
+<tr>
+<td>O5</td>
+<td>Clear-all scope</td>
+<td><strong>Mesh-wide, pinned survive</strong> — clears all unpinned entries across every node; pinned stay everywhere.</td>
+</tr>
+<tr>
+<td>O6</td>
+<td>Origin attribution</td>
+<td><strong>Show source node + relative time</strong> per entry (e.g. "fedora · 2m ago").</td>
+</tr>
+<tr>
+<td>O7</td>
+<td>Pin behavior</td>
+<td><strong>Pins exempt from the 50-cap + unlimited</strong> — pin as many as wanted; they always survive.</td>
+</tr>
+<tr>
+<td>O8</td>
+<td>Scope</td>
+<td><strong>One mesh-global history</strong> — a single shared clipboard for the whole mesh, regardless of user/node (single-operator model).</td>
+</tr>
+</tbody>
+</table>
+<h2 id="worklist">Worklist</h2>
+<ul>
+<li>NOTIFY-HUB-1: Start-Menu-idiom restyle (Carbon, zebra, sections, light+dark).</li>
+<li>NOTIFY-HUB-2: animations (slide-in + 2× severity blink + slide-down + same-source stack).</li>
+<li>CLIP-SYNC-1: mesh clipboard sync (auto-broadcast + QNM history, 50 + pinned).</li>
+<li>CLIP-VIEW-1: Clipboard Viewer section (click=copy / delete / pin / clear-all), above Music/SIP.</li>
+</ul>
+<h2 id="acceptance-runtime-observable">Acceptance (runtime-observable)</h2>
+<ul>
+<li>Hub renders the Start-Menu look (zebra rows, Carbon, light+dark); sections in the locked order.</li>
+<li>A copy on node A appears in the Clipboard Viewer on node B within the sync window; clicking it on B loads B's clipboard; delete/pin/clear reflect mesh-wide.</li>
+<li>A new notification slides in + blinks 2× in its severity colour; others slide down; repeated same-source notifications collapse to a count.</li>
+</ul>

@@ -1,0 +1,26 @@
+<h1 id="wl-crit-007-restart-readiness-barrier-2026-08-11">WL-CRIT-007 restart readiness barrier — 2026-08-11</h1>
+<ul>
+<li>Scope: the universal <code>boot_readiness</code> worker now publishes a fail-safe<br>
+<code>phase: "probing", ready: false</code> snapshot before its node-phased first probe,<br>
+  replacing any optimistic record retained from an earlier daemon generation.<br>
+  If that barrier cannot publish, the worker fails and its installed<br>
+<code>RestartPolicy::OnFailure</code> retries instead of exposing stale readiness. Around<br>
+  the existing publication sleep, Linux boot elapsed time is compared with<br>
+  monotonic elapsed time to detect suspend, while a bounded monotonic overrun<br>
+  detects long active scheduling gaps. Either event publishes the same barrier,<br>
+  clears cached probe/service/ping observations, and resets backoffs so every<br>
+  source must be re-observed before readiness can recover. No timer or periodic<br>
+  task was added.</li>
+<li>Production path: grouped daemon startup → universal <code>boot_readiness</code> worker<br>
+  → Bus <code>state/boot-readiness</code> → HOME boot-status consumers.</li>
+<li>Focused farm gates:</li>
+<li><code>172.20.0.50</code>, slot <code>1</code>:<br>
+<code>workers::boot_readiness::tests::startup_barrier_supersedes_persisted_ready_snapshot</code>:<br>
+  PASS, 1 passed, 0 failed, 4,785 filtered out.</li>
+<li>BigBoy <code>172.20.0.130</code>, slot <code>1</code>:<br>
+<code>workers::boot_readiness::tests::wake_or_scheduling_gap_invalidates_cached_readiness_before_reuse</code>:<br>
+    PASS, 1 passed, 0 failed, 4,808 filtered out. The colliding <code>.50</code> attempt is<br>
+    discarded and not claimed.</li>
+<li>Remaining epic boundary: live hardware suspend/resume and broader release<br>
+  acceptance proof.</li>
+</ul>

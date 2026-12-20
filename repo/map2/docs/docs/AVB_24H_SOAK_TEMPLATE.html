@@ -1,0 +1,122 @@
+<h1 id="avb-8-stream-24h-soak-template">AVB 8-Stream 24h Soak Template</h1>
+<p>Use this template for qualification item <code>Q06</code> in <code>docs/AVB_QUALIFICATION_MATRIX.md</code>.</p>
+<p>One-command wrapper for this flow:</p>
+<pre><code class="language-bash">./scripts/run_avb_24h_soak.sh --duration-hours 24 --checkpoint-minutes 60 --output-dir /tmp/map2-avb-soak
+</code></pre>
+<h2 id="objective">Objective</h2>
+<p>Run 8 concurrent AVB streams for 24 hours and collect deterministic evidence for:<br>
+- stream lifecycle stability<br>
+- transport integrity (sequence/timestamp/decode counters)<br>
+- host health (CPU, memory, xruns, latency, jitter)<br>
+- SRP reservation cleanup/no-orphan guarantees</p>
+<h2 id="preconditions">Preconditions</h2>
+<ul>
+<li>AVB-capable NIC and TSN network available.</li>
+<li>PTP lock stable before starting (<code>/api/avb/ptp</code> shows locked state).</li>
+<li>8 talker/listener endpoint pairs prepared.</li>
+<li>Artifact directory created:</li>
+</ul>
+<pre><code class="language-bash">export SOAK_DIR=/tmp/map2-avb-soak-$(date +%Y%m%d-%H%M%S)
+mkdir -p &quot;$SOAK_DIR&quot;
+</code></pre>
+<h2 id="start-procedure-t0000">Start Procedure (T+00:00)</h2>
+<ol>
+<li>Capture baseline state:</li>
+</ol>
+<pre><code class="language-bash">curl -s http://localhost:8080/api/avb/streams &gt; &quot;$SOAK_DIR/streams.baseline.json&quot;
+curl -s http://localhost:8080/api/avb/router/connections &gt; &quot;$SOAK_DIR/connections.baseline.json&quot;
+curl -s http://localhost:8080/api/avb/ptp &gt; &quot;$SOAK_DIR/ptp.baseline.json&quot;
+</code></pre>
+<ol start="2">
+<li>Start 8 streams (replace with lab-specific IDs):</li>
+</ol>
+<pre><code class="language-bash"># Example placeholder pattern. Replace stream IDs with real test matrix IDs.
+for idx in 0 1 2 3 4 5 6 7; do
+  curl -s -X POST http://localhost:8080/api/avb/streams \
+    -H &quot;Content-Type: application/json&quot; \
+    -d &quot;{
+      \&quot;stream_id\&quot;: \&quot;soak-stream-$idx\&quot;,
+      \&quot;direction\&quot;: \&quot;talker\&quot;,
+      \&quot;interface\&quot;: \&quot;${MAP2_AVB_INTERFACE:-eth0}\&quot;,
+      \&quot;channels\&quot;: 2,
+      \&quot;sample_rate\&quot;: 48000
+    }&quot; &gt;&gt; &quot;$SOAK_DIR/start.log&quot;
+done
+</code></pre>
+<ol start="3">
+<li>Start periodic diagnostics collector:</li>
+</ol>
+<pre><code class="language-bash">cat &gt; &quot;$SOAK_DIR/collect.sh&quot; &lt;&lt;'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+out_dir=&quot;$1&quot;
+timestamp=&quot;$(date -u +%Y-%m-%dT%H:%M:%SZ)&quot;
+curl -s http://localhost:8080/api/avb/streams &gt; &quot;$out_dir/streams.$timestamp.json&quot;
+curl -s http://localhost:8080/api/avb/router/connections &gt; &quot;$out_dir/connections.$timestamp.json&quot;
+curl -s http://localhost:8080/api/avb/ptp &gt; &quot;$out_dir/ptp.$timestamp.json&quot;
+EOF
+chmod +x &quot;$SOAK_DIR/collect.sh&quot;
+</code></pre>
+<h2 id="checkpoint-schedule">Checkpoint Schedule</h2>
+<p>At each checkpoint run:</p>
+<pre><code class="language-bash">&quot;$SOAK_DIR/collect.sh&quot; &quot;$SOAK_DIR&quot;
+</code></pre>
+<p>Checkpoint times:<br>
+- <code>T+00:00</code> start<br>
+- <code>T+01:00</code><br>
+- <code>T+04:00</code><br>
+- <code>T+08:00</code><br>
+- <code>T+12:00</code><br>
+- <code>T+24:00</code> stop</p>
+<p>Record any reconnect/restart events with absolute UTC timestamps in <code>"$SOAK_DIR/events.log"</code>.</p>
+<h2 id="stop-procedure-t2400">Stop Procedure (T+24:00)</h2>
+<ol>
+<li>Stop all soak streams.</li>
+<li>Capture final state:</li>
+</ol>
+<pre><code class="language-bash">curl -s http://localhost:8080/api/avb/streams &gt; &quot;$SOAK_DIR/streams.final.json&quot;
+curl -s http://localhost:8080/api/avb/router/connections &gt; &quot;$SOAK_DIR/connections.final.json&quot;
+curl -s http://localhost:8080/api/avb/ptp &gt; &quot;$SOAK_DIR/ptp.final.json&quot;
+</code></pre>
+<ol start="3">
+<li>Verify no orphaned SRP reservations/connections remain.</li>
+</ol>
+<h2 id="passfail-criteria">Pass/Fail Criteria</h2>
+<p>Pass when all are true:<br>
+- No unrecovered stream failures for 24h window.<br>
+- No sustained transport degradation (sequence/timestamp/decode counters stable within expected bounds).<br>
+- No persistent PTP unlock condition.<br>
+- No orphaned router/SRP state after stop.</p>
+<p>Fail when any are true:<br>
+- Repeated stream failure without recovery.<br>
+- Continuous sequence/timestamp counter growth inconsistent with induced fault plan.<br>
+- Persistent PTP unlock.<br>
+- Residual active connections/reservations after teardown.</p>
+<h2 id="artifact-checklist">Artifact Checklist</h2>
+<ul>
+<li><code>streams.baseline.json</code>, <code>streams.final.json</code></li>
+<li>checkpoint <code>streams.*.json</code> snapshots</li>
+<li><code>connections.baseline.json</code>, <code>connections.final.json</code></li>
+<li>checkpoint <code>connections.*.json</code> snapshots</li>
+<li><code>ptp.baseline.json</code>, <code>ptp.final.json</code></li>
+<li>checkpoint <code>ptp.*.json</code> snapshots</li>
+<li><code>start.log</code></li>
+<li><code>events.log</code></li>
+</ul>
+<h2 id="post-run-summary-template">Post-Run Summary Template</h2>
+<pre><code class="language-text">Run ID:
+Start UTC:
+End UTC:
+Host(s):
+Interface:
+Total streams:
+Recovered failures:
+Unrecovered failures:
+Max sequence error delta:
+Max timestamp error delta:
+Max observed PTP offset:
+Residual connections after stop:
+Residual SRP reservations after stop:
+Result: PASS | FAIL
+Notes:
+</code></pre>

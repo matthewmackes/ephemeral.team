@@ -1,0 +1,176 @@
+<h1 id="network-neighbourhood-worklist">Network Neighbourhood: worklist</h1>
+<p>Source: 30-question review. Nothing here is implemented yet; awaiting go-ahead.</p>
+<h2 id="diagnosed-root-causes-verified-on-this-machine">Diagnosed root causes (verified on this machine)</h2>
+<ol>
+<li><strong>The daemon panics on every Mount/Cancel/Unmount/Discover call (the real "hang").</strong> <code>dbus/mod.rs</code> used <code>tokio::task::spawn_blocking</code> inside zbus handlers. zbus runs on its own executor, so it panicked ("no reactor running", 43 times in the journal) and the D-Bus call never replied. No progress file was ever written. <strong>Fixed in M1</strong> (<code>run_blocking</code>); needs install to take effect.</li>
+<li><strong>The crate was not in the workspace and no longer compiled</strong> (<code>mde_theme::Theme</code> was removed). The installed Nov 16 binaries predate that. <strong>Fixed in M1</strong> (added to <code>members</code>, <code>style.rs</code> uses <code>Palette</code>).</li>
+<li><strong>Failures were invisible.</strong> Errors were one redacted line; the journal held only discovery lines. <strong>Fixed in M1</strong> (<code>diagnose.rs</code>, tracing in connect steps and the sshfs command line).</li>
+</ol>
+<p>Corrections to my first review: the password sshfs path (<code>sshpass</code>, installed) and the media FUSE (<code>--mediafs</code> in the daemon, flat library listing) already exist. M5 is therefore <em>restructure to the By Artist/Album/Genre/Recently Added views</em>, not write from scratch. Mount root is <code>/mnt/network</code>, not <code>/mnt/neighbourhood</code>; keep it and add <code>~/Network</code> symlinks.</p>
+<h2 id="decisions">Decisions</h2>
+<table>
+<thead>
+<tr>
+<th>Area</th>
+<th>Decision</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Auth</td>
+<td>First connect: username and password. Then offer (confirm prompt) to set up passwordless keys.</td>
+</tr>
+<tr>
+<td>Keys</td>
+<td>One key per place under <code>/etc/network-neighbourhood/</code>, root-owned.</td>
+</tr>
+<tr>
+<td>Host keys</td>
+<td>Auto-trust new (<code>accept-new</code>). Changed key fails with a clear error and a one-click "Trust new key".</td>
+</tr>
+<tr>
+<td>Errors</td>
+<td>Plain cause, suggested fix, expandable raw details, Copy log. Auto-fix actions where possible (install sshfs, trust key, re-enter password). Cover network, auth and missing-software/permission errors equally.</td>
+</tr>
+<tr>
+<td>Logging</td>
+<td>systemd journal only. Most verbose: every step plus raw command lines (passwords redacted).</td>
+</tr>
+<tr>
+<td>Connecting dialog</td>
+<td>Step checklist (ticks, spinner on current), progress bar, collapsed live log pane, always-visible Cancel. Success closes and opens the folder in Files. Failure stays open with Retry / Edit place / Copy log / auto-fix.</td>
+</tr>
+<tr>
+<td>Media</td>
+<td>Real read-only FUSE mount. Top-level views: By Artist, By Album, By Genre, Recently Added. Write the helper in Rust.</td>
+</tr>
+<tr>
+<td>Paths</td>
+<td><code>/mnt/neighbourhood/&lt;name&gt;</code> plus a symlink/bookmark in <code>~/Network</code>.</td>
+</tr>
+<tr>
+<td>Mounting</td>
+<td>On-demand automount (idle unmount); per-place choice, default on demand.</td>
+</tr>
+<tr>
+<td>Offline places</td>
+<td>Greyed row, "Offline" badge, last-seen time, background retry, notify on return.</td>
+</tr>
+<tr>
+<td>Wizard</td>
+<td>Step-by-step with a built-in Test connection step reusing the same progress UI.</td>
+</tr>
+<tr>
+<td>Privilege</td>
+<td>Polkit, remembered for the session.</td>
+</tr>
+<tr>
+<td>History</td>
+<td>"Last connection" detail per place and an Activity page of recent attempts.</td>
+</tr>
+<tr>
+<td>Look</td>
+<td>MDE-theme restyle and card-based main window (status, protocol, last seen).</td>
+</tr>
+</tbody>
+</table>
+<h2 id="milestones">Milestones</h2>
+<h3 id="m1-make-ssh-mounting-work-and-make-failures-visible">M1: Make SSH mounting work, and make failures visible</h3>
+<ul>
+<li>[x] Fix daemon panic (<code>run_blocking</code> replaces <code>tokio::task::spawn_blocking</code> in all 7 handlers).</li>
+<li>[x] Crate builds again and is a workspace member.</li>
+<li>[x] Error classification (<code>diagnose.rs</code>, 6 tests): network / auth / software / host key, with cause, fix and auto-fix.</li>
+<li>[x] Journal logging of steps, failures and the redacted sshfs command line.</li>
+<li>[x] Installed the new daemon and GUI (via pkexec; old binaries backed up as <code>*.bak-20261127</code>) and verified in the live daemon: MountPlace now replies (was a 95 s hang), logs every step to the journal, records history, and classifies failures.</li>
+<li>[x] Found and fixed on the live system: sshfs registers the FUSE mount before login is confirmed, so a wrong password briefly looked "Connected". The mount must now stay up and be readable before success is reported.</li>
+<li>[x] Positive SSH password mount verified live: after updating the stale saved password, <code>mm@172.20.0.2</code> mounts via the installed daemon (real <code>fuse.sshfs</code> mount, folder listing readable) in 2.7 s.</li>
+<li>[x] Live key setup verified on <code>mm@172.20.0.2</code>: generate, install, verify, then remount through systemd with the key only (no sshpass). Found and fixed on the real host: its <code>authorized_keys</code> was group-writable, so sshd's StrictModes ignored the key. Setup now runs <code>chmod go-w ~ ~/.ssh ~/.ssh/authorized_keys</code>, and a failed attempt removes its own public key from the host (it previously left it behind). Debug keys added during testing were removed from the host and the file diffed against a backup.</li>
+</ul>
+<h3 id="m2-connecting-dialog-and-error-ux">M2: Connecting dialog and error UX</h3>
+<ul>
+<li>[x] Modal dialog: step checklist, progress bar, collapsed Details log, Cancel (<code>ui/connect_dialog.rs</code>).</li>
+<li>[x] Success closes the dialog and opens the folder in Files. Failure keeps it open with cause, fix, Retry / Edit place / Copy log.</li>
+<li>[x] Auto-fixes: install missing package (pkexec dnf), trust new host key (pkexec ssh-keygen -R), re-enter password.</li>
+<li>[x] Polkit session caching: <code>org.mde.NetworkNeighbourhood1.manage</code> is installed with <code>auth_admin_keep</code> (confirmed with <code>pkaction</code>). Not exercised through a real prompt.</li>
+</ul>
+<h3 id="m3-key-setup-wizard">M3: Key setup wizard</h3>
+<ul>
+<li>[x] After a successful password connect to an SSH place, prompt "Set up passwordless access?" (not repeated after "Not now" in a session).</li>
+<li>[x] <code>keys.rs</code>: ed25519 key per place in <code>/etc/network-neighbourhood/creds/&lt;id&gt;.key</code>, installed with ssh-copy-id, verified with BatchMode, rolled back on failure. D-Bus <code>HasSshKey</code> / <code>SetupSshKey</code>.</li>
+</ul>
+<h3 id="m4-wizard-status-and-history">M4: Wizard, status and history</h3>
+<ul>
+<li>[x] Add Place now connects through the Connecting dialog after save (was a silent background thread printing to stderr). Default policy is Automount (per-place choice kept).</li>
+<li>[x] Real pre-save <strong>Test connection</strong> button (<code>probe.rs</code>): resolve, reach, authenticate (SSH password login, SMB share list), no root, results shown step by step with the diagnosed cause and fix. Primary button is now "Save &amp; connect".</li>
+<li>[x] Daemon probes reachability every 30 s (<code>seen.json</code>); card shows Offline badge, dimmed, "last seen"; UI notifies when a place returns.</li>
+<li>[x] History (<code>history.jsonl</code>, 200 cap), D-Bus <code>GetHistory</code>; "Activity" window in the command bar; existing inline last-connection status kept on each card.</li>
+<li>[x] <code>~/Network/&lt;name&gt;</code> symlinks created after a successful connect.</li>
+</ul>
+<h3 id="m5-media-fuse">M5: Media FUSE</h3>
+<ul>
+<li>[x] Subsonic and Jellyfin backends return flat entries; <code>media/views.rs</code> builds By Artist / By Album / By Genre / Recently Added (video: All / By Genre / Recently Added). 12 unit tests.</li>
+<li>[x] Read-only. Helper failures and timeouts are now reported instead of always "succeeding".</li>
+<li>[x] Subsonic client exercised over real HTTP against a local mock server (songs → views; wrong password surfaces the server message and classifies as Auth).</li>
+<li>[x] Live against the real Airsonic at 172.20.0.2 (admin login): 2,793 songs listed, 97 artists / 211 albums / 127 genres, four views populated, live FUSE mount through the installed daemon, real 24-bit 96 kHz FLAC bytes read through it. Test place removed afterwards.</li>
+<li>[x] Fixed: Airsonic 10 rejects API version 1.16.1 ("Server must upgrade"); the client now sends 1.15.0.</li>
+<li>[x] Jellyfin: added username/password login (<code>/Users/AuthenticateByName</code>), API key still works as a fallback. Live: server 10.10.5 reachable and rejects a bad login cleanly.</li>
+<li>[x] Jellyfin verified live (root login): 2,800 items, 22 genres, All / By Genre / Recently Added views, live FUSE mount, real MP4 bytes read. First successful login saves the access token (<code>&lt;id&gt;.jftoken</code>, root-only 0600, deleted with the place); later connections use only the token and fall back to the password if it is revoked. Journal showed "signed in; access token saved" then "connected with saved access token". Fixed: stream URLs now carry the token (file reads previously failed with EIO); helper logs now reach the journal. Test place removed.</li>
+<li>[x] Fixed on the live system: an autofs placeholder counted as "mounted"; helper-driven places (media, password SSH) no longer get systemd units; UpsertPlace with an empty id no longer discards the caller's fields. Systemd unit names now match <code>systemd-escape -p</code> (dotted hosts were rejected).</li>
+</ul>
+<h3 id="m6-redesign">M6: Redesign</h3>
+<ul>
+<li>[x] Colours from the MDE <code>Palette</code>; 12 px card radius; status stripe, protocol chip, last-seen line.</li>
+<li>[x] Screenshot-reviewed. Found and fixed invisible accent buttons (theme gradient overriding background) and a clipped protocol chip.</li>
+</ul>
+<h2 id="verification-status">Verification status</h2>
+<p>43 unit tests pass (+4 live checks run with <code>--ignored</code>) (<code>cargo test -p mde-network-neighbourhood</code>). Two items remain, both needing credentials rather than code: the SSH password for <code>mm@172.20.0.2</code> and a Jellyfin login (<code>sudo bash mde/data/network-neighbourhood/install.sh</code>).</p>
+<h2 id="follow-up-guided-add-place-done">Follow-up: guided "Add place" (done)</h2>
+<ul>
+<li>[x] Step-by-step flow (<code>ui/guided.rs</code>, logic and tests in <code>guide.rs</code>): Type, Where, Sign in, What to open, Check and save. Steps adapt to the type (NFS skips sign-in, media skips the folder step).</li>
+<li>[x] Standard ports assumed (SMB 445, SSH 22, NFS 2049, WebDAV 443, Airsonic 4040, Jellyfin 8096); a different port is under "Use a different port", or typed as <code>host:port</code>.</li>
+<li>[x] Hosts found on the network are offered per type; SMB shares are listed for picking.</li>
+<li>[x] Real pre-save check for every type, including a Jellyfin/Airsonic sign-in. Walked through on screen against the live Airsonic server.</li>
+<li>[x] "Paste a URI instead…" keeps the old single-form editor; Browse network now starts the guided flow at the sign-in step.</li>
+</ul>
+<h2 id="housekeeping-notes">Housekeeping notes</h2>
+<ul>
+<li>[x] Two stray places created by test automation (<code>172.20.0.21 (SSH)</code>, <code>adminadmin</code>) were removed via the daemon; only the user's <code>ssh:172.20.0.2</code> place remains.</li>
+<li>[x] Audit at close: 0 unchecked, 0 partial, 34 done; 51 tests pass; installed daemon and GUI byte-identical to the build of HEAD; daemon active and answering.</li>
+<li>Not removed (needs root, harmless): a stale <code>/etc/systemd/system/mnt-network-SSH-172\x2e20\x2e0\x2e2-ssh_172\x2e20\x2e0\x2e2.mount</code> left from before the unit-name fix. Remove with <code>sudo rm</code> plus <code>systemctl daemon-reload</code> when convenient.</li>
+</ul>
+<h2 id="fix-mounts-timed-out-for-any-place-name-containing-a-space">Fix: mounts "timed out" for any place name containing a space</h2>
+<ul>
+<li>[x] Cause: <code>/proc/mounts</code> writes a space as <code>\040</code>, so the daemon never matched a successful mount to its path, then killed it and reported a timeout (SSH after 45 s, media after 60 s). The guided flow's default names ("host (SSH)", "host (Video)") all contain a space, so most new places hit it.</li>
+<li>[x] Fix: <code>/proc/mounts</code> octal escapes are decoded before comparing (<code>unescape_mount_field</code>), with a regression test. Reproduced live first (mount up at 8 s, reported as a 45 s timeout), then verified fixed live: SSH 2.8 s and Video 5.0 s with spaced names. Test places removed.</li>
+</ul>
+<h2 id="feature-media-details-exposed-to-file-browsers-done">Feature: media details exposed to file browsers (done)</h2>
+<ul>
+<li>[x] Every detail the server gives is served as extended attributes on each Audio/Video file: <code>user.media.*</code> (title, artist, album, year, track, disc, duration, bitrate, sample rate, format, play count, server path, ids; for video also resolution, codecs, frame rate, channels, audio/subtitle languages, container, ratings, overview, tagline, genres, studios, IMDb/TMDb ids, series/season/episode) plus the freedesktop <code>user.xdg.comment|tags|rating|origin.url</code> that KDE and other file managers already read. Pure extraction in <code>media/meta.rs</code>, 8 unit tests.</li>
+<li>[x] Real file dates (server date-added) and sizes instead of "now".</li>
+<li>[x] Cast, director and writers are fetched on demand (full listing would be about 4x slower: 17 MB / 4.7 s vs 33 MB / 20 s) and cached per file.</li>
+<li>[x] Episodes are named <code>Series - S01E02 - Title</code> instead of colliding names like "Pilot".</li>
+<li>[x] Read-only. No token or password appears in any attribute (tested, and checked across 80 live files).</li>
+<li>[x] Verified live with <code>getfattr -d -m -</code>, <code>ls -l</code> and <code>stat</code> on Airsonic and Jellyfin (22 attributes per song, 40+ per movie). 60 unit tests pass.</li>
+<li>Not included: cover art / posters as image files (possible follow-up).</li>
+</ul>
+<h2 id="fix-video-and-any-place-showed-empty-in-thunar-after-connecting">Fix: Video (and any) place showed "Empty" in Thunar after connecting</h2>
+<ul>
+<li>[x] Symptom: after Connect, opening the place in Thunar showed "0 items" although <code>ls</code>, <code>gio list</code> and the same folder via a symlink all listed it. Repeated after every daemon restart.</li>
+<li>[x] Cause (reproduced, then verified): the long-running <code>Thunar --daemon</code> had already shown the mount point as an empty directory while nothing was mounted. A mount that later covers that directory sends it no inotify event, so Thunar keeps the stale empty listing. A path Thunar has never viewed shows fine.</li>
+<li>[x] Fix: the daemon takes a handle on the mount-point directory before mounting and touches the original directory after the mount succeeds (<code>StaleViewNudge</code>), which makes file managers re-read it. Verified on the real Video place: Thunar open on the unmounted folder (empty) fills in by itself on Connect. Unit test added.</li>
+<li>[x] Also (hardening found along the way): folder timestamps are stable (mount time) instead of "now" on every lookup, real link counts and a normal <code>statfs</code>, and the media mount registers as <code>fuse.neighbourhood-mediafs</code>. These did not change the symptom.</li>
+<li>[x] Dev aid: <code>network-neighbourhoodd --mediafs-demo &lt;dir&gt; [options]</code> mounts a synthetic library without root or network, for testing file-manager behaviour.</li>
+</ul>
+<h2 id="feature-audio-and-video-open-in-vlcs-file-browser-done">Feature: Audio and Video open in VLC's file browser (done)</h2>
+<ul>
+<li>[x] Connect / Open on an Audio or Video place now opens VLC (falls back to the file manager if VLC is not installed). No playlist is used: VLC is started empty so its own browser is used.</li>
+<li>[x] The mounted library is published as <code>~/Videos/&lt;name&gt;</code> (Video) or <code>~/Music/&lt;name&gt;</code> (Audio), so it appears as a folder under VLC's <strong>My Videos</strong> / <strong>My Music</strong>. Verified on the live Jellyfin place: My Videos lists the place as a folder.</li>
+<li>[x] VLC keeps its browser sidebar in the playlist panel and remembers it as hidden, so the app turns that panel on in VLC's config (only while VLC is not running; VLC rewrites the file on exit). Tested with <code>ini_set</code> unit tests.</li>
+<li>Limit: VLC has no option to preselect a sidebar entry and does not remember one, so it opens with the sidebar visible and My Videos / My Music one click away.</li>
+</ul>
+<h2 id="fix-updates-no-longer-drop-helper-held-mounts-done">Fix: updates no longer drop helper-held mounts (done)</h2>
+<ul>
+<li>[x] Cause: the daemon's systemd unit used the default <code>KillMode=control-group</code>, so restarting it (e.g. to install an update) killed the helper processes behind password-SSH and Audio/Video mounts, leaving those places looking connected but empty.</li>
+<li>[x] Fix: <code>KillMode=process</code> in <code>data/network-neighbourhood/network-neighbourhoodd.service</code>, installed and reloaded. Verified live: restarting the daemon left the Video mount up (helper alive, folder listing intact).</li>
+<li>Note: a helper that outlives the daemon is not supervised by the new daemon process; the mount stays usable and can be unmounted from the app as before.</li>
+</ul>

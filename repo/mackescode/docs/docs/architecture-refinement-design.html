@@ -1,0 +1,229 @@
+<h1 id="architecture-refinement-design">Architecture Refinement Design</h1>
+<p>Purpose: turn the architecture review findings into implementable designs. These<br>
+designs should reduce global coupling, clarify data contracts, and make future<br>
+policy, observability, and runtime-state work easier to extend safely.</p>
+<h2 id="1-console-application-shell">1. Console Application Shell</h2>
+<h3 id="problem">Problem</h3>
+<p><code>image-studio.py</code> is still the composition root, compatibility layer, service<br>
+locator, runtime registry, and HTTP handler host. Services are often recreated<br>
+through global helper functions, making dependency flow harder to inspect and<br>
+state lifetimes less explicit.</p>
+<h3 id="target-design">Target Design</h3>
+<p>Introduce a <code>ConsoleApp</code> application shell that owns startup configuration,<br>
+runtime paths, long-lived services, and HTTP handler dependencies.</p>
+<p>Proposed modules:</p>
+<ul>
+<li><code>src/console/app.py</code> - <code>ConsoleApp</code>, dependency construction, startup/shutdown.</li>
+<li><code>src/console/context.py</code> - small immutable/configured context object for paths,<br>
+  environment, version, and process settings.</li>
+<li><code>src/console/server.py</code> - HTTP server factory and handler binding.</li>
+<li><code>image-studio.py</code> - thin CLI entry point that builds <code>ConsoleApp</code> and serves.</li>
+</ul>
+<p>Core rule: handlers receive <code>self.server.app</code> or a narrow dispatcher object,<br>
+not module-level global functions.</p>
+<h3 id="migration-plan">Migration Plan</h3>
+<ol>
+<li>Add <code>ConsoleApp</code> with methods that wrap the existing global functions.</li>
+<li>Teach <code>StudioHandler</code> to prefer <code>self.server.app</code> while keeping global<br>
+   fallback during migration.</li>
+<li>Move service construction into <code>ConsoleApp</code> one service group at a time.</li>
+<li>Move startup/shutdown behavior, policy worker, and proxy start into the app.</li>
+<li>Retire compatibility globals once tests cover the new shell.</li>
+</ol>
+<h3 id="done-criteria">Done Criteria</h3>
+<ul>
+<li><code>image-studio.py</code> is a thin executable wrapper.</li>
+<li>Service lifetimes are explicit and mostly long-lived.</li>
+<li>Tests can instantiate <code>ConsoleApp</code> with fake dependencies.</li>
+<li>HTTP handlers no longer depend on module global state for normal operation.</li>
+</ul>
+<h2 id="2-typed-domain-model-layer">2. Typed Domain Model Layer</h2>
+<h3 id="problem_1">Problem</h3>
+<p>Core records are plain dictionaries: models, traces, Dedicated configs, audit<br>
+records, gateway decisions, sessions, and eval runs. This makes drift easy and<br>
+forces validation logic to be repeated across services.</p>
+<h3 id="target-design_1">Target Design</h3>
+<p>Add a small domain model layer using standard-library dataclasses and explicit<br>
+<code>from_dict</code> / <code>to_dict</code> methods. Avoid heavy dependencies.</p>
+<p>Proposed modules:</p>
+<ul>
+<li><code>src/console/domain/models.py</code> - <code>ModelRecord</code>, <code>ModelPricing</code>,<br>
+<code>DedicatedRouteState</code>.</li>
+<li><code>src/console/domain/traces.py</code> - <code>TraceRecord</code>, <code>MessageSummary</code>,<br>
+<code>RoutingProof</code>.</li>
+<li><code>src/console/domain/auth.py</code> - <code>ActorIdentity</code>, <code>PermissionDecision</code>.</li>
+<li><code>src/console/domain/dedicated.py</code> - <code>DedicatedConfig</code>, <code>LifecycleEvent</code>.</li>
+<li><code>src/console/domain/gateway.py</code> - <code>GatewayDecision</code>, <code>PolicyMatch</code>.</li>
+<li><code>src/console/domain/results.py</code> - shared <code>Result</code> / <code>ErrorInfo</code> helpers where<br>
+  useful.</li>
+</ul>
+<p>Design rules:</p>
+<ul>
+<li>Preserve JSON compatibility at service boundaries.</li>
+<li>Validate required fields at construction.</li>
+<li>Normalize optional/missing values once in the domain layer.</li>
+<li>Keep redaction helpers close to sensitive domain types.</li>
+</ul>
+<h3 id="migration-plan_1">Migration Plan</h3>
+<ol>
+<li>Start with <code>ActorIdentity</code> and <code>GatewayDecision</code>, since they support security<br>
+   and explainability.</li>
+<li>Convert <code>TraceRecord</code> append/read paths.</li>
+<li>Convert model registry normalization to emit <code>ModelRecord</code> internally.</li>
+<li>Convert Dedicated config and lifecycle public payloads.</li>
+<li>Keep API responses as dicts until frontend payloads are intentionally<br>
+   versioned.</li>
+</ol>
+<h3 id="done-criteria_1">Done Criteria</h3>
+<ul>
+<li>New high-risk code uses domain objects internally.</li>
+<li>Services validate domain records consistently.</li>
+<li>Existing JSON API responses remain compatible.</li>
+<li>Tests cover parse/serialize/validation for each domain type.</li>
+</ul>
+<h2 id="3-unified-event-envelope">3. Unified Event Envelope</h2>
+<h3 id="problem_2">Problem</h3>
+<p>The platform has separate traces, audit logs, Dedicated events, usage logs,<br>
+future notifications, review items, and analytics inputs. These are related<br>
+observability records but are written through separate paths with different<br>
+shapes.</p>
+<h3 id="target-design_2">Target Design</h3>
+<p>Introduce a shared internal event envelope and project it into specialized<br>
+stores/views.</p>
+<p>Envelope shape:</p>
+<pre><code class="language-json">{
+  &quot;event_id&quot;: &quot;evt_...&quot;,
+  &quot;ts&quot;: 0,
+  &quot;kind&quot;: &quot;trace|audit|lifecycle|usage|notification|review|policy&quot;,
+  &quot;severity&quot;: &quot;debug|info|warning|error|critical&quot;,
+  &quot;actor&quot;: {&quot;id&quot;: &quot;&quot;, &quot;roles&quot;: [], &quot;source&quot;: &quot;&quot;},
+  &quot;subject&quot;: {&quot;type&quot;: &quot;model|session|trace|config|dedicated&quot;, &quot;id&quot;: &quot;&quot;},
+  &quot;correlation&quot;: {&quot;trace_id&quot;: &quot;&quot;, &quot;session_id&quot;: &quot;&quot;, &quot;request_id&quot;: &quot;&quot;},
+  &quot;payload&quot;: {},
+  &quot;redaction&quot;: {&quot;profile&quot;: &quot;default&quot;, &quot;contains_sensitive&quot;: false}
+}
+</code></pre>
+<p>Proposed modules:</p>
+<ul>
+<li><code>src/console/events/envelope.py</code> - event dataclass and validation.</li>
+<li><code>src/console/events/bus.py</code> - synchronous local event bus.</li>
+<li><code>src/console/events/sinks.py</code> - JSONL trace/audit/lifecycle/notification sinks.</li>
+<li><code>src/console/events/projectors.py</code> - adapters from event envelope to existing<br>
+  views.</li>
+</ul>
+<p>Design rules:</p>
+<ul>
+<li>The event bus is local and synchronous first.</li>
+<li>Existing JSONL files can remain as sinks.</li>
+<li>Security-sensitive audit semantics remain strict.</li>
+<li>Prompt/output content is not added to default events.</li>
+</ul>
+<h3 id="migration-plan_2">Migration Plan</h3>
+<ol>
+<li>Add event envelope without changing existing outputs.</li>
+<li>Emit events in parallel from trace, audit, Dedicated lifecycle, and budget<br>
+   paths.</li>
+<li>Add projectors that reproduce current trace/audit files from events.</li>
+<li>Move analytics and notifications to read event-derived data.</li>
+<li>Retire duplicate write paths only after parity tests.</li>
+</ol>
+<h3 id="done-criteria_2">Done Criteria</h3>
+<ul>
+<li>Related records can be correlated by event/trace/session IDs.</li>
+<li>Existing trace/audit/lifecycle behavior remains compatible.</li>
+<li>New notification/review features can subscribe to event envelopes.</li>
+<li>Tests verify event redaction and sink parity.</li>
+</ul>
+<h2 id="4-policy-engine-boundary">4. Policy Engine Boundary</h2>
+<h3 id="problem_3">Problem</h3>
+<p>Authorization, gateway routing, budget checks, rate limits, quotas, model access,<br>
+Dedicated teardown, and future automation policies are spread across handlers and<br>
+services. This makes policy precedence and explanations harder to reason about.</p>
+<h3 id="target-design_3">Target Design</h3>
+<p>Introduce a <code>PolicyService</code> that answers policy questions and returns structured<br>
+decisions with explanations.</p>
+<p>Proposed modules:</p>
+<ul>
+<li><code>src/console/policy/service.py</code> - main policy facade.</li>
+<li><code>src/console/policy/rbac.py</code> - role and permission decisions.</li>
+<li><code>src/console/policy/routing.py</code> - model/gateway route decisions.</li>
+<li><code>src/console/policy/budget.py</code> - budget/quota decisions.</li>
+<li><code>src/console/policy/dedicated.py</code> - idle/unhealthy/build policy decisions.</li>
+<li><code>src/console/policy/explain.py</code> - common explanation payload builder.</li>
+</ul>
+<p>Decision shape:</p>
+<pre><code class="language-json">{
+  &quot;allowed&quot;: true,
+  &quot;action&quot;: &quot;route|block|warn|fallback|teardown&quot;,
+  &quot;reason&quot;: &quot;budget_ok&quot;,
+  &quot;inputs&quot;: {},
+  &quot;policy&quot;: {&quot;source&quot;: &quot;&quot;, &quot;version&quot;: &quot;&quot;, &quot;rule&quot;: &quot;&quot;},
+  &quot;alternatives&quot;: [],
+  &quot;audit_required&quot;: false
+}
+</code></pre>
+<p>Design rules:</p>
+<ul>
+<li>Handlers ask policy, services execute.</li>
+<li>Policy returns decisions; it does not perform side effects.</li>
+<li>Every deny/fallback/override has an explanation-ready decision payload.</li>
+<li>Existing config files remain the initial policy source.</li>
+</ul>
+<h3 id="migration-plan_3">Migration Plan</h3>
+<ol>
+<li>Move <code>AuthHandler.permission_for</code> and <code>has_permission</code> behind policy facade.</li>
+<li>Move gateway route/access checks into route policy decisions.</li>
+<li>Move budget and quota checks into budget policy decisions.</li>
+<li>Move Dedicated idle/build/teardown decisions into Dedicated policy.</li>
+<li>Feed decisions into traces, audit, Explain views, and policy-as-code.</li>
+</ol>
+<h3 id="done-criteria_3">Done Criteria</h3>
+<ul>
+<li>Policy decisions are centralized and testable.</li>
+<li>Denials, fallbacks, and teardown actions all carry explanation payloads.</li>
+<li>Handlers do not duplicate permission or budget logic.</li>
+<li>Tests cover policy precedence and override behavior.</li>
+</ul>
+<h2 id="5-runtime-state-repository-layer">5. Runtime State Repository Layer</h2>
+<h3 id="problem_4">Problem</h3>
+<p>Runtime state is correctly separated from release config, but persistence code is<br>
+scattered across services and JSON/JSONL helpers. Locking, schema migration,<br>
+retention, redaction, backup, and restore behavior are not enforced through one<br>
+consistent boundary.</p>
+<h3 id="target-design_4">Target Design</h3>
+<p>Add repository classes for runtime state with shared atomic write, JSONL append,<br>
+locking, redaction, and migration helpers.</p>
+<p>Proposed modules:</p>
+<ul>
+<li><code>src/console/store/base.py</code> - atomic JSON write, JSONL append/read windows,<br>
+  lock helper, backup metadata.</li>
+<li><code>src/console/store/chats.py</code> - saved chat repository.</li>
+<li><code>src/console/store/traces.py</code> - trace repository.</li>
+<li><code>src/console/store/audit.py</code> - audit repository.</li>
+<li><code>src/console/store/sessions.py</code> - tmux/session repository.</li>
+<li><code>src/console/store/evals.py</code> - eval dataset/run repository.</li>
+<li><code>src/console/store/runtime.py</code> - registry of runtime files and backup policy.</li>
+</ul>
+<p>Design rules:</p>
+<ul>
+<li>Services depend on repositories, not raw paths.</li>
+<li>All writes that replace JSON files are atomic.</li>
+<li>JSONL readers support bounded reads and corrupt-line tolerance.</li>
+<li>Repositories expose schema version and migration hooks.</li>
+<li>Backup/restore can query repositories for included files.</li>
+</ul>
+<h3 id="migration-plan_4">Migration Plan</h3>
+<ol>
+<li>Add base store helpers and use them in new features first.</li>
+<li>Move trace and audit persistence behind repositories.</li>
+<li>Move chat/session/eval persistence behind repositories.</li>
+<li>Integrate runtime backup/restore with repository metadata.</li>
+<li>Add schema migration tests before changing on-disk formats.</li>
+</ol>
+<h3 id="done-criteria_4">Done Criteria</h3>
+<ul>
+<li>Runtime state writes use shared atomic/append helpers.</li>
+<li>Backup/restore can discover runtime files from repository metadata.</li>
+<li>Services no longer hand-roll JSON/JSONL persistence for core state.</li>
+<li>Tests cover corruption tolerance, atomic writes, migrations, and redaction.</li>
+</ul>

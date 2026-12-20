@@ -1,0 +1,139 @@
+<h1 id="midi-v1v2-parity-audit-2026-04-20">MIDI v1/v2 Parity Audit - 2026-04-20</h1>
+<h2 id="scope">Scope</h2>
+<p>This audit supports <code>T2365-subK</code>, the completed retirement of the legacy<br>
+<code>/api/midi</code> router. It compares the deleted <code>app/routes/midi.py</code> surface with<br>
+the authoritative v2 surface in <code>app/routes/midi_v2.py</code> (<code>/api/v2/midi</code>) and<br>
+the MIDI Hub workstation surface in <code>app/routes/midi_hub.py</code> (<code>/api/midi/hub</code>).</p>
+<p>The legacy router was marked <code>deprecated: true</code> in OpenAPI for an intermediate<br>
+ship, then removed after parity backfills and explicit retirement decisions.</p>
+<h2 id="route-inventory">Route Inventory</h2>
+<p>Legacy <code>/api/midi</code> routes:</p>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Path</th>
+<th>Legacy behavior</th>
+<th>Current owner / disposition</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>GET</td>
+<td><code>/status</code></td>
+<td>Runtime status plus device/mapping counts</td>
+<td>Covered by v2 <code>/status</code>, with a richer engine status contract.</td>
+</tr>
+<tr>
+<td>GET</td>
+<td><code>/devices</code></td>
+<td>Device discovery via <code>MIDIEngineService.discover_devices()</code></td>
+<td>Covered by v2 <code>/devices</code>; MIDI Hub is preferred when available.</td>
+</tr>
+<tr>
+<td>POST</td>
+<td><code>/start</code></td>
+<td>Start legacy MIDI engine monitor</td>
+<td>Covered by v2 <code>/engine/start</code>; MIDI Hub is preferred with JUCE engine fallback.</td>
+</tr>
+<tr>
+<td>POST</td>
+<td><code>/stop</code></td>
+<td>Stop legacy MIDI engine monitor</td>
+<td>Covered by v2 <code>/engine/stop</code>; MIDI Hub is preferred with JUCE engine fallback.</td>
+</tr>
+<tr>
+<td>GET</td>
+<td><code>/mappings</code></td>
+<td>List CC mappings</td>
+<td>Covered by v2 <code>/mappings</code>, with chain/plugin filters.</td>
+</tr>
+<tr>
+<td>POST</td>
+<td><code>/mappings</code></td>
+<td>Create CC mapping from query params</td>
+<td>Covered by v2 <code>/mappings</code>, but requires JSON body and richer identity fields.</td>
+</tr>
+<tr>
+<td>DELETE</td>
+<td><code>/mappings/{mapping_id}</code></td>
+<td>Delete CC mapping</td>
+<td>Covered by v2 <code>/mappings/{mapping_id}</code>.</td>
+</tr>
+<tr>
+<td>POST</td>
+<td><code>/learn</code></td>
+<td>Start learn for plugin URI/parameter query params</td>
+<td>Covered by v2 <code>/learn/start</code>; clients need request-body migration.</td>
+</tr>
+<tr>
+<td>POST</td>
+<td><code>/refresh</code></td>
+<td>Rescan devices</td>
+<td>Covered by v2 <code>/devices/refresh</code>, sharing the v2 device inventory path.</td>
+</tr>
+<tr>
+<td>GET/POST/DELETE</td>
+<td><code>/routing*</code></td>
+<td>In-memory port-to-port routes</td>
+<td>Covered by v2 <code>/routes</code>, backed by the durable MIDI Hub route service with legacy <code>input_port</code>/<code>output_port</code> aliases.</td>
+</tr>
+<tr>
+<td>GET/PUT</td>
+<td><code>/filters</code></td>
+<td>In-memory message-type filters</td>
+<td>Retired. No active callers were found; MIDI Hub routes own durable per-route filters.</td>
+</tr>
+<tr>
+<td>GET/POST</td>
+<td><code>/monitor*</code></td>
+<td>In-memory recent-message monitor buffer</td>
+<td>Covered by v2 <code>/activity</code> and <code>/activity/clear</code>; v2 uses MIDI Hub traffic monitor when available.</td>
+</tr>
+<tr>
+<td>GET/PUT/POST</td>
+<td><code>/clock*</code></td>
+<td>In-memory MIDI clock config and start/stop</td>
+<td>Covered by v2 <code>/clock</code>, <code>/clock/tap</code>, <code>/clock/start</code>, <code>/clock/stop</code>, and <code>/clock/continue</code>, backed by the MIDI Hub clock engine.</td>
+</tr>
+<tr>
+<td>GET/POST/POST/DELETE</td>
+<td><code>/presets*</code></td>
+<td>In-memory bundle of routes, filters, clock, and mappings</td>
+<td>Retired. v2 <code>/presets</code> owns mapping presets; MIDI Hub <code>/presets</code> owns durable route/virtual-port/program-slot snapshots.</td>
+</tr>
+</tbody>
+</table>
+<p>Authoritative <code>/api/v2/midi</code> routes add capabilities not present on v1:</p>
+<ul>
+<li>Mapping update and feedback test.</li>
+<li>Command trigger CRUD.</li>
+<li>DB-backed routing rules.</li>
+<li>Explicit outbound CC/program/note send APIs.</li>
+<li>Chain program and chain activation actions.</li>
+<li>Learn lifecycle split into start, stop, status, and complete.</li>
+<li>Device open/close by name or index.</li>
+<li>Device-profile, bank, expression-calibration, and firmware workflows.</li>
+</ul>
+<h2 id="deletion-blockers">Deletion Blockers</h2>
+<p>None. <code>app/routes/midi.py</code> and the legacy <code>MIDIEngineService</code> compatibility<br>
+wrappers were deleted after the final caller scan found no active use of the<br>
+legacy <code>/filters</code>, <code>/presets</code>, or <code>/routing</code> endpoints outside historical docs<br>
+and retired tests.</p>
+<h2 id="resolved-during-t2365-subk">Resolved During T2365-subK</h2>
+<ul>
+<li><code>2026-04-20</code>: Added v2 <code>/engine/start</code>, <code>/engine/stop</code>, <code>/devices/refresh</code>,<br>
+  and <code>/activity/clear</code>; route tests cover MIDI Hub ownership and JUCE engine<br>
+  fallback behavior for the lifecycle path.</li>
+<li><code>2026-04-20</code>: Added the v2 <code>/clock</code> facade over the existing MIDI Hub clock<br>
+  engine, including status, configure, tap, start, stop, and continue coverage.</li>
+<li><code>2026-04-20</code>: Added the v2 <code>/routes</code> facade over the durable MIDI Hub route<br>
+  service, including legacy <code>input_port</code>/<code>output_port</code> request aliases.</li>
+<li><code>2026-04-20</code>: Explicitly retired legacy in-memory filters and bundled<br>
+  presets, then deleted <code>app/routes/midi.py</code> and the legacy MIDI engine<br>
+  compatibility wrappers.</li>
+</ul>
+<h2 id="recommended-next-commit">Recommended Next Commit</h2>
+<p>No follow-up is required for the retired v1 surface. Future MIDI route work<br>
+belongs in <code>/api/v2/midi</code> for controller/mapping workflows or <code>/api/midi/hub</code><br>
+for workstation routing, traffic, clock, and preset workflows.</p>

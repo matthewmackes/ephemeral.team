@@ -1,0 +1,387 @@
+<h1 id="addendum">Addendum</h1>
+<h2 id="systems-block-diagram-specification">Systems Block Diagram Specification</h2>
+<h2 id="protocol-compliance-matrix">Protocol Compliance Matrix</h2>
+<hr>
+<h1 id="15-systems-block-diagram-specification">15. Systems Block Diagram Specification</h1>
+<p>This section formalizes the logical and physical architecture of a single node and a multi-node AVB deployment.</p>
+<hr>
+<h2 id="151-single-node-logical-architecture">15.1 Single-Node Logical Architecture</h2>
+<h3 id="1511-functional-block-diagram">15.1.1 Functional Block Diagram</h3>
+<p><img alt="Image" src="https://www.researchgate.net/publication/334899069/figure/fig1/AS%3A787543591251968%401564776432230/Block-Diagram-of-a-DSP-System.ppm"></p>
+<p><img alt="Image" src="https://www.researchgate.net/publication/363521152/figure/fig2/AS%3A11431281084312525%401663114832708/Audio-processor-graph.png"></p>
+<p><img alt="Image" src="https://community.nxp.com/t5/image/serverpage/image-id/286884iF135DC11B5418FCF?v=v2"></p>
+<p><img alt="Image" src="https://community.nxp.com/t5/image/serverpage/image-id/286890i3F1B67899E043FE7/image-size/large?px=999\&amp;v=v2"></p>
+<h3 id="logical-signal-control-separation">Logical Signal &amp; Control Separation</h3>
+<pre><code>                ┌─────────────────────────────────────────┐
+                │                 CONTROL PLANE            │
+                │  Web UI | Local GUI | MIDI | AVDECC     │
+                └─────────────────────────────────────────┘
+                                   │
+                                   ▼
+┌────────────────────────────────────────────────────────────────┐
+│                          DSP CORE (JUCE)                       │
+│  ┌────────────┐   ┌──────────────┐   ┌─────────────────────┐  │
+│  │ Input Bus  │→→ │ Audio Graph  │→→ │ Output Bus          │  │
+│  └────────────┘   │ (DAG Engine) │   └─────────────────────┘  │
+│                   │              │                             │
+│                   │  • NAM       │                             │
+│                   │  • LV2 Host  │                             │
+│                   │  • Conv IR   │                             │
+│                   │  • Internal  │                             │
+│                   └──────────────┘                             │
+└────────────────────────────────────────────────────────────────┘
+                                   │
+                ┌──────────────────┴──────────────────┐
+                │                                     │
+                ▼                                     ▼
+        ┌──────────────┐                     ┌──────────────┐
+        │ Local Audio  │                     │ AVB Endpoint │
+        │ Interface    │                     │ (1722/1722.1)│
+        └──────────────┘                     └──────────────┘
+</code></pre>
+<h3 id="architectural-separation">Architectural Separation</h3>
+<table>
+<thead>
+<tr>
+<th>Layer</th>
+<th>Responsibility</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Hardware Layer</td>
+<td>NIC, Audio Interface, CPU</td>
+</tr>
+<tr>
+<td>RT Audio Layer</td>
+<td>Buffer scheduling, thread priority</td>
+</tr>
+<tr>
+<td>DSP Graph Layer</td>
+<td>Signal routing and processing</td>
+</tr>
+<tr>
+<td>Network Audio Layer</td>
+<td>AVTP stream handling</td>
+</tr>
+<tr>
+<td>Control Plane</td>
+<td>Configuration, monitoring, automation</td>
+</tr>
+</tbody>
+</table>
+<p>Strict separation ensures RT determinism and prevents control-plane jitter from contaminating audio scheduling.</p>
+<hr>
+<h2 id="152-multi-node-distributed-architecture">15.2 Multi-Node Distributed Architecture</h2>
+<h3 id="1521-avb-fabric-topology">15.2.1 AVB Fabric Topology</h3>
+<p><img alt="Image" src="https://pae-web.presonusmusic.com/uploads/news/media/images/Daisy-chain_Topology.png"></p>
+<p><img alt="Image" src="https://cdn-data.motu.com/site/images/stage-b16/stage-b16-stage-box-diagram.png"></p>
+<p><img alt="Image" src="https://www.usenix.org/legacy/publications/library/proceedings/usenix05/tech/freenix/full_papers/turner/turner_html/fig1.gif"></p>
+<p><img alt="Image" src="https://cie-group.com/media/upload/images/Infographics/IP-Audio-and-Lockdown-system-diagram.jpg"></p>
+<h3 id="reference-topology-band-deployment">Reference Topology (Band Deployment)</h3>
+<pre><code> [Guitar Node]     [Bass Node]      [Keys Node]      [Drum Node]
+       │                │                │                │
+       └──────┬─────────┴─────────┬──────┴─────────┬──────┘
+              │                   AVB Switch (gPTP Master)
+              │
+        [FOH / Mix Node]
+              │
+        [Recording Node]
+</code></pre>
+<p>Each node may:</p>
+<ul>
+<li>Transmit local processed signals</li>
+<li>Subscribe to peer signals</li>
+<li>Route shared buses</li>
+<li>Act as digital stagebox</li>
+<li>Participate in synchronized clock domain</li>
+</ul>
+<hr>
+<h2 id="153-digital-snake-operational-mode">15.3 Digital Snake Operational Mode</h2>
+<p>In digital snake mode:</p>
+<ol>
+<li>Stage nodes digitize microphone/instrument inputs.</li>
+<li>Streams are reserved via SRP.</li>
+<li>AVTP streams transport synchronized audio.</li>
+<li>FOH node reconstructs multichannel inputs.</li>
+<li>Mix and monitor sends are redistributed via AVB.</li>
+</ol>
+<p>Characteristics:</p>
+<ul>
+<li>Deterministic bounded latency</li>
+<li>No analog multicore cable</li>
+<li>Scalable channel count</li>
+<li>Centralized or distributed mix control</li>
+</ul>
+<hr>
+<h2 id="154-control-plane-block-structure">15.4 Control Plane Block Structure</h2>
+<pre><code>[User Interface]
+       │
+[Control API Layer]
+       │
+[Graph Manager]
+       │
+[RT Audio Core]
+</code></pre>
+<p>Control mutations are:</p>
+<ul>
+<li>Queued</li>
+<li>Sample-aligned when necessary</li>
+<li>Applied at safe buffer boundaries</li>
+</ul>
+<hr>
+<h1 id="16-protocol-compliance-matrix">16. Protocol Compliance Matrix</h1>
+<p>This matrix formalizes required and optional standards compliance for AVB-native operation.</p>
+<hr>
+<h2 id="161-avb-tsn-standards-matrix">16.1 AVB / TSN Standards Matrix</h2>
+<table>
+<thead>
+<tr>
+<th>Standard</th>
+<th>Function</th>
+<th>Required</th>
+<th>Implementation Scope</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>IEEE 802.1AS</td>
+<td>gPTP Clock Sync</td>
+<td>Yes</td>
+<td>Hardware timestamping + sync daemon</td>
+</tr>
+<tr>
+<td>IEEE 802.1Qat</td>
+<td>Stream Reservation (SRP)</td>
+<td>Yes</td>
+<td>Stream admission + bandwidth management</td>
+</tr>
+<tr>
+<td>IEEE 802.1Qav</td>
+<td>Traffic Shaping</td>
+<td>Yes</td>
+<td>Class A/B shaping enforcement</td>
+</tr>
+<tr>
+<td>IEEE 1722</td>
+<td>AVTP Transport</td>
+<td>Yes</td>
+<td>Audio payload streaming</td>
+</tr>
+<tr>
+<td>IEEE 1722.1</td>
+<td>AVDECC Discovery/Control</td>
+<td>Yes</td>
+<td>Endpoint discovery + configuration</td>
+</tr>
+<tr>
+<td>IEEE 802.1Q</td>
+<td>VLAN Tagging</td>
+<td>Yes</td>
+<td>AVB VLAN isolation</td>
+</tr>
+<tr>
+<td>IEEE 802.1Qcc</td>
+<td>Enhanced SRP (Optional)</td>
+<td>Optional</td>
+<td>Centralized management mode</td>
+</tr>
+<tr>
+<td>IEEE 802.1CB</td>
+<td>Frame Replication</td>
+<td>Optional</td>
+<td>Redundancy / failover</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="162-role-based-compliance">16.2 Role-Based Compliance</h2>
+<table>
+<thead>
+<tr>
+<th>Capability</th>
+<th>Talker</th>
+<th>Listener</th>
+<th>Forwarder</th>
+<th>Controller</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>gPTP Sync</td>
+<td>✓</td>
+<td>✓</td>
+<td>✓</td>
+<td>✓</td>
+</tr>
+<tr>
+<td>SRP Advertise</td>
+<td>✓</td>
+<td>✓</td>
+<td>✓</td>
+<td>✓</td>
+</tr>
+<tr>
+<td>AVTP TX</td>
+<td>✓</td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>AVTP RX</td>
+<td></td>
+<td>✓</td>
+<td>✓</td>
+<td></td>
+</tr>
+<tr>
+<td>AVDECC</td>
+<td>✓</td>
+<td>✓</td>
+<td>✓</td>
+<td>✓</td>
+</tr>
+<tr>
+<td>Stream Routing</td>
+<td></td>
+<td></td>
+<td>✓</td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="163-dspplugin-compliance-matrix">16.3 DSP/Plugin Compliance Matrix</h2>
+<table>
+<thead>
+<tr>
+<th>Component</th>
+<th>RT-Safe</th>
+<th>Lock-Free</th>
+<th>Preallocated Buffers</th>
+<th>Network-Aware</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Internal DSP</td>
+<td>✓</td>
+<td>✓</td>
+<td>✓</td>
+<td>Optional</td>
+</tr>
+<tr>
+<td>LV2 Host</td>
+<td>Required</td>
+<td>Required</td>
+<td>Required</td>
+<td>No</td>
+</tr>
+<tr>
+<td>NAM Runtime</td>
+<td>Required</td>
+<td>Required</td>
+<td>Required</td>
+<td>Optional</td>
+</tr>
+<tr>
+<td>Convolution Engine</td>
+<td>Required</td>
+<td>Required</td>
+<td>Required</td>
+<td>Optional</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="164-deterministic-performance-requirements">16.4 Deterministic Performance Requirements</h2>
+<table>
+<thead>
+<tr>
+<th>Metric</th>
+<th>Target</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Node Internal Latency</td>
+<td>&lt; 5 ms</td>
+</tr>
+<tr>
+<td>AVB Class A Latency</td>
+<td>≤ 2 ms per hop</td>
+</tr>
+<tr>
+<td>gPTP Sync Accuracy</td>
+<td>&lt; 1 µs</td>
+</tr>
+<tr>
+<td>Buffer Underrun Rate</td>
+<td>0 under nominal load</td>
+</tr>
+<tr>
+<td>CPU Headroom</td>
+<td>≥ 25% reserved</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="165-failure-redundancy-modes">16.5 Failure &amp; Redundancy Modes</h2>
+<table>
+<thead>
+<tr>
+<th>Failure Type</th>
+<th>Detection</th>
+<th>Mitigation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Stream Loss</td>
+<td>AVTP timeout</td>
+<td>Auto re-reservation</td>
+</tr>
+<tr>
+<td>Clock Drift</td>
+<td>gPTP deviation</td>
+<td>Re-sync</td>
+</tr>
+<tr>
+<td>Node Failure</td>
+<td>Heartbeat timeout</td>
+<td>Failover routing</td>
+</tr>
+<tr>
+<td>Buffer Overrun</td>
+<td>RT watchdog</td>
+<td>Graph throttle</td>
+</tr>
+</tbody>
+</table>
+<p>Optional redundancy mode may leverage IEEE 802.1CB for frame replication and seamless switchover.</p>
+<hr>
+<h1 id="17-summary-of-addendum">17. Summary of Addendum</h1>
+<p>The system now formally defines:</p>
+<p>• A layered systems architecture<br>
+• A distributed AVB fabric topology<br>
+• Deterministic digital snake mode<br>
+• Control-plane isolation<br>
+• Full AVB protocol compliance mapping<br>
+• DSP runtime safety requirements<br>
+• Redundancy and failure mitigation strategies</p>
+<p>This specification elevates the platform from conceptual architecture to engineering-grade implementation documentation suitable for:</p>
+<ul>
+<li>Formal verification</li>
+<li>Academic review</li>
+<li>Industrial deployment</li>
+<li>AI-driven staged implementation</li>
+</ul>
+<p>If desired, the next step can include:</p>
+<ul>
+<li>A deterministic latency budget calculation model</li>
+<li>Linux kernel + driver stack AVB implementation guidance</li>
+<li>TSN (Time Sensitive Networking) expansion roadmap</li>
+<li>Formal API specification for inter-node control</li>
+<li>Or a verification checklist suitable for machine-audited compliance</li>
+</ul>

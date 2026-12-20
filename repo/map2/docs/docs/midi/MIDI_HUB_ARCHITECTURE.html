@@ -1,0 +1,184 @@
+<h1 id="map2-native-midi-hub-architecture">MAP2 Native MIDI Hub Architecture</h1>
+<p>Date: 2026-03-19<br>
+Canonical tasks: <code>T203-subA</code> through <code>T203-subI</code></p>
+<h2 id="scope">Scope</h2>
+<p>This document defines the shipped MIDI Hub v2 architecture across:</p>
+<ul>
+<li>Backend services under <code>app/services/midi_hub/</code></li>
+<li>API routes in <code>app/routes/midi_hub.py</code></li>
+<li>Routed frontend shell and area pages under <code>web/src/app/pages/MidiHubShell.tsx</code> and <code>web/src/app/pages/midi-hub/*</code></li>
+</ul>
+<h2 id="frontend-route-architecture">Frontend Route Architecture</h2>
+<p>The canonical operator entry point is <code>/midi-hub</code>, implemented as a sidebar-routed shell with deep-linkable child routes:</p>
+<ul>
+<li><code>/midi-hub/connections</code></li>
+<li><code>/midi-hub/presets</code></li>
+<li><code>/midi-hub/transport</code></li>
+<li><code>/midi-hub/events</code></li>
+<li><code>/midi-hub/processing</code></li>
+<li><code>/midi-hub/network</code></li>
+<li><code>/midi-hub/lab</code></li>
+</ul>
+<p>Shared route infrastructure:</p>
+<ul>
+<li><code>MidiHubShell.tsx</code></li>
+<li>Sidebar navigation</li>
+<li>Theme/layout ownership</li>
+<li>Persistent bottom status bar</li>
+<li><code>MidiHubAreaLayout.tsx</code></li>
+<li>Shared hero frame, tag row, and route scroll persistence</li>
+<li><code>midiHubNavStore.ts</code></li>
+<li>Per-route scroll state and panel navigation continuity</li>
+</ul>
+<h2 id="backend-service-topology">Backend Service Topology</h2>
+<h3 id="core-routing-and-transport">Core routing and transport</h3>
+<ul>
+<li><code>hub.py</code></li>
+<li>Central MIDI message bus and subscriber dispatch</li>
+<li><code>router.py</code></li>
+<li>Route graph, routing rules, transform execution, and destination fanout</li>
+<li><code>traffic_monitor.py</code></li>
+<li>Snapshot, stats, and export for message telemetry</li>
+<li><code>network.py</code></li>
+<li>RTP/UDP sessions</li>
+<li>OSC server/client bridge</li>
+<li>Mesh peer routing</li>
+<li><code>/map2/*</code> namespace packet ingress and implicit-output fanout</li>
+<li><code>osc_namespace.py</code></li>
+<li>Hierarchical <code>/map2/*</code> address router</li>
+<li>Current-value catalog for the namespace browser</li>
+<li>Implicit output event log and dispatch feedback</li>
+</ul>
+<h3 id="show-control-services">Show-control services</h3>
+<ul>
+<li><code>preset_service.py</code></li>
+<li>Preset snapshots</li>
+<li>Default preset and program-change slots</li>
+<li>Preset chains and timed chain traversal</li>
+<li><code>event_list_service.py</code></li>
+<li>Event lists</li>
+<li>Cue/event execution</li>
+<li>Learn mode capture</li>
+<li>MSC message generation</li>
+<li><code>clock_engine.py</code></li>
+<li>BPM state</li>
+<li>Start/stop/continue/tap transport controls</li>
+<li><code>recorder.py</code></li>
+<li>MIDI capture, playback, and export</li>
+</ul>
+<h3 id="processing-and-automation">Processing and automation</h3>
+<ul>
+<li><code>script_engine.py</code></li>
+<li>Python scripting runtime and console capture</li>
+<li><code>macros.py</code></li>
+<li>Trigger/action bundles across routing and preset workflows</li>
+<li><code>scheduler.py</code></li>
+<li>Delayed and absolute-time MIDI event scheduling</li>
+<li><code>midi2.py</code></li>
+<li>MIDI-CI discovery</li>
+<li>Property exchange state</li>
+<li>UMP translation helpers</li>
+</ul>
+<h3 id="device-and-protocol-integration">Device and protocol integration</h3>
+<ul>
+<li><code>tesira_client.py</code></li>
+<li>In-memory Tesira Text Protocol facade</li>
+<li>Alias browser, command history, subscriptions, preset actions</li>
+<li><code>virtual_gpio.py</code></li>
+<li>12 virtual inputs</li>
+<li>12 virtual outputs</li>
+<li>State/event tracking</li>
+<li><code>string_interface.py</code></li>
+<li>UDP-style string-command configuration and logging</li>
+<li><code>device_registry.py</code></li>
+<li>Device inventory</li>
+<li>Shadow state and drift logging</li>
+</ul>
+<h2 id="network-and-protocol-architecture">Network and Protocol Architecture</h2>
+<p>The Network area is now a composite of six protocol surfaces:</p>
+<ul>
+<li>RTP-MIDI sessions</li>
+<li>OSC bridge</li>
+<li><code>/map2/*</code> namespace browser and direct dispatch</li>
+<li>MIDI 2.0 workspace</li>
+<li>Tesira TTP integration</li>
+<li>Virtual GPIO</li>
+<li>String interface</li>
+</ul>
+<h3 id="osc-namespace-flow">OSC namespace flow</h3>
+<ol>
+<li>OSC UDP packet arrives at <code>MidiNetworkBridge</code>.</li>
+<li>If the address starts with <code>/map2/</code>, the bridge dispatches to <code>OscNamespaceRouter</code>.</li>
+<li>The namespace router calls the owning service:<br>
+   - clock<br>
+   - presets/chains<br>
+   - event lists/cues<br>
+   - macros<br>
+   - GPIO<br>
+   - plugin state placeholder store</li>
+<li>Namespace side effects emit implicit output events.</li>
+<li>The bridge fans those implicit outputs back to known OSC clients and exposes the same history to the frontend browser.</li>
+</ol>
+<p>Legacy non-namespace OSC mappings still use the earlier address-to-MIDI translation table and continue to coexist with the namespace router.</p>
+<h2 id="lab-architecture">Lab Architecture</h2>
+<p>The Lab area no longer uses one monolithic innovation panel. It is split into three Carbon panels:</p>
+<ul>
+<li><code>AiLearnPanel.tsx</code></li>
+<li>AI-assisted mapping suggestions</li>
+<li>Carbon <code>AILabel</code></li>
+<li>Confidence <code>ProgressBar</code></li>
+<li><code>MeshNetworkPanel.tsx</code></li>
+<li>Peer CRUD</li>
+<li>Mesh forwarding toggle</li>
+<li>Route-publication workflow</li>
+<li><code>DeviceShadowPanel.tsx</code></li>
+<li>Shadow-state sync</li>
+<li>Drift-event review</li>
+<li>Severity-tagged table</li>
+</ul>
+<h2 id="test-and-validation-model">Test and Validation Model</h2>
+<p>Dedicated page tests now exist for all active MIDI Hub area pages:</p>
+<ul>
+<li><code>MidiHubConnectionsPage.test.tsx</code></li>
+<li><code>MidiHubPresetsPage.test.tsx</code></li>
+<li><code>MidiHubTransportPage.test.tsx</code></li>
+<li><code>MidiHubEventsPage.test.tsx</code></li>
+<li><code>MidiHubProcessingPage.test.tsx</code></li>
+<li><code>MidiHubNetworkPage.test.tsx</code></li>
+<li><code>MidiHubLabPage.test.tsx</code></li>
+</ul>
+<p>Dedicated backend service tests exist for new protocol and integration services:</p>
+<ul>
+<li><code>tests/test_tesira_client.py</code></li>
+<li><code>tests/test_virtual_gpio.py</code></li>
+<li><code>tests/test_string_interface.py</code></li>
+<li><code>tests/test_osc_namespace.py</code></li>
+</ul>
+<h2 id="remaining-non-architectural-work">Remaining Non-Architectural Work</h2>
+<ul>
+<li>Real Tesira hardware validation remains tracked separately under <code>T203-subK</code>.</li>
+<li>Documentation/conformance rollup remains under <code>T203-subJ</code>.</li>
+</ul>
+<h2 id="recorder-golden-parity-t2459-h5-slice-13">Recorder golden parity (T2459-H5 Slice 13)</h2>
+<p>The MIDI recorder (<code>app/services/midi_hub/recorder.py</code>) writes per-session<br>
+JSON artifacts under <code>Map2Paths.midi_hub_recordings_dir()</code>. The on-disk<br>
+shape — <code>session_id</code> / <code>name</code> / wall-clock timestamps / per-event<br>
+<code>timestamp_ns</code> / <code>source_port</code> / <code>destination_port</code> / <code>raw_hex</code> /<br>
+<code>metadata</code> — is locked: callers across the platform (recorder UI, SMF<br>
+exporter, snapshot replay) depend on it.</p>
+<p>T2459-H5 migrates the recorder's input from the pre-H1 Python hub<br>
+subscriber path onto the host-owned path (events arrive over the IPC<br>
+surface from <code>map2-controller-host</code>). The locked artifact format must<br>
+survive that move byte-for-byte.</p>
+<p>Parity is enforced by <code>tests/test_midi_recorder_golden_parity_t2459h5.py</code>:<br>
+two <code>MidiRecorder</code> instances (one driven by the legacy in-process hub<br>
+subscriber callback, one by the same <code>MidiMessage</code> payloads relifted<br>
+from the host-owned IPC shape) record an identical event sequence under<br>
+a pinned wall clock; the two persisted JSON blobs are compared<br>
+byte-for-byte. Per-event timestamps are passed through unchanged so the<br>
+artifact bytes remain deterministic.</p>
+<p>Per-event <code>timestamp_ns</code> is preserved end-to-end: the host pushes the<br>
+producer-side <code>monotonicNanos()</code> into the shm slot's <code>tsNanos</code> field<br>
+(see <code>juce-engine/Source/ControllerHost/EventRing/ShmEventRing.h</code>), the<br>
+host's IPC consumer relays it as the <code>MidiMessage.timestamp_ns</code> the<br>
+recorder sees. No clock translation, no floating-point drift.</p>

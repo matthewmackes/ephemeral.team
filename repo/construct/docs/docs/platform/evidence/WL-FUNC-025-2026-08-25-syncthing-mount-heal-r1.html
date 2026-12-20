@@ -1,0 +1,84 @@
+<h1 id="wl-func-025026027-syncthing-helper-mount-heal-source-r1">WL-FUNC-025/026/027 — Syncthing helper mount-heal (source) — r1</h1>
+<p>Date: 2026-08-25<br>
+Observed: <code>2026-08-25T15:20:00Z</code><br>
+Classification: leftover-heal / source + helper self-test; <strong>not</strong> live<br>
+seat mutation, <strong>not</strong> dest hydrate, <strong>not</strong> production close<br>
+Source worktree: <code>agent/drain-worklist-20260725</code> at<br>
+<code>4071ed295e18a8bd117cea5ee639eb5cafab3485</code><br>
+Control host: <code>rocky9-kvm2</code><br>
+<code>production_admitted: false</code></p>
+<p>No SSH to Seat 15, Dell, or Surface. No <code>seat-update-warning</code>. No<br>
+Sunshine. No wipe. No bind or block mount of production<br>
+<code>/mnt/mesh-storage</code>. No dest invented.</p>
+<h2 id="authority">Authority</h2>
+<ul>
+<li>Worklist leftovers: <code>WL-FUNC-025</code> / <code>WL-FUNC-026</code> / <code>WL-FUNC-027</code><br>
+  live-seat (Files POSIX / folder-prefs / bookmarks). Shared blocker:<br>
+  Surface <code>/mnt/mesh-storage</code> is a directory on the root LV, not a<br>
+  mount (<code>WL-FUNC-025-2026-08-25-surface-files-posix-r1.md</code>).</li>
+<li>Health already fail-closes the same way in <code>node_grade</code><br>
+  (<code>mesh_storage_mounted</code> / XDG Downloads use <code>mountpoint -q</code>).</li>
+<li>This unit is the packaged helper <code>setup-syncthing.sh</code>. It previously<br>
+<code>mkdir -p</code> the folder and logged <code>done</code> without asking whether the<br>
+  path was a mount.</li>
+</ul>
+<h2 id="what-the-helper-did-before">What the helper did before</h2>
+<p><code>install-helpers/setup-syncthing.sh</code> did <strong>not</strong> create a bind or real<br>
+mount. SUBSTRATE-V2 comments called <code>/mnt/mesh-storage</code> a plain<br>
+directory (no FUSE). The live path was:</p>
+<pre><code class="language-text">mkdir -p &quot;$HOME_DIR&quot; &quot;$FOLDER&quot;
+… configure syncthing …
+log &quot;done — folder $FOLDER shared full-mesh …&quot;
+</code></pre>
+<p>An empty directory on <code>/</code> therefore counted as a healthy file plane.<br>
+That is the Surface leftover: <code>findmnt /mnt/mesh-storage</code> empty,<br>
+Syncthing still <code>active</code>.</p>
+<h2 id="what-changed">What changed</h2>
+<ul>
+<li>Preflight <code>require_mesh_folder_mount</code> runs <strong>before</strong> package install<br>
+  or config write. It requires <code>[ -d "$FOLDER" ] &amp;&amp; mountpoint -q
+  "$FOLDER"</code>. Missing <code>mountpoint</code>, a missing path, or a non-mount<br>
+  directory exits 1 with <code>is not a mountpoint</code> and never logs <code>done</code>.</li>
+<li>The helper still does not invent a dest and still does not mount<br>
+  production <code>/mnt/mesh-storage</code>. A real or bind mount must already<br>
+  exist. Idempotent re-run on an already-mounted folder is unchanged<br>
+  (identity, overlay-only XML, units, reconcile timer).</li>
+<li><code>mkdir -p "$FOLDER"</code> is gone so the helper cannot mint an empty dir<br>
+  and then claim it ready. <code>mkdir -p "$HOME_DIR"</code> remains (config home).</li>
+<li><code>--self-test</code> exercises a real non-mount temp dir (must fail), a<br>
+  missing path (must fail), and a PATH-mocked successful <code>mountpoint
+  -q</code> (must pass). Temp fixtures only; never <code>/mnt/mesh-storage</code>.</li>
+<li>Existing <code>install-helpers/test-syncthing-device-scope.sh</code> mocks<br>
+<code>mountpoint</code> for the prior device-scope cases and adds<br>
+<code>run_setup_non_mount_fails</code> so a non-mount <code>--folder</code> cannot reach<br>
+<code>dnf</code> / <code>syncthing generate</code> / <code>systemctl</code> / <code>done</code>.</li>
+</ul>
+<p>Farm cargo was not required (shell only).</p>
+<h2 id="self-test-result-local-this-host">Self-test result (local, this host)</h2>
+<pre><code class="language-text">$ install-helpers/setup-syncthing.sh --self-test
+setup-syncthing: self-test passed
+
+$ bash install-helpers/test-syncthing-device-scope.sh
+ok: non-mount directory fails closed and is not claimed ready
+ok: full setup prunes only stale unshared globals from an authoritative registry
+ok: failed and empty registry reads preserve folder shares and global devices
+ok: health ignores stale/unshared globals and accepts all connected folder peers
+ok: health alerts 1/2 when a real managed-folder peer is disconnected
+ok: health leaves etcd alone when any coordination endpoint is healthy
+ok: stale own-peer publication fails health and requests bounded observation recovery
+ok: timer reconciler adds missing global/folder membership without restart or deletion
+ok: offline timer reconciler performs no Syncthing mutation
+ok: amplified registry input is capped before it can amplify Syncthing CLI mutations
+PASS: Syncthing managed-folder device-scope self-test
+</code></pre>
+<p>A non-mount directory now fails closed. Fixtures do not close the live<br>
+leftover.</p>
+<h2 id="remaining-live-leftover">Remaining live leftover</h2>
+<p>Surface <code>172.20.146.79</code> still has <code>/mnt/mesh-storage</code> as a directory on<br>
+the root LV (<code>WL-FUNC-025-2026-08-25-surface-files-posix-r1.md</code>). This<br>
+source change does not remount that seat. Closing the file-plane part<br>
+needs an <strong>authorized dest</strong> that provides a real or bind mount at<br>
+<code>/mnt/mesh-storage</code> (not invented here), then a packaged helper re-run<br>
+on that mount. WL-FUNC-025/026/027 still also need operator Files use<br>
+(POSIX / view-prefs / pin) on a current-revision seat. Do not flip<br>
+<code>production_admitted</code>.</p>

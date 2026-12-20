@@ -1,0 +1,51 @@
+<h1 id="wl-arch-010-evidence-bounded-workload-action-ingress-2026-08-06">WL-ARCH-010 evidence — bounded Workload action ingress (2026-08-06)</h1>
+<p>Working-tree base revision: <code>e52322ec</code> (changes are intentionally uncommitted).</p>
+<h2 id="implemented-invariant">Implemented invariant</h2>
+<p>The sole <code>action/workload/operation</code> consumer no longer calls the unbounded<br>
+retained-history query during recovery. <code>mde-bus::Persist::list_since_limit</code><br>
+enforces the page size in SQLite before rows are decoded, and<br>
+<code>WorkloadComputeWorker</code> admits at most 64 messages per poll. The existing<br>
+exclusive ULID cursor still advances through every admitted row, including<br>
+malformed or non-target messages, so recovery makes deterministic progress<br>
+without skipping history or creating a process-local backlog proportional to<br>
+retention depth. No second worker, Bus topic, command launcher, or lifecycle<br>
+authority was introduced.</p>
+<h2 id="farm-verification">Farm verification</h2>
+<p>All build and test work ran through explicit farm hosts and isolated slots:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.50 MCNF_BUILD_SLOT=bus-list-limit-r1 \
+  bash install-helpers/xcp-build.sh \
+  cargo test -p mde-bus persist::tests::list_since_limit_bounds_rows_and_preserves_cursor_order
+result: 1 passed, 0 failed
+
+MCNF_BUILD_HOST=172.20.0.130 MCNF_BUILD_SLOT=workload-ingress-r1 \
+  bash install-helpers/xcp-build.sh \
+  cargo test -p mackesd --features async-services --lib \
+  workers::workload_compute::tests::action_recovery_reads_a_bounded_page_and_advances_the_cursor
+result: 1 passed, 0 failed
+
+MCNF_BUILD_HOST=172.20.0.50 MCNF_BUILD_SLOT=bus-persist-r2 \
+  bash install-helpers/xcp-build.sh cargo test -p mde-bus persist::tests::
+result: 38 passed, 0 failed
+
+MCNF_BUILD_HOST=172.20.0.130 MCNF_BUILD_SLOT=workload-module-r2 \
+  bash install-helpers/xcp-build.sh \
+  cargo test -p mackesd --features async-services --lib \
+  workers::workload_compute::
+result: 20 passed, 0 failed
+</code></pre>
+<p><code>rustfmt --check --edition 2021</code> passed for the touched <code>mde-bus</code> persistence<br>
+file on <code>.50</code>. The existing large <code>workload_compute.rs</code> module has unrelated<br>
+pre-existing rustfmt drift; its farm check reports those unrelated hunks as<br>
+well as the new test hunk. No whole-file formatter rewrite was applied because<br>
+that would overwrite unrelated in-progress work. <code>git diff --check</code> passes.</p>
+<p>The focused regressions are:</p>
+<ul>
+<li><code>list_since_limit_bounds_rows_and_preserves_cursor_order</code></li>
+<li><code>action_recovery_reads_a_bounded_page_and_advances_the_cursor</code></li>
+</ul>
+<h2 id="remaining-proof">Remaining proof</h2>
+<p>The bounded page removes the retained-history materialization risk but does not<br>
+prove live libvirt/Quadlet execution, restart/crash recovery against real<br>
+providers, Display1/KMS attachment, caller migration, or Dell/seat-15<br>
+acceptance. Those obligations remain <code>Remaining</code> under WL-ARCH-010 and the<br>
+drain goal. Dell runtime services were not mutated or rebooted.</p>

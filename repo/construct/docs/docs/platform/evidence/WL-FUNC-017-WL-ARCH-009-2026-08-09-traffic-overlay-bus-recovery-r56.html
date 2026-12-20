@@ -1,0 +1,60 @@
+<h1 id="wl-func-017-wl-arch-009-traffic-overlay-bus-recovery-r56">WL-FUNC-017 / WL-ARCH-009 — Traffic Overlay Bus recovery r56</h1>
+<p>Date: 2026-08-09</p>
+<h2 id="scope">Scope</h2>
+<ul>
+<li>Production source: <code>crates/mesh/mackesd/src/workers/traffic_overlay.rs</code></li>
+<li>Verification host: machine9 (<code>172.20.0.50</code>)</li>
+<li>Isolated farm slot: <code>traffic-overlay-bus-r56</code></li>
+<li>Clean base revision: <code>57e6cab37b16609c962f48cc8239675c6c2ac5e3</code></li>
+</ul>
+<h2 id="corrected-behavior">Corrected behavior</h2>
+<ul>
+<li>Construction retains only an explicit Bus-root override. Every authority transaction resolves the current configured/user Bus root and falls back to <code>mde_bus::SYSTEM_BUS_ROOT</code>, opens it, and refreshes a replaced index before reads or writes.</li>
+<li>Vehicle context is <code>Result&lt;Option&lt;TrafficContext&gt;&gt;</code>: no row or a semantically invalid/stale fix is absence, while Bus open/read, missing-body, and JSON decode failures defer the pass with no empty projection or <code>last_good</code> mutation.</li>
+<li>Publication is an explicit <code>io::Result</code>. Fresh <code>last_good</code>, no-context clearing, retry/backoff success, and rate-limit scheduling advance only after their required publication succeeds.</li>
+<li>A provider result remains pending in the live worker across Bus read/write failure. Each retry reopens the Bus and rechecks the complete current vehicle context before committing, so publication can correct forward without repeating provider I/O or losing a validator-backed fresh result.</li>
+<li>When an in-memory last-good result is unavailable, a degraded projection's persisted source is read as <code>Result&lt;Option&lt;_&gt;&gt;</code>; storage/body/decode failure defers instead of manufacturing a false empty projection.</li>
+<li>The existing <code>Retry-After</code> delay and paused-last-good behavior remain unchanged after a successful degraded publication.</li>
+</ul>
+<h2 id="focused-verification">Focused verification</h2>
+<p>The dirty tree was synced with:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.50 MCNF_BUILD_SLOT=traffic-overlay-bus-r56 install-helpers/xcp-build.sh sync
+</code></pre>
+<p>The isolated farm workspace was restored from the clean base archive and only the owned source was overlaid, excluding unrelated agents' dirty files.</p>
+<p>Farm rustfmt:</p>
+<pre><code class="language-text">rustfmt --edition 2021 crates/mesh/mackesd/src/workers/traffic_overlay.rs
+rustfmt --edition 2021 --check crates/mesh/mackesd/src/workers/traffic_overlay.rs
+</code></pre>
+<p>Result: PASS, with no check output.</p>
+<p>All test commands used <code>CARGO_TARGET_DIR=/home/mm/target-traffic-overlay-bus-r56</code>:</p>
+<pre><code class="language-text">cargo test -p mackesd workers::traffic_overlay::tests::late_and_replaced_bus_recovers_external_context_and_shutdown -- --exact --nocapture
+</code></pre>
+<p>Result: PASS — <code>1 passed; 0 failed; 4511 filtered out</code>. The same worker survived an unopenable root, published from a late external vehicle context, followed a replaced index and new external context, and stopped promptly on shutdown. The test also checks explicit/current/system root precedence.</p>
+<pre><code class="language-text">cargo test -p mackesd workers::traffic_overlay::tests::failed_context_and_persisted_source_reads_are_effect_free -- --exact --nocapture
+</code></pre>
+<p>Result: PASS — <code>1 passed; 0 failed; 4511 filtered out</code>. Injected read and decode failures produced no publication or private-state mutation, including the persisted degraded-source path.</p>
+<pre><code class="language-text">cargo test -p mackesd workers::traffic_overlay::tests::failed_write_retains_prepared_result_and_corrects_forward_without_refetch -- --exact --nocapture
+</code></pre>
+<p>Result: PASS — <code>1 passed; 0 failed; 4511 filtered out</code>. A hostile traffic topic caused publication failure; after repair the same prepared result published, with the provider call count remaining exactly one.</p>
+<pre><code class="language-text">cargo test -p mackesd workers::traffic_overlay::tests::rate_limit_retains_fetch_time_and_publishes_paused_last_good -- --exact --nocapture
+</code></pre>
+<p>Result: PASS — <code>1 passed; 0 failed; 4511 filtered out</code>, preserving the existing Retry-After and paused-last-good contract.</p>
+<p>Scoped checks:</p>
+<pre><code class="language-text">git diff --check -- crates/mesh/mackesd/src/workers/traffic_overlay.rs
+git diff --numstat -- crates/mesh/mackesd/src/workers/traffic_overlay.rs
+</code></pre>
+<p>Result: PASS; source delta <code>486 insertions, 85 deletions</code>. No broad or filler test suite was run.</p>
+<h2 id="hashes">Hashes</h2>
+<ul>
+<li>Traffic Overlay source SHA-256: <code>7a4f7f3507eae69a4f4ae0ad42791c6da720a404d1eb14265bb25510fdc89502</code></li>
+<li>Traffic Overlay working Git blob: <code>70bdb4f9e3cac59520e5806971c8730c54092339</code></li>
+<li>Farm source SHA-256: <code>7a4f7f3507eae69a4f4ae0ad42791c6da720a404d1eb14265bb25510fdc89502</code></li>
+</ul>
+<h2 id="residual-non-atomic-caveats">Residual non-atomic caveats</h2>
+<ul>
+<li>Provider completion, Bus context recheck, and Bus publication cannot be one atomic transaction. Context can change after the final recheck but before the write; the next observed context pass corrects the retained projection.</li>
+<li>The unpublished prepared response is process-memory state. A process crash discards it, but also discards the HTTP validator, so restart performs a full provider request rather than accepting an unrecoverable 304.</li>
+<li>A crash after a successful Bus write but before in-memory <code>last_good</code>/schedule mutation can append a semantically duplicate state row after restart. The latest retained state remains correct; there is no durable publication transaction marker.</li>
+<li>Persisted degraded-source read and degraded publication share one refreshed handle but are not an isolated compare-and-swap transaction against concurrent external writers.</li>
+</ul>
+<p>No blockers. No commit or push was performed, and <code>docs/platform/WORKLIST.md</code> was not edited.</p>

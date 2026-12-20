@@ -1,0 +1,148 @@
+<h1 id="automation-rules">Automation Rules</h1>
+<p>The Console automation rules service lets operators match local operational events<br>
+and run bounded actions. Rules are stored as runtime state, not release-owned<br>
+configuration, because they can contain site-specific webhook destinations and<br>
+secrets.</p>
+<h2 id="runtime-files">Runtime Files</h2>
+<p>By default, automation state is stored under the Console app cache:</p>
+<ul>
+<li><code>automation-rules.json</code> contains enabled rules and webhook settings.</li>
+<li><code>automation-executions.jsonl</code> contains redacted execution records.</li>
+</ul>
+<p>The paths can be overridden with:</p>
+<ul>
+<li><code>MATTS_AUTOMATION_RULES_FILE</code></li>
+<li><code>MATTS_AUTOMATION_EXECUTION_LOG_FILE</code></li>
+</ul>
+<h2 id="rule-shape">Rule Shape</h2>
+<p>Rules are managed from Console &gt; System Operations &gt; Automation Rules as JSON:</p>
+<pre><code class="language-json">{
+  &quot;rules&quot;: [
+    {
+      &quot;id&quot;: &quot;eval-failure-review&quot;,
+      &quot;name&quot;: &quot;Eval failure review&quot;,
+      &quot;enabled&quot;: true,
+      &quot;trigger&quot;: {
+        &quot;event&quot;: &quot;eval_failure&quot;,
+        &quot;source&quot;: &quot;eval&quot;,
+        &quot;min_severity&quot;: &quot;high&quot;,
+        &quot;field_equals&quot;: {
+          &quot;model&quot;: &quot;deepseek-3.2&quot;
+        }
+      },
+      &quot;actions&quot;: [
+        {
+          &quot;type&quot;: &quot;create_review&quot;,
+          &quot;severity&quot;: &quot;high&quot;,
+          &quot;reason&quot;: &quot;eval_failure&quot;
+        },
+        {
+          &quot;type&quot;: &quot;audit_event&quot;,
+          &quot;action&quot;: &quot;automation.eval_failure&quot;
+        },
+        {
+          &quot;type&quot;: &quot;webhook&quot;,
+          &quot;url&quot;: &quot;https://example.invalid/matts-webhook&quot;,
+          &quot;secret&quot;: &quot;replace-with-shared-secret&quot;,
+          &quot;max_retries&quot;: 2,
+          &quot;timeout_seconds&quot;: 5
+        }
+      ]
+    }
+  ]
+}
+</code></pre>
+<p>Supported trigger fields:</p>
+<ul>
+<li><code>event</code>: exact event name, or <code>*</code> for any event.</li>
+<li><code>source</code>: optional exact source match.</li>
+<li><code>min_severity</code>: <code>low</code>, <code>medium</code>, <code>high</code>, or <code>critical</code>.</li>
+<li><code>field_equals</code>: dotted event-field equality checks.</li>
+<li><code>schedule</code>: optional interval metadata for operator-triggered scheduled<br>
+  dispatch. Use <code>interval_seconds</code>, plus optional <code>event</code>, <code>source</code>, and<br>
+<code>severity</code>.</li>
+</ul>
+<p>Recommended event names:</p>
+<ul>
+<li><code>eval_failure</code></li>
+<li><code>budget_threshold</code></li>
+<li><code>dedicated_idle</code></li>
+<li><code>dedicated_unhealthy</code></li>
+<li><code>provider_outage</code></li>
+<li><code>model_access_change</code></li>
+<li><code>review_created</code></li>
+<li><code>release_check_failure</code></li>
+</ul>
+<h2 id="actions">Actions</h2>
+<p>Supported action types:</p>
+<ul>
+<li><code>create_review</code>: creates a human review item with redacted event evidence.</li>
+<li><code>audit_event</code>: writes a named audit event.</li>
+<li><code>session_snapshot</code>: writes a one-click AgentBoard session snapshot when the<br>
+  event includes a session identifier.</li>
+<li><code>dedicated_event</code>: writes a Dedicated lifecycle event.</li>
+<li><code>webhook</code>: sends a signed, redacted JSON payload to an HTTP(S) endpoint.</li>
+<li><code>run_eval</code>: dispatches an eval run with <code>dataset_id</code>, <code>models</code>, and optional<br>
+  payload fields.</li>
+</ul>
+<p>Scheduled evals use the same rule/action shape as event-driven evals:</p>
+<pre><code class="language-json">{
+  &quot;id&quot;: &quot;scheduled-smoke-eval&quot;,
+  &quot;enabled&quot;: true,
+  &quot;trigger&quot;: {
+    &quot;event&quot;: &quot;eval.scheduled&quot;,
+    &quot;source&quot;: &quot;schedule&quot;,
+    &quot;schedule&quot;: {
+      &quot;interval_seconds&quot;: 3600,
+      &quot;event&quot;: &quot;eval.scheduled&quot;,
+      &quot;source&quot;: &quot;schedule&quot;
+    }
+  },
+  &quot;actions&quot;: [
+    {
+      &quot;type&quot;: &quot;run_eval&quot;,
+      &quot;dataset_id&quot;: &quot;smoke&quot;,
+      &quot;models&quot;: [&quot;deepseek-3.2&quot;]
+    }
+  ]
+}
+</code></pre>
+<p>Use the Test Event button before Run Event. Test mode records the matching result<br>
+and planned actions without creating reviews, snapshots, Dedicated events, or<br>
+webhook calls.</p>
+<h2 id="webhook-security">Webhook Security</h2>
+<p>Webhook delivery sends JSON with:</p>
+<ul>
+<li><code>execution_id</code></li>
+<li>redacted <code>event</code></li>
+<li><code>rule_action</code> metadata with the webhook URL</li>
+</ul>
+<p>The request includes:</p>
+<ul>
+<li><code>x-matts-event</code></li>
+<li><code>x-matts-timestamp</code></li>
+<li><code>x-matts-signature</code></li>
+</ul>
+<p>The signature is <code>sha256=</code> plus an HMAC-SHA256 digest over:</p>
+<pre><code class="language-text">&lt;timestamp&gt;.&lt;json-body&gt;
+</code></pre>
+<p>Use the webhook action <code>secret</code> as the HMAC key. The Console redacts webhook<br>
+secrets when rules are displayed and preserves the stored secret if a redacted<br>
+placeholder is saved back unchanged. Rotate a secret by replacing the placeholder<br>
+with the new value.</p>
+<p>Webhook payloads redact fields whose keys include token, secret, password,<br>
+authorization, api_key, access_key, messages, prompt, screen, raw, or output.<br>
+Long strings are truncated in logs. Treat redaction as a guardrail, not a reason<br>
+to send unnecessary sensitive data.</p>
+<h2 id="permissions-and-audit">Permissions And Audit</h2>
+<p>Automation management is guarded by the <code>automation_admin</code> permission. Rule<br>
+saves, test runs, and real runs are written to audit logs. Execution records are<br>
+visible in the Console and redacted before storage.</p>
+<p>Keep rules small and explicit:</p>
+<ul>
+<li>Prefer narrow event names and source matches.</li>
+<li>Use <code>min_severity</code> for noisy signals.</li>
+<li>Keep webhook retries low.</li>
+<li>Use human review actions for irreversible or expensive operations.</li>
+<li>Use Test Event after every rule edit.</li>
+</ul>

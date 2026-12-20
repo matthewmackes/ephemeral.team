@@ -1,0 +1,179 @@
+<h1 id="fedora-44-seat-rollout-and-surface-onboarding-2026-08-03">Fedora 44 seat rollout and Surface onboarding — 2026-08-03</h1>
+<p>This is a bounded live-operations evidence record, not a second worklist. The<br>
+only active tracker remains <code>docs/platform/WORKLIST.md</code>.</p>
+<h2 id="build-artifact">Build artifact</h2>
+<ul>
+<li>Native Fedora 44 build host: temporary BigBoy VM <code>mcnf-build-f44</code><br>
+  (<code>172.20.0.131</code>), using the source state at <code>a7b26cec</code>. Repository HEAD<br>
+<code>169c866c</code> adds only the preceding rollout handoff, so the runtime source is<br>
+  unchanged between those revisions.</li>
+<li>RPM: <code>magic-mesh-12.1.6-1.x86_64.rpm</code>, 85,939,314 bytes (82.0 MiB).</li>
+<li>RPM SHA-256:<br>
+<code>edb32a228e823a16c12383792b1da63c65326cb1d3f61e3832e8adaf288c9f54</code>.</li>
+<li>Embedded binary SHA-256 values:</li>
+<li><code>/usr/bin/mackesd</code>:<br>
+<code>2c95882dbae5d8646f23f6707830badf730170acf6a33c15dd20d23e17f337f0</code></li>
+<li><code>/usr/bin/mde-shell-egui</code>:<br>
+<code>fa8d65065b82ccbd19ca3af48e73c97d0defb89b0abd0e111ada5c4b7ce03350</code></li>
+<li>The F44 build, 90 MiB payload-size gate, real-RPM payload manifest gate,<br>
+  header/payload digest checks, and per-seat transaction tests passed. The RPM<br>
+  is unsigned and was installed as a review build; this is not signed-channel<br>
+  promotion evidence.</li>
+</ul>
+<p>After the artifact was copied and verified, <code>mcnf-build-f44</code> was halted and the<br>
+canonical BigBoy farm VM <code>mcnf-build-52</code> (<code>172.20.0.130</code>) was started again.</p>
+<h2 id="existing-seat-replacement">Existing-seat replacement</h2>
+<p>The same-version RPM was force-replaced only after its SHA-256 and transaction<br>
+test matched on every target. <code>mackesd</code> and <code>mde-shell-egui</code> were then restarted<br>
+without rebooting the seats. All four targets reported the embedded binary<br>
+hashes above, both services <code>active/running</code>, <code>NRestarts=0</code>, and active Nebula<br>
+plus mesh-health timers:</p>
+<table>
+<thead>
+<tr>
+<th>Seat</th>
+<th style="text-align: right;">LAN address</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>T480</td>
+<td style="text-align: right;"><code>172.20.146.138</code></td>
+<td>Replaced; Fedora <code>libklvanc</code> dependency added; full QEMU/KVM runtime completed after enrollment correction</td>
+</tr>
+<tr>
+<td>Eagle</td>
+<td style="text-align: right;"><code>172.20.146.145</code></td>
+<td>Replaced; Fedora <code>libklvanc</code> dependency and full QEMU/KVM runtime added</td>
+</tr>
+<tr>
+<td>Basement seat 15</td>
+<td style="text-align: right;"><code>172.20.0.15</code></td>
+<td>Replaced; low free-space condition remains</td>
+</tr>
+<tr>
+<td>Dell</td>
+<td style="text-align: right;"><code>172.20.146.225</code></td>
+<td>Replaced; existing Browser VM domain was not destroyed</td>
+</tr>
+</tbody>
+</table>
+<p>The package post-install emitted user-bus transient-unit warnings on some<br>
+non-root SSH sessions. Explicit system-service restarts and post-restart state<br>
+checks were green, so those warnings did not represent failed seat services.</p>
+<h2 id="t480-current-mesh-correction-and-fleet-convergence">T480 current-mesh correction and fleet convergence</h2>
+<p>The rollout audit found that T480's old <code>10.42.0.7</code> identity was isolated behind<br>
+a different, obsolete mesh CA; it was not colliding on the current data plane<br>
+with Surface. The old T480 Nebula, role, site, and <code>mackesd</code> state was preserved<br>
+in the root-only<br>
+<code>/var/lib/mde/onboarding-backup-20260803-t480-old-mesh</code> directory. The supported<br>
+leave path then removed that obsolete identity. A stale root-local relay trust<br>
+pin correctly refused the first cross-mesh enrollment attempt; it was archived<br>
+inside the same root-only backup instead of overwritten in place.</p>
+<p>T480 was then enrolled with a fresh fingerprint-pinned, single-use token as<br>
+<code>peer:T480</code>, role <code>workstation</code>, overlay <code>10.42.0.8</code>. Its current CA SHA-256<br>
+matches Surface and the lighthouses at<br>
+<code>0b359a2378a0407ec824631a153aaaec62485e20f4220061bd3ea383e829bc6c</code>.<br>
+Client-only etcd endpoints, the Syncthing file plane, role services, and the<br>
+full <code>qemu-kvm-10.2.2-1.fc44</code> plus <code>libvirt-daemon-kvm-12.0.0-3.fc44</code> runtime<br>
+were completed without reboot. Eagle received the same missing QEMU/KVM<br>
+runtime. Seat 15 already has those packages but still exposes no <code>/dev/kvm</code>, so<br>
+it remains a VDI client/non-KVM target rather than a local VM host.</p>
+<p>The converged control-plane view now reports eight healthy nodes, five<br>
+Workstations, three lighthouses, zero degraded or unreachable nodes, and<br>
+<code>ha_ok=true</code>. T480 and Surface retain unique overlays (<code>10.42.0.8</code> and<br>
+<code>10.42.0.7</code>, respectively).</p>
+<h2 id="basement-seat-15-file-plane-correction">Basement seat 15 file-plane correction</h2>
+<p>A same-day fleet preflight found that seat 15's Syncthing configuration still<br>
+bound its GUI and transfer listener to retired overlay <code>10.42.0.1</code>, causing a<br>
+restart loop. The pre-correction configuration was preserved root-only at<br>
+<code>/var/lib/mde/syncthing-backup-20260803-seat15/config.xml.before-listen-fix</code>.<br>
+The installed supported setup helper was then rerun for seat 15's actual<br>
+overlay, <code>10.42.0.5</code>, with the existing four-peer mesh roster. Follow-up proof<br>
+showed <code>syncthing.service</code> active/running with <code>NRestarts=0</code> and listeners only<br>
+on <code>10.42.0.5:8384</code> and <code>10.42.0.5:22000</code>. No identity or peer credentials were<br>
+copied between seats.</p>
+<p>Seat 15 still has only about 2 GiB free and does not expose <code>/dev/kvm</code>; those<br>
+are separate placement constraints. It remains a valid Workstation/VDI client<br>
+and observation seat, not a local VM placement target.</p>
+<p>The operator then rebooted seat 15 as a live recovery drill. It returned at<br>
+08:49 EDT with the same <code>peer:Basement-Test-Workstation</code> identity and<br>
+<code>10.42.0.5</code> address. The shell, daemon, mesh-health timer, and libvirt socket<br>
+returned active. Two early Nebula starts and one Syncthing start occurred while<br>
+the hardware clock still read June; after time synchronized, the processes were<br>
+stable.</p>
+<p>That reboot exposed a second stale artifact: <code>/etc/nebula/lighthouse-config.yaml</code><br>
+overrode the Workstation's correct <code>am_lighthouse: false</code> setting because Nebula<br>
+merges every YAML file in its config directory. The stale file was moved to the<br>
+root-only<br>
+<code>/var/lib/mde/nebula-recovery-backup-20260803-seat15/lighthouse-config.yaml.before-workstation-fix</code>,<br>
+then Nebula was restarted with the seat identity unchanged. Seat 15 subsequently<br>
+reached all three lighthouses and all four other Workstations.</p>
+<p>Syncthing's managed folder already contained exactly self plus those four<br>
+Workstation peers, but its global roster retained three unshared lighthouse<br>
+devices and made the watchdog report a false <code>4/7</code>. The current configuration<br>
+was backed up to<br>
+<code>/var/lib/mde/syncthing-backup-20260803-seat15/config.xml.before-stale-device-prune</code>,<br>
+and only those three named, folder-unreferenced devices were removed through the<br>
+Syncthing config API. Final proof reported four configured peers, four connected<br>
+peers, healthy coordination endpoints, and a successful <code>mesh-health.service</code><br>
+run. All four other Workstations independently reported four of four file-plane<br>
+peers connected. The three lighthouses then agreed on eight online nodes, three<br>
+lighthouses, no unreachable nodes, and <code>ha_ok=true</code>; seat 15 remains the sole<br>
+degraded row because of its known disk-headroom alarm, so the final count is<br>
+seven healthy plus one degraded rather than an eight-healthy acceptance claim.<br>
+Both backups are local, root-only, and recoverable.</p>
+<h3 id="current-vm-capable-bench-correction-2026-08-05">Current VM-capable bench correction (2026-08-05)</h3>
+<p>The earlier no-<code>/dev/kvm</code> observation above is superseded by a fresh read-only<br>
+probe after the operator enabled VM support. Seat 15 now exposes <code>/dev/kvm</code>,<br>
+<code>qemu-kvm-10.2.2-1.fc44</code>, and <code>libvirt-daemon-kvm-12.0.0-3.fc44</code>; its<br>
+<code>virsh</code> daemon is reachable, root has about 17 GiB free, and no guest is yet<br>
+defined. It remains fixed-wired on <code>eno1</code> and retains the existing mesh<br>
+identity; no address, route, bridge, or firewall change was made. The seat is<br>
+now eligible for local Browser VM and Android VM test placement, subject to<br>
+the image-size and nested-guest gates.</p>
+<h2 id="microsoft-surface-seat">Microsoft Surface seat</h2>
+<p>The Microsoft Surface Pro 6 is a distinct seat at <code>172.20.146.79</code>; it is not<br>
+seat 15. The live onboarding result is:</p>
+<ul>
+<li>Fedora 44 Server, kernel <code>6.19.10-300.fc44.x86_64</code>, SELinux enforcing.</li>
+<li><code>magic-mesh-12.1.6-1.x86_64</code> installed from the same verified F44 RPM.</li>
+<li>Full Fedora QEMU/KVM and libvirt host runtime installed, including<br>
+<code>qemu-kvm-10.2.2-1.fc44</code> and <code>libvirt-daemon-kvm-12.0.0-3.fc44</code>;<br>
+<code>virtqemud.socket</code> is active and boot-enabled.</li>
+<li>Fingerprint-pinned, single-use network enrollment completed as<br>
+<code>peer:SURFACE</code>, role <code>workstation</code>, overlay <code>10.42.0.7</code>.</li>
+<li>The Workstation role provision applied all nine unit decisions with zero<br>
+  failures. Client-only etcd endpoints target all three lighthouses, and the<br>
+  overlay-only Syncthing file plane is active with zero restarts.</li>
+<li>All three public lighthouses list <code>SURFACE</code> as a healthy Workstation. After<br>
+  the T480 correction, the converged health view reports eight healthy nodes,<br>
+  three lighthouses, zero degraded/unreachable nodes, and <code>ha_ok=true</code>.</li>
+<li>The direct-DRM shell is <code>active/running</code>, <code>NRestarts=0</code>, on tty1. The live<br>
+  process holds <code>/dev/dri/card1</code>, seven input event devices, and <code>/dev/tty1</code>;<br>
+  the built-in <code>card1-eDP-1</code> connector is connected. Boot milestones reached<br>
+  seat, surfaces, mesh snapshot, and desktop handoff.</li>
+<li>The shell logged three non-fatal SVG marker warnings. The only failed system<br>
+  unit observed was <code>fwupd-refresh.service</code> (metadata refresh), which does not<br>
+  block the shell or mesh.</li>
+</ul>
+<p>The enabled Fedora repositories do not currently provide <code>iptsd</code> or<br>
+<code>surface-control</code>; no external kernel repository, MOK operation, or reboot was<br>
+introduced in this rollout. Touch/pen support therefore remains unclaimed.<br>
+Likewise, the optional cloud-arming credential is not provisioned, so<br>
+privileged Bus mutations correctly remain disabled. The current health payload<br>
+also reports worker telemetry as <code>0/0</code> on the whole fleet; readiness and HA are<br>
+green, but that instrumentation needs separate reconciliation.</p>
+<h2 id="browser-vm-capacity-boundary">Browser VM capacity boundary</h2>
+<p>Surface has <code>/dev/kvm</code>, eight CPUs, about 7.66 GiB total RAM, and roughly 32 GiB<br>
+free on the root filesystem after onboarding. The current Browser VM baseline<br>
+requires 8 GiB guest RAM and a 64 GiB disk, so this machine cannot honestly host<br>
+that baseline locally. Surface is ready as a Workstation and VDI client, and it<br>
+has the host runtime for smaller profiles, but the named <code>browser-vm</code> must be<br>
+placed on a roomier mesh node or receive a separately designed lower-resource<br>
+profile. No local Browser VM readiness is claimed here.</p>
+<p>The separately built Chromium qcow2 candidate and Dell's historical SPICE<br>
+domain remain governed by <code>docs/ops/browser-vm-cutover-2026-08-02.md</code>; this<br>
+rollout did not convert that live domain into the required<br>
+Sunshine/Moonlight-default production path.</p>

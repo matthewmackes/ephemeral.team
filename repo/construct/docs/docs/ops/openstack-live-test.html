@@ -1,0 +1,91 @@
+<h1 id="openstack-createverifydelete-live-test-wl-test-001">OpenStack create→verify→delete live test (WL-TEST-001)</h1>
+<blockquote>
+<p><strong>HISTORICAL / SUPERSEDED (2026-07-30):</strong> Do not run this retired OpenStack<br>
+live test. It is retained as evidence of the former backend contract. Current<br>
+VM lifecycle verification uses typed Workloads contracts and the local<br>
+libvirt/QEMU-KVM path; see <code>docs/design/platform-interfaces.md</code> and the active<br>
+<code>WL-CRIT-006</code> evidence plan.</p>
+</blockquote>
+<p>The offline OpenStack contract tests<br>
+(<code>crates/mesh/mackesd/src/workers/openstack/client/contract.rs</code>) pin the client's<br>
+request shapes and response parsers against canonical fixtures — they never touch<br>
+a cloud. This runbook covers the one test that <em>does</em>: a live-gated<br>
+<strong>create → verify → delete</strong> round-trip that proves the resource-<em>mutating</em> client<br>
+path (auth → <code>POST /stacks</code> → poll → <code>DELETE</code>) against a real OpenStack endpoint.</p>
+<ul>
+<li><strong>Test:</strong> <code>openstack::client::contract::live_openstack_create_verify_delete</code></li>
+<li><strong>Lane:</strong> <code>install-helpers/openstack-live-test.sh</code></li>
+<li><strong>Read-only companion:</strong> <code>live_openstack_catalog_and_resources</code> (authenticate,<br>
+  catalog, per-service health, list Nova servers — see the same module).</li>
+</ul>
+<h2 id="status-gated-stays-ignore">Status: GATED (stays <code>#[ignore]</code>)</h2>
+<p>Live execution needs a <strong>farm OpenStack endpoint</strong> plus a <strong>throwaway-project<br>
+quota</strong> that does not yet exist. Until that endpoint lands, the test carries<br>
+<code>#[ignore]</code> so it never runs in the normal suite, and the lane script <strong>refuses to<br>
+run</strong> until the endpoint env is set. Both are wired now so the day the endpoint<br>
+exists it is a one-command run — no code change.</p>
+<h2 id="what-it-creates-and-deletes">What it creates and deletes</h2>
+<p>A single Heat stack named <code>mde-livetest-&lt;nanos&gt;</code> whose only resource is one<br>
+<code>OS::Heat::RandomString</code>. That resource is generated <strong>entirely inside Heat</strong> — it<br>
+allocates no Nova server, no Neutron port, no Cinder volume — so the round-trip<br>
+exercises the create/poll/delete path without standing up (or risking a leak of)<br>
+real cloud infrastructure. Even in the worst case, a leaked RandomString stack<br>
+costs nothing.</p>
+<p>The test:</p>
+<ol>
+<li>authenticates via the target <code>clouds.yaml</code>;</li>
+<li><code>heat_create</code>s the stack and <strong>arms cleanup immediately</strong> (before any<br>
+   assertion);</li>
+<li>polls <code>heat_show</code> until <code>CREATE_COMPLETE</code> (failing fast on <code>CREATE_FAILED</code> or a<br>
+   ~180s timeout) — this is the "it exists / reached a ready state" assertion;</li>
+<li><code>heat_delete</code>s the stack and best-effort confirms it is gone.</li>
+</ol>
+<h2 id="the-cleanup-guarantee-load-bearing">The cleanup guarantee (load-bearing)</h2>
+<p>A leaked live cloud resource is the failure mode this test refuses to allow, so<br>
+cleanup is guaranteed <strong>even when a mid-test assertion panics</strong>:</p>
+<ul>
+<li>A <code>StackTeardown</code> Drop-guard is armed the instant the stack is created.</li>
+<li><code>cargo test</code> unwinds on an assertion failure (panic = unwind, not abort), so the<br>
+  guard's <code>Drop</code> runs on that unwind path and still issues the <code>DELETE</code>.</li>
+<li>The happy path calls an explicit <code>teardown()</code> that issues the <code>DELETE</code>, asserts<br>
+  it, and <strong>disarms</strong> the guard — so cleanup runs <em>exactly once</em> on every exit<br>
+  path (success or panic).</li>
+<li>If the panic-path delete itself fails, the guard logs<br>
+<code>[cleanup-on-panic] FAILED … MANUAL CLEANUP REQUIRED</code> with the stack name+id.</li>
+</ul>
+<h2 id="pointing-it-at-an-endpoint">Pointing it at an endpoint</h2>
+<p>Two environment variables are required — the lane refuses to run without both:</p>
+<table>
+<thead>
+<tr>
+<th>Variable</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>MDE_OPENSTACK_LIVE_TARGET</code></td>
+<td>Path to the <code>clouds.yaml</code> to authenticate with. Exported to the test as the openstacksdk-standard <code>OS_CLIENT_CONFIG_FILE</code>. <strong>Point it at a throwaway project.</strong></td>
+</tr>
+<tr>
+<td><code>MDE_OPENSTACK_LIVE_MUTATE</code></td>
+<td>Must be exactly <code>1</code>. The explicit opt-in that this run may create+delete real resources. Without it the test SKIPs even when the target is set — so a stray <code>--ignored</code> run can never mutate a cloud.</td>
+</tr>
+</tbody>
+</table>
+<p>Optional: <code>OS_CLOUD</code> selects the context when the <code>clouds.yaml</code> holds more than<br>
+one; <code>MCNF_BUILD_HOST</code> picks the farm build node for <code>xcp-build.sh</code>.</p>
+<h3 id="run-it-farm-lane">Run it (farm lane)</h3>
+<pre><code class="language-sh">MDE_OPENSTACK_LIVE_TARGET=/etc/openstack/clouds.yaml \
+MDE_OPENSTACK_LIVE_MUTATE=1 \
+  install-helpers/openstack-live-test.sh
+</code></pre>
+<h3 id="run-it-directly">Run it directly</h3>
+<pre><code class="language-sh">MDE_OPENSTACK_LIVE_TARGET=/etc/openstack/clouds.yaml MDE_OPENSTACK_LIVE_MUTATE=1 \
+  ./install-helpers/xcp-build.sh cargo test -p mackesd --lib \
+  openstack::client::contract::live_openstack_create_verify_delete -- \
+  --ignored --nocapture --test-threads=1
+</code></pre>
+<p>The build is farm-only (local <code>cargo</code> is a disabled shim). <code>--ignored</code> promotes<br>
+the test; <code>--test-threads=1</code> keeps the live round-trip serial and its<br>
+<code>--nocapture</code> log readable.</p>

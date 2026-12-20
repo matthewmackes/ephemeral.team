@@ -1,0 +1,57 @@
+<h1 id="wl-arch-009-compute-bus-recovery-r12-2026-08-09">WL-ARCH-009 compute Bus recovery r12 — 2026-08-09</h1>
+<p><code>ComputeExposeWorker</code> no longer returns successfully when <code>Persist::open</code><br>
+temporarily fails. An absent configured/user root selects the documented<br>
+shared <code>/run/mde-bus</code> system spool; unavailable storage retries on a fixed,<br>
+shutdown-aware cadence clamped to 10–400 ms, then continues through the<br>
+existing startup firewalld seed before normal action polling.</p>
+<p>The absence of <code>firewall-cmd</code> remains a static unavailable-provider condition.<br>
+That branch performs no Bus resolution or open probes and waits only for<br>
+shutdown instead of returning and inviting supervisor restart churn. A small<br>
+file-local runtime seam makes provider presence, root resolution, and Bus open<br>
+outcomes deterministic in tests; production still uses the existing PATH<br>
+probe, configured/default Bus resolver with the canonical system fallback, and<br>
+<code>Persist::open</code>.</p>
+<p>The recovery loop is entirely before WAN-zone detection, the firewalld startup<br>
+seed, durable action-journal handling, and polling. Their established ordering<br>
+is therefore preserved.</p>
+<h2 id="focused-farm-verification">Focused farm verification</h2>
+<p>Machine 194 (<code>172.20.0.170</code>), slot <code>compute-bus-recovery-r12</code>:</p>
+<pre><code class="language-text">cargo test -p mackesd --features async-services --lib \
+  workers::compute_expose::tests::missing_firewall_provider_quiesces_until_prompt_shutdown \
+  -- --exact --nocapture
+</code></pre>
+<p>Result: <strong>1 passed, 0 failed, 4,412 filtered out</strong>. The test proves the static<br>
+provider branch stays alive, performs zero Bus probes, materializes no root,<br>
+and responds promptly to shutdown.</p>
+<pre><code class="language-text">cargo test -p mackesd --features async-services --lib \
+  workers::compute_expose::tests::unresolved_bus_root_retries_without_early_exit_and_stops_promptly \
+  -- --exact --nocapture
+</code></pre>
+<p>Result: <strong>1 passed, 0 failed, 4,412 filtered out</strong>. The test proves repeated<br>
+resolution attempts without early worker exit or open attempts, followed by<br>
+prompt shutdown while waiting between retries.</p>
+<pre><code class="language-text">cargo test -p mackesd --features async-services --lib \
+  workers::compute_expose::tests::transient_bus_resolution_and_open_failure_recovers_forward_without_restart \
+  -- --exact --nocapture
+</code></pre>
+<p>Result: <strong>1 passed, 0 failed, 4,412 filtered out</strong>. A single worker survives one<br>
+unresolved-root result and one injected open failure, then consumes a signed<br>
+Mesh expose action, performs exactly one rich-rule add plus one reload, and<br>
+publishes the exact ULID-correlated action result.</p>
+<pre><code class="language-text">cargo test -p mackesd --features async-services --lib \
+  workers::compute_expose::tests::default_bus_root_uses_the_shared_mde_bus_resolver \
+  -- --exact --nocapture
+</code></pre>
+<p>Result: <strong>1 passed, 0 failed, 4,413 filtered out</strong>. Explicit roots are<br>
+preserved and the absent-user-root branch selects the canonical system spool.</p>
+<p>Exact remote formatting check also passed:</p>
+<pre><code class="language-text">rustfmt --edition 2021 --check \
+  crates/mesh/mackesd/src/workers/compute_expose.rs
+</code></pre>
+<p>Base commit: <code>f14d3a0c08c8a05b17c04dc00d639f9e84d0b4e6</code>.</p>
+<p>Source SHA-256:<br>
+<code>396a35376843e907f0fc9cfb518a6aef7851477d8706d03a3624fce77cccde24</code>.</p>
+<h2 id="scope">Scope</h2>
+<p>No broad crate tests, package build, installed-seat firewalld proof, or live Bus<br>
+mount-race proof was run. This checkpoint is limited to the worker's startup<br>
+availability and corrected-forward transition boundaries.</p>

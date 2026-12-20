@@ -1,0 +1,202 @@
+<h1 id="push-1-drum-machine-parity-plan">Push 1 Drum Machine Parity Plan</h1>
+<p>Date: 2026-03-31<br>
+Related task: T605</p>
+<h2 id="scope">Scope</h2>
+<p>This plan targets Ableton Push 1 style Drum Rack parity for MAP2's drum-machine workflow only.<br>
+Included scope:</p>
+<ul>
+<li>Push-driven drum-machine control</li>
+<li>Labs full-screen drum workflow integration</li>
+<li>Snapshot Editor compact drum-machine card integration</li>
+<li>Multi-instance drum-machine support inside snapshot signal chains</li>
+<li>Cluster-wide discovery and banking across eligible drum-machine instances</li>
+</ul>
+<p>Explicitly out of scope for this plan:</p>
+<ul>
+<li>Session View parity</li>
+<li>Melodic/scales workflows</li>
+<li>Generic Push parity outside the drum-machine surface</li>
+<li>Automatic device binding without operator assignment</li>
+</ul>
+<h2 id="current-map2-baseline">Current MAP2 Baseline</h2>
+<p>Relevant existing seams already present in the repo:</p>
+<ul>
+<li>Push surface subsystem with manager, profiles, parser, renderer, pages, simulator, diagnostics, and direct/REST bridge support in <code>app/services/push_surface/</code>.</li>
+<li>Persistence-backed drum state and transport service in <a href="/home/mm/map2-audio/app/services/drum_machine_service.py">app/services/drum_machine_service.py</a>.</li>
+<li>Drum sequencer backend in <code>app/services/drum_sequencer_service.py</code> and JUCE engine code under <code>juce-engine/Source/DrumMachine/</code>.</li>
+<li>Compact Snapshot Editor / JUCE Grid drum plugin card in <a href="/home/mm/map2-audio/web/src/app/components/PluginCards/Custom/JUCE/DrumMachineCard.tsx">web/src/app/components/PluginCards/Custom/JUCE/DrumMachineCard.tsx</a>.</li>
+<li>Dedicated full-screen drum workflow in <code>web/src/app/pages/DrumsPage.tsx</code>.</li>
+<li>Push surface route/UI already published through <code>app/routes/push_surface.py</code> and <code>web/src/app/pages/PushSurfacePage.tsx</code>.</li>
+</ul>
+<h2 id="gap-summary">Gap Summary</h2>
+<p>The platform already has the two big halves of the problem:</p>
+<ol>
+<li>A generic Push surface subsystem.</li>
+<li>A drum-machine runtime and UI surface.</li>
+</ol>
+<p>The main missing layer is an instance-safe orchestration path between them. Today the Push subsystem is mostly page-driven and device-global, while the drum stack is mostly service-global. True Push 1 drum parity requires the controller to target a specific drum-machine instance, preserve that binding safely across cluster nodes, and expose pad/step/edit operations through a single low-latency command model.</p>
+<h2 id="target-architecture">Target Architecture</h2>
+<h3 id="1-runtime-ownership-model">1. Runtime Ownership Model</h3>
+<p>Introduce a new <code>Push Drum Machine Session</code> runtime object keyed by:</p>
+<ul>
+<li><code>device_fingerprint</code></li>
+<li><code>assignment_role</code></li>
+<li><code>selected_instance_id</code></li>
+<li><code>selected_node_id</code></li>
+<li><code>bank_index</code></li>
+<li><code>pending_confirmation</code></li>
+</ul>
+<p>This runtime should live alongside the existing Push surface manager, not inside the drum service singleton. The Push manager remains device-facing. The drum session runtime becomes the controller-to-instance orchestration layer.</p>
+<h3 id="2-instance-model">2. Instance Model</h3>
+<p>Represent each controllable drum-machine target as a cluster-visible descriptor:</p>
+<ul>
+<li><code>instance_id</code></li>
+<li><code>node_id</code></li>
+<li><code>snapshot_id</code></li>
+<li><code>chain_id</code></li>
+<li><code>plugin_instance_id</code></li>
+<li><code>display_name</code></li>
+<li><code>live_state</code></li>
+<li><code>audible_state</code></li>
+<li><code>capability_flags</code></li>
+<li><code>last_seen_at</code></li>
+</ul>
+<p>This descriptor must be emitted by the backend that already knows snapshot/chain/plugin topology. Do not infer it in the frontend.</p>
+<h3 id="3-assignment-and-safety-flow">3. Assignment and Safety Flow</h3>
+<p>On first detection of a Push-like device, the operator chooses one of:</p>
+<ul>
+<li><code>Push Drum Machine</code></li>
+<li><code>Generic Push Surface</code></li>
+<li><code>Midi Hub generic controller</code></li>
+<li><code>Ignore this device</code></li>
+</ul>
+<p>Persist that assignment cluster-wide by a fingerprint derived from MIDI descriptors. If a second device collides on the same fingerprint, leave it disabled and surface a clear operator warning instead of guessing.</p>
+<h3 id="4-command-plane">4. Command Plane</h3>
+<p>Add a typed backend command surface specifically for Push drum workflows:</p>
+<ul>
+<li><code>select_instance</code></li>
+<li><code>confirm_instance_switch</code></li>
+<li><code>trigger_pad</code></li>
+<li><code>stop_pad</code></li>
+<li><code>set_pad_velocity_mode</code></li>
+<li><code>set_64_pad_bank</code></li>
+<li><code>set_repeat</code></li>
+<li><code>set_fixed_length</code></li>
+<li><code>set_quantize</code></li>
+<li><code>set_loop_selector</code></li>
+<li><code>set_step</code></li>
+<li><code>clear_step</code></li>
+<li><code>set_step_automation</code></li>
+<li><code>browse_pad_source</code></li>
+<li><code>load_pad_source</code></li>
+<li><code>request_surface_state</code></li>
+</ul>
+<p>This should be a first-class API contract, not a collection of ad hoc service calls. The Push manager publishes intent through this command plane; drum runtimes publish normalized state back.</p>
+<h3 id="5-state-projection">5. State Projection</h3>
+<p>Expose a normalized Push-consumable state snapshot for the selected instance:</p>
+<ul>
+<li>transport state</li>
+<li>tempo</li>
+<li>pad names/colors/mute/solo/armed/loading state</li>
+<li>current 16-pad window / 64-pad bank</li>
+<li>step-grid state</li>
+<li>repeat/fixed-length/quantize status</li>
+<li>loop selector extents</li>
+<li>automation lane summary</li>
+<li>browser state</li>
+<li>confirmation state</li>
+</ul>
+<p>This projection should come from a dedicated adapter so the Push layer does not need to understand raw drum-service internals.</p>
+<h2 id="backend-work-breakdown">Backend Work Breakdown</h2>
+<h3 id="reuse-as-is">Reuse As-Is</h3>
+<ul>
+<li>MIDI port discovery and profile selection in the Push surface subsystem.</li>
+<li>Push parser/renderer diagnostics and simulation tooling.</li>
+<li>Existing drum transport/state persistence model.</li>
+<li>Existing Labs drum page and compact card entry points.</li>
+</ul>
+<h3 id="extend-existing-code">Extend Existing Code</h3>
+<ul>
+<li><code>app/services/push_surface/manager.py</code></li>
+<li>add assignment-aware mode switching and drum-session attachment</li>
+<li><code>app/services/push_surface/map2_bridge.py</code></li>
+<li>add drum-instance discovery, selection, confirmation, and state projection endpoints</li>
+<li><code>app/services/drum_machine_service.py</code></li>
+<li>split service-global state from per-instance runtime state</li>
+<li><code>app/routes/push_surface.py</code></li>
+<li>expose operator assignment, instance banking, and confirmation APIs</li>
+<li><code>web/src/app/pages/PushSurfacePage.tsx</code></li>
+<li>add assignment visibility and drum-mode diagnostics</li>
+</ul>
+<h3 id="net-new-backend-modules">Net-New Backend Modules</h3>
+<ul>
+<li><code>app/services/push_surface/drum_runtime.py</code></li>
+<li>device-to-instance orchestration runtime</li>
+<li><code>app/services/push_surface/drum_projection.py</code></li>
+<li>normalized Push-facing state payload builder</li>
+<li><code>app/services/push_surface/device_assignment_service.py</code></li>
+<li>cluster-wide fingerprint assignment persistence and collision policy</li>
+<li><code>app/services/drum_instance_registry.py</code></li>
+<li>authoritative list of cluster-visible drum instances</li>
+<li><code>app/services/drum_machine_instances.py</code></li>
+<li>per-instance service facade instead of singleton-global behavior</li>
+</ul>
+<h2 id="ui-integration-model">UI Integration Model</h2>
+<h3 id="labs-full-editor">Labs / Full Editor</h3>
+<p>The full drum editor remains the place for deep editing. Push interactions should open or focus the existing drum workflow rather than creating a second full editor.</p>
+<h3 id="snapshot-editor-card">Snapshot Editor Card</h3>
+<p>The compact card remains intentionally compact:</p>
+<ul>
+<li>transport</li>
+<li>current kit / pattern summary</li>
+<li>live status</li>
+<li><code>Open Full Editor</code></li>
+</ul>
+<p>Do not move grid editing onto the card. Push parity belongs in hardware + full editor, not the compact embed.</p>
+<h2 id="feature-mapping">Feature Mapping</h2>
+<h3 id="phase-1-core-attachment-and-live-control">Phase 1: Core Attachment and Live Control</h3>
+<ul>
+<li>cluster-visible drum instance registry</li>
+<li>Push assignment persistence by fingerprint</li>
+<li>explicit instance banking and selection</li>
+<li>guarded auto-live behavior on selection</li>
+<li>Push-side confirmation flow for risky switches</li>
+<li>pad triggering and transport control</li>
+</ul>
+<h3 id="phase-2-drum-rack-performance-parity">Phase 2: Drum Rack Performance Parity</h3>
+<ul>
+<li>pad browse/load from MAP2 drum library</li>
+<li>16 velocities mode</li>
+<li>64-pad navigation</li>
+<li>repeat</li>
+<li>quantize</li>
+<li>fixed length</li>
+<li>loop selector</li>
+</ul>
+<h3 id="phase-3-sequencing-and-automation-depth">Phase 3: Sequencing and Automation Depth</h3>
+<ul>
+<li>step-grid editing</li>
+<li>per-step automation entry/edit</li>
+<li>richer display text/status if Push 1 display transport is confirmed safe</li>
+<li>deeper browser metadata and workflow shortcuts</li>
+</ul>
+<h2 id="risks">Risks</h2>
+<ul>
+<li>The current drum service shape is still largely singleton-oriented; multi-instance support is the biggest structural change.</li>
+<li>Push 1 display transport remains an implementation risk because the repository explicitly treats parts of that protocol as unverified.</li>
+<li>Cluster-wide instance banking adds safety complexity whenever selection can replace an already-audible remote target.</li>
+<li>Confirmation UX must be satisfiable entirely from hardware, which means the Push command/state model must include explicit pending-action semantics.</li>
+</ul>
+<h2 id="recommended-next-tasks">Recommended Next Tasks</h2>
+<ol>
+<li>Land the per-instance backend spine: registry, instance descriptors, and drum runtime facade.</li>
+<li>Add cluster-wide Push device assignment persistence with fingerprint collision handling.</li>
+<li>Add the typed Push drum command/state contract, then wire pad transport and instance banking before deeper parity features.</li>
+</ol>
+<h2 id="validation-strategy">Validation Strategy</h2>
+<ul>
+<li>Backend unit tests for fingerprint assignment, instance registry ordering, and collision policy.</li>
+<li>Push simulator scenarios for instance selection, guarded remote confirmations, and banking.</li>
+<li>Drum runtime tests proving per-instance isolation across multiple snapshot/plugin instances.</li>
+<li>Focused integration tests for the compact drum card and Push Surface page assignment/status rendering.</li>
+</ul>

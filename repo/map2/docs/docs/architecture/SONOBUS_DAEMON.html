@@ -1,0 +1,561 @@
+<h1 id="map2-sonobus-transport-daemon-canonical-reference"><code>map2-sonobus-transport</code> Daemon — Canonical Reference</h1>
+<p><strong>Status:</strong> Authoritative — Run-14b cycle 4 (2026-05-16)<br>
+<strong>Worklist:</strong> T2521-4 (cycles 1, 2, 5, 7 software-side complete; 3, 4, 6 bench-gated)<br>
+<strong>Maintainer:</strong> Platform Audio team<br>
+<strong>See also:</strong> <a href="SONOBUS_AOO_TRANSPORT.md"><code>SONOBUS_AOO_TRANSPORT.md</code></a> (Q1-Q21 decisions), <a href="SONOBUS_BENCH_HANDOFF.md"><code>SONOBUS_BENCH_HANDOFF.md</code></a> (operator runbook for the bench-gated cycles)</p>
+<hr>
+<h2 id="tldr">TL;DR</h2>
+<p><code>map2-sonobus-transport</code> is a standalone C++ daemon that bridges JACK<br>
+audio ↔ AOO source/sink runtime over UDP. The Python backend supervises<br>
+its lifecycle and speaks to it over a UNIX-domain socket at<br>
+<code>/run/map2/sonobus-transport.sock</code> using a line-delimited JSON protocol.</p>
+<p>The daemon ships in two build modes — <strong>full</strong> (with vendored AOO source)<br>
+and <strong>stub</strong> (compiles cleanly without the AOO vendor pull, returns<br>
+<code>transport_unavailable</code> for every transport call). Both modes use the<br>
+same source tree, the same UDS protocol, and the same backend<br>
+supervisor; the bench operator flips stub → full with a single <code>git
+clone https://git.iem.at/cm/aoo vendor/aoo</code> + rebuild.</p>
+<p>This doc is the single canonical reference for:<br>
+- The UDS protocol (frame shape, command list, error codes, event types)<br>
+- Build modes (compile-time flags, what each enables)<br>
+- Supervisor lifecycle states (canonical strings the GUI Tag tone matches on)<br>
+- Evidence-dir layout for the bench-gated acceptance run</p>
+<hr>
+<h2 id="1-uds-protocol">1. UDS protocol</h2>
+<h3 id="wire-format">Wire format</h3>
+<p>Each line is a single JSON object terminated by <code>\n</code>. The protocol is<br>
+human-readable in <code>journalctl</code> + <code>jq</code>-friendly. The supervisor is the<br>
+only legitimate peer; the daemon enforces single-client semantics<br>
+(new connection preempts the existing one — supervisor reconnect after<br>
+a crash works without daemon restart).</p>
+<h4 id="request-frame">Request frame</h4>
+<pre><code class="language-json">{&quot;v&quot;:1,&quot;type&quot;:&quot;&lt;command&gt;&quot;,&quot;id&quot;:&quot;&lt;request-id&gt;&quot;,&quot;payload&quot;:{...}}
+</code></pre>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Type</th>
+<th>Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>v</code></td>
+<td>int</td>
+<td>yes</td>
+<td>Protocol version. Currently <code>1</code>. Bumped on breaking change.</td>
+</tr>
+<tr>
+<td><code>type</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Command name (see § Commands).</td>
+</tr>
+<tr>
+<td><code>id</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Request identifier (UUID hex by convention). Echoed in the response.</td>
+</tr>
+<tr>
+<td><code>payload</code></td>
+<td>object</td>
+<td>depends on command</td>
+<td>Command-specific arguments.</td>
+</tr>
+</tbody>
+</table>
+<h4 id="response-frame">Response frame</h4>
+<pre><code class="language-json">{&quot;v&quot;:1,&quot;type&quot;:&quot;&lt;command&gt;.response&quot;,&quot;id&quot;:&quot;&lt;id&gt;&quot;,&quot;ok&quot;:&lt;bool&gt;,&quot;data&quot;:{...},&quot;error&quot;:{&quot;code&quot;:&quot;...&quot;,&quot;message&quot;:&quot;...&quot;}}
+</code></pre>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>v</code></td>
+<td>int</td>
+<td>Always 1 in the current protocol.</td>
+</tr>
+<tr>
+<td><code>type</code></td>
+<td>string</td>
+<td><code>"&lt;command&gt;.response"</code>, derived from the request <code>type</code>.</td>
+</tr>
+<tr>
+<td><code>id</code></td>
+<td>string</td>
+<td>Echoed from the request.</td>
+</tr>
+<tr>
+<td><code>ok</code></td>
+<td>bool</td>
+<td>True on success; false on any error.</td>
+</tr>
+<tr>
+<td><code>data</code></td>
+<td>object</td>
+<td>Command-specific response payload. Always an object (possibly empty).</td>
+</tr>
+<tr>
+<td><code>error</code></td>
+<td>object</td>
+<td>Only set when <code>ok=false</code>. Carries <code>code</code> (canonical string the supervisor matches on) + <code>message</code> (human-readable).</td>
+</tr>
+</tbody>
+</table>
+<h4 id="async-event-frame">Async event frame</h4>
+<p>The daemon also pushes async events to the supervisor without a<br>
+request/response pairing:</p>
+<pre><code class="language-json">{&quot;v&quot;:1,&quot;type&quot;:&quot;&lt;event-type&gt;&quot;,&quot;event&quot;:true,&quot;payload&quot;:{...}}
+</code></pre>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>event</code></td>
+<td>Always <code>true</code>. Discriminates events from late command responses.</td>
+</tr>
+<tr>
+<td><code>type</code></td>
+<td>Event topic (see § Events).</td>
+</tr>
+<tr>
+<td><code>payload</code></td>
+<td>Event-specific payload.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="commands">Commands</h3>
+<p>The supervisor sends these; the daemon dispatches via the<br>
+<code>UdsProtocol::registerHandler(type, handler)</code> map registered in<br>
+<code>DaemonServer::run()</code>. A future cycle adds more (e.g. <code>connect_peer</code>,<br>
+<code>disconnect_peer</code>); the seven below cover lifecycle + smoke + stream<br>
+management.</p>
+<table>
+<thead>
+<tr>
+<th>Command</th>
+<th>Payload</th>
+<th>Response data</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>hello</code></td>
+<td>(none)</td>
+<td><code>version</code>, <code>build_mode</code>, <code>has_aoo</code>, <code>has_jack</code>, <code>sample_rate_hz</code>, <code>buffer_size</code>, <code>port_base</code>, <code>port_count</code></td>
+<td>First frame the supervisor sends after connecting. The supervisor caches the capability snapshot in <code>DaemonCapabilities</code> so the GUI shows <code>stub_mode</code> / <code>full_mode</code> without re-pinging.</td>
+</tr>
+<tr>
+<td><code>ping</code></td>
+<td>(none)</td>
+<td><code>{pong: true}</code></td>
+<td>Cheap liveness check. The supervisor pings every 2 s; ping failure triggers reconnect.</td>
+</tr>
+<tr>
+<td><code>create_source</code></td>
+<td><code>{stream_id: string}</code></td>
+<td><code>{stream_id: string}</code></td>
+<td>AOO source creation. Stub mode returns <code>transport_unavailable</code>. The stream is registered with the metrics collector regardless of mode so the diagnostics surface reflects active bindings.</td>
+</tr>
+<tr>
+<td><code>destroy_source</code></td>
+<td><code>{stream_id: string}</code></td>
+<td><code>{stream_id: string}</code></td>
+<td>AOO source teardown + metrics unregister.</td>
+</tr>
+<tr>
+<td><code>create_sink</code></td>
+<td><code>{stream_id: string}</code></td>
+<td><code>{stream_id: string}</code></td>
+<td>AOO sink creation. Same stub semantics as create_source.</td>
+</tr>
+<tr>
+<td><code>destroy_sink</code></td>
+<td><code>{stream_id: string}</code></td>
+<td><code>{stream_id: string}</code></td>
+<td>AOO sink teardown.</td>
+</tr>
+<tr>
+<td><code>metrics_query</code></td>
+<td><code>{stream_id?: string}</code></td>
+<td>Full snapshot (no stream_id) or single-stream snapshot</td>
+<td>Per-binding RTT, loss, jitter, resends, observed_latency.</td>
+</tr>
+<tr>
+<td><code>shutdown</code></td>
+<td>(none)</td>
+<td><code>{}</code></td>
+<td>Graceful exit. Daemon acknowledges with <code>ok=true</code> BEFORE exiting so the supervisor knows the shutdown was acknowledged.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="error-codes">Error codes</h3>
+<p>Canonical strings the supervisor matches on. New codes require a paired<br>
+update to <code>app/services/sonobus/daemon_client.py::DaemonCommandError</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>Source</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>invalid_json</code></td>
+<td>UDS parser</td>
+<td>Frame was not valid JSON.</td>
+</tr>
+<tr>
+<td><code>invalid_frame</code></td>
+<td>UDS parser</td>
+<td>JSON parsed but missing/wrong-typed <code>type</code> field.</td>
+</tr>
+<tr>
+<td><code>unknown_command</code></td>
+<td>Dispatcher</td>
+<td>No handler registered for the command type.</td>
+</tr>
+<tr>
+<td><code>invalid_argument</code></td>
+<td>Handler</td>
+<td>Handler rejected the payload shape (e.g. missing <code>stream_id</code>).</td>
+</tr>
+<tr>
+<td><code>transport_unavailable</code></td>
+<td>AOO transport</td>
+<td>AOO not vendored (stub mode). The supervisor surfaces this as <code>daemon_status="running"</code> + <code>daemon_capabilities.has_aoo=false</code> so the GUI can warn operators.</td>
+</tr>
+<tr>
+<td><code>not_initialized</code></td>
+<td>AOO transport</td>
+<td>Transport initialize() hasn't completed yet. Should be transient.</td>
+</tr>
+<tr>
+<td><code>port_allocation_failed</code></td>
+<td>AOO transport</td>
+<td>Out of UDP ports in the allocated range (default: 10000-10100).</td>
+</tr>
+<tr>
+<td><code>peer_not_found</code></td>
+<td>AOO transport</td>
+<td>(Future) <code>disconnect_peer</code> against an unknown peer.</td>
+</tr>
+<tr>
+<td><code>stream_not_found</code></td>
+<td>Metrics collector</td>
+<td><code>metrics_query</code> against a stream_id with no registered source/sink.</td>
+</tr>
+<tr>
+<td><code>handler_exception</code></td>
+<td>Dispatcher</td>
+<td>Handler threw an unexpected exception. The daemon stays alive; the supervisor logs + decides whether to retry.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="events">Events</h3>
+<p>The daemon pushes these to the supervisor; the supervisor relays them<br>
+to WS subscribers via <code>subscribe_events()</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Event</th>
+<th>Payload</th>
+<th>Cadence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>metrics_snapshot</code></td>
+<td>Full per-stream metric tuple (mirrors <code>metrics_query</code> response data)</td>
+<td>Every 5 s when at least one client is connected.</td>
+</tr>
+<tr>
+<td><code>peer_up</code></td>
+<td>(Future) <code>{peer_id, peer_addr, peer_port}</code></td>
+<td>On peer-discovery resolution.</td>
+</tr>
+<tr>
+<td><code>peer_down</code></td>
+<td>(Future) <code>{peer_id, reason}</code></td>
+<td>On peer disconnect.</td>
+</tr>
+<tr>
+<td><code>session_start</code></td>
+<td>(Future) <code>{stream_id, peer_id}</code></td>
+<td>When AOO source/sink session begins.</td>
+</tr>
+<tr>
+<td><code>session_stop</code></td>
+<td>(Future) <code>{stream_id, peer_id}</code></td>
+<td>When AOO source/sink session ends.</td>
+</tr>
+<tr>
+<td><code>transport_error</code></td>
+<td>(Future) <code>{stream_id, code, message}</code></td>
+<td>Recoverable transport errors (port collision, etc.).</td>
+</tr>
+</tbody>
+</table>
+<p>The <code>(Future)</code> events have wire-protocol slots reserved by the<br>
+supervisor's event-relay loop but the daemon's transport-side emission<br>
+lands with cycle 3 (AOO source/sink integration) when the AOO vendor<br>
+pull happens.</p>
+<hr>
+<h2 id="2-build-modes">2. Build modes</h2>
+<h3 id="three-cmake-configurations">Three CMake configurations</h3>
+<p>The daemon target is built by <code>cmake --build juce-engine/build --target
+map2-sonobus-transport</code>. The build mode is selected by the combination<br>
+of <code>USE_SONOBUS=ON|OFF</code> + the presence of <code>vendor/aoo/CMakeLists.txt</code>.</p>
+<table>
+<thead>
+<tr>
+<th><code>USE_SONOBUS</code></th>
+<th><code>vendor/aoo/CMakeLists.txt</code></th>
+<th>Mode</th>
+<th>What ships</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>ON</code></td>
+<td>exists</td>
+<td><strong>full</strong></td>
+<td>Daemon links libaoo + libuv + JACK. Audio moves end-to-end.</td>
+</tr>
+<tr>
+<td><code>ON</code></td>
+<td>missing (current state)</td>
+<td><strong>stub</strong></td>
+<td>Daemon binary builds + runs; AOO calls return <code>transport_unavailable</code> (the canonical error code). UDS protocol works identically.</td>
+</tr>
+<tr>
+<td><code>OFF</code></td>
+<td>(any)</td>
+<td><strong>disabled</strong></td>
+<td>Daemon NOT built. systemd unit fails-to-start (intended).</td>
+</tr>
+</tbody>
+</table>
+<h3 id="compile-time-flags">Compile-time flags</h3>
+<p>The daemon source tree (one set of <code>.cpp</code> files for both modes) uses<br>
+preprocessor guards on these macros, set by <code>juce-engine/SonoBusDaemon/CMakeLists.txt</code>:</p>
+<table>
+<thead>
+<tr>
+<th>Macro</th>
+<th>Set when</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>MAP2_SONOBUS_HAS_AOO=1</code></td>
+<td>full mode</td>
+<td><code>AooTransport.cpp</code> includes <code>&lt;aoo/aoo_source.hpp&gt;</code> + <code>&lt;aoo/aoo_sink.hpp&gt;</code> and calls real AOO API.</td>
+</tr>
+<tr>
+<td><code>MAP2_SONOBUS_HAS_AOO=0</code></td>
+<td>stub mode</td>
+<td><code>AooTransport.cpp</code> returns <code>TransportResult::Unavailable</code> for every transport call. <code>initialized_=true</code> so the supervisor's hello frame can report <code>has_aoo=false</code> cleanly.</td>
+</tr>
+<tr>
+<td><code>MAP2_SONOBUS_HAS_JACK=1</code></td>
+<td>when pkg-config finds JACK</td>
+<td><code>JackBridge.cpp</code> includes <code>&lt;jack/jack.h&gt;</code> and registers the JACK process callback.</td>
+</tr>
+<tr>
+<td><code>MAP2_SONOBUS_HAS_JACK=0</code></td>
+<td>JACK not in build</td>
+<td><code>JackBridge.cpp</code> is a no-op; daemon runs in degraded mode (UDS works, audio doesn't move).</td>
+</tr>
+<tr>
+<td><code>MAP2_SONOBUS_HAS_LIBUV=1</code></td>
+<td>when pkg-config finds libuv</td>
+<td>(Reserved for cycle 4: libuv-driven event loop replaces the cycle-1 POSIX poll loop.)</td>
+</tr>
+</tbody>
+</table>
+<h3 id="flipping-stub-full-mode">Flipping stub → full mode</h3>
+<p>The bench operator runs:</p>
+<pre><code class="language-bash">cd vendor/aoo
+git clone https://git.iem.at/cm/aoo .  # exact clone-into-existing-dir; the
+                                       # placeholder VERSION + LICENSE files
+                                       # get overwritten by the upstream tree
+cd ../..
+cmake -S juce-engine -B juce-engine/build
+cmake --build juce-engine/build --target map2-sonobus-transport
+</code></pre>
+<p>No code changes needed. The next daemon restart picks up <code>MAP2_SONOBUS_HAS_AOO=1</code><br>
++ links the actual AOO library; the supervisor's hello handshake<br>
+reports <code>build_mode="full"</code> + <code>has_aoo=true</code> + the GUI Diagnostics<br>
+page shows live transport instead of "stub mode (no AOO vendored)".</p>
+<hr>
+<h2 id="3-supervisor-lifecycle">3. Supervisor lifecycle</h2>
+<h3 id="canonical-state-strings">Canonical state strings</h3>
+<p>Defined in <code>app/services/sonobus/daemon_supervisor.py::SonoBusDaemonStatus</code>.<br>
+The Carbon Tag tone on the GUI matches on these exact strings; renaming<br>
+one breaks the GUI tag-tone selector.</p>
+<table>
+<thead>
+<tr>
+<th>State</th>
+<th>Meaning</th>
+<th>GUI tone</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>stopped</code></td>
+<td>Supervisor not started yet.</td>
+<td>cool-gray</td>
+</tr>
+<tr>
+<td><code>waiting-for-binary</code></td>
+<td>Subprocess mode + binary doesn't exist at the install path.</td>
+<td>cool-gray</td>
+</tr>
+<tr>
+<td><code>waiting-for-daemon</code></td>
+<td>Production mode (no subprocess) + UDS not reachable.</td>
+<td>warm-gray</td>
+</tr>
+<tr>
+<td><code>connecting</code></td>
+<td>Opening the UDS connection / running the hello handshake.</td>
+<td>blue</td>
+</tr>
+<tr>
+<td><code>running</code></td>
+<td>Connected; ping loop active.</td>
+<td>green</td>
+</tr>
+<tr>
+<td><code>reconnecting</code></td>
+<td>Disconnected; retry timer active.</td>
+<td>warm-gray</td>
+</tr>
+<tr>
+<td><code>degraded</code></td>
+<td>Crash storm guard tripped; auto-restart suspended until <code>reset_storm_guard()</code>.</td>
+<td>red</td>
+</tr>
+<tr>
+<td><code>shutdown</code></td>
+<td>Supervisor explicitly stopped.</td>
+<td>cool-gray</td>
+</tr>
+</tbody>
+</table>
+<h3 id="storm-guard">Storm guard</h3>
+<p>≥ 5 connection failures within a 60-second rolling window triggers<br>
+<code>degraded</code>. Auto-restart stops until the GUI's "Reset" button calls<br>
+<code>SonoBusDaemonSupervisor.reset_storm_guard()</code>.</p>
+<h3 id="two-deployment-models">Two deployment models</h3>
+<p>The same supervisor handles both:</p>
+<p><strong>(a) systemd-managed</strong> (production): the daemon is started by<br>
+<code>/usr/lib/systemd/system/map2-sonobus-transport.service</code>; the<br>
+supervisor only attaches to its UDS. No subprocess spawning.<br>
+<code>spawn_subprocess=False</code>.</p>
+<p><strong>(b) supervised</strong> (dev / fallback): if no daemon is reachable AND<br>
+the binary exists at <code>/opt/map2-audio/juce-engine/build/map2-sonobus-transport</code>,<br>
+the supervisor spawns it as a child + restarts on crash with exponential<br>
+backoff (0.5s → 8s ceiling). <code>spawn_subprocess=True</code>.</p>
+<p>CPU affinity (when supervised): the supervisor uses <code>taskset -c 0,1,2,3</code><br>
+to keep the daemon off the isolated audio cores 4-5 — same model as<br>
+<code>ControllerHostService</code>.</p>
+<hr>
+<h2 id="4-rest-ws-surface">4. REST + WS surface</h2>
+<p>The supervisor's status feeds these existing surfaces:</p>
+<table>
+<thead>
+<tr>
+<th>Endpoint</th>
+<th>What it surfaces</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET /api/sonobus/status</code></td>
+<td><code>daemon_running</code>, <code>daemon_endpoint</code>, <code>daemon_status</code> (canonical state string), <code>daemon_capabilities</code> (full <code>hello</code> snapshot)</td>
+</tr>
+<tr>
+<td><code>GET /api/sonobus/diagnostics</code></td>
+<td>Per-binding metrics from <code>supervisor.latest_metrics()</code>. Live values flow when the daemon has pushed a <code>metrics_snapshot</code> event in the last 30 s; otherwise None (Diagnostics page renders "metrics unavailable").</td>
+</tr>
+<tr>
+<td><code>WS /api/sonobus/events</code></td>
+<td>Existing snapshot + heartbeat frames + new <code>sonobus:daemon</code> envelope forwarding every daemon event to the WS subscriber. Late-joining subscribers replay the bounded event ring (default 512 events).</td>
+</tr>
+</tbody>
+</table>
+<p>The route handlers' supervisor access is gated through<br>
+<code>_supervisor_status_fields()</code> / <code>_live_metrics_for_diagnostics()</code> in<br>
+<code>app/services/sonobus/binding_routes.py</code>. Both helpers fail gracefully<br>
+(return stub defaults) when the supervisor module fails to import, so<br>
+backend boot order can't break the status route.</p>
+<hr>
+<h2 id="5-evidence-dir-layout-t2521-4-acceptance">5. Evidence dir layout (T2521-4 acceptance)</h2>
+<p>The bench-gated acceptance run produces artefacts under<br>
+<code>docs/fit-for-purpose-evidence/&lt;YYYYMMDD&gt;/sonobus-transport/</code>:</p>
+<pre><code>sonobus-transport/
+├── README.md                                   ← what each capture proves
+├── MANIFEST.md                                 ← per-cycle deliverable status
+├── verification-runbook.md                     ← the bench operator's procedure
+├── daemon-build/
+│   ├── stub-mode-cmake-output.txt              ← cmake configure (stub mode)
+│   ├── full-mode-cmake-output.txt              ← cmake configure (after vendor pull)
+│   └── version-string.txt                      ← `map2-sonobus-transport --version` in both modes
+├── uds-protocol/
+│   ├── hello-response.json                     ← capability snapshot
+│   ├── ping-response.json                      ← liveness
+│   ├── create-source-stub-error.json           ← transport_unavailable in stub
+│   └── create-source-full-success.json         ← stream_id echoed in full mode
+├── supervisor-lifecycle/
+│   ├── status-payload-stub.json                ← /api/sonobus/status in stub
+│   ├── status-payload-full.json                ← in full mode
+│   ├── reconnect-after-kill.txt                ← supervisor recovers from SIGKILL
+│   └── storm-guard-trip.txt                    ← 5 crashes in 60s → DEGRADED
+└── transport/
+    ├── two-node-peer-discovery.txt             ← peer_up event observed
+    ├── audio-loopback-rt.txt                   ← guitar in → AOO → AOO → engine out
+    └── soak-30min.csv                          ← peak block jitter &lt; 0.35 ms, 0 xruns
+</code></pre>
+<p>The bench operator runs the full sequence; the per-cycle MANIFEST flips<br>
+🚧 <code>Bench-gated</code> → ✅ <code>Filed</code> as artefacts land. Final acceptance: T2521-4<br>
+status moves from <code>[&gt;] In Progress</code> to <code>[✓] Done</code> once every row in<br>
+<code>MANIFEST.md</code> is <code>✅</code>.</p>
+<hr>
+<h2 id="6-cross-references">6. Cross-references</h2>
+<ul>
+<li>Worklist epic: <code>docs/PROJECT_WORKLIST.md</code> § T2521 + § T2521-4</li>
+<li>Q1-Q21 locked decisions: <code>docs/architecture/SONOBUS_AOO_TRANSPORT.md</code></li>
+<li>Bench-gate operator runbook: <code>docs/architecture/SONOBUS_BENCH_HANDOFF.md</code></li>
+<li>Daemon source: <code>juce-engine/SonoBusDaemon/Source/</code></li>
+<li>Daemon CMake: <code>juce-engine/SonoBusDaemon/CMakeLists.txt</code></li>
+<li>Supervisor: <code>app/services/sonobus/daemon_supervisor.py</code></li>
+<li>UDS client: <code>app/services/sonobus/daemon_client.py</code></li>
+<li>REST + WS routes: <code>app/services/sonobus/binding_routes.py</code></li>
+<li>Test surface (HEAD count: 41 cases):</li>
+<li><code>tests/test_t2521_sonobus_daemon_build.py</code> (28 build-contract cases)</li>
+<li><code>tests/test_t2521_sonobus_daemon_protocol.py</code> (14 functional protocol cases)</li>
+<li><code>tests/test_t2521_daemon_supervisor.py</code> (13 supervisor + functional)</li>
+<li><code>tests/test_t2521_metrics_and_events.py</code> (14 metrics + WS event bridge)</li>
+<li>AOO upstream: <a href="https://git.iem.at/cm/aoo">https://git.iem.at/cm/aoo</a></li>
+<li>Vendor licensing: <code>docs/THIRD_PARTY_NOTICES.md</code> (AOO row, BSD-3)</li>
+</ul>

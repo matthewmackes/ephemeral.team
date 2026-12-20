@@ -1,0 +1,533 @@
+<h1 id="right-click-context-menu-evaluation-mde-shell-vs-windows-11">Right-click / context-menu evaluation (MDE shell vs Windows 11)</h1>
+<p><strong>Date:</strong> 2026-11-19<br>
+<strong>Scope:</strong> All interactive shell chrome surfaces (taskbar, Start, tray, desktop, window chrome, files).<br>
+<strong>Method:</strong> Code inventory of every <code>on_right_press</code> / context-menu path under <code>mde-shell</code>, <code>mde-anvil</code> SSD, and <code>mde-files</code>, compared to Windows 11 expected behavior.<br>
+<strong>Visual fidelity:</strong> <code>mde/fidelity/specs/context-menus.toml</code> remains <code>status = "unmeasured"</code> (no reference captures).</p>
+<h2 id="verdict">Verdict</h2>
+<p>Right-click is <strong>partially implemented on the taskbar cluster</strong> (Start → Quick Link, pin jump lists, tray ContextMenu, taskbar/clock settings menu) and <strong>mostly absent elsewhere</strong>. Versus Windows 11, MDE covers the <em>shape</em> of a few high-traffic menus with thinner item sets, and misses entire surfaces (desktop, Explorer, title-bar system menu, Start pin tiles, status glyphs).</p>
+<p>Overall fidelity for right-click behavior: <strong>low–medium on taskbar; missing on desktop/files/window chrome.</strong></p>
+<hr>
+<h2 id="inventory-surfaces-with-right-click-wired">Inventory: surfaces with right-click wired</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Surface</th>
+<th>Trigger (code)</th>
+<th>Opens</th>
+<th>Menu / action contents</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Start button</td>
+<td><code>taskbar.rs</code> → <code>ToggleQuickLink</code></td>
+<td>Quick Link flyout</td>
+<td>Terminal, Settings, Explorer, Run, Desktop folder (<code>menus.rs</code> <code>view_quicklink</code>)</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Taskbar pin</td>
+<td><code>OpenJumpList(pin)</code></td>
+<td>Jump list</td>
+<td>Unpin from taskbar; End task (if running); ≤3 Recent files (<code>view_jump_list</code>)</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Unpinned running app</td>
+<td><code>OpenWinJump(index)</code></td>
+<td>Win jump</td>
+<td>End task only (<code>view_win_jump</code>)</td>
+</tr>
+<tr>
+<td>4</td>
+<td>SNI tray icon</td>
+<td><code>TrayMenu(id)</code></td>
+<td>Tray menu</td>
+<td>dbusmenu items or StatusNotifier <code>ContextMenu</code> (<code>sni.rs</code>)</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Clock</td>
+<td><code>OpenTaskbarMenu</code></td>
+<td>Taskbar menu</td>
+<td>Taskbar settings, Task manager, Auto-hide, Show/Hide seconds, ISO/month-day (<code>view_taskbar_menu</code>)</td>
+</tr>
+<tr>
+<td>6</td>
+<td>Taskbar background</td>
+<td><code>OpenTaskbarMenu</code></td>
+<td>Same taskbar menu</td>
+<td>Same as clock</td>
+</tr>
+<tr>
+<td>7</td>
+<td>Start → All apps row</td>
+<td><code>PinToTaskbar(id)</code></td>
+<td><strong>No menu</strong></td>
+<td>Immediate pin (W246)</td>
+</tr>
+<tr>
+<td>8</td>
+<td>Start → Recommended card</td>
+<td><code>OpenRecommendedLocation(id)</code></td>
+<td><strong>No menu</strong></td>
+<td>Immediate open parent/location (W244)</td>
+</tr>
+</tbody>
+</table>
+<p>Evidence anchors: <code>mde/crates/mde-shell/src/taskbar.rs</code>, <code>menus.rs</code>, <code>start.rs</code>, <code>sni.rs</code>; worklist W20/W35/W93/W161/W206/W237/W246.</p>
+<hr>
+<h2 id="inventory-shell-surfaces-with-no-right-click">Inventory: shell surfaces with <strong>no</strong> right-click</h2>
+<table>
+<thead>
+<tr>
+<th>Surface</th>
+<th>Win11 expects</th>
+<th>MDE today</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Empty desktop / wallpaper</td>
+<td>Desktop context menu (View, Sort, Refresh, New, Personalize, Display settings, …)</td>
+<td>No desktop context layer; fidelity refs for <code>context-menus/desktop</code> are missing</td>
+</tr>
+<tr>
+<td>Desktop icons</td>
+<td>Open / shortcut menus</td>
+<td>W45 lists <code>~/Desktop</code> from Start only; no icon context menu</td>
+</tr>
+<tr>
+<td>File Explorer items</td>
+<td>Streamlined context menu (Cut/Copy/Paste/Rename/Share/Delete + Show more options)</td>
+<td><code>mde-files</code> is <code>xdg-open</code> only (<code>mde-files/src/main.rs</code>); no Explorer UI</td>
+</tr>
+<tr>
+<td>Window title bar (SSD)</td>
+<td>Right-click → system menu (Restore/Move/Size/Min/Max/Close)</td>
+<td>SSD handles caption buttons only (<code>mde-anvil/.../ssd.rs</code>); no <code>Button::Right</code> path. Alt+Space <code>winmenu</code> exists separately</td>
+</tr>
+<tr>
+<td>Start pinned tiles</td>
+<td>Unpin from Start, Pin to taskbar, Move, folders, …</td>
+<td>Left-click launch / reorder arrows only; <strong>no</strong> <code>on_right_press</code> on Start pins</td>
+</tr>
+<tr>
+<td>Task View button</td>
+<td>(limited / none in stock Win11; often no rich menu)</td>
+<td>Left-click only</td>
+</tr>
+<tr>
+<td>Widgets button</td>
+<td>Widgets / news settings-ish</td>
+<td>Left-click only</td>
+</tr>
+<tr>
+<td>Net / Vol / Battery glyphs</td>
+<td>Left → Quick Settings; right often unused or OS-specific</td>
+<td>Left → Quick Settings only</td>
+</tr>
+<tr>
+<td>Show-desktop strip</td>
+<td>Peek / show desktop (left)</td>
+<td>Left / hover only (<code>ShowDesktop</code>)</td>
+</tr>
+<tr>
+<td>Taskbar overflow <code>+N</code></td>
+<td>Jump / unpin (W18 claims right-click Unpin)</td>
+<td>Overflow list is left-click activate only (<code>view_pin_overflow</code>) — <strong>W18 claim not matched by current wiring</strong></td>
+</tr>
+<tr>
+<td>Notifications / toasts</td>
+<td>App / notification actions</td>
+<td>No right-click handlers in <code>notify_view.rs</code></td>
+</tr>
+<tr>
+<td>Widgets board cards</td>
+<td>Card-specific menus</td>
+<td>No right-click in <code>widgets_view.rs</code></td>
+</tr>
+<tr>
+<td>Search / Task View tiles</td>
+<td>Limited Win11 menus</td>
+<td>No right-click</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="per-surface-comparison-to-windows-11">Per-surface comparison to Windows 11</h2>
+<h3 id="1-start-button-quick-link-winx">1. Start button → Quick Link (Win+X)</h3>
+<table>
+<thead>
+<tr>
+<th>Windows 11 Win+X (typical)</th>
+<th>MDE Quick Link</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Terminal / Windows Terminal</td>
+<td>Terminal ✓</td>
+</tr>
+<tr>
+<td>Settings</td>
+<td>Settings ✓</td>
+</tr>
+<tr>
+<td>File Explorer</td>
+<td>Explorer ✓</td>
+</tr>
+<tr>
+<td>Run</td>
+<td>Run ✓</td>
+</tr>
+<tr>
+<td>Desktop (rarely as top-level; more via folders)</td>
+<td>Desktop folder ✓</td>
+</tr>
+<tr>
+<td>Task Manager</td>
+<td><strong>Missing</strong> (available from taskbar menu instead)</td>
+</tr>
+<tr>
+<td>Device Manager, Disk Management, Computer Management</td>
+<td><strong>Missing</strong></td>
+</tr>
+<tr>
+<td>Network Connections, Power Options</td>
+<td><strong>Missing</strong></td>
+</tr>
+<tr>
+<td>Apps and Features, System, Event Viewer</td>
+<td><strong>Missing</strong></td>
+</tr>
+<tr>
+<td>Shut down / Sign out / Restart submenu</td>
+<td><strong>Missing</strong> (Start power menu is separate, left-click)</td>
+</tr>
+<tr>
+<td>Search, Windows PowerShell (legacy builds)</td>
+<td><strong>Missing</strong></td>
+</tr>
+</tbody>
+</table>
+<p><strong>Gap:</strong> Correct entry point (right-click Start + Super+X), ~5 of ~15+ Win+X destinations.</p>
+<h3 id="2-taskbar-pin-jump-list">2. Taskbar pin → Jump List</h3>
+<table>
+<thead>
+<tr>
+<th>Windows 11 Jump List</th>
+<th>MDE</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>App tasks / custom destinations</td>
+<td><strong>Missing</strong></td>
+</tr>
+<tr>
+<td>Pinned destinations (user-pinned)</td>
+<td><strong>Missing</strong></td>
+</tr>
+<tr>
+<td>Recent destinations</td>
+<td>≤3 recent files ✓ (thin)</td>
+</tr>
+<tr>
+<td>Open / launch new instance</td>
+<td><strong>Missing</strong> as explicit item</td>
+</tr>
+<tr>
+<td>Pin / Unpin from taskbar</td>
+<td>Unpin ✓; Pin only from elsewhere</td>
+</tr>
+<tr>
+<td>Close window / Close all windows</td>
+<td>End task when matched running ✓ (single close path, not “Close all”)</td>
+</tr>
+<tr>
+<td>Shift+right-click → classic window menu</td>
+<td><strong>Missing</strong></td>
+</tr>
+</tbody>
+</table>
+<p><strong>Gap:</strong> Core Unpin + Recent + End task present; missing launch instance, pin recent, app tasks, close-all, Shift+right-click.</p>
+<h3 id="3-unpinned-running-window-on-taskbar">3. Unpinned running window on taskbar</h3>
+<table>
+<thead>
+<tr>
+<th>Windows 11</th>
+<th>MDE</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Full jump list + Close</td>
+<td>End task only</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Gap:</strong> Severely reduced vs grouped jump list.</p>
+<h3 id="4-tray-notification-area-icons">4. Tray (notification area) icons</h3>
+<table>
+<thead>
+<tr>
+<th>Windows 11</th>
+<th>MDE</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>App-owned context menu</td>
+<td>SNI <code>ContextMenu</code> + dbusmenu ✓ (T1)</td>
+</tr>
+<tr>
+<td>Overflow chevron menus</td>
+<td>Overflow stub (<code>TrayOverflowStub</code> / W266)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Gap:</strong> Best parity area when apps expose StatusNotifier menus; chrome overflow still stubby.</p>
+<h3 id="5-clock-date">5. Clock / date</h3>
+<table>
+<thead>
+<tr>
+<th>Windows 11</th>
+<th>MDE</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Left-click → Notification Center / calendar</td>
+<td>Left → notifications ✓</td>
+</tr>
+<tr>
+<td>Right-click → Adjust date/time, Notification settings, …</td>
+<td>Right → <strong>taskbar settings menu</strong> (settings, Task manager, auto-hide, seconds, date format)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Gap:</strong> Different menu model. MDE folds clock preferences into the taskbar menu (usable, not Win11-shaped). Comment on <code>ToggleClockDateFormat</code> still describes cycling via right-click, but clock wiring uses <code>OpenTaskbarMenu</code>.</p>
+<h3 id="6-empty-taskbar-background">6. Empty taskbar background</h3>
+<table>
+<thead>
+<tr>
+<th>Windows 11</th>
+<th>MDE</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Taskbar settings, Task manager, toolbars (legacy), lock the taskbar, cascade/show windows, …</td>
+<td>Taskbar settings, Task manager, Auto-hide, clock seconds, date format</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Gap:</strong> Partial. Missing lock taskbar, show windows side-by-side, toolbars, search/widgets toggles from menu, etc.</p>
+<h3 id="7-start-all-apps-recommended">7. Start → All apps / Recommended</h3>
+<table>
+<thead>
+<tr>
+<th>Windows 11</th>
+<th>MDE</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Right-click → rich menu (Pin to Start/taskbar, Uninstall, Run as admin, Open file location, …)</td>
+<td>All apps: <strong>immediate Pin to taskbar</strong> (no menu). Recommended: <strong>immediate Open location</strong>.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Gap:</strong> Actions exist as one-shot shortcuts, not Win11 context menus. No Unpin from Start, Uninstall, Run as admin, Pin to Start, etc.</p>
+<h3 id="8-desktop">8. Desktop</h3>
+<table>
+<thead>
+<tr>
+<th>Windows 11</th>
+<th>MDE</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Full desktop + icon context menus; visual refs expected under <code>context-menus/desktop</code></td>
+<td><strong>Not implemented</strong>. Spec <code>context-menus.toml</code> state <code>desktop</code> has empty <code>refs</code>.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Gap:</strong> Complete miss. Highest-visibility Win11 right-click surface after Explorer.</p>
+<h3 id="9-files-explorer">9. Files / Explorer</h3>
+<table>
+<thead>
+<tr>
+<th>Windows 11</th>
+<th>MDE</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Streamlined + classic context menus</td>
+<td><code>mde-files</code> opens system FM via <code>xdg-open</code>; no MDE context UI (W8 deferred)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Gap:</strong> Out of shell scope today; fidelity <code>files/context-menu</code> refs missing.</p>
+<h3 id="10-window-system-menu">10. Window system menu</h3>
+<table>
+<thead>
+<tr>
+<th>Windows 11</th>
+<th>MDE</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Right-click title bar / Alt+Space</td>
+<td>Alt+Space <code>winmenu</code> with Minimize/Maximize/Center/Close/Undo snap + stubs; <strong>no title-bar right-click</strong></td>
+</tr>
+</tbody>
+</table>
+<p><strong>Gap:</strong> Keyboard path only; SSD right-click absent. Several winmenu items are stubs (Always on top, Opacity, Cascade).</p>
+<hr>
+<h2 id="claims-vs-code-mismatches">Claims vs code mismatches</h2>
+<table>
+<thead>
+<tr>
+<th>Claim / note</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>W18 “+N opens More pins; right-click Unpin”</td>
+<td>Overflow UI has <strong>no</strong> <code>on_right_press</code>; Unpin lives on pin jump list only</td>
+</tr>
+<tr>
+<td>W93/W237 “right-click clock cycles ISO/seconds”</td>
+<td>Clock right-click opens taskbar menu; cycling is <code>ToggleClockDateFormat</code> (not wired on the clock face)</td>
+</tr>
+<tr>
+<td><code>context-menus</code> fidelity surface</td>
+<td>Unmeasured; no PNGs for taskbar-pin or desktop</td>
+</tr>
+<tr>
+<td>C4 claim lists <code>context-menus</code></td>
+<td>Blocked with other visual cards (<code>surfaces/summary.md</code>)</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="priority-gaps-win11-parity-order">Priority gaps (Win11 parity order)</h2>
+<ol>
+<li><strong>Desktop empty-space context menu</strong> — zero coverage; expected by users and by fidelity <code>desktop</code> state.  </li>
+<li><strong>Jump list completeness</strong> — Open app, Close all, pin recent, app tasks; unify pin vs unpinned running.  </li>
+<li><strong>Start tile / All apps real context menus</strong> — replace one-shot right-press with menu (Pin/Unpin Start &amp; taskbar, Open location, Uninstall where applicable).  </li>
+<li><strong>Win+X completeness</strong> — Task Manager, power, admin tools.  </li>
+<li><strong>SSD title-bar right-click → system menu</strong> — mirror Alt+Space.  </li>
+<li><strong>Taskbar overflow right-click</strong> — align code with W18 or fix the worklist claim.  </li>
+<li><strong>Explorer context menus</strong> — blocked on W8 / measured <code>mde-files</code> UI.  </li>
+<li><strong>Visual measurement</strong> — capture refs for <code>context-menus.taskbar-pin</code> and <code>context-menus.desktop</code>.</li>
+</ol>
+<hr>
+<h2 id="evidence-index">Evidence index</h2>
+<table>
+<thead>
+<tr>
+<th>Artifact</th>
+<th>Role</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>mde/crates/mde-shell/src/taskbar.rs</code></td>
+<td>All taskbar <code>on_right_press</code> bindings + <code>view_taskbar_menu</code></td>
+</tr>
+<tr>
+<td><code>mde/crates/mde-shell/src/menus.rs</code></td>
+<td>Jump list, win jump, quick link, winmenu views</td>
+</tr>
+<tr>
+<td><code>mde/crates/mde-shell/src/start.rs</code></td>
+<td>All-apps pin + Recommended location right-press</td>
+</tr>
+<tr>
+<td><code>mde/crates/mde-shell/src/sni.rs</code></td>
+<td>Tray ContextMenu / dbusmenu</td>
+</tr>
+<tr>
+<td><code>mde/crates/mde-anvil/src/shell/ssd.rs</code></td>
+<td>Caption hit-testing (no right-click menu)</td>
+</tr>
+<tr>
+<td><code>mde/crates/mde-files/src/main.rs</code></td>
+<td>No Explorer chrome / no context menu</td>
+</tr>
+<tr>
+<td><code>mde/fidelity/specs/context-menus.toml</code></td>
+<td>Unmeasured visual surface</td>
+</tr>
+<tr>
+<td><code>mde/crates/WORKLIST.md</code></td>
+<td>W18, W20, W35, W93, W161, W206, W237, W246</td>
+</tr>
+<tr>
+<td>Microsoft: Jump Lists, Win+X / shortcuts, File Explorer context menu</td>
+<td>Win11 expected behavior baseline</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="summary-scorecard">Summary scorecard</h2>
+<table>
+<thead>
+<tr>
+<th>Area</th>
+<th>Win11 parity</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Start → Quick Link</td>
+<td>Partial (~30%)</td>
+</tr>
+<tr>
+<td>Taskbar pin jump list</td>
+<td>Partial (~40%)</td>
+</tr>
+<tr>
+<td>Unpinned running jump</td>
+<td>Low (~15%)</td>
+</tr>
+<tr>
+<td>Tray icon menus</td>
+<td>Good when SNI/dbusmenu present</td>
+</tr>
+<tr>
+<td>Taskbar / clock menu</td>
+<td>Partial (~40%), different shape</td>
+</tr>
+<tr>
+<td>Start All apps / Recommended</td>
+<td>Actions only, not menus</td>
+</tr>
+<tr>
+<td>Desktop</td>
+<td>None</td>
+</tr>
+<tr>
+<td>Files / Explorer</td>
+<td>None (deferred)</td>
+</tr>
+<tr>
+<td>Title-bar system menu</td>
+<td>Keyboard only</td>
+</tr>
+<tr>
+<td>Widgets / NC / QS glyphs</td>
+<td>None</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Bottom line:</strong> MDE’s right-click story is a <strong>taskbar-centric subset</strong> of Windows 11. The most important missing pieces for “feels like Win11” are the <strong>desktop context menu</strong>, <strong>fuller jump lists</strong>, and <strong>real Start context menus</strong> instead of one-shot right-press actions.</p>

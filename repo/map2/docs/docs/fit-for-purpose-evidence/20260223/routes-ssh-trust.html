@@ -1,0 +1,281 @@
+<pre>&quot;&quot;&quot;
+SSH Trust Management API
+
+Endpoints for:
+- GET /api/ssh/keys - Get local SSH keys
+- POST /api/ssh/keys/generate - Generate new SSH key pair
+- POST /api/ssh/trust/add - Add peer to trusted list
+- POST /api/ssh/trust/remove - Remove peer from trusted list
+- GET /api/ssh/trust/status - Get trust status with peers
+- POST /api/ssh/keys/distribute - Distribute public key to peer
+&quot;&quot;&quot;
+
+import asyncio
+import logging
+import subprocess
+from typing import List, Dict, Optional
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
+from pathlib import Path
+
+from app.services.node_identity import NodeIdentity
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix=&quot;/api/ssh&quot;, tags=[&quot;SSH Trust&quot;])
+
+
+class SSHKeyResponse(BaseModel):
+    &quot;&quot;&quot;SSH key information&quot;&quot;&quot;
+    node_id: str
+    fingerprint: str
+    public_key: str
+    key_path: str
+    created_at: Optional[str] = None
+
+
+class PeerTrustResponse(BaseModel):
+    &quot;&quot;&quot;Peer trust status&quot;&quot;&quot;
+    peer_id: str
+    trusted: bool
+    fingerprint: Optional[str] = None
+    trusted_at: Optional[str] = None
+
+
+class GenerateKeyRequest(BaseModel):
+    &quot;&quot;&quot;Request to generate new SSH key&quot;&quot;&quot;
+    key_type: str = &quot;rsa&quot;
+    key_bits: int = 4096
+
+
+class AddTrustRequest(BaseModel):
+    &quot;&quot;&quot;Request to trust a peer&quot;&quot;&quot;
+    peer_id: str
+    peer_public_key: str
+
+
+class DistributeKeyRequest(BaseModel):
+    &quot;&quot;&quot;Request to distribute public key to peer&quot;&quot;&quot;
+    peer_id: str
+    peer_host: str
+    peer_user: str = &quot;mm&quot;
+
+
+class TrustStatusResponse(BaseModel):
+    &quot;&quot;&quot;Overall SSH trust status&quot;&quot;&quot;
+    local_node_id: str
+    local_fingerprint: str
+    trusted_peers: List[PeerTrustResponse]
+    untrusted_peers: List[str] = []
+
+
+# SSH trust configuration directory
+TRUST_DIR = Path.home() / &quot;.map2&quot; / &quot;ssh_trust&quot;
+AUTHORIZED_KEYS_FILE = Path.home() / &quot;.ssh&quot; / &quot;authorized_keys&quot;
+
+
+def _ensure_trust_dir():
+    &quot;&quot;&quot;Create trust directory if it doesn&#x27;t exist&quot;&quot;&quot;
+    TRUST_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _get_node_identity() -&gt; NodeIdentity:
+    &quot;&quot;&quot;Get node identity&quot;&quot;&quot;
+    return NodeIdentity()
+
+
+def _read_trusted_peers() -&gt; Dict[str, Dict]:
+    &quot;&quot;&quot;Read trusted peers from disk&quot;&quot;&quot;
+    _ensure_trust_dir()
+    
+    trusted_peers = {}
+    trust_file = TRUST_DIR / &quot;trusted_peers.json&quot;
+    
+    if trust_file.exists():
+        import json
+        with open(trust_file, &#x27;r&#x27;) as f:
+            trusted_peers = json.load(f)
+    
+    return trusted_peers
+
+
+def _write_trusted_peers(peers: Dict[str, Dict]):
+    &quot;&quot;&quot;Write trusted peers to disk&quot;&quot;&quot;
+    _ensure_trust_dir()
+    
+    import json
+    trust_file = TRUST_DIR / &quot;trusted_peers.json&quot;
+    with open(trust_file, &#x27;w&#x27;) as f:
+        json.dump(peers, f, indent=2)
+
+
+@router.get(&quot;/keys&quot;, response_model=SSHKeyResponse)
+async def get_ssh_keys():
+    &quot;&quot;&quot;Get current node&#x27;s SSH keys&quot;&quot;&quot;
+    identity = _get_node_identity()
+    
+    return SSHKeyResponse(
+        node_id=identity.node_id,
+        fingerprint=identity.ssh_fingerprint,
+        public_key=identity.ssh_public_key,
+        key_path=str(Path.home() / &quot;.ssh&quot; / f&quot;map2_{identity.node_id}&quot;),
+        created_at=identity.created_at,
+    )
+
+
+@router.post(&quot;/keys/generate&quot;, response_model=SSHKeyResponse)
+async def generate_ssh_keys(request: GenerateKeyRequest):
+    &quot;&quot;&quot;Generate new SSH key pair&quot;&quot;&quot;
+    identity = _get_node_identity()
+    
+    ssh_key_path = Path.home() / &quot;.ssh&quot; / f&quot;map2_{identity.node_id}_new&quot;
+    
+    # Generate new key
+    try:
+        await asyncio.to_thread(subprocess.run,[
+            &#x27;ssh-keygen&#x27;,
+            &#x27;-t&#x27;, request.key_type,
+            &#x27;-b&#x27;, str(request.key_bits),
+            &#x27;-f&#x27;, str(ssh_key_path),
+            &#x27;-N&#x27;, &#x27;&#x27;,  # Empty passphrase
+            &#x27;-C&#x27;, f&quot;map2@{identity.node_id}&quot;,
+        ], check=True, capture_output=True)
+        
+        logger.info(f&quot;Generated new SSH key: {ssh_key_path}&quot;)
+        
+        # Read public key
+        with open(f&quot;{ssh_key_path}.pub&quot;, &#x27;r&#x27;) as f:
+            public_key = f.read().strip()
+        
+        # Calculate fingerprint
+        result = await asyncio.to_thread(subprocess.run,
+            [&#x27;ssh-keygen&#x27;, &#x27;-l&#x27;, &#x27;-f&#x27;, f&quot;{ssh_key_path}.pub&quot;],
+            capture_output=True,
+            text=True,
+            check=True
+        )
+        fingerprint = result.stdout.strip().split()[1]
+        
+        return SSHKeyResponse(
+            node_id=identity.node_id,
+            fingerprint=fingerprint,
+            public_key=public_key,
+            key_path=str(ssh_key_path),
+        )
+        
+    except subprocess.CalledProcessError as e:
+        logger.error(f&quot;Failed to generate SSH key: {e}&quot;)
+        raise HTTPException(status_code=500, detail=&quot;Failed to generate SSH key&quot;)
+
+
+@router.post(&quot;/trust/add&quot;, response_model=PeerTrustResponse)
+async def add_peer_trust(request: AddTrustRequest):
+    &quot;&quot;&quot;Add peer to trusted list and configure SSH access&quot;&quot;&quot;
+    from datetime import datetime
+    
+    _ensure_trust_dir()
+    
+    try:
+        # Calculate fingerprint of peer&#x27;s public key
+        temp_key_file = TRUST_DIR / f&quot;temp_{request.peer_id}.pub&quot;
+        with open(temp_key_file, &#x27;w&#x27;) as f:
+            f.write(request.peer_public_key)
+        
+        result = await asyncio.to_thread(subprocess.run,
+            [&#x27;ssh-keygen&#x27;, &#x27;-l&#x27;, &#x27;-f&#x27;, str(temp_key_file)],
+            capture_output=True,
+            text=True,
+            check=True
+        )
+        fingerprint = result.stdout.strip().split()[1]
+        
+        # Add to authorized_keys
+        auth_keys_file = AUTHORIZED_KEYS_FILE
+        auth_keys_file.parent.mkdir(parents=True, exist_ok=True)
+        
+        # Check if key already present
+        if auth_keys_file.exists():
+            with open(auth_keys_file, &#x27;r&#x27;) as f:
+                existing = f.read()
+            if request.peer_public_key.strip() not in existing:
+                with open(auth_keys_file, &#x27;a&#x27;) as f:
+                    f.write(f&quot;\n{request.peer_public_key.strip()}\n&quot;)
+        else:
+            with open(auth_keys_file, &#x27;w&#x27;) as f:
+                f.write(f&quot;{request.peer_public_key.strip()}\n&quot;)
+        
+        # Update authorized_keys permissions (600)
+        auth_keys_file.chmod(0o600)
+        
+        # Record in trusted peers
+        trusted_peers = _read_trusted_peers()
+        trusted_peers[request.peer_id] = {
+            &#x27;fingerprint&#x27;: fingerprint,
+            &#x27;public_key&#x27;: request.peer_public_key,
+            &#x27;trusted_at&#x27;: datetime.utcnow().isoformat(),
+        }
+        _write_trusted_peers(trusted_peers)
+        
+        # Clean up temp file
+        temp_key_file.unlink()
+        
+        logger.info(f&quot;Added peer {request.peer_id} to trusted list&quot;)
+        
+        return PeerTrustResponse(
+            peer_id=request.peer_id,
+            trusted=True,
+            fingerprint=fingerprint,
+            trusted_at=trusted_peers[request.peer_id][&#x27;trusted_at&#x27;],
+        )
+        
+    except Exception as e:
+        logger.error(f&quot;Failed to add peer trust: {e}&quot;)
+        raise HTTPException(status_code=500, detail=f&quot;Failed to add peer trust: {e}&quot;)
+
+
+@router.post(&quot;/trust/remove&quot;, response_model=PeerTrustResponse)
+async def remove_peer_trust(request: Dict[str, str]):
+    &quot;&quot;&quot;Remove peer from trusted list&quot;&quot;&quot;
+    peer_id = request.get(&#x27;peer_id&#x27;)
+    if not peer_id:
+        raise HTTPException(status_code=400, detail=&quot;peer_id required&quot;)
+    
+    try:
+        trusted_peers = _read_trusted_peers()
+        
+        if peer_id not in trusted_peers:
+            raise HTTPException(status_code=404, detail=f&quot;Peer {peer_id} not found in trust list&quot;)
+        
+        peer_data = trusted_peers.pop(peer_id)
+        _write_trusted_peers(trusted_peers)
+        
+        # Remove from authorized_keys
+        auth_keys_file = AUTHORIZED_KEYS_FILE
+        if auth_keys_file.exists():
+            with open(auth_keys_file, &#x27;r&#x27;) as f:
+                lines = f.readlines()
+            
+            filtered_lines = [
+                line for line in lines
+                if peer_data[&#x27;public_key&#x27;].strip() not in line
+            ]
+            
+            with open(auth_keys_file, &#x27;w&#x27;) as f:
+                f.writelines(filtered_lines)
+        
+        logger.info(f&quot;Removed peer {peer_id} from trusted list&quot;)
+        
+        return PeerTrustResponse(
+            peer_id=peer_id,
+            trusted=False,
+            fingerprint=peer_data.get(&#x27;fingerprint&#x27;),
+        )
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f&quot;Failed to remove peer trust: {e}&quot;)
+        raise HTTPException(status_code=500, detail=f&quot;Failed to remove peer trust: {e}&quot;)
+
+
+</pre>

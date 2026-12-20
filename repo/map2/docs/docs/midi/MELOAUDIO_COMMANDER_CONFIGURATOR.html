@@ -1,0 +1,414 @@
+<h1 id="meloaudio-midi-commander-configurator-architecture-deep-dive">MeloAudio MIDI Commander Configurator — Architecture Deep-Dive</h1>
+<p><strong>Worklist anchor:</strong> <code>T2459-H3-CFG</code> (Phase 6 — docs).<br>
+<strong>Status:</strong> Phases 1–5 + Outer Loop 2 dispatcher shipped on <code>master</code> 2026-05-07 (<code>813b6331</code> + <code>5d24a35a</code>).<br>
+<strong>Companion docs:</strong> <a href="MELOAUDIO_COMMANDER_FIRMWARE.md"><code>MELOAUDIO_COMMANDER_FIRMWARE.md</code></a> (mode-table + install runbook), <a href="ENGINE_COMMAND_DISPATCHER.md"><code>ENGINE_COMMAND_DISPATCHER.md</code></a> (Outer-Loop-2 dispatcher), <a href="T2459H_CLOSEOUT.md"><code>T2459H_CLOSEOUT.md</code></a> (parent epic state).</p>
+<hr>
+<h2 id="1-why-this-exists">1. Why this exists</h2>
+<p>The 2026-05-07 HIL bench session with a physical MeloAudio MIDI Commander surfaced two problems that no amount of device-pack tuning could fix:</p>
+<ol>
+<li><strong>Stock firmware has multiple hardcoded modes.</strong> Standard / Axe-Fx II / Axe-Fx III / Helix / GT-1000 are selected by holding footswitch combos at boot, and each mode emits a different CC/PC set. The shipped device-pack profile (<code>device-packs/meloaudio/profiles/midi-commander.midi.yaml</code>, CC 80/81/82/14 + CC 7/1) matches none of the modes the bench unit actually emits (CC 22/24/25/26 + PC 0..3 + CC 4/7). Baking any single mode into the device-pack only works for one operator on one bench in one mode.</li>
+<li><strong>PipeWire 1.4.10's UMP-MIDI2 ALSA-seq clients don't auto-bridge legacy MIDI 1.0 kernel clients.</strong> The <code>Midi-Bridge:TSMIDI2-0 MIDI 1</code> JACK port that libremidi opens never sees events from kernel ALSA-seq client <code>32:0</code>. Filed as <a href="../../docs/PROJECT_WORKLIST.md"><code>T2459-H7-PW-UMP</code></a> — substrate gap, separate from this Configurator. The Configurator's discovery wizard sidesteps it via direct ALSA-seq subscription.</li>
+</ol>
+<p>The Configurator gives operators two real paths to make their physical hardware emit what MAP2 expects, instead of forcing the platform to chase whichever stock-firmware mode the device happens to be in.</p>
+<hr>
+<h2 id="2-two-operator-paths">2. Two operator paths</h2>
+<h3 id="21-stock-firmware-no-flash">2.1 Stock firmware (no flash)</h3>
+<p>The Discovery Wizard prompts the operator to press each control in sequence, captures the actual emitted CC/PC numbers, and writes a per-installation override at <code>~/.map2/devices/meloaudio-commander-discovered.yaml</code>. At runtime the override <strong>shadows</strong> <code>device-packs/meloaudio/profiles/midi-commander.midi.yaml</code>. Resolver merges the two before the descriptor goes to the host.</p>
+<p>Operator never has to know which stock mode their device is in — discovery captures <em>whatever it actually emits</em>.</p>
+<h3 id="22-custom-firmware-one-time-flash">2.2 Custom firmware (one-time flash)</h3>
+<p>Operator opts in to flashing the open-source <a href="https://github.com/harvie256/midi-commander-custom">harvie256/midi-commander-custom</a> firmware (MIT, bundled at <code>device-packs/meloaudio/firmware/</code>). After flash, MAP2 pushes a canonical CSV via the firmware's SysEx config protocol. Result: device emits <em>exactly</em> what <code>midi-commander.midi.yaml</code> declares — bit-identical across operators, no per-installation override required.</p>
+<p>Restore-to-stock is documented as "contact MeloAudio support" because they don't publish the stock binary. See <a href="MELOAUDIO_COMMANDER_FIRMWARE.md"><code>MELOAUDIO_COMMANDER_FIRMWARE.md</code></a>.</p>
+<hr>
+<h2 id="3-module-map">3. Module map</h2>
+<pre><code>app/services/devices/meloaudio/
+├── __init__.py                          (131 LOC — public exports)
+├── commander_detection.py               (270 LOC — Phase 1)
+├── commander_discovery.py               (427 LOC — Phase 2 orchestrator)
+├── commander_discovery_subscriber.py    (345 LOC — Phase 2 ALSA-seq)
+├── commander_resolver.py                (199 LOC — Outer Loop 2)
+├── sysex_packer.py                      (793 LOC — Phase 3)
+└── dfu_flash.py                         (362 LOC — Phase 4)
+
+app/routes/devices_meloaudio_commander.py   (274 LOC — Phase 5 backend)
+app/services/engine_command_dispatcher.py   (293 LOC — Outer Loop 2)
+app/services/engine_command_handlers.py     (358 LOC — Outer Loop 2)
+
+web/src/app/pages/midi-services/
+├── MeloAudioCommanderConfigurator.tsx          (Phase 5 page)
+├── MeloAudioCommanderDiscoveryPanel.tsx        (Phase 5 panel)
+└── MeloAudioCommanderFirmwarePanel.tsx         (Phase 5 panel)
+
+device-packs/meloaudio/
+├── pack.yaml                            (canonical pack manifest)
+├── profiles/midi-commander.midi.yaml    (canonical CC/PC mapping)
+├── scripts/commander.js                 (mapping script)
+└── firmware/                            (harvie256 .dfu + LICENSE)
+</code></pre>
+<hr>
+<h2 id="4-phase-by-phase-architecture">4. Phase-by-phase architecture</h2>
+<h3 id="41-phase-1-detection-commander_detectionpy">4.1 Phase 1 — Detection (<code>commander_detection.py</code>)</h3>
+<p><strong>Job:</strong> classify the firmware kind of any connected Commander purely from sysfs USB descriptors. Zero MIDI traffic — works whether or not the device is currently emitting.</p>
+<p><strong>Surface:</strong></p>
+<ul>
+<li><code>CommanderFirmwareKind</code> enum — <code>STOCK</code> / <code>CUSTOM</code> / <code>DFU_BOOTLOADER</code> / <code>UNKNOWN</code> / <code>NOT_PRESENT</code>.</li>
+<li><code>CommanderStatus</code> dataclass — VID, PID, product string, sysfs path, kind.</li>
+<li><code>detect_commander_status(usb_root=USB_DEVICES_ROOT) -&gt; CommanderStatus</code>.</li>
+</ul>
+<p><strong>Classification logic</strong> (<code>_classify_product_string</code> at <code>commander_detection.py:167</code>):<br>
+- iProduct contains <code>"midi-commander-custom"</code> → <code>CUSTOM</code>.<br>
+- VID/PID matches STM32 DFU bootloader <code>0483:DF11</code> → <code>DFU_BOOTLOADER</code>.<br>
+- VID/PID matches MeloAudio <code>2eee:0301</code> (or product string contains <code>TSMIDI</code>) → <code>STOCK</code>.<br>
+- Connected but unmatched → <code>UNKNOWN</code>.<br>
+- Nothing on bus → <code>NOT_PRESENT</code>.</p>
+<p><strong>Test seam:</strong> <code>usb_root: Path</code> argument lets unit tests point at a fake sysfs tree.</p>
+<p><strong>Why sysfs not pyusb:</strong> sysfs reads are non-privileged and don't compete with the controller-host for the USB device handle. The Configurator polls every 2.5s — a libusb-level claim would block libremidi.</p>
+<h3 id="42-phase-2-stock-discovery-wizard-commander_discoverypy-commander_discovery_subscriberpy">4.2 Phase 2 — Stock Discovery Wizard (<code>commander_discovery.py</code> + <code>commander_discovery_subscriber.py</code>)</h3>
+<p><strong>Job:</strong> capture per-button emitted CC/PC and persist as a per-installation override.</p>
+<p><strong>Two-module split:</strong><br>
+- <strong>Orchestrator</strong> (<code>commander_discovery.py</code>) — pure-Python state machine. Holds the prompt sequence, the captured events, the override-file YAML schema, and atomic save. No I/O dependencies — drop-in testable with synthetic event streams.<br>
+- <strong>Subscriber</strong> (<code>commander_discovery_subscriber.py</code>) — <code>mido</code> + <code>python-rtmidi</code> ALSA-seq direct subscription. Sidesteps the PipeWire UMP-MIDI2 bridge gap by talking to <code>hw:N,M,K</code> directly. Exposes a callback contract the orchestrator drives.</p>
+<p><strong>Override file format</strong> (<code>~/.map2/devices/meloaudio-commander-discovered.yaml</code>):</p>
+<pre><code class="language-yaml">schema_version: 1
+captured_at: 2026-05-07T15:23:11Z
+device_kind: stock
+firmware_mode: standard          # operator-tagged at session start
+bindings:
+  - control: footswitch_top_1
+    channel: 0
+    kind: cc
+    number: 22
+  - control: footswitch_top_2
+    channel: 0
+    kind: cc
+    number: 24
+  ...
+</code></pre>
+<p>Schema is intentionally minimal — only the <em>deltas</em> from the device-pack default. Resolver merges them in (§4.4 below).</p>
+<p><strong>Atomic save</strong> (<code>save_override</code> at <code>commander_discovery.py:243</code>): write to <code>&lt;path&gt;.tmp</code>, <code>os.replace()</code> to final path. Crash-safe — never leaves a half-written override file.</p>
+<p><strong>Subscriber lifecycle</strong> (<code>commander_discovery_subscriber.py</code>):<br>
+1. Open ALSA-seq port (<code>mido.open_input(f"hw:{card},{device},{sub}")</code>).<br>
+2. Run callback loop on a daemon thread.<br>
+3. On cancel: close port, join thread (with timeout), drop reference.</p>
+<p>Cleanup on cancel is unit-tested — earlier iterations leaked subscriber threads when the wizard was abandoned mid-capture.</p>
+<h3 id="43-phase-3-sysex-packer-sysex_packerpy">4.3 Phase 3 — SysEx Packer (<code>sysex_packer.py</code>)</h3>
+<p><strong>Job:</strong> encode a <code>CommanderConfig</code> (global settings + 8 banks × 8 buttons × 10 commands per button) into a sequence of SysEx frames matching harvie256's binary protocol.</p>
+<p><strong>Port fidelity:</strong> direct port of <a href="https://github.com/harvie256/midi-commander-custom/blob/master/host_software/cmdBinaryPacker.py"><code>cmdBinaryPacker.py</code></a> + <a href="https://github.com/harvie256/midi-commander-custom/blob/master/host_software/settingsBinaryPacker.py"><code>settingsBinaryPacker.py</code></a> with attribution preserved at the file head. License: MIT (compatible with MAP2's posture).</p>
+<p><strong>Public surface</strong> — six builders, three SysEx frame types:</p>
+<table>
+<thead>
+<tr>
+<th>Builder</th>
+<th>Returns</th>
+<th>Wire intent</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>pack_global_settings(GlobalSettings)</code></td>
+<td><code>bytes</code></td>
+<td>Global section of flash image</td>
+</tr>
+<tr>
+<td><code>pack_bank_strings(list[BankNaming])</code></td>
+<td><code>bytes</code></td>
+<td>8 × 16-byte bank names</td>
+</tr>
+<tr>
+<td><code>pack_button_settings(list[ButtonRow])</code></td>
+<td><code>bytes</code></td>
+<td>64 buttons × 10-command rows</td>
+</tr>
+<tr>
+<td><code>build_flash_image(CommanderConfig)</code></td>
+<td><code>bytes</code></td>
+<td>Full concatenated image</td>
+</tr>
+<tr>
+<td><code>build_erase_flash_frame()</code></td>
+<td><code>SysExFrame</code></td>
+<td>Manufacturer 0x7D + cmd 52</td>
+</tr>
+<tr>
+<td><code>build_write_flash_frames(image)</code></td>
+<td><code>list[SysExFrame]</code></td>
+<td>16-byte chunked writes</td>
+</tr>
+<tr>
+<td><code>build_reset_frame()</code></td>
+<td><code>SysExFrame</code></td>
+<td>Manufacturer 0x7D + cmd 60</td>
+</tr>
+<tr>
+<td><code>build_full_sysex_sequence(CommanderConfig)</code></td>
+<td><code>list[SysExFrame]</code></td>
+<td>Erase → writes → reset</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Command types:</strong> <code>CommandNone</code>, <code>CommandStart</code>, <code>CommandStop</code>, <code>CommandPC</code>, <code>CommandCC</code>, <code>CommandNote</code>, <code>CommandPB</code>. Channel validated to 0..15 (<code>_validate_channel</code> at <code>sysex_packer.py:386</code>). PC/CC/Note value bytes validated to 0..127. Encoders are pure functions — no shared state, no IO, no logging. Round-trip fixtures pin every encoder against known-good byte sequences.</p>
+<p><strong>Chunking</strong> (<code>build_write_flash_frames</code> at <code>sysex_packer.py:685</code>): the firmware accepts WRITE_FLASH frames carrying 16 bytes of payload each, encoded as high-nibble/low-nibble pairs (32 SysEx data bytes per frame). <code>_split_high_low_nibbles</code> (at <code>sysex_packer.py:672</code>) is the canonical split. <code>pad_flash_image_to_chunks</code> zero-pads the image so the last frame is full-width — the firmware rejects partial chunks.</p>
+<h3 id="44-outer-loop-2-resolver-commander_resolverpy">4.4 Outer Loop 2 — Resolver (<code>commander_resolver.py</code>)</h3>
+<p><strong>Job:</strong> merge the device-pack default profile with any per-installation override into a single <code>EffectiveCommanderProfile</code> that the rest of the platform consumes.</p>
+<p><strong>Surface:</strong></p>
+<ul>
+<li><code>ResolvedBinding</code> — one CC/PC binding with provenance (<code>source: "pack" | "override"</code>).</li>
+<li><code>EffectiveCommanderProfile.find_binding(channel, kind, number) -&gt; ResolvedBinding | None</code> — single lookup point.</li>
+<li><code>resolve_commander_profile(pack_profile, override) -&gt; EffectiveCommanderProfile</code> — pure function; no IO.</li>
+</ul>
+<p><strong>Merge rule:</strong> override wins per-control. If discovery captured <code>footswitch_top_1 → CC 22</code> and the device-pack defaults to <code>CC 80</code>, the effective profile binds <code>CC 22</code>. Source is tagged so observability surfaces can render "from override" vs "from device-pack" in the operator UI.</p>
+<p><strong>Why a separate module:</strong> the merge is the only place per-installation overrides cross into the canonical platform path. Keeping it pure + small means the rest of the platform (controller-host, dispatcher, handlers) never sees override-vs-pack as a special case — they only see <code>ResolvedBinding</code>.</p>
+<h3 id="45-outer-loop-2-dispatcher-handlers-engine_command_dispatcherpy-engine_command_handlerspy">4.5 Outer Loop 2 — Dispatcher + Handlers (<code>engine_command_dispatcher.py</code> + <code>engine_command_handlers.py</code>)</h3>
+<p><strong>Job:</strong> translate the controller-host's <code>engine_command</code> IPC frames into concrete audio-engine actions.</p>
+<p><strong>Already documented in detail at</strong> <a href="ENGINE_COMMAND_DISPATCHER.md"><code>ENGINE_COMMAND_DISPATCHER.md</code></a>. Summary for completeness:</p>
+<ul>
+<li>Dispatcher = generic routing primitive (exact + glob pattern match, per-target error isolation, observability counters).</li>
+<li>Four canonical handlers ship in tree: <code>audio.chain.&lt;N&gt;.bypass</code>, <code>audio.snapshot.recall</code>, <code>audio.master.volume</code>, <code>audio.transport.tap_tempo</code>.</li>
+<li>Adding a new audio-surface target = add a handler and register it via <code>HandlerHooks</code> DI. No dispatcher edits, no new frame types, no schema migration.</li>
+</ul>
+<p>The dispatcher is the seam between "controller emits an event" and "audio engine does a thing." The Commander Configurator's role ends at the resolver — everything downstream is generic and reused by every other device-pack.</p>
+<h3 id="46-phase-4-dfu-flash-orchestrator-dfu_flashpy">4.6 Phase 4 — DFU Flash Orchestrator (<code>dfu_flash.py</code>)</h3>
+<p><strong>Job:</strong> drive <code>dfu-util</code> to flash a bundled <code>.dfu</code> binary onto a Commander in DFU bootloader mode (USB ID <code>0483:DF11</code>).</p>
+<p><strong>Phase machine</strong> (<code>DfuFlashPhase</code> at <code>dfu_flash.py:59</code>):</p>
+<pre><code>IDLE → PRE_CHECK → ERASING → WRITING → VERIFYING → RESETTING → COMPLETE
+                ↘ FAILED ↙
+</code></pre>
+<p>Each transition emits a <code>DfuFlashEvent</code> with <code>phase</code>, optional <code>progress_pct</code>, optional <code>message</code>, optional <code>error</code>. Frontend subscribes to the event stream and renders Carbon <code>&lt;ProgressIndicator&gt;</code> from it.</p>
+<p><strong>Pre-check</strong> (<code>run_pre_check</code> at <code>dfu_flash.py:156</code>):<br>
+- <code>dfu-util</code> binary on PATH (or operator-supplied path).<br>
+- Bundled firmware exists.<br>
+- USB device in DFU mode (<code>0483:DF11</code>).<br>
+- Returns <code>PreCheckResult(ok, reasons)</code> — operator UI surfaces the reasons before the flash button is enabled.</p>
+<p><strong>Command construction</strong> (<code>build_dfu_util_command</code> at <code>dfu_flash.py:198</code>): canonical args are <code>-a 0 -s 0x08000000:leave -D &lt;path&gt;</code>. The address <code>0x08000000</code> is STM32F4 flash base. <code>:leave</code> makes the device exit DFU mode after flash.</p>
+<p><strong>Progress parsing</strong> (<code>parse_dfu_util_progress</code> at <code>dfu_flash.py:222</code>): regex match against <code>dfu-util</code>'s stderr line format. Returns 0..100 or <code>None</code> if the line isn't a progress update. Robust against version drift — only the percent matters.</p>
+<p><strong>Subprocess seam</strong> (<code>run_dfu_flash</code> at <code>dfu_flash.py:248</code>): takes <code>subprocess_runner: Callable</code> so unit tests inject a fake. Default is <code>subprocess.Popen</code>. The seam means the entire flash flow is testable end-to-end without <code>dfu-util</code> actually running — exit codes, stderr lines, USB-disconnect mid-flash, permission errors all driven by fixture data.</p>
+<p><strong>Udev rules</strong> ship at <code>systemd/udev/99-meloaudio-stm32-dfu.rules</code> (referenced by the firmware doc — operator must install once with <code>sudo cp</code> + <code>sudo udevadm control --reload</code>).</p>
+<h3 id="47-phase-5-backend-routes-approutesdevices_meloaudio_commanderpy">4.7 Phase 5 — Backend Routes (<code>app/routes/devices_meloaudio_commander.py</code>)</h3>
+<p><strong>Mount point:</strong> <code>/api/devices/meloaudio/commander/*</code></p>
+<table>
+<thead>
+<tr>
+<th>Route</th>
+<th>Method</th>
+<th>Returns</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>/status</code></td>
+<td>GET</td>
+<td><code>CommanderStatusResponse</code></td>
+<td>Live firmware kind + USB descriptor (polled by UI every 2.5s)</td>
+</tr>
+<tr>
+<td><code>/override</code></td>
+<td>GET</td>
+<td><code>CommanderOverrideResponse</code></td>
+<td>Currently saved per-installation override (or null)</td>
+</tr>
+<tr>
+<td><code>/override</code></td>
+<td>DELETE</td>
+<td>204</td>
+<td>Clear override → fall back to device-pack default</td>
+</tr>
+<tr>
+<td><code>/firmware/bundled</code></td>
+<td>GET</td>
+<td><code>BundledFirmwareResponse</code></td>
+<td>List of <code>.dfu</code> binaries shipped under <code>device-packs/meloaudio/firmware/</code></td>
+</tr>
+</tbody>
+</table>
+<p><strong>Why no <code>POST /override</code>:</strong> the override is <em>always</em> written by the discovery wizard. There's no operator path that hand-edits an override JSON via REST — the wizard or nothing. This keeps the API surface honest about how operators actually interact with overrides.</p>
+<p><strong>Discovery + flash live behind WebSocket</strong> (not REST): the orchestrator emits a stream of events that the frontend renders in real time. REST is for <em>state queries</em>, WS is for <em>progress</em>. This split is consistent with the rest of the platform (snapshot publish progress, AVB stream state, etc.).</p>
+<h3 id="48-phase-5-carbon-ui">4.8 Phase 5 — Carbon UI</h3>
+<p><strong>Mount point:</strong> <code>/midi/devices/meloaudio-midi-commander/configurator</code></p>
+<p><strong>Page hierarchy</strong> (<code>MeloAudioCommanderConfigurator.tsx</code>):</p>
+<pre><code>&lt;MeloAudioCommanderConfigurator&gt;
+  &lt;DeviceContextBanner /&gt;                       (canonical device-context pattern)
+  &lt;Section&gt;
+    &lt;StatusCard /&gt;                              (firmware kind + raw USB descriptor)
+    &lt;Tabs&gt;
+      &lt;Tab label=&quot;Discovery&quot;&gt;
+        &lt;MeloAudioCommanderDiscoveryPanel /&gt;    (Phase 2 wizard)
+      &lt;/Tab&gt;
+      &lt;Tab label=&quot;Firmware&quot;&gt;
+        &lt;MeloAudioCommanderFirmwarePanel /&gt;     (Phase 4 DFU flow + Phase 3 config push)
+      &lt;/Tab&gt;
+    &lt;/Tabs&gt;
+  &lt;/Section&gt;
+&lt;/MeloAudioCommanderConfigurator&gt;
+</code></pre>
+<p><strong>Polling cadence:</strong> 2.5s for <code>/status</code>. Carbon <code>&lt;InlineNotification&gt;</code> surfaces <code>NOT_PRESENT</code> / <code>UNKNOWN</code> states; <code>&lt;Tag&gt;</code> renders the firmware kind with appropriate tone (green = <code>CUSTOM</code>, blue = <code>STOCK</code>, amber = <code>DFU_BOOTLOADER</code>).</p>
+<p><strong>Restore-to-stock UX</strong> (per locked decision Q2 2026-05-07): button opens a modal with the MeloAudio support contact link + a copy-friendly message template. No one-click restore — MeloAudio doesn't publish the stock binary.</p>
+<hr>
+<h2 id="5-data-flow-end-to-end">5. Data flow end-to-end</h2>
+<h3 id="51-stock-firmware-path-recommended-default">5.1 Stock-firmware path (recommended default)</h3>
+<pre><code>1. Operator connects Commander on stock firmware.
+2. Phase 1 detection classifies → STOCK.
+3. Operator opens Configurator → Discovery tab → &quot;Run Wizard&quot;.
+4. Backend opens ALSA-seq direct subscription (sidesteps PipeWire UMP gap).
+5. Operator presses each control on prompt; subscriber captures CC/PC.
+6. Wizard saves override at ~/.map2/devices/meloaudio-commander-discovered.yaml.
+7. Resolver merges device-pack default + override → EffectiveCommanderProfile.
+8. Controller-host loads merged descriptor on next mapping_activate.
+9. Live MIDI from Commander → libremidi → host shm ring → mapping engine
+   → engine_command IPC → dispatcher → handler → audio engine action.
+</code></pre>
+<h3 id="52-custom-firmware-path">5.2 Custom-firmware path</h3>
+<pre><code>1. Operator connects Commander on stock firmware.
+2. Phase 1 detection classifies → STOCK.
+3. Operator opens Configurator → Firmware tab → &quot;Install Custom Firmware&quot;.
+4. Modal warns about firmware replacement (warranty implications stated).
+5. Operator confirms; UI prompts them to put device in DFU mode (hold combo at boot).
+6. Phase 1 re-detects → DFU_BOOTLOADER.
+7. Phase 4 pre-check confirms dfu-util + .dfu binary + udev rules.
+8. Phase 4 runs dfu-util; Carbon ProgressIndicator tracks phase + percent.
+9. Device resets → Phase 1 re-detects → CUSTOM.
+10. Operator clicks &quot;Push MAP2 Canonical Config&quot;.
+11. Phase 3 builds CommanderConfig from the canonical CSV → SysEx frame sequence.
+12. Frames sent via MidiHostClient.send_sysex over the controller-host UDS.
+13. Device flash now matches device-pack profile bit-identically.
+14. No override required — resolver returns the device-pack default unchanged.
+</code></pre>
+<hr>
+<h2 id="6-design-constraints-invariants">6. Design constraints + invariants</h2>
+<ol>
+<li><strong>Per-installation overrides never touch the device-pack on disk.</strong> Device-pack profiles are version-controlled, attribution-preserved, and shared across every operator. Per-installation behaviour lives strictly in <code>~/.map2/devices/</code>.</li>
+<li><strong>Resolver is the only consumer of overrides.</strong> Controller-host, dispatcher, handlers all see <code>ResolvedBinding</code> — they don't know overrides exist.</li>
+<li><strong>Detection is sysfs-only.</strong> Never claims the USB device. Never blocks libremidi.</li>
+<li><strong>Discovery uses ALSA-seq direct.</strong> Until <a href="T2459_H7_PW_UMP_DECISION.md"><code>T2459-H7-PW-UMP</code></a> lands, PipeWire's JACK MIDI bridge is unreliable for MIDI 1.0 kernel clients.</li>
+<li><strong>DFU flash is single-threaded + monitored.</strong> Concurrent <code>dfu-util</code> invocations corrupt flash. The orchestrator holds an asyncio.Lock for the duration of a flash; UI disables conflicting actions.</li>
+<li><strong>Bundled firmware ships with attribution.</strong> <code>LICENSE-harvie256.md</code> lives next to every <code>.dfu</code> in <code>device-packs/meloaudio/firmware/</code>. Per <a href="/home/mm/.claude/projects/-home-mm-map2-audio/memory/feedback_respect_upstream_licenses.md"><code>feedback_respect_upstream_licenses.md</code></a>, no bypass.</li>
+<li><strong>Restore-to-stock is operator-driven.</strong> MAP2 doesn't ship MeloAudio's stock firmware; the doc points operators at vendor support.</li>
+<li><strong>No silent overrides.</strong> UI surfaces "(from override)" vs "(from device-pack)" provenance on every binding row. Operators see exactly which CC came from where.</li>
+</ol>
+<hr>
+<h2 id="7-test-surface-map">7. Test-surface map</h2>
+<table>
+<thead>
+<tr>
+<th>Phase</th>
+<th>Backend tests</th>
+<th>Frontend tests</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Phase 1 (detection)</td>
+<td><code>test_commander_detection.py</code> (sysfs fixtures, every classification branch)</td>
+<td>n/a (status renders straight from response)</td>
+</tr>
+<tr>
+<td>Phase 2 (discovery)</td>
+<td><code>test_commander_discovery.py</code> (orchestrator state machine, save atomicity, override schema) + <code>test_commander_discovery_subscriber.py</code> (callback wiring + cancel cleanup)</td>
+<td><code>MeloAudioCommanderDiscoveryPanel.test.tsx</code> (per-step rendering, capture display, save flow)</td>
+</tr>
+<tr>
+<td>Phase 3 (SysEx)</td>
+<td><code>test_sysex_packer.py</code> (every encoder, round-trip fixtures, chunking, frame builders)</td>
+<td>n/a (frames built backend-side)</td>
+</tr>
+<tr>
+<td>Phase 4 (DFU)</td>
+<td><code>test_dfu_flash.py</code> (pre-check, command construction, progress parser, full flow with subprocess fake — success, permission error, USB disconnect, dfu-util failure)</td>
+<td><code>MeloAudioCommanderFirmwarePanel.test.tsx</code> (phase rendering, progress display, error surfacing)</td>
+</tr>
+<tr>
+<td>Phase 5 (routes)</td>
+<td><code>test_devices_meloaudio_commander_routes.py</code> (every route × every state)</td>
+<td><code>MeloAudioCommanderConfigurator.test.tsx</code> (page shell, tab switching, status polling)</td>
+</tr>
+<tr>
+<td>Outer Loop 2 (resolver)</td>
+<td><code>test_commander_resolver.py</code> (override wins, missing override = pack default, provenance tagging)</td>
+<td>n/a</td>
+</tr>
+<tr>
+<td>Outer Loop 2 (dispatcher)</td>
+<td><code>test_engine_command_dispatcher.py</code> (exact match, glob, error isolation, observability)</td>
+<td>n/a</td>
+</tr>
+<tr>
+<td>Outer Loop 2 (handlers)</td>
+<td><code>test_engine_command_handlers.py</code> (each of the 4 canonical handlers × success + error paths)</td>
+<td>n/a</td>
+</tr>
+<tr>
+<td>Integration</td>
+<td><code>test_commander_end_to_end.py</code> (fake subscriber → orchestrator → resolver → dispatcher → handler observable)</td>
+<td>covered by Configurator integration test</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Aggregate (per worklist 2026-05-07 ship note):</strong> 53 new backend tests + 12 backend route tests + 20 frontend tests + 6 prior phase suites = <strong>231 passing in the meloaudio + t2459 selector</strong>. Zero failures.</p>
+<hr>
+<h2 id="8-whats-left">8. What's left</h2>
+<table>
+<thead>
+<tr>
+<th>Slice</th>
+<th>Status</th>
+<th>Gate</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Phase 1 detection</td>
+<td>✅ Shipped</td>
+<td>n/a</td>
+</tr>
+<tr>
+<td>Phase 2 discovery</td>
+<td>✅ Shipped</td>
+<td>n/a</td>
+</tr>
+<tr>
+<td>Phase 3 SysEx packer</td>
+<td>✅ Shipped</td>
+<td>n/a</td>
+</tr>
+<tr>
+<td>Phase 4 DFU orchestrator</td>
+<td>✅ Shipped</td>
+<td>n/a</td>
+</tr>
+<tr>
+<td>Phase 5 Carbon UI + routes</td>
+<td>✅ Shipped</td>
+<td>n/a</td>
+</tr>
+<tr>
+<td>Outer Loop 2 dispatcher</td>
+<td>✅ Shipped</td>
+<td>n/a</td>
+</tr>
+<tr>
+<td>Outer Loop 2 handlers</td>
+<td>✅ Shipped</td>
+<td>n/a</td>
+</tr>
+<tr>
+<td><strong>Phase 6 docs (this doc)</strong></td>
+<td>✅ Shipped</td>
+<td>n/a</td>
+</tr>
+<tr>
+<td>Phase 7 HIL evidence</td>
+<td>⏳ <strong>Operator gate</strong></td>
+<td>Bench session walks both paths; evidence at <code>docs/fit-for-purpose-evidence/&lt;YYYYMMDD&gt;/t2459h3-cfg-meloaudio-commander/</code>. See <a href="HIL_OPERATOR_RUNBOOK.md"><code>HIL_OPERATOR_RUNBOOK.md</code></a>.</td>
+</tr>
+</tbody>
+</table>
+<p>When Phase 7 closes, T2459-H3 acceptance ("physical Commander drives chain bypass + tuner-on through new path with bit-identical CC mappings") is satisfied by either the corrected stock-discovery override OR the canonical custom-firmware push — operator's pick.</p>
+<hr>
+<h2 id="9-cross-references">9. Cross-references</h2>
+<ul>
+<li><a href="MELOAUDIO_COMMANDER_FIRMWARE.md"><code>MELOAUDIO_COMMANDER_FIRMWARE.md</code></a> — stock-mode reference table, install runbook, restore-to-stock contact info.</li>
+<li><a href="ENGINE_COMMAND_DISPATCHER.md"><code>ENGINE_COMMAND_DISPATCHER.md</code></a> — Outer Loop 2 dispatcher contract; how to add new audio-surface targets.</li>
+<li><a href="T2459_H7_PW_UMP_DECISION.md"><code>T2459_H7_PW_UMP_DECISION.md</code></a> — substrate gap that the Discovery Wizard sidesteps.</li>
+<li><a href="HIL_OPERATOR_RUNBOOK.md"><code>HIL_OPERATOR_RUNBOOK.md</code></a> — bench commands + pass criteria for Phase 7.</li>
+<li><a href="T2459H_CLOSEOUT.md"><code>T2459H_CLOSEOUT.md</code></a> — parent epic state across H1–H7.</li>
+<li><a href="MAP2MIDICONTROLLER_RETIREMENT.md"><code>MAP2MIDICONTROLLER_RETIREMENT.md</code></a> — H6 (legacy ALSA path retirement) runbook the H3 stack feeds into.</li>
+</ul>

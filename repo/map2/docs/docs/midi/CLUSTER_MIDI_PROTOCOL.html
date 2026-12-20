@@ -1,0 +1,235 @@
+<h1 id="map2-cluster-midi-protocol-host-to-host-wire-specification">MAP2 Cluster MIDI Protocol — Host-to-Host Wire Specification</h1>
+<p><strong>Status:</strong> Authoritative · <strong>Worklist anchor:</strong> T2459-H7 · <strong>Schema version:</strong> 1 · <strong>First written:</strong> 2026-04-28</p>
+<p>This document defines the wire protocol that <code>map2-controller-host</code><br>
+instances use to publish virtual MIDI ports across cluster nodes,<br>
+subscribe remote nodes to local ports, and elect a single MIDI clock<br>
+master across the cluster. Replaces <code>app/routes/midi_cluster_proxy.py</code><br>
+(thin HTTP fan-out, deleted in T2459-H7) with a host-to-host transport<br>
+that runs over the existing cluster discovery surface.</p>
+<hr>
+<h2 id="1-goals">1. Goals</h2>
+<ol>
+<li><strong>Publish/subscribe.</strong> Host A publishes a named virtual port; Host B<br>
+   discovers it via mDNS (<code>_map2-midi._tcp.local.</code>) and subscribes;<br>
+   subsequent MIDI events on host A's local pipeline are mirrored to<br>
+   host B's subscriber.</li>
+<li><strong>Single clock master.</strong> Across N nodes in a cluster, exactly one<br>
+   node holds the MIDI clock master role at any time. Master election<br>
+   is monotonic-counter-driven so a network partition can't produce<br>
+   two simultaneous masters.</li>
+<li><strong>No regressions for the React UI.</strong> The MIDI Hub v2 cluster<br>
+   surfaces in <code>web/src/app/pages/midi-hub/</code> keep rendering. The<br>
+   legacy <code>/api/midi/cluster/proxy/...</code> HTTP routes are deleted; the<br>
+   new transport is host↔host directly, not Python proxied.</li>
+</ol>
+<hr>
+<h2 id="2-transport">2. Transport</h2>
+<table>
+<thead>
+<tr>
+<th>Plane</th>
+<th>Protocol</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Discovery</td>
+<td>mDNS (<code>_map2-midi._tcp.local.</code>) — already shipped</td>
+<td>Peer enumeration, node addresses</td>
+</tr>
+<tr>
+<td>Control</td>
+<td>TCP, length-prefixed JSON frames over the host's UDS-equivalent listener on the same port advertised in mDNS</td>
+<td>Subscriptions, port lists, clock-master vote exchange</td>
+</tr>
+<tr>
+<td>Hot path</td>
+<td>UDP (datagram-per-event) on the same port</td>
+<td>Event broadcast (note on/off, CC, clock ticks, song-position resets)</td>
+</tr>
+</tbody>
+</table>
+<p>The hot path uses UDP because per-event TCP framing would add<br>
+~100 µs of head-of-line blocking under bursty load. Events that <em>must</em><br>
+be delivered (clock-master vote, subscribe/unsubscribe) ride the TCP<br>
+control plane. Lost UDP packets show up as MIDI note-stuck states the<br>
+operator can hear within one quantum (1.33 ms) — recoverable by a<br>
+follow-up event.</p>
+<p>The same TCP+UDP port number is announced via mDNS as the<br>
+<code>MidiCapabilities.cluster_port</code> field (default 7261; configurable via<br>
+<code>controller-host.json:cluster.port</code>).</p>
+<hr>
+<h2 id="3-message-envelope">3. Message envelope</h2>
+<p>All messages — TCP control or UDP hot-path — share a single envelope:</p>
+<pre><code class="language-json">{
+  &quot;v&quot;: 1,                           // protocol version (== SCHEMA_VERSION below)
+  &quot;from&quot;: &quot;node-uuid&quot;,              // sender node_id (matches mDNS announcement)
+  &quot;type&quot;: &quot;&lt;message-type&gt;&quot;,         // see §4
+  &quot;ts&quot;: 1234567890123,              // unix-monotonic millis at sender
+  &quot;seq&quot;: 42,                        // monotonic per-sender; receivers detect drops
+  &quot;payload&quot;: { … }                  // type-specific
+}
+</code></pre>
+<p><code>SCHEMA_VERSION = 1</code>. Receivers MUST drop messages whose <code>v</code> doesn't<br>
+match. Bump on any breaking change.</p>
+<p><code>seq</code> is monotonic per-sender and per-message-type. A receiver<br>
+maintaining a per-(sender, type) high-water mark drops out-of-order<br>
+duplicates.</p>
+<hr>
+<h2 id="4-message-types">4. Message types</h2>
+<h3 id="41-portlist_request-control-tcp">4.1 <code>port.list_request</code> (control / TCP)</h3>
+<p><code>A → B</code>. Request the published-port list from B.</p>
+<pre><code class="language-json">{ &quot;type&quot;: &quot;port.list_request&quot;, &quot;payload&quot;: {} }
+</code></pre>
+<h3 id="42-portlist_response-control-tcp">4.2 <code>port.list_response</code> (control / TCP)</h3>
+<p><code>B → A</code>. Reply to <code>port.list_request</code>.</p>
+<pre><code class="language-json">{
+  &quot;type&quot;: &quot;port.list_response&quot;,
+  &quot;payload&quot;: {
+    &quot;ports&quot;: [
+      { &quot;name&quot;: &quot;MAP2 Cluster Port 0&quot;, &quot;id&quot;: &quot;uuid-0&quot;, &quot;is_virtual&quot;: true }
+    ]
+  }
+}
+</code></pre>
+<h3 id="43-portsubscribe-control-tcp">4.3 <code>port.subscribe</code> (control / TCP)</h3>
+<p><code>A → B</code>. Subscribe to events on B's port <code>port_id</code>. B is expected to<br>
+mirror future events on that port to A's UDP listener.</p>
+<pre><code class="language-json">{
+  &quot;type&quot;: &quot;port.subscribe&quot;,
+  &quot;payload&quot;: { &quot;port_id&quot;: &quot;uuid-0&quot;, &quot;udp_port&quot;: 7261 }
+}
+</code></pre>
+<h3 id="44-portunsubscribe-control-tcp">4.4 <code>port.unsubscribe</code> (control / TCP)</h3>
+<p><code>A → B</code>. Stop forwarding events.</p>
+<pre><code class="language-json">{
+  &quot;type&quot;: &quot;port.unsubscribe&quot;,
+  &quot;payload&quot;: { &quot;port_id&quot;: &quot;uuid-0&quot; }
+}
+</code></pre>
+<h3 id="45-eventmidi-hot-path-udp">4.5 <code>event.midi</code> (hot-path / UDP)</h3>
+<p><code>B → A</code> for each event on a subscribed port. Bytes carry the raw MIDI<br>
+message; <code>length</code> is the byte count (1..256 — SysEx longer than 256 B<br>
+fragments at the source).</p>
+<pre><code class="language-json">{
+  &quot;type&quot;: &quot;event.midi&quot;,
+  &quot;payload&quot;: {
+    &quot;port_id&quot;: &quot;uuid-0&quot;,
+    &quot;length&quot;: 3,
+    &quot;bytes&quot;: [144, 60, 100],
+    &quot;ts_source_ns&quot;: 1234567890000000123
+  }
+}
+</code></pre>
+<p><code>ts_source_ns</code> is the producer-side monotonic clock (matches the<br>
+local shm ring's <code>tsNanos</code>) so subscribers can compute network latency<br>
+and correct for it. The envelope's <code>ts</code> is wall-clock millis for human<br>
+debugging.</p>
+<h3 id="46-clockvote-control-tcp-multicast-style-fan-out">4.6 <code>clock.vote</code> (control / TCP, multicast-style fan-out)</h3>
+<p>The clock-master election protocol uses a Lamport-priority-vote<br>
+scheme. Each node broadcasts a <code>clock.vote</code> to every peer on every<br>
+election tick (default 1.0 s):</p>
+<pre><code class="language-json">{
+  &quot;type&quot;: &quot;clock.vote&quot;,
+  &quot;payload&quot;: {
+    &quot;term&quot;: 17,                  // election term, monotonically increasing
+    &quot;node_id&quot;: &quot;node-uuid&quot;,
+    &quot;priority&quot;: [42, &quot;stable-uuid-prefix&quot;]
+  }
+}
+</code></pre>
+<p>The priority is a <code>(integer, string)</code> tuple compared lexicographically.<br>
+Higher value wins. Default priority comes from the node's<br>
+<code>controller-host.json:cluster.master_priority</code> (default 0); ties break<br>
+on the node's UUID prefix. The node with the highest priority in a<br>
+given term is the master for that term.</p>
+<p>After 3 consecutive ticks where a node has seen no vote with higher<br>
+priority than its own, it self-promotes to master and emits clock<br>
+ticks via <code>event.midi</code> (status=0xF8) on its <code>cluster.clock</code> virtual<br>
+port. Subscribed peers consume the master's clock instead of running<br>
+their own.</p>
+<p>A network partition produces two masters in <em>different</em> terms — when<br>
+the partition heals, the higher-term master wins because every node<br>
+tracks the highest term it has seen and rejects votes from lower<br>
+terms.</p>
+<h3 id="47-clockcede-control-tcp">4.7 <code>clock.cede</code> (control / TCP)</h3>
+<p>Sent by a current master when it sees a higher-priority vote.<br>
+Indicates an immediate role change.</p>
+<pre><code class="language-json">{
+  &quot;type&quot;: &quot;clock.cede&quot;,
+  &quot;payload&quot;: { &quot;term&quot;: 17, &quot;to_node_id&quot;: &quot;node-uuid&quot; }
+}
+</code></pre>
+<hr>
+<h2 id="5-clock-master-election-state-machine">5. Clock-master election state machine</h2>
+<p>Every host runs the same loop on a 1.0 s tick:</p>
+<pre><code>┌───────────────────────────────────────────────────────────────┐
+│ state = INIT                                                  │
+│ term = 0                                                      │
+│ master = None                                                 │
+│ self_priority = config.cluster.master_priority                │
+│ ticks_unchallenged = 0                                        │
+└───────────────────────────────────────────────────────────────┘
+                             ↓ tick
+┌───────────────────────────────────────────────────────────────┐
+│ broadcast clock.vote{term, self.node_id, self_priority}       │
+└───────────────────────────────────────────────────────────────┘
+                             ↓ collect responses for 200 ms
+┌───────────────────────────────────────────────────────────────┐
+│ for vote in incoming:                                         │
+│   if vote.term &gt; term: term = vote.term;                      │
+│       master = vote.node_id; ticks_unchallenged = 0           │
+│   elif vote.term == term:                                     │
+│       if vote.priority &gt; self_priority:                       │
+│           master = vote.node_id; ticks_unchallenged = 0       │
+│ if master == self.node_id or master is None:                  │
+│     ticks_unchallenged += 1                                   │
+│     if ticks_unchallenged &gt;= 3:                               │
+│         master = self.node_id                                 │
+│         emit clock.tick events                                │
+└───────────────────────────────────────────────────────────────┘
+</code></pre>
+<p>Convergence: in a static cluster of N nodes, election converges in<br>
+<code>ceil(log2(N)) * tick_period + 200 ms</code> because each tick at most<br>
+halves the candidate set. For N ≤ 16 (the platform's design ceiling),<br>
+that's ≤ 5 s on the 1 s tick.</p>
+<hr>
+<h2 id="6-acceptance-gates-t2459-h7-brief">6. Acceptance gates (T2459-H7 brief)</h2>
+<table>
+<thead>
+<tr>
+<th>Gate</th>
+<th>How tested</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>(a) virtual port published on host A is subscribable from host B</td>
+<td><code>tests/test_cluster_midi_gateway.py::test_publish_then_subscribe_round_trips_an_event</code> — two <code>ClusterGateway</code> instances on the same loopback, one publishes, one subscribes, an event pushed on the publisher arrives at the subscriber</td>
+</tr>
+<tr>
+<td>(b) MIDI clock can be elected to a single master</td>
+<td><code>tests/test_cluster_midi_gateway.py::test_clock_master_election_converges_in_one_term</code> — three simulator nodes with distinct priorities; the highest-priority one becomes master within 3 ticks</td>
+</tr>
+<tr>
+<td>(c) <code>app/routes/midi_cluster_proxy.py</code> deleted</td>
+<td>File deletion + <code>test_route_prefix_collisions_phase_a.py</code> updated; <code>app/main.py</code> route list scrubbed</td>
+</tr>
+<tr>
+<td>(d) cluster MIDI surfaces in React UI keep working</td>
+<td><code>grep -rn "midi/cluster/proxy" web/src/</code> returns only generated OpenAPI types; no live code calls the deleted route. The MIDI Hub v2 surfaces (<code>MidiHub*Page.tsx</code>) didn't use the proxy in the first place — verified via grep at H7 land time</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="7-cross-references">7. Cross-references</h2>
+<ul>
+<li><code>app/services/midi_hub/midi_discovery.py</code> — mDNS peer enumeration that the gateway reuses</li>
+<li><code>juce-engine/Source/ControllerHost/Hub/ClusterGateway.{h,cpp}</code> — C++ gateway implementation</li>
+<li><code>tests/cluster_midi_simulator.py</code> — Python simulator for single-bench acceptance testing</li>
+<li><code>tests/test_cluster_midi_gateway.py</code> — integration tests</li>
+<li><code>docs/midi/MIDI_BACKEND.md</code> §5 — license + attribution</li>
+</ul>
+<hr>
+<p><strong>End of document.</strong> Authoritative for T2459-H7 implementation work.</p>

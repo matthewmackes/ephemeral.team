@@ -1,0 +1,116 @@
+<h1 id="synthforge-t008-runtime-validation-2026-02-24">SynthForge T008 Runtime Validation (2026-02-24)</h1>
+<h2 id="goal">Goal</h2>
+<p>Validate SynthForge note triggering, voice metrics, CPU, and xruns at Tier A settings:</p>
+<ul>
+<li><code>sample_rate=48000</code></li>
+<li><code>buffer_size=64</code></li>
+</ul>
+<h2 id="command">Command</h2>
+<pre><code class="language-bash">cd /home/mm/map2-audio
+python3 - &lt;&lt;'PY'
+import json
+import sys
+import time
+from pathlib import Path
+
+out_path = Path('/home/mm/map2-audio/docs/fit-for-purpose-evidence/20260224/synthforge-runtime-validation.json')
+sys.path.insert(0, '/home/mm/map2-audio/juce-engine/build')
+import map2_audio_engine
+
+engine = map2_audio_engine.create_engine()
+engine.set_sample_rate(48000)
+engine.set_buffer_size(64)
+engine.initialize('')
+engine.start_audio()
+time.sleep(0.25)
+
+result = {
+    &quot;baseline&quot;: {
+        &quot;voice_metrics&quot;: engine.get_synthforge_voice_metrics(),
+        &quot;cpu_metrics&quot;: engine.get_cpu_metrics(),
+        &quot;xrun_count&quot;: engine.get_xrun_count(),
+    },
+    &quot;runs&quot;: [],
+}
+
+for count in [8, 16, 32, 64]:
+    notes = [36 + i for i in range(count)]
+    accepted_on = sum(1 for note in notes if engine.midi_inject_note_on(1, note, 100))
+    time.sleep(0.2)
+    on_metrics = engine.get_synthforge_voice_metrics()
+    cpu_metrics = engine.get_cpu_metrics()
+    xrun_after_on = engine.get_xrun_count()
+    accepted_off = sum(1 for note in notes if engine.midi_inject_note_off(1, note, 0))
+    time.sleep(0.25)
+    off_metrics = engine.get_synthforge_voice_metrics()
+    xrun_after_off = engine.get_xrun_count()
+    result[&quot;runs&quot;].append({
+        &quot;requested_notes&quot;: count,
+        &quot;accepted_note_on&quot;: accepted_on,
+        &quot;accepted_note_off&quot;: accepted_off,
+        &quot;on_metrics&quot;: on_metrics,
+        &quot;cpu_metrics&quot;: cpu_metrics,
+        &quot;xrun_after_on&quot;: xrun_after_on,
+        &quot;off_metrics&quot;: off_metrics,
+        &quot;xrun_after_off&quot;: xrun_after_off,
+    })
+
+result[&quot;final_cpu_metrics&quot;] = engine.get_cpu_metrics()
+result[&quot;final_xrun_count&quot;] = engine.get_xrun_count()
+result[&quot;system_info&quot;] = engine.get_system_info()
+out_path.write_text(json.dumps(result, indent=2), encoding=&quot;utf-8&quot;)
+
+engine.stop_audio()
+engine.shutdown()
+print(out_path)
+PY
+</code></pre>
+<h2 id="result-summary">Result Summary</h2>
+<ul>
+<li>Initialization: <code>init_ok=true</code></li>
+<li>Audio start: <code>start_ok=true</code></li>
+<li>Callback device: <code>Default ALSA Output (currently PipeWire Media Server)</code></li>
+<li>Injected MIDI note-on/off: accepted for all requested note counts (<code>8/16/32/64</code>)</li>
+<li>SynthForge voice metrics (channel 1 test part):</li>
+<li><code>8</code> notes: <code>active_voices=8</code>, <code>peak_voices=8</code></li>
+<li><code>16</code> notes: <code>active_voices=16</code>, <code>peak_voices=16</code></li>
+<li><code>32</code> notes: <code>active_voices=32</code>, <code>peak_voices=32</code></li>
+<li><code>64</code> notes: <code>active_voices=64</code>, <code>peak_voices=64</code></li>
+<li>CPU metrics (<code>total_cpu_percent</code>, engine-wide):</li>
+<li>baseline: <code>34.75%</code></li>
+<li>8 notes: <code>35.14%</code></li>
+<li>16 notes: <code>36.38%</code></li>
+<li>32 notes: <code>36.05%</code></li>
+<li>64 notes: <code>38.16%</code></li>
+<li>XRuns: <code>0</code> throughout run</li>
+</ul>
+<p>Raw data:</p>
+<ul>
+<li><code>docs/fit-for-purpose-evidence/20260224/synthforge-runtime-validation.json</code></li>
+</ul>
+<h2 id="interpretation">Interpretation</h2>
+<p>This host now exercises a real callback path at <code>48kHz/64</code> and produces stable non-zero SynthForge voice metrics under injected MIDI load. Runtime validation is now meaningful on this machine, and T008 acceptance criteria are met for callback-path activation, voice activity, and xrun-free operation in this scenario.</p>
+<p>Observed startup warning context:</p>
+<ul>
+<li>AVDECC initialization warning is non-fatal and does not block audio callback execution in this test path.</li>
+</ul>
+<h2 id="code-added-during-validation">Code Added During Validation</h2>
+<p>Internal MIDI injection hooks were added to drive note events through the existing MIDI callback path:</p>
+<ul>
+<li><code>Map2AudioEngine::injectMidiNoteOn</code></li>
+<li><code>Map2AudioEngine::injectMidiNoteOff</code></li>
+</ul>
+<p>Files:</p>
+<ul>
+<li><code>juce-engine/Source/Map2AudioEngine.h</code></li>
+<li><code>juce-engine/Source/Map2AudioEngine.cpp</code></li>
+<li><code>juce-engine/Source/PythonBindings.cpp</code></li>
+<li><code>app/services/juce_engine_service.py</code></li>
+<li><code>juce-engine/Source/JuceAudioIO.cpp</code></li>
+<li><code>juce-engine/Source/H3000Processor.cpp</code></li>
+<li><code>juce-engine/Source/SynthForge/SynthForgeProcessor.cpp</code></li>
+<li><code>juce-engine/CMakeLists.txt</code></li>
+<li><code>tests/test_juce_engine_audio_start_stability.py</code></li>
+</ul>
+<h2 id="next-required-step">Next Required Step</h2>
+<p>Extend from callback validation to sustained stress validation (long-run xrun/jitter soak and per-feature CPU isolation) as part of broader Tier A qualification.</p>

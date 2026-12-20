@@ -1,0 +1,219 @@
+<h1 id="pipedal-first-class-connector-implementation-handoff">PiPedal first-class connector — implementation handoff</h1>
+<p>Status: implementation delivered; live/native qualification remains open. Parent: W111; execution: W112–W116.<br>
+The operator requires every task to be recorded in WORKLIST.md before execution.<br>
+The typed connector, adapter, daemon boundary, browser surface, and source-backed contract<br>
+fixtures are implemented. This document authorizes no claim that connected-device replies,<br>
+physical controls, or live EQ assignments have been qualified.</p>
+<h2 id="outcome-and-scope">Outcome and scope</h2>
+<p>PiPedal appears as a native controllable device in Devices, Map Controls, diagnostics,<br>
+CLI and TUI. Operators browse its actual pedalboard/plugin controls, assign physical<br>
+controls, see current values and repair missing targets without JSON edits. The connector covers every operation exposed by the qualified installed PiPedal<br>
+control interface. The first<br>
+use case assigns Novation row 3 columns 4–8 to the installed EQ. Reuse the connector<br>
+for other PiPedal plugins through metadata, rather than hard-coding an EQ-only profile.</p>
+<table>
+<thead>
+<tr>
+<th>Physical control</th>
+<th>Destination</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>R3C4</td>
+<td>Native EQ <code>gain</code>, when advertised</td>
+</tr>
+<tr>
+<td>R3C5–R3C8</td>
+<td>Optional controls selected from active EQ metadata</td>
+</tr>
+</tbody>
+</table>
+<p>Preserve Eventide R1C1–2, R2C1–3, R3C1–3 and sliders 1–4. Preserve the explicit<br>
+R1C4 unassignment. Audit actual installed state: earlier conversation claims about<br>
+live assignments are not evidence. Show and remove conflicting destinations for the<br>
+advertised EQ controls atomically; preserve every unrelated mapping. Do not reintroduce the<br>
+obsolete generic grouped board layout. PiPedal audio-chain placement is not specified:<br>
+read it, but do not change audio routing or the Eventide-to-Lexicon chain.</p>
+<h2 id="evidence-and-protocol-decision">Evidence and protocol decision</h2>
+<p>Official <a href="https://github.com/rerdavies/pipedal/blob/main/docs/Architecture.md">architecture</a><br>
+describes asynchronous JSON WebSocket control and server state events. The official<br>
+<a href="https://github.com/rerdavies/pipedal/blob/main/vite/src/pipedal/PiPedalModel.tsx">client model</a><br>
+is the protocol investigation entry point. Follow its socket, pedalboard, plugin metadata,<br>
+and MIDI binding types, then cross-check server handlers at the same source revision.<br>
+The <a href="https://github.com/rerdavies/pipedal/blob/main/docs/Documentation.md">manual index</a><br>
+and <a href="https://github.com/rerdavies/pipedal/blob/main/docs/Snapshots.md">snapshot documentation</a><br>
+provide operator context. These references are mutable; W112 must pin a revision matching<br>
+the installed release and save a protocol evidence table and sanitized fixtures.</p>
+<p>Design decision: prefer WebSocket discovery, writes and event/read-back feedback through<br>
+a qualified adapter. Treat this as a version-dependent application protocol, not an<br>
+assumed stable public API. Determine endpoint/config discovery and authentication from<br>
+the installed version. Do not invent message names, request IDs, CC values or ports.<br>
+Unsupported versions may expose connection diagnostics but must not send control writes.<br>
+MIDI is an explicit alternative when existing PiPedal bindings are verified; never silently<br>
+send both transports for one assignment. MIDI send success alone is sent-unverified.</p>
+<h2 id="architecture-and-contracts">Architecture and contracts</h2>
+<p>Add a reusable connector abstraction with discover, list targets, read state, set control,<br>
+subscribe, health and shutdown operations. Put PiPedal protocol code behind that boundary;<br>
+keep plugin catalog data separate from physical-controller assignment. Locate the exact<br>
+module boundaries after inspecting crates/profiles, crates/config, crates/ipc,<br>
+apps/mackesd and crates/tui. A dedicated workspace crate is appropriate if it keeps<br>
+network dependencies out of the existing MIDI engine; avoid a broad unrelated refactor.</p>
+<p>The daemon owns one connection/session per configured instance. A worker handles network<br>
+I/O with bounded queues; the MIDI dispatch loop only enqueues validated commands. Expose<br>
+connection health, protocol support, last successful read, queue pressure, timeouts and<br>
+mapping-resolution failures over existing IPC. A connected socket is not proof of a<br>
+resolved EQ or successful parameter change.</p>
+<p>The current architecture keeps <code>mackes-pipedal-connector</code> transport-independent; it must not<br>
+be added as a direct dependency of <code>mackesd</code>. The eventual worker/IPC adapter belongs behind the<br>
+repository's approved daemon boundary, with network ownership isolated from MIDI dispatch. Any<br>
+integration that violates this dependency rule is rejected by the architecture policy.</p>
+<p>Persist a schema-versioned connector record: stable local connector ID, endpoint,<br>
+qualified protocol/version, transport mode and credential reference if required. Never<br>
+export credentials. A target contains plugin URI, explicit instance selector, control<br>
+symbol, preset scope and expected metadata signature. Runtime instance IDs are resolved<br>
+from a fresh pedalboard snapshot; do not assume they survive reloads. Labels and array<br>
+positions are presentation only. Multiple matching instances are ambiguous, not a reason<br>
+to choose the first. Export reusable templates without volatile ALSA IDs or session IDs.</p>
+<p>The current persisted local preview is <code>mackes pipedal mappings &lt;config&gt; [--json]</code>. It reads<br>
+the version-1 <code>settings.pipedal_mappings</code> record, bounded to 128 entries, whose identity is<br>
+<code>physical_control_id</code>, <code>plugin_uri</code>, <code>symbol</code>, and optional <code>scope</code>. Duplicate physical controls<br>
+or duplicate targets fail validation before preview output; this command performs no PiPedal or<br>
+MIDI write. Apply, undo, and live catalog resolution remain worker/IPC delivery work. Persisted<br>
+target repair is exposed as a separate confirmed <code>Repair</code> operation: it requires the current<br>
+connector generation, replaces exactly one stable physical-control target, and commits through<br>
+the daemon's revision-checked atomic configuration save before refreshing the runtime cache.</p>
+<p>Catalog entries expose label, symbol, units, min/max/default, enum/step/log properties,<br>
+writability and current value with freshness. Unsupported metadata stays unavailable.<br>
+Map physical 0–127 input using the verified parameter domain; clamp, quantize enumerations<br>
+and respect logarithmic controls. Five knobs do not imply five gain bands: use <code>gain</code> as the<br>
+cross-family default and discover optional band controls from active EQ metadata. Never invent<br>
+symbols; ask the operator only when an optional control cannot be established.</p>
+<h2 id="state-persistence-and-operating-behavior">State, persistence and operating behavior</h2>
+<p>Defaults proposed by this design: absolute knobs with pickup; preserve current PiPedal<br>
+values on assignment, reconnect and preset change; feedback enabled from confirmed state;<br>
+all five knobs remain parameter controls, with bypass outside this requested assignment.<br>
+Store reusable mapping templates globally but bind live targets to explicit preset/plugin<br>
+scope. Do not automatically copy MIDI bindings into every PiPedal preset.</p>
+<p>Use a generation for each pedalboard/preset/session. Reject stale writes and responses.<br>
+A snapshot or external browser edit updates displayed state and re-arms pickup as needed.<br>
+On reconnect, rediscover and read state before accepting writes; discard pre-disconnect<br>
+commands. Never replay old knob movements or preset commands. State matching a requested<br>
+value is control-state confirmation, not proof of audible response. Distinguish pending,<br>
+confirmed, sent-unverified, stale, unavailable and failed in both interfaces.</p>
+<p>Initial tuning budgets: 20 ms control coalescing window, 128 distinct pending targets,<br>
+one latest value per target, 2 s request deadline, 1 MiB frame ceiling, exponential<br>
+reconnect backoff from 250 ms to 10 s with jitter. Validate against observed protocol;<br>
+record justified changes. Do not retry non-idempotent actions automatically. Feed existing<br>
+bounded LED scheduling only when state changes; a knob event must never request a full<br>
+surface resync. Suppress echoed writes and ensure continuous activity cannot starve other<br>
+devices or status requests. Keep PiPedal service restart independent of matrix restart.</p>
+<p>The transport-neutral connector implements pickup with a finite-value <code>PickupState</code> and a<br>
+<code>ReconciliationLedger</code> bounded to 128 stable physical-control IDs. Observations from a stale<br>
+session generation cannot acquire pickup; reconnect clears the ledger, and writes remain blocked<br>
+until each physical value reaches the freshly reconciled external target. Duplicate catalog<br>
+controls fail closed during mapping resolution.</p>
+<p>Configuration changes follow preview, validation, durable commit and runtime apply with<br>
+rollback/undo. Detect concurrent edits using generation checks. Use PiPedal's qualified<br>
+control interface for live changes, not direct edits to its running state files. Surface<br>
+unsaved PiPedal changes honestly; changing a value and saving a preset are separate actions.</p>
+<h2 id="work-packets-and-qualification">Work packets and qualification</h2>
+<p>Execute W112 → W113 → W114 → W115 → W116, updating status and evidence before each action.<br>
+W112 inspects installed service/version, active pedalboard and EQ metadata read-only;<br>
+records existing MIDI bindings and routing, and resolves the five musical targets.<br>
+Do not ask the operator for technical details that installed configuration can establish.<br>
+If multiple EQs or parameter sets remain plausible, record the alternatives and ask.</p>
+<p>W113 adds fixture-backed adapter and dynamic catalog. W114 connects persistence, mapping<br>
+and operator workflows with preview/undo. W115 adds events, pickup and recovery bounds.<br>
+W116 deploys a qualified build and records physical validation. Reuse existing CLI/TUI<br>
+conventions; include list/connect/inspect, assign/preview/apply, export/import, rescan/repair<br>
+and diagnostics capabilities without requiring a second browser workflow for routine use.</p>
+<p>Required tests: protocol fixtures and unsupported versions; metadata scaling including<br>
+log/enum controls; duplicate plugin instances; removed plugin; preset replacement; stale<br>
+responses; reconnect with pending writes; malformed/oversized frames; hung server; failed<br>
+save/undo; external browser edits; feedback echo and rapid movement across all five knobs.<br>
+Demonstrate bounded memory and continued Eventide/Lexicon dispatch under PiPedal failure.<br>
+Run relevant crate tests, strict Clippy, formatting and repository/worklist checks.</p>
+<p>For live qualification record version, target URI/symbols, before/after mapping diff,<br>
+read-back of five physical sweeps, pickup after preset change, PiPedal restart, Novation<br>
+reconnect and a sustained simultaneous knob test. Verify no duplicate MIDI/API path and<br>
+no LED storm or lockup. Provide rollback artifacts and an accurate full board reference.<br>
+Do not close W111 until physical evidence is present; software tests alone are insufficient.</p>
+<h2 id="handoff-completion-contract">Handoff completion contract</h2>
+<p>Deliver source, configuration migration, protocol evidence/fixtures, operator documentation,<br>
+reusable connector export, test results and deployment/rollback record. Record all deviations<br>
+in W111 before execution. The unanswered ten-question survey is not a blanket blocker:<br>
+this design supplies technical defaults; unresolved EQ identity/parameter choices remain<br>
+specific questions. The remaining acceptance work is evidence collection against a connected<br>
+PiPedal device, not another design pass.</p>
+<h2 id="expanded-scope-all-controllable-pipedal-features">Expanded scope: all controllable PiPedal features</h2>
+<p>Operator direction: expose all PiPedal features controllable through this connector.<br>
+The EQ assignment is only the first hardware layout. W112 must enumerate the installed<br>
+server handlers and official client operations at a pinned matching revision, rather than<br>
+infer completeness from the manual or a list of familiar features.</p>
+<p>Create a capability matrix with one row per operation: stable capability ID, source<br>
+handler/reference, version, request/response/event contract, arguments and validation,<br>
+read/write/action classification, required permissions, confirmation policy, persistence,<br>
+CLI/TUI entry points, physical-mapping eligibility, and test/evidence reference. Mark each<br>
+supported, unavailable in this version, or pending implementation with an explicit reason.<br>
+An unimplemented exposed operation keeps the delivery open; never silently omit it.</p>
+<p>Inventory these families and implement each operation actually available:</p>
+<ul>
+<li>Plugin controls, bypass, metadata, meters/status, plugin-specific properties and files.</li>
+<li>Pedalboard creation/editing, plugin insertion/removal/order, splits and routing.</li>
+<li>Presets and banks: browse, load, save, rename, copy, reorder, import/export and delete.</li>
+<li>Snapshots: select, capture/update, names and supported transition settings.</li>
+<li>MIDI devices, channel/port selection, learn, parameter and system bindings.</li>
+<li>Audio devices, channels, sample rate/buffer settings, engine status and supported restart.</li>
+<li>Plugin presets, uploads/downloads, file management and model selection where exposed.</li>
+<li>Supported host configuration, network settings, updates, shutdown/reboot and diagnostics.</li>
+</ul>
+<p>This list is an investigation checklist, not evidence that every named function exists in<br>
+this installation. Unsupported features must be visible with the specific limitation.<br>
+Treat functions requiring a separate privileged service or credentials as explicit<br>
+capabilities; never bypass PiPedal permissions. Document capabilities not reachable through<br>
+the available interface, with evidence and any official alternative.</p>
+<p>Extend the connector boundary beyond set-control: typed commands, queries, subscriptions,<br>
+file transfers and long-running jobs. Use bounded streaming for files instead of enlarging<br>
+the control-frame limit. Track progress, cancellation where supported, timeout, outcome<br>
+and reconnect reconciliation. Never automatically retry uncertain destructive operations.<br>
+Commands that alter the graph or restart audio invalidate affected cached state and require<br>
+fresh discovery. UI events must reconcile edits from PiPedal's own browser.</p>
+<p>All supported actions must be accessible through CLI and TUI with discoverable descriptions<br>
+and appropriately typed inputs. Only suitable scalar, toggle or discrete actions appear<br>
+as physical-mapping destinations. File operations, networking, deletion and host maintenance<br>
+must not become accidental knob actions. Confirm destructive/disruptive actions at invocation;<br>
+ordinary parameter control remains immediate. Preserve unrelated device operation while<br>
+PiPedal applies disruptive changes. Designing these capabilities does not authorize executing<br>
+shutdowns, updates, routing changes or deletions during implementation qualification.</p>
+<p>Use table-driven contract tests for every capability plus family-specific integration tests.<br>
+Qualify safe representative live operations and report destructive paths tested in fixtures<br>
+or an isolated instance. Deliver the completed capability matrix with W116; EQ-only operation<br>
+cannot satisfy W111. Record any proposed deferral for operator decision instead of reducing<br>
+this scope implicitly.</p>
+<p>The current typed connector catalog exposes the following qualified wire operations:<br>
+<code>setControl</code>, <code>previewControl</code>, <code>updateCurrentPedalboard</code>, <code>setSelectedPedalboardPlugin</code>,<br>
+<code>setPedalboardItemEnable</code>,<br>
+<code>setSnapshot</code>, <code>setSystemMidiBindings</code>, <code>setInputVolume</code>, <code>setOutputVolume</code>, <code>loadPreset</code>,<br>
+<code>saveCurrentPreset</code>, <code>getAlsaDevices</code>, <code>getJackStatus</code>, <code>restart</code>, and <code>shutdown</code>. The<br>
+catalog is enumerable and serializes each capability using its exact wire name. Persistent,<br>
+host-wide, or disruptive mutations carry an explicit confirmation requirement; ordinary<br>
+parameter control remains immediate. Operations outside this qualified set remain pending<br>
+until an installed-version fixture supplies their request and response contracts.</p>
+<p>The validated <code>version</code> handshake metadata is retained for the active session and projected in<br>
+daemon and browser snapshots. It is cleared on reconnect, and is diagnostic readback only; it<br>
+does not by itself authorize version-dependent operations or control writes.</p>
+<h3 id="restoring-a-qualification-pedalboard">Restoring a qualification pedalboard</h3>
+<p>When the live catalog is empty, restore the known <code>Fender Clean</code> preset through the typed<br>
+connector path. PiPedal's installed client contract is <code>loadPreset</code> with a positive preset<br>
+instance ID as the scalar body (the observed <code>Fender Clean</code> ID is <code>16</code>), not an ad-hoc JSON<br>
+object. The adapter must require the current session generation and explicit confirmation before<br>
+queueing this write; after the request, refresh <code>getPresets</code> and <code>currentPedalboard</code>, then require<br>
+non-empty controls and targets before claiming qualification. Never substitute a hand-built<br>
+WebSocket probe or guess a preset ID when the authoritative preset catalog is available.</p>
+<h2 id="current-delivery-priority">Current delivery priority</h2>
+<p>The EQ R3 mapping is intentionally held while the platform link is completed. Priority is the<br>
+daemon-owned PiPedal session and transport boundary: bounded request queuing, handshake and<br>
+reconnect state, catalog/event reconciliation, explicit delivery outcomes, and separation of<br>
+MIDI dispatch from network I/O. Physical mappings should consume this stable link only after<br>
+transport readiness and destination identity are proven.</p>

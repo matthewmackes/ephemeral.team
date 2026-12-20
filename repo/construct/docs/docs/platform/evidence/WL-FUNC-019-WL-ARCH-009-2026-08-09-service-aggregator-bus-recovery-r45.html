@@ -1,0 +1,55 @@
+<h1 id="service-aggregator-bus-recovery-r45">Service Aggregator Bus recovery — r45</h1>
+<p>Date: 2026-08-09</p>
+<p>Baseline: <code>5b9d97d89b49b6447184eda2f0cada67ae7bd5e9</code></p>
+<h2 id="corrected-semantics">Corrected semantics</h2>
+<ul>
+<li>Construction resolves the configured/user Bus root to one concrete path and falls back to <code>mde_bus::SYSTEM_BUS_ROOT</code> when no user data root is available. <code>None</code> can no longer become a permanent absent-source/no-op-publish mode.</li>
+<li>Startup keeps the same worker alive while an unresolved or unopenable Bus recovers. Retry waits are shutdown-aware and exponentially bounded from 10 ms through 2 s.</li>
+<li>The worker retains one <code>Persist</code> handle and follows a recreated Bus index. Pre/post inode and filesystem checks reject missing, unstatable, non-file, or unreopened replacement indexes rather than reading or writing an orphaned SQLite view.</li>
+<li>Every cycle stages the local service fold, strict latest desktop/SSH-X11/UPnP reads, universal catalog derivation, production source-adapter augmentation, client-capability admission, content digest, discovery projection, optional publisher attestation, validation, and JSON encoding before any mirror publication.</li>
+<li>Missing retained topics remain valid empty source states. A read error, missing retained body, strict decode error, catalog/adapter/capability/discovery failure, publisher-key backend error, or attestation mint/validation error produces zero publications and leaves both successful input state and success time unchanged. A deliberately undistributed publisher key remains the existing compatibility case: catalog/discovery publish without an authenticated proof.</li>
+<li>Publications use explicit <code>Persist::write</code> results. Any write failure leaves <code>last</code> and <code>last_pub_at</code> unchanged, making the complete staged cycle immediately retryable on the next poll.</li>
+<li>Successful state records include the three retained source ULIDs. A corrected external retained write therefore counts as changed input and publishes on the next cycle rather than waiting for the heartbeat. Unchanged successful inputs still retain change/heartbeat suppression.</li>
+</ul>
+<h2 id="changed-file">Changed file</h2>
+<ul>
+<li><code>crates/mesh/mackesd/src/workers/service_aggregator/mod.rs</code></li>
+<li>SHA-256: <code>b5880a66e8cfd6c4c9897feb0f8727aac14de9d6cda18ad55eff73102f96ff75</code></li>
+</ul>
+<h2 id="verification">Verification</h2>
+<p>Farm topology reported BigBoy with three free heavy slots. The user-supplied BigBoy address <code>192.168.23.130</code> was attempted first with explicit slot <code>service-aggregator-bus-r45</code>, but SSH port 22 timed out. The farm inventory's address for the same BigBoy build VM, <code>172.20.0.130</code>, was then used with the required explicit slot.</p>
+<p>Initial routed commands used this form:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.130 MCNF_BUILD_SLOT=service-aggregator-bus-r45 ./install-helpers/xcp-build.sh cargo test -q -p mackesd --features async-services --lib &lt;exact-test&gt; -- --exact --nocapture
+</code></pre>
+<p>Farm rustfmt:</p>
+<pre><code class="language-text">ssh mm@172.20.0.130 'cd /home/mm/magic-mesh-farm-service-aggregator-bus-r45 &amp;&amp; cargo fmt -- crates/mesh/mackesd/src/workers/service_aggregator/mod.rs'
+PASS
+</code></pre>
+<p>Post-format exact tests in the same BigBoy slot:</p>
+<pre><code class="language-text">workers::service_aggregator::tests::final_retained_source_failure_publishes_nothing_and_advances_nothing
+PASS: 1 passed; 0 failed
+
+workers::service_aggregator::tests::write_failure_keeps_cycle_immediately_retryable
+PASS: 1 passed; 0 failed
+
+workers::service_aggregator::tests::same_worker_recovers_late_external_and_replaced_bus
+PASS: 1 passed; 0 failed
+
+workers::service_aggregator::tests::tick_loop_exits_promptly_on_shutdown
+PASS: 1 passed; 0 failed
+
+workers::service_aggregator::tests::publish_cycle_writes_validated_catalog_and_discovery_projection
+PASS: 1 passed; 0 failed
+
+workers::service_aggregator::tests::malformed_or_invalid_retained_desktop_state_suppresses_resource_mirrors
+PASS: 1 passed; 0 failed
+
+workers::service_aggregator::tests::publication_mints_and_retains_a_publisher_attestation_from_secret_store
+PASS: 1 passed; 0 failed
+</code></pre>
+<p>Scoped checks:</p>
+<pre><code class="language-text">git diff --no-index --check /dev/null crates/mesh/mackesd/src/workers/service_aggregator/mod.rs
+git diff --check -- crates/mesh/mackesd/src/workers/service_aggregator/mod.rs docs/platform/evidence/WL-FUNC-019-WL-ARCH-009-2026-08-09-service-aggregator-bus-recovery-r45.md
+PASS: no output
+</code></pre>
+<p>Only pre-existing/concurrent crate-wide warnings were emitted. No commit or push was performed, and <code>docs/platform/WORKLIST.md</code> was not edited.</p>

@@ -1,0 +1,4442 @@
+<h1 id="biamp-tesira-forte-ci-full-stack-replacement-platform-specification">Biamp Tesira Forte CI Full-Stack Replacement Platform Specification</h1>
+<blockquote>
+<p><strong>Full-stack replacement platform for the Biamp Tesira Forte CI and related family devices within MAP2 Audio.</strong></p>
+<p>This specification covers frontend, backend, APIs, state models, device integration, AVB modeling, signal diagrams, diagnostics, and delivery planning. It is implementation-ready — a capable engineering team can begin building directly from this document.</p>
+</blockquote>
+<hr>
+<h2 id="table-of-contents">Table of Contents</h2>
+<ol>
+<li><a href="#1-product-vision">Product Vision</a></li>
+<li><a href="#2-manufacturer-tool-analysis">Manufacturer Tool Analysis</a></li>
+<li><a href="#3-current-system-analysis">Current System Analysis</a></li>
+<li><a href="#4-target-architecture">Target Architecture</a></li>
+<li><a href="#5-domain-model">Domain Model</a></li>
+<li><a href="#6-capability-model">Capability Model</a></li>
+<li><a href="#7-state-model">State Model</a></li>
+<li><a href="#8-avb-first-architecture">AVB-First Architecture</a></li>
+<li><a href="#9-information-architecture">Information Architecture</a></li>
+<li><a href="#10-screen-by-screen-ui-specification">Screen-by-Screen UI Specification</a></li>
+<li><a href="#11-component-system">Component System</a></li>
+<li><a href="#12-backend-service-design">Backend Service Design</a></li>
+<li><a href="#13-device-integration-layer">Device Integration Layer</a></li>
+<li><a href="#14-api-design">API Design</a></li>
+<li><a href="#15-extended-api-support-plan">Extended API Support Plan</a></li>
+<li><a href="#16-realtime-model">Realtime Model</a></li>
+<li><a href="#17-diagnostics-and-observability">Diagnostics and Observability</a></li>
+<li><a href="#18-signal-and-block-diagram-model">Signal and Block Diagram Model</a></li>
+<li><a href="#19-workflow-definitions">Workflow Definitions</a></li>
+<li><a href="#20-persistence-and-storage">Persistence and Storage</a></li>
+<li><a href="#21-security-and-safety">Security and Safety</a></li>
+<li><a href="#22-migration-and-replacement-plan">Migration and Replacement Plan</a></li>
+<li><a href="#23-testing-strategy">Testing Strategy</a></li>
+<li><a href="#24-performance-and-scalability">Performance and Scalability</a></li>
+<li><a href="#25-delivery-roadmap">Delivery Roadmap</a></li>
+<li><a href="#26-final-implementation-ready-specification">Final Implementation-Ready Specification</a></li>
+</ol>
+<hr>
+<h2 id="1-product-vision">1. Product Vision</h2>
+<h3 id="mission">Mission</h3>
+<p>Replace the Biamp Tesira Software desktop application as the primary management and control interface for Tesira Forte CI (and family) devices, fully integrated within the MAP2 Audio Platform. Tesira devices become first-class citizens in the MAP2 audio chain — not a bolt-on.</p>
+<h3 id="audience">Audience</h3>
+<table>
+<thead>
+<tr>
+<th>Role</th>
+<th>Needs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Operator</strong></td>
+<td>Recall presets, monitor levels, bypass/unmute, basic routing</td>
+</tr>
+<tr>
+<td><strong>Integrator</strong></td>
+<td>Configure fleet, wire AVB streams, create effects loops, set up interlock rules</td>
+</tr>
+<tr>
+<td><strong>Technician</strong></td>
+<td>Diagnose faults, inspect PTP sync, verify AVB stream health, probe DSP blocks</td>
+</tr>
+<tr>
+<td><strong>Advanced user</strong></td>
+<td>Script via API, automate preset changes, export diagnostics, build custom workflows</td>
+</tr>
+</tbody>
+</table>
+<h3 id="goals">Goals</h3>
+<ul>
+<li><strong>Full feature parity</strong> with existing Tesira integration (100% keep existing backend services)</li>
+<li><strong>Runtime DSP introspection</strong> — discover and control Tesira DSP blocks without requiring Windows Tesira Software</li>
+<li><strong>Unified routing</strong> — MAP2 signal chains and Tesira DSP paths visible in one signal flow</li>
+<li><strong>AVB as first-class citizen</strong> — stream health, PTP topology, routing matrix for all AVB devices</li>
+<li><strong>Automation-ready API</strong> — every operation available via REST + WebSocket for external integration</li>
+<li><strong>Family-wide support</strong> — model-aware capability system for Forte CI, VI, DAN, TI, SERVER, SERVER-IO</li>
+</ul>
+<h3 id="parity-commitment">Parity Commitment</h3>
+<ul>
+<li>All operational and integrator-facing capabilities available in Biamp Tesira Software must be mirrored in MAP2.</li>
+<li>Where proprietary file formats or undocumented compiler workflows prevent direct file-level parity, MAP2 provides equivalent native workflows (runtime discovery, editable canvas, parameter orchestration, scene snapshots, validation gates).</li>
+<li>Biamp Tesira Software remains migration fallback only, not a required day-to-day dependency once rollout phases complete.</li>
+</ul>
+<h3 id="non-goals">Non-Goals</h3>
+<ul>
+<li>Direct read/write of proprietary <code>.tsc</code> design files as an implementation mechanism</li>
+<li>Firmware update execution (requires Biamp Tesira Software; MAP2 monitors version only)</li>
+<li>Direct ALSA/JACK audio processing of Tesira I/O (all audio transport is AVB)</li>
+</ul>
+<h3 id="quality-bar">Quality Bar</h3>
+<p>The platform must feel like a <strong>manufacturer-grade operational environment</strong> — not a demo, dashboard, or thin wrapper. Every screen must show real device state, every action must provide feedback, and every error must be actionable.</p>
+<hr>
+<h2 id="2-manufacturer-tool-analysis">2. Manufacturer Tool Analysis</h2>
+<h3 id="biamp-tesira-software-capabilities">Biamp Tesira Software — Capabilities</h3>
+<table>
+<thead>
+<tr>
+<th>Feature</th>
+<th>Tesira Software</th>
+<th>MAP2 Current</th>
+<th>MAP2 Target</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Visual DSP block editor</td>
+<td>Full drag-and-drop design</td>
+<td>Limited tab controls only</td>
+<td>MAP-native editable canvas + runtime declaration/probing (no <code>.tsc</code> dependency)</td>
+</tr>
+<tr>
+<td>Block-level DSP control</td>
+<td>All parameters</td>
+<td>Level, mute, crosspoint, EQ freq</td>
+<td>All discoverable parameters</td>
+</tr>
+<tr>
+<td>Multi-partition programming</td>
+<td>Up to 4 DSP partitions</td>
+<td>Device-level only</td>
+<td>Device-level (adequate)</td>
+</tr>
+<tr>
+<td>Device discovery</td>
+<td>Automatic via proprietary protocol</td>
+<td>mDNS + port-61451 scan</td>
+<td>Same (proven effective)</td>
+</tr>
+<tr>
+<td>Firmware update</td>
+<td>Full update workflow</td>
+<td>Version check only</td>
+<td>Version check + URL guidance</td>
+</tr>
+<tr>
+<td>Preset management</td>
+<td>Create/edit/recall</td>
+<td>List + recall only</td>
+<td>List + recall + scene snapshots</td>
+</tr>
+<tr>
+<td>AEC tuning</td>
+<td>Specialized UI</td>
+<td>Not implemented</td>
+<td>Parametric controls via TTP</td>
+</tr>
+<tr>
+<td>Room combining</td>
+<td>Multi-room partition logic</td>
+<td>Not implemented</td>
+<td>Crosspoint matrix + presets</td>
+</tr>
+<tr>
+<td>AVB stream management</td>
+<td>Basic stream list</td>
+<td>Full stream enumeration</td>
+<td>Full + health + routing matrix</td>
+</tr>
+<tr>
+<td>GPIO control</td>
+<td>Read/write with logic blocks</td>
+<td>Not implemented</td>
+<td>GPIO read/write via TTP</td>
+</tr>
+<tr>
+<td>Metering</td>
+<td>Basic level display</td>
+<td>Real-time TTP subscriptions</td>
+<td>Real-time + history + peak tracking</td>
+</tr>
+<tr>
+<td>Multi-user access</td>
+<td>Single-user desktop</td>
+<td>Web-based multi-client</td>
+<td>Web-based multi-client</td>
+</tr>
+<tr>
+<td>API for automation</td>
+<td>None</td>
+<td>REST + WebSocket (30+ endpoints)</td>
+<td>REST + WebSocket (45+ endpoints)</td>
+</tr>
+<tr>
+<td>Effects loop integration</td>
+<td>Not applicable</td>
+<td>Full effects loop builder</td>
+<td>Full + signal chain insertion</td>
+</tr>
+</tbody>
+</table>
+<h3 id="patterns-to-preserve-from-tesira-software">Patterns to Preserve (from Tesira Software)</h3>
+<ul>
+<li><strong>Instance tag naming conventions</strong>: <code>LevelControl1</code>, <code>Mixer1</code>, <code>PEQ1</code>, etc. — MAP2 uses these directly via TTP</li>
+<li><strong>1-based preset indexing</strong>: Tesira presets are 1-indexed; MAP2 already matches this</li>
+<li><strong>Channel numbering</strong>: 1-based in TTP commands; MAP2 wraps to 0-based internally where needed</li>
+<li><strong>Device identity model</strong>: hostname + serial + model + firmware version — MAP2's <code>TesiraDeviceInfo</code> matches</li>
+</ul>
+<h3 id="patterns-to-improve">Patterns to Improve</h3>
+<table>
+<thead>
+<tr>
+<th>Tesira Software Weakness</th>
+<th>MAP2 Improvement</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Desktop-only (Windows)</td>
+<td>Web-based, any browser</td>
+</tr>
+<tr>
+<td>No real-time metering in routing matrix</td>
+<td>WebSocket-driven live meters everywhere</td>
+</tr>
+<tr>
+<td>No API for automation</td>
+<td>Full REST + WebSocket API</td>
+</tr>
+<tr>
+<td>No multi-user concurrent access</td>
+<td>Multiple browser clients, WS broadcast</td>
+</tr>
+<tr>
+<td>No preset interlock with external systems</td>
+<td>MAP2 preset ↔ Tesira preset interlock (DB-backed)</td>
+</tr>
+<tr>
+<td>No effects loop routing across AVB</td>
+<td>Full AVB effects loop builder with calibration</td>
+</tr>
+<tr>
+<td>Single-device focus</td>
+<td>Fleet management for up to 16 devices</td>
+</tr>
+<tr>
+<td>No PTP monitoring</td>
+<td>PTP topology visualization with offset tracking</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="3-current-system-analysis">3. Current System Analysis</h2>
+<h3 id="backend-architecture-keep-proven-production-code">Backend Architecture (KEEP — proven production code)</h3>
+<pre><code>app/services/tesira/
+├── __init__.py                  # Singleton accessors
+├── ttp_client.py                # Async TCP TTP client (391 lines)
+│   └── TTPClient: connect, disconnect, send, subscribe, unsubscribe, on_push
+│   └── TTPResponse: ok, value, error_code, error_detail, raw
+├── tesira_device.py             # High-level device wrapper (462 lines)
+│   └── TesiraDevice: level, mute, crosspoint, EQ, presets, AVB streams, PTP, metering, faults
+│   └── TesiraDeviceInfo, TesiraStreamInfo, TesiraPresetInfo, TesiraMeterValue
+├── tesira_fleet.py              # Fleet manager, 5 devices (406 lines)
+│   └── TesiraFleet: start, stop, get_device, list_devices, is_healthy
+│   └── Background: PTP poll (1s), offline retry (30s), metering push
+├── discovery.py                 # mDNS + port-61451 scan (525 lines)
+│   └── TesiraDiscoveryService: start_scan, get_status, adopt_device
+├── ptp_coordinator.py           # PTP priority arbitration (179 lines)
+│   └── TesiraPTPCoordinator: demotes MAP2 priority when Tesira is master
+├── preset_interlock.py          # MAP2→Tesira preset sync (200 lines)
+│   └── TesiraPresetInterlock: on_preset_loaded_event, add_rule, remove_rule
+├── firmware_service.py          # Biamp release notes scraper
+│   └── TesiraFirmwareService: get_latest_version, compare_versions
+└── port61451_probe.py           # Experimental TTP enable probe
+    └── probe_and_enable_ttp: attempt Telnet enable via undocumented port
+</code></pre>
+<h3 id="routes-approutestesirapy-30-endpoints">Routes (app/routes/tesira.py — ~30 endpoints)</h3>
+<table>
+<thead>
+<tr>
+<th>Category</th>
+<th>Endpoints</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Fleet management</td>
+<td>GET/POST devices, connect, disconnect, reboot, reconnect</td>
+<td>Complete</td>
+</tr>
+<tr>
+<td>Level control</td>
+<td>GET/PUT level, mute per channel per instance tag</td>
+<td>Complete</td>
+</tr>
+<tr>
+<td>Crosspoint matrix</td>
+<td>PUT crosspoint gain</td>
+<td>Partial (missing mute, matrix read)</td>
+</tr>
+<tr>
+<td>Parametric EQ</td>
+<td>PUT freq per band</td>
+<td>Partial (missing gain, Q, band read)</td>
+</tr>
+<tr>
+<td>Presets</td>
+<td>GET list, POST recall</td>
+<td>Complete</td>
+</tr>
+<tr>
+<td>AVB streams</td>
+<td>GET streams, GET PTP</td>
+<td>Complete</td>
+</tr>
+<tr>
+<td>Metering</td>
+<td>GET snapshot, POST start/stop subscription</td>
+<td>Complete</td>
+</tr>
+<tr>
+<td>Faults</td>
+<td>GET fault list</td>
+<td>Complete</td>
+</tr>
+<tr>
+<td>Preset interlock</td>
+<td>GET/POST/DELETE rules</td>
+<td>Complete</td>
+</tr>
+<tr>
+<td>Discovery</td>
+<td>POST start, GET status, POST adopt, POST manual add</td>
+<td>Complete</td>
+</tr>
+<tr>
+<td>Firmware</td>
+<td>GET latest, GET device status</td>
+<td>Complete</td>
+</tr>
+</tbody>
+</table>
+<h3 id="frontend-websrcappcomponentstesira-21-files">Frontend (web/src/app/components/Tesira/ — 21 files)</h3>
+<table>
+<thead>
+<tr>
+<th>Component</th>
+<th>Lines</th>
+<th>Status</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>TesiraApp.tsx</td>
+<td>56</td>
+<td>Complete</td>
+<td>Root container</td>
+</tr>
+<tr>
+<td>TesiraPage.tsx</td>
+<td>~40</td>
+<td>Complete</td>
+<td>Branded theme (#E31837)</td>
+</tr>
+<tr>
+<td>TesiraControlPanel.tsx</td>
+<td>~200</td>
+<td><strong>Needs refactor</strong></td>
+<td>Tab-based → route-based</td>
+</tr>
+<tr>
+<td>TesiraLevelsTab.tsx</td>
+<td>~300</td>
+<td>Complete</td>
+<td>Per-channel gain + mute</td>
+</tr>
+<tr>
+<td>TesiraMixerTab.tsx</td>
+<td>~250</td>
+<td><strong>Needs enhancement</strong></td>
+<td>No interactive grid</td>
+</tr>
+<tr>
+<td>TesiraEQTab.tsx</td>
+<td>~200</td>
+<td><strong>Needs enhancement</strong></td>
+<td>No visual curve</td>
+</tr>
+<tr>
+<td>TesiraPresetsTab.tsx</td>
+<td>~250</td>
+<td>Complete</td>
+<td>Preset list + recall + interlock rules</td>
+</tr>
+<tr>
+<td>TesiraAvbTab.tsx</td>
+<td>~150</td>
+<td><strong>Needs enhancement</strong></td>
+<td>Simple table, needs health indicators</td>
+</tr>
+<tr>
+<td>TesiraFaultsTab.tsx</td>
+<td>~100</td>
+<td>Complete</td>
+<td>Fault list display</td>
+</tr>
+<tr>
+<td>TesiraFirmwareTab.tsx</td>
+<td>~150</td>
+<td>Complete</td>
+<td>Version check + update guidance</td>
+</tr>
+<tr>
+<td>TesiraLoopBuilderTab.tsx</td>
+<td>850</td>
+<td>Complete</td>
+<td><strong>Not wired into ControlPanel tabs</strong></td>
+</tr>
+<tr>
+<td>TesiraDeviceCard.tsx</td>
+<td>~100</td>
+<td>Complete</td>
+<td>Device status badge</td>
+</tr>
+<tr>
+<td>TesiraDeviceHeader.tsx</td>
+<td>~80</td>
+<td>Complete</td>
+<td>Hostname, serial, connection</td>
+</tr>
+<tr>
+<td>TesiraFleetPanel.tsx</td>
+<td>~150</td>
+<td>Complete</td>
+<td>Device list sidebar</td>
+</tr>
+<tr>
+<td>TesiraTopBar.tsx</td>
+<td>~60</td>
+<td>Complete</td>
+<td>Breadcrumb + PTP badge</td>
+</tr>
+<tr>
+<td>DiscoveryDialog.tsx</td>
+<td>~200</td>
+<td>Complete</td>
+<td>mDNS scan UI</td>
+</tr>
+<tr>
+<td>ManualAddDialog.tsx</td>
+<td>~100</td>
+<td>Complete</td>
+<td>IP + port form</td>
+</tr>
+<tr>
+<td>TesiraContext.tsx</td>
+<td>~80</td>
+<td><strong>Needs extension</strong></td>
+<td>Add DSP block state</td>
+</tr>
+<tr>
+<td>useTesiraApi.ts</td>
+<td>~300</td>
+<td><strong>Needs extension</strong></td>
+<td>Add DSP/GPIO/scene queries</td>
+</tr>
+<tr>
+<td>useTesiraWebSocket.ts</td>
+<td>~100</td>
+<td>Complete</td>
+<td>Metering + device state + PTP</td>
+</tr>
+</tbody>
+</table>
+<h3 id="c-layer-keep-no-changes-needed">C++ Layer (KEEP — no changes needed)</h3>
+<ul>
+<li><code>TesiraAvbNode.h/cpp</code>: RT-safe per-channel gain/mute for 5 devices × 128 channels, lock-free atomics, metering ring buffer</li>
+<li><code>AvdeccController.h/cpp</code>: la_avdecc v4.3.1.1 wrapper, entity discovery, ACMP connect/disconnect, AECP stream format</li>
+<li><code>Map2AudioEngine</code>: AVB stream lifecycle (create/start/stop/delete), 256-sample AVTP packets</li>
+</ul>
+<h3 id="avb-python-services-keep-extend">AVB Python Services (KEEP — extend)</h3>
+<ul>
+<li><code>avb_router.py</code>: N-to-M routing matrix with Tesira endpoint registration</li>
+<li><code>avb_discovery.py</code>: mDNS for MAP2 nodes</li>
+<li><code>aem_cache.py</code>: SQLite LRU cache for AVDECC entity models</li>
+<li><code>readiness.py</code>: System readiness (disabled→enabled→configured→degraded→operational)</li>
+<li><code>ptp_monitor.py</code>: gPTP status via pmc/journalctl</li>
+<li><code>srp_admission.py</code>: Stream reservation protocol</li>
+<li><code>tsn_qdisc.py</code>: CBS/TAS traffic shaping</li>
+</ul>
+<h3 id="identified-gaps">Identified Gaps</h3>
+<table>
+<thead>
+<tr>
+<th>Gap</th>
+<th>Impact</th>
+<th>Phase</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>No DSP block discovery</td>
+<td>Cannot control most Tesira DSP blocks</td>
+<td>Phase 1</td>
+</tr>
+<tr>
+<td>EQ routes missing gain/Q</td>
+<td>Incomplete EQ control</td>
+<td>Phase 1</td>
+</tr>
+<tr>
+<td>Crosspoint missing mute + matrix read</td>
+<td>Limited mixer control</td>
+<td>Phase 1</td>
+</tr>
+<tr>
+<td>No GPIO endpoints</td>
+<td>Cannot read/write GPIO</td>
+<td>Phase 1</td>
+</tr>
+<tr>
+<td>No metering history</td>
+<td>No trend analysis</td>
+<td>Phase 1</td>
+</tr>
+<tr>
+<td>No bulk parameter operations</td>
+<td>Slow multi-param updates</td>
+<td>Phase 1</td>
+</tr>
+<tr>
+<td>Tab-based navigation</td>
+<td>Siloed experience</td>
+<td>Phase 2</td>
+</tr>
+<tr>
+<td>LoopBuilder not wired into UI</td>
+<td>Users can't find it</td>
+<td>Phase 2</td>
+</tr>
+<tr>
+<td>No DSP block explorer</td>
+<td>Cannot browse/control DSP</td>
+<td>Phase 2</td>
+</tr>
+<tr>
+<td>No interactive mixer grid</td>
+<td>Poor mixer UX</td>
+<td>Phase 2</td>
+</tr>
+<tr>
+<td>No visual EQ curve</td>
+<td>Poor EQ UX</td>
+<td>Phase 2</td>
+</tr>
+<tr>
+<td>AVB tab is simple table</td>
+<td>No stream health visibility</td>
+<td>Phase 3</td>
+</tr>
+<tr>
+<td>No Tesira-to-Tesira routing</td>
+<td>Multi-unit installs limited</td>
+<td>Phase 3</td>
+</tr>
+<tr>
+<td>No PTP topology view</td>
+<td>PTP issues hard to diagnose</td>
+<td>Phase 3</td>
+</tr>
+<tr>
+<td>No SSH TTP transport</td>
+<td>Configured units with Telnet disabled</td>
+<td>Phase 4</td>
+</tr>
+<tr>
+<td>No reverse preset sync</td>
+<td>Drift undetected</td>
+<td>Phase 4</td>
+</tr>
+<tr>
+<td>No scene snapshots</td>
+<td>No DSP state backup/recall</td>
+<td>Phase 4</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="4-target-architecture">4. Target Architecture</h2>
+<h3 id="service-boundary-diagram">Service Boundary Diagram</h3>
+<pre><code>┌─────────────────────────────────────────────────────────┐
+│                    Browser (React SPA)                    │
+│                                                           │
+│  /tesira ─────── Fleet Overview (device cards + health)   │
+│  /tesira/:id ─── Device Dashboard + sub-route views       │
+│  /avb-routing ── Unified AVB Routing Matrix               │
+│  /juce-grid ─ JUCE-GRID (chain + Tesira insertion)        │
+│                                                           │
+│  State: React Query (server) + TesiraContext (client)     │
+│  Realtime: WebSocket subscriptions                        │
+└───────────────────────┬─────────────────────────────────┘
+                        │ HTTP + WebSocket
+┌───────────────────────┴─────────────────────────────────┐
+│                  FastAPI Backend (Python)                  │
+│                                                           │
+│  Routes:                                                  │
+│  ├── app/routes/tesira.py          (existing + extended)  │
+│  ├── app/routes/tesira_dsp.py      (NEW: block ops)       │
+│  └── app/routes/avb.py             (existing + extended)  │
+│                                                           │
+│  Services:                                                │
+│  ├── tesira/ttp_client.py          (existing)             │
+│  ├── tesira/ttp_ssh_client.py      (NEW)                  │
+│  ├── tesira/tesira_device.py       (existing + extended)  │
+│  ├── tesira/tesira_dsp_model.py    (NEW)                  │
+│  ├── tesira/tesira_fleet.py        (existing + extended)  │
+│  ├── tesira/tesira_metrics.py      (NEW)                  │
+│  ├── tesira/capabilities.py        (NEW)                  │
+│  ├── tesira/discovery.py           (existing)             │
+│  ├── tesira/ptp_coordinator.py     (existing)             │
+│  ├── tesira/preset_interlock.py    (existing + extended)  │
+│  ├── tesira/firmware_service.py    (existing)             │
+│  ├── tesira/port61451_probe.py     (existing)             │
+│  └── avb/*                         (existing + extended)  │
+│                                                           │
+│  Persistence:                                             │
+│  ├── SQLite (existing: interlock rules, loop templates)   │
+│  └── SQLite (NEW: block declarations, scene snapshots)    │
+│                                                           │
+│  Config: ~/.map2/config.json (tesira.* keys)              │
+└───────────────────────┬─────────────────────────────────┘
+                        │ pybind11
+┌───────────────────────┴─────────────────────────────────┐
+│                  JUCE C++ Audio Engine                     │
+│                                                           │
+│  ├── TesiraAvbNode.h/cpp     (RT-safe gain/mute/meter)   │
+│  ├── AvdeccController.h/cpp  (la_avdecc v4.3.1.1)        │
+│  └── Map2AudioEngine         (AVB stream lifecycle)       │
+│                                                           │
+│  No changes required — existing design is adequate.       │
+└─────────────────────────────────────────────────────────┘
+</code></pre>
+<h3 id="key-architecture-decisions">Key Architecture Decisions</h3>
+<p><strong>D1: DSP Block Model via Runtime Discovery</strong><br>
+MAP2 does not depend on <code>.tsc</code> file parsing. The <code>TesiraDspModel</code> service probes standard Tesira block naming conventions (<code>LevelControl{1..N}</code>, <code>Mixer{1..N}</code>, <code>PEQ{1..N}</code>, etc.) using TTP <code>get</code> commands. Users can also manually declare blocks. Results persist in the <code>TesiraBlockDeclaration</code> database table and drive a MAP-native editable DSP canvas.</p>
+<p><strong>D2: SSH TTP Transport</strong><br>
+<code>TTPSSHClient</code> (asyncssh) provides TTP over SSH for devices where Telnet is disabled. <code>TesiraDevice</code> auto-selects transport: Telnet (port 23) first, SSH (port 22) fallback. Same API surface as <code>TTPClient</code>.</p>
+<p><strong>D3: Route-Based Navigation</strong><br>
+Tab-based <code>TesiraControlPanel</code> replaced with React Router sub-routes:<br>
+- <code>/tesira</code> → Fleet overview<br>
+- <code>/tesira/:id</code> → Device dashboard<br>
+- <code>/tesira/:id/dsp</code> → DSP block explorer<br>
+- <code>/tesira/:id/levels|mixer|eq|presets|loops|faults|settings</code></p>
+<p><strong>D4: AVB Unification</strong><br>
+Tesira-to-Tesira routing visible in the existing AvbRouting matrix. Stream health indicators in device views. PTP topology visualization across all fleet devices + MAP2.</p>
+<p><strong>D5: Visibility-Gated Polling</strong><br>
+Apply existing <code>useRealtimePollingGating</code> hook to Tesira queries. Stop React Query polling when components are not visible (using <code>document.hidden</code>). WebSocket-driven for metering (existing pattern).</p>
+<hr>
+<h2 id="5-domain-model">5. Domain Model</h2>
+<h3 id="entity-relationship-diagram">Entity Relationship Diagram</h3>
+<pre><code>TesiraFleet (1) ──────── (N) TesiraDevice
+TesiraDevice (1) ─────── (N) TesiraDspBlock
+TesiraDevice (1) ─────── (N) TesiraStreamInfo (AVB)
+TesiraDevice (1) ─────── (N) TesiraPresetInfo
+TesiraDevice (1) ─────── (1) TesiraCapabilities
+TesiraDevice (1) ─────── (N) TesiraSceneSnapshot
+
+TesiraDspBlock (1) ───── (N) TesiraParam
+
+TesiraDevice (N) ─────── (N) AudioEndpoint (via AvbRouter)
+AudioEndpoint (N) ─────── (N) StreamConnection (routing matrix)
+
+TesiraInterlockRule (N) → TesiraDevice + MAP2 Preset
+TesiraLoopTemplate (N) → TesiraDevice
+</code></pre>
+<h3 id="core-entities">Core Entities</h3>
+<h4 id="tesiradevice-extends-existing-tesiradeviceinfo">TesiraDevice (extends existing <code>TesiraDeviceInfo</code>)</h4>
+<pre><code class="language-python">@dataclass
+class TesiraDeviceInfo:
+    # Existing fields (keep):
+    hostname: str
+    serial_number: str
+    firmware_version: str
+    mac_address: str
+    model: str
+    ip_address: str
+
+    # New fields:
+    model_family: TesiraModelFamily   # Derived from model string
+    transport: str                     # &quot;telnet&quot; | &quot;ssh&quot;
+    capabilities: TesiraCapabilities   # Static lookup by model
+</code></pre>
+<p><strong>Lifecycle</strong>: Configured → Connected → (Operational | Offline | Reconnecting)<br>
+<strong>Identity</strong>: <code>device_id = f"tesira_{serial_number}"</code> (existing pattern)</p>
+<h4 id="tesiradspblock-new">TesiraDspBlock (NEW)</h4>
+<pre><code class="language-python">@dataclass
+class TesiraDspBlock:
+    block_id: str          # Instance tag, e.g. &quot;LevelControl1&quot;
+    block_type: str        # &quot;level_control&quot; | &quot;mixer&quot; | &quot;router&quot; | &quot;peq&quot; | etc.
+    channel_count: int     # Number of channels this block handles
+    parameter_map: Dict[str, TesiraParam]  # Discovered parameters
+    is_probed: bool        # Whether TTP probing has been attempted
+    is_user_declared: bool # User manually added vs auto-discovered
+    last_probed_at: Optional[datetime]
+</code></pre>
+<p><strong>Lifecycle</strong>: Undiscovered → Probing → Discovered | Partial<br>
+<strong>Block types</strong>: <code>level_control</code>, <code>mixer</code>, <code>router</code>, <code>peq</code>, <code>geq</code>, <code>fbd_eq</code>, <code>compressor</code>, <code>limiter</code>, <code>gate</code>, <code>ducker</code>, <code>leveler</code>, <code>anc</code>, <code>delay</code>, <code>aec</code>, <code>noise_reduction</code>, <code>crossover</code>, <code>source_selector</code>, <code>room_combiner</code>, <code>logic_state</code>, <code>command_string</code>, <code>tone_generator</code>, <code>noise_generator</code>, <code>measurement</code>, <code>avb_in_stream</code>, <code>avb_out_stream</code></p>
+<h4 id="tesiraparam-new">TesiraParam (NEW)</h4>
+<pre><code class="language-python">@dataclass
+class TesiraParam:
+    name: str              # TTP attribute name, e.g. &quot;level&quot;, &quot;mute&quot;, &quot;frequency&quot;
+    value_type: str        # &quot;float&quot; | &quot;bool&quot; | &quot;int&quot; | &quot;string&quot; | &quot;array&quot;
+    current_value: Any     # Last known value
+    min_value: Optional[float]
+    max_value: Optional[float]
+    step: Optional[float]
+    unit: str              # &quot;dB&quot;, &quot;Hz&quot;, &quot;ms&quot;, &quot;%&quot;, &quot;&quot;
+    is_subscribable: bool  # Can use TTP SUBSCRIBE for live updates
+</code></pre>
+<h4 id="tesiracapabilities-new">TesiraCapabilities (NEW)</h4>
+<pre><code class="language-python">@dataclass
+class TesiraCapabilities:
+    analog_inputs: int
+    analog_outputs: int
+    usb_channels: int       # Bidirectional USB audio channels
+    avb_max_channels: int   # Maximum AVB stream channels
+    aec_channels: int       # Channels with AEC support
+    gpio_count: int         # Bidirectional GPIO pins
+    rs232: bool
+    dsp_partitions: int
+    has_dante: bool
+    has_avb: bool
+</code></pre>
+<h4 id="tesirascenesnapshot-new">TesiraSceneSnapshot (NEW)</h4>
+<pre><code class="language-python">@dataclass
+class TesiraSceneSnapshot:
+    scene_id: str           # UUID
+    device_id: str
+    name: str
+    block_states: Dict[str, Dict[str, Any]]  # {instance_tag: {param: value, ...}}
+    created_at: datetime
+</code></pre>
+<p><strong>Lifecycle</strong>: Create (capture all block params) → Store → Recall (write all params back)</p>
+<h4 id="audioendpoint-existing-in-avb_routerpy">AudioEndpoint (existing in avb_router.py)</h4>
+<pre><code class="language-python">@dataclass
+class AudioEndpoint:
+    endpoint_id: str
+    device_type: str        # &quot;map2&quot; | &quot;tesira&quot; | &quot;avdecc&quot;
+    entity_id: str          # AVDECC entity ID or synthesized
+    direction: str          # &quot;talker&quot; | &quot;listener&quot;
+    node_id: str            # device_id for grouping
+    host: str
+    channels: int
+    sample_rate: int
+    available: bool
+</code></pre>
+<h4 id="streamconnection-existing-in-avb_routerpy">StreamConnection (existing in avb_router.py)</h4>
+<pre><code class="language-python">@dataclass
+class StreamConnection:
+    talker: AudioEndpoint
+    listener: AudioEndpoint
+    state: str              # &quot;disconnected&quot; | &quot;connecting&quot; | &quot;connected&quot; | &quot;disconnecting&quot; | &quot;error&quot;
+    connection_role: str    # &quot;effects_loop_send&quot; | &quot;effects_loop_return&quot; | &quot;general_route&quot;
+    loop_id: Optional[str]
+</code></pre>
+<hr>
+<h2 id="6-capability-model">6. Capability Model</h2>
+<h3 id="device-family-registry">Device Family Registry</h3>
+<table>
+<thead>
+<tr>
+<th>Model String</th>
+<th>Family</th>
+<th>Analog In</th>
+<th>Analog Out</th>
+<th>USB</th>
+<th>AVB</th>
+<th>AEC</th>
+<th>GPIO</th>
+<th>Dante</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>TesiraFORTE CI</code></td>
+<td>FORTE_CI</td>
+<td>12 mic/line</td>
+<td>8 line</td>
+<td>8×8</td>
+<td>32×32</td>
+<td>12</td>
+<td>4</td>
+<td>No</td>
+</tr>
+<tr>
+<td><code>TesiraFORTE VI</code></td>
+<td>FORTE_VI</td>
+<td>4 mic/line + VoIP</td>
+<td>4 + VoIP</td>
+<td>8×8</td>
+<td>32×32</td>
+<td>4</td>
+<td>4</td>
+<td>No</td>
+</tr>
+<tr>
+<td><code>TesiraFORTE DAN CI</code></td>
+<td>FORTE_DAN</td>
+<td>12 mic/line</td>
+<td>8 line</td>
+<td>8×8</td>
+<td>0</td>
+<td>12</td>
+<td>4</td>
+<td>32×32</td>
+</tr>
+<tr>
+<td><code>TesiraFORTE TI</code></td>
+<td>FORTE_TI</td>
+<td>12 mic/line</td>
+<td>8 line</td>
+<td>8×8</td>
+<td>0</td>
+<td>12</td>
+<td>4</td>
+<td>32×32</td>
+</tr>
+<tr>
+<td><code>TesiraSERVER</code></td>
+<td>SERVER</td>
+<td>0</td>
+<td>0</td>
+<td>0</td>
+<td>32×32</td>
+<td>0</td>
+<td>0</td>
+<td>No</td>
+</tr>
+<tr>
+<td><code>TesiraSERVER-IO</code></td>
+<td>SERVER_IO</td>
+<td>Varies</td>
+<td>Varies</td>
+<td>0</td>
+<td>32×32</td>
+<td>0</td>
+<td>Varies</td>
+<td>No</td>
+</tr>
+</tbody>
+</table>
+<h3 id="runtime-capability-detection">Runtime Capability Detection</h3>
+<pre><code class="language-python"># In capabilities.py
+def get_capabilities(model: str) -&gt; Optional[TesiraCapabilities]:
+    &quot;&quot;&quot;Lookup static capabilities by model string from TTP 'device get model'.&quot;&quot;&quot;
+    return TESIRA_CAPABILITIES.get(model)
+
+# Fallback: if model string not in registry, probe capabilities:
+# 1. Try 'LevelControl1 get level 1' to detect analog inputs
+# 2. Try 'ExplicitAVBOutStream1 get numChannels' to detect AVB
+# 3. Try 'LogicState1 get state 1' to detect GPIO
+</code></pre>
+<h3 id="capability-driven-ui">Capability-Driven UI</h3>
+<p>The frontend uses capabilities to show/hide UI sections:</p>
+<pre><code class="language-typescript">// In TesiraDeviceView
+const caps = device.capabilities;
+
+return (
+  &lt;TesiraDeviceNav&gt;
+    &lt;NavLink to=&quot;dashboard&quot;&gt;Dashboard&lt;/NavLink&gt;
+    &lt;NavLink to=&quot;levels&quot;&gt;Levels&lt;/NavLink&gt;
+    &lt;NavLink to=&quot;dsp&quot;&gt;DSP Blocks&lt;/NavLink&gt;
+    &lt;NavLink to=&quot;mixer&quot;&gt;Mixer&lt;/NavLink&gt;
+    &lt;NavLink to=&quot;eq&quot;&gt;EQ&lt;/NavLink&gt;
+    &lt;NavLink to=&quot;presets&quot;&gt;Presets&lt;/NavLink&gt;
+    {caps.avb_max_channels &gt; 0 &amp;&amp; &lt;NavLink to=&quot;avb&quot;&gt;AVB&lt;/NavLink&gt;}
+    {caps.gpio_count &gt; 0 &amp;&amp; &lt;NavLink to=&quot;settings&quot;&gt;GPIO &amp; Settings&lt;/NavLink&gt;}
+    &lt;NavLink to=&quot;loops&quot;&gt;Effects Loops&lt;/NavLink&gt;
+    &lt;NavLink to=&quot;faults&quot;&gt;Diagnostics&lt;/NavLink&gt;
+  &lt;/TesiraDeviceNav&gt;
+);
+</code></pre>
+<hr>
+<h2 id="7-state-model">7. State Model</h2>
+<h3 id="device-connection-state-machine">Device Connection State Machine</h3>
+<pre><code>                    ┌──────────────┐
+                    │ UNCONFIGURED │
+                    └──────┬───────┘
+                           │ adopt / manual add
+                    ┌──────▼───────┐
+              ┌────►│  CONFIGURED  │◄────┐
+              │     └──────┬───────┘     │
+              │            │ TTP connect  │ user disconnect
+              │     ┌──────▼───────┐     │
+              │     │  CONNECTING  ├─────┘
+              │     └──────┬───────┘
+              │            │
+              │     ┌──────┴──────────────┐
+              │     │                     │
+              │  TTP OK              TTP fail/timeout
+              │     │                     │
+              │ ┌───▼──────┐      ┌───────▼──────┐
+              │ │ CONNECTED │      │   OFFLINE    │
+              │ └───┬──────┘      └───────┬──────┘
+              │     │                     │
+              │  TCP drop           retry (30s backoff)
+              │     │                     │
+              │ ┌───▼──────────┐          │
+              │ │ RECONNECTING ├──────────┘
+              │ └───┬──────────┘
+              │     │ backoff reconnect
+              │     │
+              │     ├── TTP OK → CONNECTED
+              │     └── timeout → OFFLINE
+              │
+              └── user remove → UNCONFIGURED
+</code></pre>
+<h3 id="dsp-block-discovery-state-machine">DSP Block Discovery State Machine</h3>
+<pre><code>┌──────────────┐
+│ UNDISCOVERED │ (block not yet probed)
+└──────┬───────┘
+       │ probe start
+┌──────▼───────┐
+│   PROBING    │ (TTP queries in flight)
+└──────┬───────┘
+       │
+  ┌────┴────┐
+  │         │
+All OK   Some errors
+  │         │
+┌─▼────┐ ┌─▼───────┐
+│FOUND │ │ PARTIAL │ (some params discovered, some failed)
+└──┬───┘ └─────────┘
+   │
+   │ staleness timeout (5 min)
+┌──▼───┐
+│STALE │ (needs re-probe)
+└──┬───┘
+   │ re-probe
+   └──→ PROBING
+</code></pre>
+<h3 id="preset-interlock-state-machine">Preset Interlock State Machine</h3>
+<pre><code>┌──────┐
+│ IDLE │
+└──┬───┘
+   │ MAP2 preset loaded event
+┌──▼─────┐
+│SYNCING │ (recalling Tesira presets per rules)
+└──┬─────┘
+   │
+   ├── all recalls OK ──→ SYNCED
+   └── any recall fails ─→ PARTIAL_SYNC
+
+SYNCED ──(Tesira preset changes externally)──→ DRIFT_DETECTED
+DRIFT_DETECTED ──(user acknowledges)──→ IDLE
+</code></pre>
+<h3 id="avb-stream-connection-states">AVB Stream Connection States</h3>
+<pre><code>DISCONNECTED →(connect request)→ CONNECTING →(ACMP OK)→ CONNECTED
+CONNECTED →(disconnect request)→ DISCONNECTING →(ACMP OK)→ DISCONNECTED
+CONNECTING →(timeout)→ ERROR
+CONNECTED →(stream lost)→ ERROR →(auto-retry)→ CONNECTING
+</code></pre>
+<hr>
+<h2 id="8-avb-first-architecture">8. AVB-First Architecture</h2>
+<h3 id="principle">Principle</h3>
+<p>AVB is treated as a first-class system concept at <strong>every layer</strong> whenever it is present, active, supported, or configured. When AVB is not active, the system represents this explicitly with disabled/greyed-out controls.</p>
+<h3 id="backend-avb-integration-points">Backend AVB Integration Points</h3>
+<table>
+<thead>
+<tr>
+<th>Integration Point</th>
+<th>File</th>
+<th>What Happens</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Device connect</td>
+<td><code>tesira_fleet.py</code></td>
+<td>Register Tesira AVB streams as <code>AudioEndpoint</code> in <code>AvbRouter</code></td>
+</tr>
+<tr>
+<td>Stream routing</td>
+<td><code>avb_router.py</code></td>
+<td>N-to-M talker/listener connections via ACMP</td>
+</tr>
+<tr>
+<td>RT audio</td>
+<td><code>TesiraAvbNode.cpp</code></td>
+<td>Per-channel gain/mute in JUCE audio callback</td>
+</tr>
+<tr>
+<td>PTP coordination</td>
+<td><code>ptp_coordinator.py</code></td>
+<td>Yield PTP master to Tesira via ptp4l SIGHUP</td>
+</tr>
+<tr>
+<td>Effects loops</td>
+<td><code>avb_router.py</code></td>
+<td>AVB send/return stream provisioning</td>
+</tr>
+<tr>
+<td>Stream health</td>
+<td><code>avb_service.py</code></td>
+<td>Transport stats, underrun/overrun tracking</td>
+</tr>
+<tr>
+<td>SRP admission</td>
+<td><code>srp_admission.py</code></td>
+<td>Bandwidth reservation for AVB streams</td>
+</tr>
+</tbody>
+</table>
+<h3 id="new-avb-extensions">New AVB Extensions</h3>
+<p><strong>8a. Tesira-to-Tesira Routing</strong></p>
+<p>When multiple Tesira units are in the fleet, their talker/listener streams are cross-routable. The <code>AvbRouter</code> already supports AVDECC connections; the enhancement makes these visible in the routing matrix UI.</p>
+<pre><code>Example: Forte CI #1 (12 inputs) → AVB → Forte CI #2 (processing) → AVB → MAP2 (monitoring)
+</code></pre>
+<p><strong>8b. Stream Health Dashboard</strong></p>
+<p>Merge existing <code>AvbStreamDiagnostics</code> type into the Tesira device view:</p>
+<pre><code class="language-typescript">interface AvbStreamHealth {
+  stream_id: string;
+  direction: 'talker' | 'listener';
+  ptp_locked: boolean;
+  ptp_offset_ns: number;
+  frames_sent: number;
+  frames_received: number;
+  underruns: number;
+  overruns: number;
+  timestamp_errors: number;
+  max_latency_ns: number;
+}
+</code></pre>
+<p><strong>8c. PTP Topology View</strong></p>
+<p>All PTP participants shown with master/slave roles and clock offsets:</p>
+<pre><code>┌──────────────┐     ┌──────────────┐     ┌──────────────┐
+│  Forte CI #1 │     │  Forte CI #2 │     │   MAP2 Host  │
+│  PTP: MASTER │────▶│  PTP: SLAVE  │     │  PTP: SLAVE  │
+│  offset: 0ns │     │  offset: 42ns│     │  offset: 18ns│
+└──────────────┘     └──────────────┘     └──────────────┘
+</code></pre>
+<p><strong>8d. AVB Unavailable States</strong></p>
+<p>When AVB is not configured, offline, or unsupported, the UI shows:</p>
+<table>
+<thead>
+<tr>
+<th>Condition</th>
+<th>UI Presentation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>AVB not configured on device</td>
+<td>AVB tab greyed out, "No AVB streams configured" message</td>
+</tr>
+<tr>
+<td>AVB streams exist but PTP not locked</td>
+<td>Yellow warning badge, "PTP: Unlocking" status</td>
+</tr>
+<tr>
+<td>AVB stream in error state</td>
+<td>Red error badge, transport error details</td>
+</tr>
+<tr>
+<td>Device offline</td>
+<td>All AVB controls disabled, "Device offline" overlay</td>
+</tr>
+<tr>
+<td>Model has no AVB (Dante models)</td>
+<td>AVB tab hidden, Dante tab shown instead (future)</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="9-information-architecture">9. Information Architecture</h2>
+<h3 id="navigation-hierarchy">Navigation Hierarchy</h3>
+<pre><code>MAP2 Audio Platform
+│
+├── JUCE-GRID (/juce-grid)
+│   └── JUCE-GRID signal chain
+│       ├── Input endpoint selection ← Tesira AVB endpoints selectable
+│       ├── Plugin chain
+│       ├── Effects Loop insertion points ← Tesira loop integration
+│       └── Output endpoint selection ← Tesira AVB endpoints selectable
+│
+├── Tesira Fleet (/tesira)                           ◄── ENHANCED
+│   │
+│   ├── Fleet Overview                                (device cards grid)
+│   │   ├── Per-device: name, model badge, connection state, PTP role,
+│   │   │   fault count, AVB stream count, firmware indicator
+│   │   ├── &quot;Scan Network&quot; button → DiscoveryDialog
+│   │   └── &quot;Add Device&quot; button → ManualAddDialog
+│   │
+│   └── Device Control (/tesira/:deviceId)           ◄── Route-based
+│       │
+│       ├── Dashboard (/tesira/:id)                   ◄── NEW
+│       │   ├── Connection card (transport, uptime, reconnects)
+│       │   ├── Audio card (AVB streams, peak levels)
+│       │   └── Health card (faults, PTP, firmware)
+│       │
+│       ├── Levels (/tesira/:id/levels)               (existing, enhanced)
+│       │   └── Channel strips with gain slider + mute + meter
+│       │
+│       ├── DSP Blocks (/tesira/:id/dsp)              ◄── NEW
+│       │   ├── Block tree sidebar (by category)
+│       │   ├── Block parameter panel
+│       │   └── &quot;Probe Device&quot; auto-discovery
+│       │
+│       ├── Mixer (/tesira/:id/mixer)                 (existing, enhanced)
+│       │   └── Interactive crosspoint grid
+│       │
+│       ├── EQ (/tesira/:id/eq)                       (existing, enhanced)
+│       │   └── Visual frequency response curve
+│       │
+│       ├── Presets (/tesira/:id/presets)              (existing)
+│       │   └── Preset list + recall + interlock rules
+│       │
+│       ├── Effects Loops (/tesira/:id/loops)          (relocated from tab)
+│       │   └── Loop builder + chain insertion
+│       │
+│       ├── Diagnostics (/tesira/:id/faults)           (existing, enhanced)
+│       │   ├── Fault list
+│       │   ├── TTP connection stats
+│       │   ├── PTP diagnostics
+│       │   └── AVB stream health
+│       │
+│       └── Settings (/tesira/:id/settings)           ◄── NEW
+│           ├── Firmware info + update guidance
+│           ├── Network config (IP, MAC, transport)
+│           └── GPIO control (read/write pins)
+│
+├── AVB Routing (/avb-routing)                        (existing, enhanced)
+│   ├── Routing Matrix (talker × listener grid)
+│   │   └── Now includes Tesira-to-Tesira connections
+│   ├── Node Tree (MAP2 + Tesira + AVDECC devices)
+│   ├── Inspector (selected connection details)
+│   ├── PTP Topology                                  ◄── NEW
+│   └── Stream Health                                 ◄── NEW
+│
+├── Plugins (/plugins)
+├── MPX-1 (/mpx1)
+└── Settings (/settings)
+</code></pre>
+<h3 id="cross-navigation-links">Cross-Navigation Links</h3>
+<table>
+<thead>
+<tr>
+<th>From</th>
+<th>To</th>
+<th>Trigger</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Fleet Overview → Device Dashboard</td>
+<td>Click device card</td>
+<td>Navigation</td>
+</tr>
+<tr>
+<td>Device Dashboard → AVB Routing</td>
+<td>Click AVB stream count</td>
+<td>Deep link with device filter</td>
+</tr>
+<tr>
+<td>Device Loops → JUCE-GRID</td>
+<td>"Insert into chain" button</td>
+<td>Navigate to <code>/juce-grid</code> with loop pre-selected</td>
+</tr>
+<tr>
+<td>JUCE-GRID routing visualizer → AVB Routing</td>
+<td>Click endpoint AVB badge</td>
+<td>Deep link to endpoint in routing matrix</td>
+</tr>
+<tr>
+<td>AVB Routing → Device Dashboard</td>
+<td>Click Tesira node in tree</td>
+<td>Navigate to <code>/tesira/:id</code></td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="10-screen-by-screen-ui-specification">10. Screen-by-Screen UI Specification</h2>
+<h3 id="screen-1-fleet-overview-tesira">Screen 1: Fleet Overview (<code>/tesira</code>)</h3>
+<p><strong>Purpose</strong>: At-a-glance status of all Tesira devices in the fleet.</p>
+<p><strong>Layout</strong>: Grid of device cards (responsive: 3 columns desktop, 2 tablet, 1 mobile).</p>
+<p><strong>Data required</strong>:<br>
+- <code>GET /api/tesira/devices</code> — device list with connection state<br>
+- <code>GET /api/tesira/fleet/health</code> — aggregated fleet health (NEW)</p>
+<p><strong>Per-device card contents</strong>:</p>
+<table>
+<thead>
+<tr>
+<th>Element</th>
+<th>Source</th>
+<th>Visual</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Device name</td>
+<td><code>device.info.hostname</code></td>
+<td>Bold title</td>
+</tr>
+<tr>
+<td>Model family</td>
+<td><code>device.info.model</code></td>
+<td>Chip badge (e.g., "Forte CI")</td>
+</tr>
+<tr>
+<td>Connection state</td>
+<td>Fleet WS event</td>
+<td>Color-coded dot (green/yellow/red)</td>
+</tr>
+<tr>
+<td>PTP role</td>
+<td><code>tesira:ptp</code> WS topic</td>
+<td>"Master" or "Slave" badge</td>
+</tr>
+<tr>
+<td>Fault count</td>
+<td><code>device.faults.length</code></td>
+<td>Red counter badge (if &gt; 0)</td>
+</tr>
+<tr>
+<td>AVB stream count</td>
+<td><code>device.avb_streams.length</code></td>
+<td>"4 TX / 2 RX" text</td>
+</tr>
+<tr>
+<td>Firmware</td>
+<td><code>device.info.firmware_version</code></td>
+<td>Version text + update indicator</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Primary actions</strong>:<br>
+- Click card → navigate to <code>/tesira/:id</code><br>
+- "Scan Network" button → opens <code>DiscoveryDialog</code> (existing)<br>
+- "Add Device" button → opens <code>ManualAddDialog</code> (existing)</p>
+<p><strong>Empty state</strong>: "No Tesira devices configured" with prominent "Scan Network" button.</p>
+<p><strong>Loading state</strong>: Skeleton cards during initial fetch.</p>
+<p><strong>Reuses</strong>: <code>TesiraDeviceCard</code> (existing, enhanced), <code>TesiraFleetPanel</code> (existing), <code>DiscoveryDialog</code> (existing), <code>ManualAddDialog</code> (existing).</p>
+<hr>
+<h3 id="screen-2-device-dashboard-tesiraid">Screen 2: Device Dashboard (<code>/tesira/:id</code>)</h3>
+<p><strong>Purpose</strong>: Summary view of a single device — connection, audio, and health at a glance.</p>
+<p><strong>Layout</strong>: Full-width device header + 3 summary cards + quick-access links.</p>
+<p><strong>Data required</strong>:<br>
+- <code>GET /api/tesira/devices/:id</code> — full device detail<br>
+- <code>tesira:ptp</code> WS topic — PTP status<br>
+- <code>tesira:meters</code> WS topic — live metering summary</p>
+<p><strong>Header</strong>:<br>
+- Hostname, serial number, model, firmware version<br>
+- Connection status indicator (green dot + "Connected via Telnet" / "Connected via SSH" / "Offline")<br>
+- Action buttons: Disconnect, Reboot (with confirmation)</p>
+<p><strong>Summary cards</strong>:</p>
+<table>
+<thead>
+<tr>
+<th>Card</th>
+<th>Contents</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Connection</strong></td>
+<td>Transport type, connection duration, reconnect attempts, TTP latency</td>
+</tr>
+<tr>
+<td><strong>Audio</strong></td>
+<td>Active AVB streams count, peak input level, peak output level (animated meters)</td>
+</tr>
+<tr>
+<td><strong>Health</strong></td>
+<td>Fault count (expandable list), PTP state + offset, firmware update availability</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Quick-access links</strong>: Grid of navigation tiles for all sub-views (Levels, DSP, Mixer, EQ, Presets, Loops, Diagnostics, Settings).</p>
+<p><strong>Unavailable state</strong>: When device is offline, show last-known data with "Offline since {timestamp}" banner. All action buttons disabled except "Reconnect".</p>
+<p><strong>NEW component</strong>: <code>TesiraDeviceDashboard.tsx</code></p>
+<hr>
+<h3 id="screen-3-dsp-block-explorer-tesiraiddsp">Screen 3: DSP Block Explorer (<code>/tesira/:id/dsp</code>)</h3>
+<p><strong>Purpose</strong>: Discover, browse, and control all DSP processing blocks on the device.</p>
+<p><strong>Layout</strong>: Left sidebar (block tree by category, 240px) + right panel (block detail/parameters).</p>
+<p><strong>Data required</strong>:<br>
+- <code>GET /api/tesira/devices/:id/dsp/blocks</code> — discovered blocks (NEW)<br>
+- <code>GET /api/tesira/devices/:id/dsp/blocks/:tag/params</code> — block parameters (NEW)</p>
+<p><strong>Block tree sidebar</strong>:</p>
+<pre><code>▾ Level Controls (4)
+  ├── LevelControl1
+  ├── LevelControl2
+  ├── LevelControl3
+  └── LevelControl4
+▾ Mixers (1)
+  └── Mixer1
+▾ Equalizers (8)
+  ├── PEQ1
+  ├── PEQ2
+  └── ...
+▾ Dynamics (2)
+  ├── Compressor1
+  └── Gate1
+▾ AVB Streams (6)
+  ├── ExplicitAVBOutStream1
+  └── ExplicitAVBInStream1
+▸ Undiscovered (0)
+</code></pre>
+<p><strong>Block detail panel</strong>:<br>
+- Block name, type badge, channel count<br>
+- Parameter table: name, current value, edit control (slider/toggle/input), unit, range<br>
+- "Refresh" button to re-read all parameters<br>
+- Live value updates for subscribable parameters</p>
+<p><strong>Auto-discovery</strong>: "Probe Device" button triggers <code>POST /api/tesira/devices/:id/dsp/probe</code> → progress indicator → results populate tree.</p>
+<p><strong>Manual declaration</strong>: "Add Block" dialog: enter instance tag + select type → saved to DB.</p>
+<p><strong>Empty state</strong>: "No blocks discovered. Click 'Probe Device' to scan for DSP blocks."</p>
+<p><strong>NEW components</strong>: <code>TesiraDspExplorer.tsx</code>, <code>TesiraDspBlockPanel.tsx</code>, <code>TesiraDspProbeDialog.tsx</code></p>
+<hr>
+<h3 id="screen-4-enhanced-levels-tesiraidlevels">Screen 4: Enhanced Levels (<code>/tesira/:id/levels</code>)</h3>
+<p><strong>Purpose</strong>: Per-channel level control with visual metering.</p>
+<p><strong>Layout</strong>: Horizontal row of channel strips.</p>
+<p><strong>Enhancement over existing <code>TesiraLevelsTab</code></strong>:<br>
+- Add VU meters using the existing <code>AudioMeter</code> component from <code>web/src/app/components/AudioMeter.tsx</code><br>
+- Channel strip layout: vertical strip with gain slider, mute toggle, meter bar, channel label<br>
+- Group controls: link channels (stereo pair), group mute, group gain offset</p>
+<p><strong>Data</strong>: Level/mute via existing REST + metering via <code>tesira:meters</code> WS topic.</p>
+<p><strong>Reuses</strong>: Existing <code>TesiraLevelsTab.tsx</code> (extended), <code>AudioMeter.tsx</code>.</p>
+<hr>
+<h3 id="screen-5-enhanced-mixer-matrix-tesiraidmixer">Screen 5: Enhanced Mixer Matrix (<code>/tesira/:id/mixer</code>)</h3>
+<p><strong>Purpose</strong>: Interactive crosspoint gain matrix for Mixer/Router blocks.</p>
+<p><strong>Layout</strong>: Grid with input channels as rows, output channels as columns.</p>
+<p><strong>Enhancement over existing <code>TesiraMixerTab</code></strong>:<br>
+- Click cell to open gain edit popover<br>
+- Double-click cell to toggle mute<br>
+- Select entire row/column for batch operations<br>
+- Metering overlay: input/output levels alongside the matrix<br>
+- Color-coded cells: gain level mapped to color intensity</p>
+<p><strong>Data required</strong>:<br>
+- <code>GET /api/tesira/devices/:id/crosspoint/:tag</code> — full matrix read (NEW)<br>
+- <code>PUT /api/tesira/devices/:id/crosspoint/:tag</code> — set gain<br>
+- <code>PUT /api/tesira/devices/:id/crosspoint/:tag/mute</code> — set mute (NEW)</p>
+<p><strong>Reuses</strong>: Existing <code>TesiraMixerTab.tsx</code> (enhanced), cell pattern from <code>AvbRouting/RoutingGrid/</code>.</p>
+<hr>
+<h3 id="screen-6-enhanced-eq-tesiraideq">Screen 6: Enhanced EQ (<code>/tesira/:id/eq</code>)</h3>
+<p><strong>Purpose</strong>: Parametric EQ control with visual frequency response.</p>
+<p><strong>Layout</strong>: Frequency response graph (top) + band controls (bottom).</p>
+<p><strong>Enhancement over existing <code>TesiraEQTab</code></strong>:<br>
+- SVG frequency response curve showing all bands<br>
+- Per-band controls: Frequency (Hz), Gain (dB), Q, Type selector<br>
+- Drag handles on the frequency curve for direct manipulation<br>
+- Bypass per band</p>
+<p><strong>Data required</strong>:<br>
+- <code>GET /api/tesira/devices/:id/eq/:tag/band/:band</code> — band params (NEW: returns freq, gain, Q)<br>
+- <code>PUT /api/tesira/devices/:id/eq/:tag/band/:band/freq|gain|q</code> — set params</p>
+<p><strong>Reuses</strong>: Existing <code>TesiraEQTab.tsx</code> (extended).</p>
+<hr>
+<h3 id="screen-7-effects-loops-tesiraidloops">Screen 7: Effects Loops (<code>/tesira/:id/loops</code>)</h3>
+<p><strong>Purpose</strong>: Create and manage effects loops using Tesira as external DSP insert.</p>
+<p><strong>Layout</strong>: Loop list + creation wizard + chain insertion controls.</p>
+<p><strong>Relocation</strong>: Moved from tab 7 of <code>TesiraControlPanel</code> to its own route.</p>
+<p><strong>Enhancement</strong>: "Insert into JUCE-GRID chain" button navigates to <code>/juce-grid</code> with the loop pre-selected for insertion.</p>
+<p><strong>Reuses</strong>: Existing <code>TesiraLoopBuilderTab.tsx</code> (838 lines, fully functional — relocate).</p>
+<hr>
+<h3 id="screen-8-device-settings-tesiraidsettings">Screen 8: Device Settings (<code>/tesira/:id/settings</code>)</h3>
+<p><strong>Purpose</strong>: Firmware, network, and GPIO management.</p>
+<p><strong>Layout</strong>: Accordion sections.</p>
+<p><strong>Sections</strong>:</p>
+<table>
+<thead>
+<tr>
+<th>Section</th>
+<th>Contents</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Firmware</strong></td>
+<td>Current version, latest available (cached), update path calculator link, update availability badge</td>
+</tr>
+<tr>
+<td><strong>Network</strong></td>
+<td>IP address, MAC address, TTP transport (Telnet/SSH), port, connection latency</td>
+</tr>
+<tr>
+<td><strong>GPIO</strong></td>
+<td>Per-pin read/write controls (4 pins), current state indicators, logic block info</td>
+</tr>
+<tr>
+<td><strong>Identity</strong></td>
+<td>Hostname (editable via TTP <code>device set hostname</code>), serial number (read-only)</td>
+</tr>
+<tr>
+<td><strong>Danger Zone</strong></td>
+<td>Reboot button (with confirmation dialog), Disconnect button</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Data required</strong>:<br>
+- <code>GET /api/tesira/devices/:id</code> — existing<br>
+- <code>GET /api/tesira/devices/:id/firmware</code> — existing<br>
+- <code>GET /api/tesira/devices/:id/gpio</code> — NEW</p>
+<p><strong>NEW component</strong>: <code>TesiraDeviceSettings.tsx</code></p>
+<hr>
+<h3 id="screen-9-diagnostics-tesiraidfaults">Screen 9: Diagnostics (<code>/tesira/:id/faults</code>)</h3>
+<p><strong>Purpose</strong>: Comprehensive device diagnostics and health information.</p>
+<p><strong>Layout</strong>: Tabbed sections within the view.</p>
+<p><strong>Sections</strong>:</p>
+<table>
+<thead>
+<tr>
+<th>Section</th>
+<th>Data Source</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Faults</strong></td>
+<td><code>GET /api/tesira/devices/:id/faults</code> (existing)</td>
+</tr>
+<tr>
+<td><strong>TTP Stats</strong></td>
+<td>Command latency, timeout count, reconnect history</td>
+</tr>
+<tr>
+<td><strong>PTP Status</strong></td>
+<td>State, offset history (chart), grandmaster ID, domain</td>
+</tr>
+<tr>
+<td><strong>AVB Streams</strong></td>
+<td>Per-stream transport stats (frames, errors, latency)</td>
+</tr>
+<tr>
+<td><strong>Metering History</strong></td>
+<td>Peak levels over time chart (from <code>TesiraMetricsStore</code>)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Reuses</strong>: Existing <code>TesiraFaultsTab.tsx</code> (enhanced with additional sections).</p>
+<hr>
+<h2 id="11-component-system">11. Component System</h2>
+<h3 id="component-hierarchy">Component Hierarchy</h3>
+<pre><code>TesiraFleetProvider (context: selected device, connection states, fleet health)
+│
+├── TesiraFleetView (/tesira)
+│   ├── TesiraFleetHeader (breadcrumbs, scan button, add button)
+│   ├── TesiraDeviceGrid (responsive card layout)
+│   │   └── TesiraDeviceCard (per-device: status, model, PTP, faults, AVB count)
+│   ├── DiscoveryDialog (existing)
+│   └── ManualAddDialog (existing)
+│
+└── TesiraDeviceView (/tesira/:id) (route params → device lookup)
+    ├── TesiraDeviceHeader (existing, enhanced: transport type, action buttons)
+    ├── TesiraDeviceNav (sidebar/tab navigation for sub-views)
+    └── &lt;Outlet&gt; (renders sub-view based on route)
+        ├── TesiraDeviceDashboard (NEW: 3 summary cards + quick links)
+        ├── TesiraLevelsView (existing TesiraLevelsTab, enhanced with AudioMeter)
+        ├── TesiraDspExplorer (NEW: block tree + param panel)
+        │   ├── TesiraDspBlockTree (categorized block list)
+        │   ├── TesiraDspBlockPanel (NEW: parameter editor)
+        │   └── TesiraDspProbeDialog (NEW: auto-discovery progress)
+        ├── TesiraMixerView (existing TesiraMixerTab, enhanced with interactive grid)
+        │   └── TesiraCrosspointCell (reusable matrix cell)
+        ├── TesiraEQView (existing TesiraEQTab, enhanced with SVG curve)
+        │   └── TesiraEqCurve (SVG frequency response)
+        ├── TesiraPresetsView (existing TesiraPresetsTab)
+        ├── TesiraLoopsView (existing TesiraLoopBuilderTab, relocated)
+        ├── TesiraDiagnosticsView (existing TesiraFaultsTab, enhanced)
+        │   ├── TesiraPtpStatusPanel (PTP state + offset chart)
+        │   ├── TesiraAvbStreamHealthPanel (per-stream stats)
+        │   └── TesiraMeteringHistoryChart (peak levels over time)
+        └── TesiraSettingsView (NEW: firmware + network + GPIO)
+            └── TesiraGpioPanel (NEW: 4-pin read/write controls)
+</code></pre>
+<h3 id="shared-component-reuse">Shared Component Reuse</h3>
+<table>
+<thead>
+<tr>
+<th>Existing Component</th>
+<th>Used In</th>
+<th>Source</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>AudioMeter</code></td>
+<td>Levels view channel strips</td>
+<td><code>web/src/app/components/AudioMeter.tsx</code></td>
+</tr>
+<tr>
+<td><code>JuceGridRoutingVisualizer</code></td>
+<td>Loop insertion visualization</td>
+<td><code>web/src/app/pages/JuceGridRoutingVisualizer.tsx</code></td>
+</tr>
+<tr>
+<td>Matrix cell pattern</td>
+<td>Mixer crosspoint grid</td>
+<td><code>web/src/app/components/AvbRouting/RoutingGrid/</code></td>
+</tr>
+<tr>
+<td><code>useWebSocketTopic</code></td>
+<td>All real-time data</td>
+<td><code>web/src/map2/websocket.ts</code></td>
+</tr>
+<tr>
+<td><code>useRealtimePollingGating</code></td>
+<td>Visibility-gated queries</td>
+<td><code>web/src/app/hooks/useRealtimePollingGating</code></td>
+</tr>
+<tr>
+<td>MUI <code>Chip</code>/<code>Badge</code></td>
+<td>Status indicators throughout</td>
+<td>Material-UI v5</td>
+</tr>
+<tr>
+<td>Phosphor Icons</td>
+<td>Navigation + status icons</td>
+<td>Existing pattern</td>
+</tr>
+</tbody>
+</table>
+<h3 id="state-management-no-changes-to-pattern">State Management (no changes to pattern)</h3>
+<ul>
+<li><strong>React Query</strong>: Server-side state for all REST data (existing pattern with <code>TESIRA_KEYS</code>)</li>
+<li><strong>WebSocket subscriptions</strong>: Real-time metering, device state, PTP (existing hooks)</li>
+<li><strong>TesiraContext</strong>: Extended with DSP block selection, navigation state</li>
+<li><strong>No Redux</strong>: Keep lightweight context + React Query pattern</li>
+</ul>
+<hr>
+<h2 id="12-backend-service-design">12. Backend Service Design</h2>
+<h3 id="new-service-1-appservicestesiratesira_dsp_modelpy">New Service 1: <code>app/services/tesira/tesira_dsp_model.py</code></h3>
+<p><strong>Purpose</strong>: Runtime DSP block discovery and parameter control for one Tesira device.</p>
+<p><strong>Responsibilities</strong>:<br>
+- Probe device for known block naming patterns via TTP<br>
+- Cache discovered blocks in DB (<code>TesiraBlockDeclaration</code>)<br>
+- Bulk-read/write parameters for discovered blocks<br>
+- Track probe state per block</p>
+<p><strong>Interface</strong>:</p>
+<pre><code class="language-python">class TesiraDspModel:
+    def __init__(self, device: TesiraDevice): ...
+
+    async def probe_all(self, patterns: Optional[List[str]] = None) -&gt; ProbeResult:
+        &quot;&quot;&quot;Probe device for DSP blocks using naming conventions.
+
+        Default patterns: LevelControl{1..32}, Mixer{1..8}, Router{1..8},
+        PEQ{1..32}, GEQ{1..8}, FBD{1..8}, Compressor{1..16}, Limiter{1..16},
+        Gate{1..16}, Ducker{1..8}, Leveler{1..8}, ANC{1..8}, Delay{1..16},
+        AEC{1..12}, NR{1..12}, SourceSelector{1..8}, RoomCombiner{1..4},
+        LogicState{1..16}, ToneGenerator{1..4}
+
+        Returns: ProbeResult(found: int, failed: int, blocks: List[TesiraDspBlock])
+        &quot;&quot;&quot;
+
+    async def probe_block(self, instance_tag: str, block_type: str) -&gt; Optional[TesiraDspBlock]:
+        &quot;&quot;&quot;Probe a specific block. Returns None if not found.&quot;&quot;&quot;
+
+    async def get_block_params(self, instance_tag: str) -&gt; Dict[str, Any]:
+        &quot;&quot;&quot;Read all known parameters for a block via TTP.&quot;&quot;&quot;
+
+    async def set_block_param(self, instance_tag: str, param: str, value: Any) -&gt; bool:
+        &quot;&quot;&quot;Set a single parameter on a block via TTP.&quot;&quot;&quot;
+
+    async def bulk_get(self, requests: List[Tuple[str, str]]) -&gt; Dict[str, Dict[str, Any]]:
+        &quot;&quot;&quot;Bulk-read: list of (instance_tag, param) → {tag: {param: value}}&quot;&quot;&quot;
+
+    async def bulk_set(self, updates: List[Tuple[str, str, Any]]) -&gt; List[bool]:
+        &quot;&quot;&quot;Bulk-write: list of (instance_tag, param, value) → success flags&quot;&quot;&quot;
+</code></pre>
+<p><strong>Block type → parameter mapping</strong> (used during probing):</p>
+<pre><code class="language-python">BLOCK_PARAM_MAP = {
+    &quot;level_control&quot;: {
+        &quot;level&quot;: {&quot;type&quot;: &quot;float&quot;, &quot;unit&quot;: &quot;dB&quot;, &quot;min&quot;: -100, &quot;max&quot;: 12},
+        &quot;mute&quot;: {&quot;type&quot;: &quot;bool&quot;},
+        &quot;minLevel&quot;: {&quot;type&quot;: &quot;float&quot;, &quot;unit&quot;: &quot;dB&quot;},
+        &quot;maxLevel&quot;: {&quot;type&quot;: &quot;float&quot;, &quot;unit&quot;: &quot;dB&quot;},
+    },
+    &quot;compressor&quot;: {
+        &quot;threshold&quot;: {&quot;type&quot;: &quot;float&quot;, &quot;unit&quot;: &quot;dB&quot;, &quot;min&quot;: -60, &quot;max&quot;: 0},
+        &quot;ratio&quot;: {&quot;type&quot;: &quot;float&quot;, &quot;min&quot;: 1, &quot;max&quot;: 20},
+        &quot;attack&quot;: {&quot;type&quot;: &quot;float&quot;, &quot;unit&quot;: &quot;ms&quot;, &quot;min&quot;: 0.1, &quot;max&quot;: 200},
+        &quot;release&quot;: {&quot;type&quot;: &quot;float&quot;, &quot;unit&quot;: &quot;ms&quot;, &quot;min&quot;: 1, &quot;max&quot;: 5000},
+        &quot;gain&quot;: {&quot;type&quot;: &quot;float&quot;, &quot;unit&quot;: &quot;dB&quot;},
+        &quot;bypass&quot;: {&quot;type&quot;: &quot;bool&quot;},
+    },
+    &quot;delay&quot;: {
+        &quot;delay&quot;: {&quot;type&quot;: &quot;float&quot;, &quot;unit&quot;: &quot;ms&quot;, &quot;min&quot;: 0, &quot;max&quot;: 2000},
+        &quot;bypass&quot;: {&quot;type&quot;: &quot;bool&quot;},
+    },
+    # ... more types
+}
+</code></pre>
+<p><strong>Interactions</strong>: Calls <code>TesiraDevice.send()</code> (via <code>TTPClient</code>). Persists results to <code>TesiraBlockDeclaration</code> table via SQLAlchemy session.</p>
+<p><strong>Failure modes</strong>: TTP timeout (2s per probe) → mark block as failed. Device offline → abort probe, return partial results.</p>
+<hr>
+<h3 id="new-service-2-appservicestesirattp_ssh_clientpy">New Service 2: <code>app/services/tesira/ttp_ssh_client.py</code></h3>
+<p><strong>Purpose</strong>: SSH transport alternative for TTP commands on devices with Telnet disabled.</p>
+<p><strong>Interface</strong>: Same as <code>TTPClient</code> — drop-in replacement.</p>
+<pre><code class="language-python">class TTPSSHClient:
+    def __init__(self, host: str, port: int = 22, username: str = &quot;default&quot;,
+                 password: str = &quot;default&quot;): ...
+
+    async def connect(self) -&gt; None: ...
+    async def disconnect(self) -&gt; None: ...
+    @property
+    def connected(self) -&gt; bool: ...
+
+    async def send(self, instance_tag: str, service: str, attribute: str,
+                   *args) -&gt; TTPResponse: ...
+    async def subscribe(self, instance_tag: str, attribute: str,
+                        interval_ms: int) -&gt; None: ...
+    async def unsubscribe(self, instance_tag: str, attribute: str) -&gt; None: ...
+    def on_push(self, callback: Callable) -&gt; None: ...
+</code></pre>
+<p><strong>Implementation</strong>: Uses <code>asyncssh</code> to open SSH session, sends TTP commands over the SSH channel. Response parsing reuses <code>TTPResponse</code> and parsing regexes from <code>ttp_client.py</code>.</p>
+<p><strong>Transport selection in TesiraDevice</strong>:</p>
+<pre><code class="language-python">class TesiraDevice:
+    async def connect(self):
+        if self._transport == &quot;auto&quot;:
+            try:
+                self._client = TTPClient(self._host, port=23)
+                await self._client.connect()
+                self._active_transport = &quot;telnet&quot;
+            except (ConnectionRefusedError, asyncio.TimeoutError):
+                self._client = TTPSSHClient(self._host, port=22, ...)
+                await self._client.connect()
+                self._active_transport = &quot;ssh&quot;
+        elif self._transport == &quot;ssh&quot;:
+            self._client = TTPSSHClient(self._host, port=22, ...)
+            await self._client.connect()
+            self._active_transport = &quot;ssh&quot;
+        else:  # &quot;telnet&quot; (default, existing behavior)
+            self._client = TTPClient(self._host, port=23)
+            await self._client.connect()
+            self._active_transport = &quot;telnet&quot;
+</code></pre>
+<hr>
+<h3 id="new-service-3-appservicestesiratesira_metricspy">New Service 3: <code>app/services/tesira/tesira_metrics.py</code></h3>
+<p><strong>Purpose</strong>: Ring buffer for metering history (last N readings per channel per device).</p>
+<pre><code class="language-python">class TesiraMetricsStore:
+    RING_SIZE = 300  # ~30 seconds at 10Hz metering
+
+    def __init__(self): ...
+
+    def push(self, device_id: str, instance_tag: str,
+             levels_dbu: List[float], timestamp: float) -&gt; None:
+        &quot;&quot;&quot;Add a meter reading to the ring buffer.&quot;&quot;&quot;
+
+    def get_history(self, device_id: str, instance_tag: str,
+                    count: int = 300) -&gt; List[MeterReading]:
+        &quot;&quot;&quot;Get last N readings. Returns oldest-first.&quot;&quot;&quot;
+
+    def get_peak(self, device_id: str, instance_tag: str,
+                 window_s: float = 5.0) -&gt; List[float]:
+        &quot;&quot;&quot;Get peak level per channel over the given time window.&quot;&quot;&quot;
+
+    def get_summary(self, device_id: str) -&gt; Dict[str, MeterSummary]:
+        &quot;&quot;&quot;Get peak + RMS per instance_tag across all channels.&quot;&quot;&quot;
+</code></pre>
+<p><strong>Storage</strong>: In-memory <code>collections.deque(maxlen=300)</code> per <code>(device_id, instance_tag)</code>. No persistence — metering history is transient.</p>
+<p><strong>Integration</strong>: Wired into existing <code>TesiraFleet._on_meter_push()</code> callback:</p>
+<pre><code class="language-python"># In tesira_fleet.py, existing callback:
+async def _on_meter_push(self, device_id, instance_tag, levels):
+    # Existing: broadcast via WebSocket
+    await self._ws_manager.broadcast(&quot;tesira:meters&quot;, {...})
+    # NEW: store in metrics ring buffer
+    self._metrics_store.push(device_id, instance_tag, levels, time.time())
+</code></pre>
+<hr>
+<h3 id="new-service-4-appservicestesiracapabilitiespy">New Service 4: <code>app/services/tesira/capabilities.py</code></h3>
+<p><strong>Purpose</strong>: Static device family capability registry.</p>
+<pre><code class="language-python">from dataclasses import dataclass
+from typing import Optional
+
+@dataclass
+class TesiraCapabilities:
+    analog_inputs: int
+    analog_outputs: int
+    usb_channels: int
+    avb_max_channels: int
+    aec_channels: int
+    gpio_count: int
+    rs232: bool
+    dsp_partitions: int
+    has_dante: bool
+    has_avb: bool
+
+TESIRA_CAPABILITIES: Dict[str, TesiraCapabilities] = {
+    &quot;TesiraFORTE CI&quot;: TesiraCapabilities(
+        analog_inputs=12, analog_outputs=8, usb_channels=8,
+        avb_max_channels=32, aec_channels=12, gpio_count=4,
+        rs232=True, dsp_partitions=4, has_dante=False, has_avb=True,
+    ),
+    &quot;TesiraFORTE VI&quot;: TesiraCapabilities(
+        analog_inputs=4, analog_outputs=4, usb_channels=8,
+        avb_max_channels=32, aec_channels=4, gpio_count=4,
+        rs232=True, dsp_partitions=4, has_dante=False, has_avb=True,
+    ),
+    &quot;TesiraFORTE DAN CI&quot;: TesiraCapabilities(
+        analog_inputs=12, analog_outputs=8, usb_channels=8,
+        avb_max_channels=0, aec_channels=12, gpio_count=4,
+        rs232=True, dsp_partitions=4, has_dante=True, has_avb=False,
+    ),
+    &quot;TesiraFORTE TI&quot;: TesiraCapabilities(
+        analog_inputs=12, analog_outputs=8, usb_channels=8,
+        avb_max_channels=0, aec_channels=12, gpio_count=4,
+        rs232=True, dsp_partitions=4, has_dante=True, has_avb=False,
+    ),
+    &quot;TesiraSERVER&quot;: TesiraCapabilities(
+        analog_inputs=0, analog_outputs=0, usb_channels=0,
+        avb_max_channels=32, aec_channels=0, gpio_count=0,
+        rs232=False, dsp_partitions=4, has_dante=False, has_avb=True,
+    ),
+    &quot;TesiraSERVER-IO&quot;: TesiraCapabilities(
+        analog_inputs=0, analog_outputs=0, usb_channels=0,
+        avb_max_channels=32, aec_channels=0, gpio_count=0,
+        rs232=False, dsp_partitions=0, has_dante=False, has_avb=True,
+    ),
+}
+
+def get_capabilities(model: str) -&gt; Optional[TesiraCapabilities]:
+    &quot;&quot;&quot;Lookup capabilities by model string from TTP 'device get model'.&quot;&quot;&quot;
+    return TESIRA_CAPABILITIES.get(model)
+</code></pre>
+<hr>
+<h3 id="existing-service-extensions">Existing Service Extensions</h3>
+<p><strong>TesiraDevice</strong> (<code>tesira_device.py</code>):<br>
+- Add <code>transport</code> constructor parameter (<code>"telnet"</code> | <code>"ssh"</code> | <code>"auto"</code>)<br>
+- Add <code>get_dsp_model() -&gt; TesiraDspModel</code> accessor<br>
+- Add <code>get_gpio_state(pin: int) -&gt; bool</code> via TTP <code>LogicState{pin} get state 1</code><br>
+- Add <code>set_gpio_state(pin: int, value: bool)</code> via TTP <code>LogicState{pin} set state 1 {value}</code><br>
+- Add <code>get_capabilities() -&gt; Optional[TesiraCapabilities]</code> via model string lookup</p>
+<p><strong>TesiraFleet</strong> (<code>tesira_fleet.py</code>):<br>
+- Configurable <code>MAX_DEVICES</code> from config (<code>tesira.max_devices</code>, default 5, max 16)<br>
+- <code>get_fleet_health() -&gt; Dict</code> with aggregated health across all devices<br>
+- Integration with <code>TesiraMetricsStore</code> for metering history</p>
+<p><strong>TesiraPresetInterlock</strong> (<code>preset_interlock.py</code>):<br>
+- Reverse sync detection: subscribe to Tesira <code>device activePreset</code> via TTP push<br>
+- Broadcast <code>tesira:preset_change</code> with <code>direction: "tesira_to_map2"</code> when external change detected</p>
+<hr>
+<h2 id="13-device-integration-layer">13. Device Integration Layer</h2>
+<h3 id="ttp-command-coverage-matrix">TTP Command Coverage Matrix</h3>
+<table>
+<thead>
+<tr>
+<th>DSP Block Type</th>
+<th>GET Commands</th>
+<th>SET Commands</th>
+<th>SUBSCRIBE</th>
+<th>Current Status</th>
+<th>Target</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>LevelControl</td>
+<td>level, mute</td>
+<td>level, mute</td>
+<td>level</td>
+<td>✅ Implemented</td>
+<td>Keep</td>
+</tr>
+<tr>
+<td>Mixer</td>
+<td>crosspointLevelOut, crosspointMute</td>
+<td>crosspointLevelOut, crosspointMute</td>
+<td>level</td>
+<td>⚠️ Partial (mute missing)</td>
+<td>Complete</td>
+</tr>
+<tr>
+<td>Router</td>
+<td>output</td>
+<td>output</td>
+<td>—</td>
+<td>❌ Not implemented</td>
+<td>Phase 1</td>
+</tr>
+<tr>
+<td>PEQ</td>
+<td>eqBandFrequency, eqBandGain, eqBandQ, eqBandType</td>
+<td>eqBandFrequency, eqBandGain, eqBandQ</td>
+<td>—</td>
+<td>⚠️ Partial (freq only)</td>
+<td>Complete</td>
+</tr>
+<tr>
+<td>GEQ</td>
+<td>bandLevel</td>
+<td>bandLevel</td>
+<td>—</td>
+<td>❌ Not implemented</td>
+<td>Phase 1</td>
+</tr>
+<tr>
+<td>FBD (Feedback)</td>
+<td>filterFreq, filterDepth, filterBW</td>
+<td>—</td>
+<td>—</td>
+<td>❌ Not implemented</td>
+<td>Phase 1</td>
+</tr>
+<tr>
+<td>Compressor</td>
+<td>threshold, ratio, attack, release, gain, bypass</td>
+<td>threshold, ratio, attack, release, gain, bypass</td>
+<td>—</td>
+<td>❌ Not implemented</td>
+<td>Phase 1</td>
+</tr>
+<tr>
+<td>Limiter</td>
+<td>threshold, attack, release, bypass</td>
+<td>threshold, attack, release, bypass</td>
+<td>—</td>
+<td>❌ Not implemented</td>
+<td>Phase 1</td>
+</tr>
+<tr>
+<td>Gate</td>
+<td>threshold, depth, attack, hold, release, bypass</td>
+<td>threshold, depth, attack, hold, release, bypass</td>
+<td>—</td>
+<td>❌ Not implemented</td>
+<td>Phase 1</td>
+</tr>
+<tr>
+<td>Ducker</td>
+<td>threshold, depth, attack, hold, release, bypass</td>
+<td>threshold, depth, attack, hold, release, bypass</td>
+<td>—</td>
+<td>❌ Not implemented</td>
+<td>Phase 1</td>
+</tr>
+<tr>
+<td>Leveler</td>
+<td>targetLevel, speed, bypass</td>
+<td>targetLevel, speed, bypass</td>
+<td>—</td>
+<td>❌ Not implemented</td>
+<td>Phase 1</td>
+</tr>
+<tr>
+<td>ANC</td>
+<td>ambientLevel, maxBoost, bypass</td>
+<td>ambientLevel, maxBoost, bypass</td>
+<td>—</td>
+<td>❌ Not implemented</td>
+<td>Phase 1</td>
+</tr>
+<tr>
+<td>Delay</td>
+<td>delay, bypass</td>
+<td>delay, bypass</td>
+<td>—</td>
+<td>❌ Not implemented</td>
+<td>Phase 1</td>
+</tr>
+<tr>
+<td>AEC</td>
+<td>aecEnabled, nlpMode, nlpLevel</td>
+<td>aecEnabled, nlpMode, nlpLevel</td>
+<td>—</td>
+<td>❌ Not implemented</td>
+<td>Phase 1</td>
+</tr>
+<tr>
+<td>SourceSelector</td>
+<td>sourceSelection</td>
+<td>sourceSelection</td>
+<td>—</td>
+<td>❌ Not implemented</td>
+<td>Phase 1</td>
+</tr>
+<tr>
+<td>RoomCombiner</td>
+<td>wallState, group</td>
+<td>wallState, group</td>
+<td>—</td>
+<td>❌ Not implemented</td>
+<td>Phase 1</td>
+</tr>
+<tr>
+<td>LogicState (GPIO)</td>
+<td>state</td>
+<td>state</td>
+<td>state</td>
+<td>❌ Not implemented</td>
+<td>Phase 1</td>
+</tr>
+<tr>
+<td>Device</td>
+<td>hostname, serialNumber, version, model, macAddress, presetList, faultList</td>
+<td>recallPreset, reboot, hostname</td>
+<td>—</td>
+<td>✅ Implemented</td>
+<td>Keep</td>
+</tr>
+<tr>
+<td>AVB streams</td>
+<td>numChannels, streamName, ptpStatus, ptpOffset, ptpGrandmasterID</td>
+<td>—</td>
+<td>—</td>
+<td>✅ Implemented</td>
+<td>Keep</td>
+</tr>
+</tbody>
+</table>
+<h3 id="ttp-probing-strategy">TTP Probing Strategy</h3>
+<p>The <code>TesiraDspModel.probe_block()</code> method uses this approach:</p>
+<pre><code class="language-python">async def probe_block(self, instance_tag: str, block_type: str) -&gt; Optional[TesiraDspBlock]:
+    &quot;&quot;&quot;Try to read a distinguishing attribute to confirm block exists.&quot;&quot;&quot;
+
+    # Each block type has a &quot;canary&quot; attribute that confirms existence
+    CANARY_ATTRS = {
+        &quot;level_control&quot;: (&quot;level&quot;, 1),       # LevelControl1 get level 1
+        &quot;mixer&quot;: (&quot;crosspointLevelOut&quot;, (1, 1)),  # Mixer1 get crosspointLevelOut 1 1
+        &quot;peq&quot;: (&quot;eqBandFrequency&quot;, 1),       # PEQ1 get eqBandFrequency 1
+        &quot;compressor&quot;: (&quot;threshold&quot;, None),     # Compressor1 get threshold
+        &quot;delay&quot;: (&quot;delay&quot;, None),              # Delay1 get delay
+        &quot;aec&quot;: (&quot;aecEnabled&quot;, None),           # AEC1 get aecEnabled
+        &quot;logic_state&quot;: (&quot;state&quot;, 1),           # LogicState1 get state 1
+        # ... more types
+    }
+
+    canary_attr, canary_args = CANARY_ATTRS.get(block_type, (&quot;bypass&quot;, None))
+
+    try:
+        if canary_args is not None:
+            if isinstance(canary_args, tuple):
+                resp = await self.device._client.send(instance_tag, &quot;get&quot;, canary_attr, *canary_args)
+            else:
+                resp = await self.device._client.send(instance_tag, &quot;get&quot;, canary_attr, canary_args)
+        else:
+            resp = await self.device._client.send(instance_tag, &quot;get&quot;, canary_attr)
+
+        if resp.ok:
+            # Block exists — probe all known parameters
+            return await self._probe_all_params(instance_tag, block_type)
+        return None
+    except Exception:
+        return None
+</code></pre>
+<h3 id="protocol-adapters">Protocol Adapters</h3>
+<table>
+<thead>
+<tr>
+<th>Transport</th>
+<th>Library</th>
+<th>Port</th>
+<th>Auth</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Telnet (TTP)</td>
+<td><code>asyncio</code> raw TCP</td>
+<td>23</td>
+<td>None (factory reset)</td>
+<td>Existing</td>
+</tr>
+<tr>
+<td>SSH (TTP over SSH)</td>
+<td><code>asyncssh</code></td>
+<td>22</td>
+<td>Username/password</td>
+<td>New (Phase 4)</td>
+</tr>
+<tr>
+<td>Port 61451 (probe)</td>
+<td><code>asyncio</code> raw TCP</td>
+<td>61451</td>
+<td>None</td>
+<td>Existing (experimental)</td>
+</tr>
+<tr>
+<td>AVDECC (IEEE 1722.1)</td>
+<td><code>la_avdecc</code> via PCap</td>
+<td>L2 Ethernet</td>
+<td>None</td>
+<td>Existing (C++)</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="14-api-design">14. API Design</h2>
+<h3 id="new-endpoints">New Endpoints</h3>
+<h4 id="dsp-block-discovery-control-apitesiradevicesdevice_iddsp">DSP Block Discovery &amp; Control (<code>/api/tesira/devices/{device_id}/dsp/</code>)</h4>
+<pre><code>POST   /dsp/probe
+  Body: { &quot;patterns&quot;: [&quot;LevelControl{1..12}&quot;, &quot;Mixer{1..4}&quot;] }  (optional, default: all)
+  Response: { &quot;found&quot;: 15, &quot;failed&quot;: 3, &quot;blocks&quot;: [...] }
+
+GET    /dsp/blocks
+  Response: [ { &quot;block_id&quot;: &quot;LevelControl1&quot;, &quot;block_type&quot;: &quot;level_control&quot;, &quot;channel_count&quot;: 12, &quot;is_probed&quot;: true } ]
+
+GET    /dsp/blocks/{instance_tag}
+  Response: { &quot;block_id&quot;: &quot;LevelControl1&quot;, &quot;block_type&quot;: &quot;level_control&quot;, &quot;params&quot;: {...} }
+
+GET    /dsp/blocks/{instance_tag}/params
+  Response: { &quot;level&quot;: { &quot;value&quot;: -6.0, &quot;type&quot;: &quot;float&quot;, &quot;unit&quot;: &quot;dB&quot;, &quot;min&quot;: -100, &quot;max&quot;: 12 }, &quot;mute&quot;: { &quot;value&quot;: false, &quot;type&quot;: &quot;bool&quot; } }
+
+PUT    /dsp/blocks/{instance_tag}/params/{param}
+  Body: { &quot;value&quot;: -12.0 }
+  Response: { &quot;ok&quot;: true, &quot;value&quot;: -12.0 }
+
+POST   /dsp/bulk-get
+  Body: { &quot;requests&quot;: [ [&quot;LevelControl1&quot;, &quot;level&quot;], [&quot;Mixer1&quot;, &quot;crosspointLevelOut&quot;] ] }
+  Response: { &quot;LevelControl1&quot;: { &quot;level&quot;: -6.0 }, &quot;Mixer1&quot;: { &quot;crosspointLevelOut&quot;: 0.0 } }
+
+POST   /dsp/bulk-set
+  Body: { &quot;updates&quot;: [ [&quot;LevelControl1&quot;, &quot;level&quot;, -12.0], [&quot;Mixer1&quot;, &quot;crosspointMute&quot;, true] ] }
+  Response: { &quot;results&quot;: [true, true] }
+</code></pre>
+<h4 id="gpio-apitesiradevicesdevice_idgpio">GPIO (<code>/api/tesira/devices/{device_id}/gpio/</code>)</h4>
+<pre><code>GET    /gpio
+  Response: { &quot;pins&quot;: [ { &quot;pin&quot;: 1, &quot;state&quot;: true }, { &quot;pin&quot;: 2, &quot;state&quot;: false }, ... ] }
+
+GET    /gpio/{pin}
+  Response: { &quot;pin&quot;: 1, &quot;state&quot;: true }
+
+PUT    /gpio/{pin}
+  Body: { &quot;state&quot;: true }
+  Response: { &quot;ok&quot;: true, &quot;pin&quot;: 1, &quot;state&quot;: true }
+</code></pre>
+<h4 id="scene-snapshots-apitesiradevicesdevice_idscenes">Scene Snapshots (<code>/api/tesira/devices/{device_id}/scenes/</code>)</h4>
+<pre><code>POST   /scenes/capture
+  Body: { &quot;name&quot;: &quot;Pre-show setup&quot;, &quot;block_ids&quot;: [&quot;LevelControl1&quot;, &quot;PEQ1&quot;] }  (block_ids optional = all)
+  Response: { &quot;scene_id&quot;: &quot;uuid&quot;, &quot;name&quot;: &quot;Pre-show setup&quot;, &quot;block_count&quot;: 2 }
+
+GET    /scenes
+  Response: [ { &quot;scene_id&quot;: &quot;uuid&quot;, &quot;name&quot;: &quot;Pre-show setup&quot;, &quot;created_at&quot;: &quot;...&quot; } ]
+
+GET    /scenes/{scene_id}
+  Response: { &quot;scene_id&quot;: &quot;uuid&quot;, &quot;name&quot;: &quot;...&quot;, &quot;block_states&quot;: { &quot;LevelControl1&quot;: { &quot;level&quot;: -6.0, &quot;mute&quot;: false } } }
+
+POST   /scenes/{scene_id}/recall
+  Response: { &quot;ok&quot;: true, &quot;params_set&quot;: 24, &quot;params_failed&quot;: 0 }
+
+DELETE /scenes/{scene_id}
+  Response: { &quot;ok&quot;: true }
+</code></pre>
+<h4 id="metering-history-apitesiradevicesdevice_idmeters">Metering History (<code>/api/tesira/devices/{device_id}/meters/</code>)</h4>
+<pre><code>GET    /meters/{instance_tag}/history?count=300
+  Response: [ { &quot;timestamp&quot;: 1709..., &quot;levels_dbu&quot;: [-12.0, -15.3] } ]
+
+GET    /meters/{instance_tag}/peak?window_s=5
+  Response: { &quot;peak_levels_dbu&quot;: [-3.2, -5.1], &quot;window_s&quot;: 5.0 }
+</code></pre>
+<h4 id="fleet-health">Fleet Health</h4>
+<pre><code>GET    /api/tesira/fleet/health
+  Response: {
+    &quot;devices_total&quot;: 3,
+    &quot;devices_connected&quot;: 2,
+    &quot;devices_offline&quot;: 1,
+    &quot;total_faults&quot;: 1,
+    &quot;ptp_status&quot;: &quot;all_locked&quot; | &quot;some_unlocked&quot; | &quot;no_ptp&quot;,
+    &quot;devices&quot;: [ { &quot;device_id&quot;: &quot;...&quot;, &quot;connected&quot;: true, &quot;faults&quot;: 0, &quot;ptp_locked&quot;: true } ]
+  }
+
+GET    /api/tesira/fleet/ptp-topology
+  Response: {
+    &quot;nodes&quot;: [
+      { &quot;device_id&quot;: &quot;tesira_ABC&quot;, &quot;role&quot;: &quot;master&quot;, &quot;offset_ns&quot;: 0, &quot;grandmaster_id&quot;: &quot;...&quot; },
+      { &quot;device_id&quot;: &quot;tesira_DEF&quot;, &quot;role&quot;: &quot;slave&quot;, &quot;offset_ns&quot;: 42, &quot;grandmaster_id&quot;: &quot;...&quot; },
+      { &quot;device_id&quot;: &quot;map2&quot;, &quot;role&quot;: &quot;slave&quot;, &quot;offset_ns&quot;: 18, &quot;grandmaster_id&quot;: &quot;...&quot; }
+    ]
+  }
+</code></pre>
+<h3 id="extended-existing-endpoints">Extended Existing Endpoints</h3>
+<h4 id="eq-add-missing-operations">EQ (add missing operations)</h4>
+<pre><code>GET    /api/tesira/devices/{device_id}/eq/{tag}/band/{band}
+  Response: { &quot;frequency&quot;: 1000, &quot;gain&quot;: 3.5, &quot;q&quot;: 1.4, &quot;type&quot;: &quot;peaking&quot; }
+
+PUT    /api/tesira/devices/{device_id}/eq/{tag}/band/{band}/gain
+  Body: { &quot;gain_db&quot;: 3.5 }
+
+PUT    /api/tesira/devices/{device_id}/eq/{tag}/band/{band}/q
+  Body: { &quot;q&quot;: 1.4 }
+</code></pre>
+<h4 id="crosspoint-add-mute-full-read">Crosspoint (add mute + full read)</h4>
+<pre><code>GET    /api/tesira/devices/{device_id}/crosspoint/{tag}
+  Response: { &quot;rows&quot;: 12, &quot;cols&quot;: 8, &quot;matrix&quot;: [ [0.0, -inf, ...], [...] ], &quot;mutes&quot;: [ [false, true, ...], [...] ] }
+
+PUT    /api/tesira/devices/{device_id}/crosspoint/{tag}/mute
+  Body: { &quot;row&quot;: 1, &quot;col&quot;: 1, &quot;muted&quot;: true }
+</code></pre>
+<hr>
+<h2 id="15-extended-api-support-plan">15. Extended API Support Plan</h2>
+<h3 id="automation-friendly-interface">Automation-Friendly Interface</h3>
+<p>Every endpoint is REST-ful with JSON request/response bodies. For external automation (OSC bridges, AMX/Crestron, custom scripts):</p>
+<pre><code class="language-bash"># Example: Mute all outputs on Forte CI before show
+curl -X POST http://map2:8080/api/tesira/devices/tesira_ABC/dsp/bulk-set \
+  -H &quot;Content-Type: application/json&quot; \
+  -d '{&quot;updates&quot;: [
+    [&quot;LevelControl1&quot;, &quot;mute&quot;, true],
+    [&quot;LevelControl2&quot;, &quot;mute&quot;, true],
+    [&quot;LevelControl3&quot;, &quot;mute&quot;, true]
+  ]}'
+
+# Example: Recall Tesira preset + MAP2 preset atomically
+curl -X POST http://map2:8080/api/tesira/devices/tesira_ABC/presets/3/recall
+</code></pre>
+<h3 id="websocket-topics-existing-new">WebSocket Topics (existing + new)</h3>
+<table>
+<thead>
+<tr>
+<th>Topic</th>
+<th>Payload</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>tesira:meters</code></td>
+<td><code>{device_id, instance_tag, levels_dbu, timestamp}</code></td>
+<td>Existing</td>
+</tr>
+<tr>
+<td><code>tesira:device_state</code></td>
+<td><code>{device_id, event: connected\|disconnected\|reconnecting, timestamp}</code></td>
+<td>Existing</td>
+</tr>
+<tr>
+<td><code>tesira:ptp</code></td>
+<td><code>{device_id, state, offset_ns, grandmaster_id, timestamp}</code></td>
+<td>Existing</td>
+</tr>
+<tr>
+<td><code>tesira:discovery</code></td>
+<td><code>{event: device_found\|scan_complete, device, total_found}</code></td>
+<td>Existing</td>
+</tr>
+<tr>
+<td><code>tesira:preset_change</code></td>
+<td><code>{device_id, preset_index, direction: map2_to_tesira\|tesira_to_map2}</code></td>
+<td>Extended</td>
+</tr>
+<tr>
+<td><code>tesira:dsp_param_change</code></td>
+<td><code>{device_id, instance_tag, param, value, timestamp}</code></td>
+<td>NEW</td>
+</tr>
+<tr>
+<td><code>tesira:gpio</code></td>
+<td><code>{device_id, pin, state, timestamp}</code></td>
+<td>NEW</td>
+</tr>
+<tr>
+<td><code>tesira:fleet_health</code></td>
+<td><code>{devices_connected, devices_offline, total_faults}</code></td>
+<td>NEW</td>
+</tr>
+</tbody>
+</table>
+<h3 id="future-integration-points">Future Integration Points</h3>
+<ul>
+<li><strong>Event webhooks</strong>: Register HTTP callbacks for device events (architecture supports it via WS broadcast pattern)</li>
+<li><strong>Prometheus metrics</strong>: <code>GET /api/tesira/fleet/metrics</code> → Prometheus-compatible text format</li>
+<li><strong>OpenAPI spec</strong>: Auto-generated from FastAPI route definitions (existing)</li>
+</ul>
+<hr>
+<h2 id="16-realtime-model">16. Realtime Model</h2>
+<h3 id="data-freshness-requirements">Data Freshness Requirements</h3>
+<table>
+<thead>
+<tr>
+<th>Data Type</th>
+<th>Source</th>
+<th>Method</th>
+<th>Target Latency</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Level meters</td>
+<td>TTP push</td>
+<td>WS broadcast</td>
+<td>&lt;100ms</td>
+<td>✅ Existing (100ms TTP interval)</td>
+</tr>
+<tr>
+<td>PTP status</td>
+<td>TTP poll</td>
+<td>WS broadcast</td>
+<td>&lt;1s</td>
+<td>✅ Existing (1s poll)</td>
+</tr>
+<tr>
+<td>Device connection</td>
+<td>TTP read loop</td>
+<td>WS broadcast</td>
+<td>&lt;2s</td>
+<td>✅ Existing</td>
+</tr>
+<tr>
+<td>Fault list</td>
+<td>TTP poll</td>
+<td>React Query</td>
+<td>&lt;30s</td>
+<td>✅ Existing (30s refetch)</td>
+</tr>
+<tr>
+<td>DSP param values</td>
+<td>TTP GET</td>
+<td>React Query</td>
+<td>&lt;1s (on view)</td>
+<td>⬜ New</td>
+</tr>
+<tr>
+<td>GPIO states</td>
+<td>TTP subscription</td>
+<td>WS broadcast</td>
+<td>&lt;200ms</td>
+<td>⬜ New</td>
+</tr>
+<tr>
+<td>AVB stream health</td>
+<td>AVDECC + PTP</td>
+<td>WS broadcast</td>
+<td>&lt;2s</td>
+<td>⚠️ Partial</td>
+</tr>
+<tr>
+<td>Fleet health</td>
+<td>Aggregation</td>
+<td>WS broadcast</td>
+<td>&lt;5s</td>
+<td>⬜ New</td>
+</tr>
+</tbody>
+</table>
+<h3 id="optimistic-updates">Optimistic Updates</h3>
+<p>For parameter changes (level, mute, EQ, crosspoint):<br>
+1. UI immediately reflects the new value (optimistic)<br>
+2. REST PUT fires in background<br>
+3. On success: no change needed (UI already correct)<br>
+4. On failure: revert to previous value + show error toast</p>
+<h3 id="reconnect-behavior">Reconnect Behavior</h3>
+<ol>
+<li>WebSocket disconnect → automatic reconnect with exponential backoff (existing <code>websocket.ts</code>)</li>
+<li>On reconnect: React Query invalidates all Tesira queries → fresh data</li>
+<li>TTP reconnect: handled by <code>TTPClient</code> auto-reconnect → fleet broadcasts <code>reconnecting</code>/<code>connected</code></li>
+</ol>
+<h3 id="visibility-gated-polling">Visibility-Gated Polling</h3>
+<pre><code class="language-typescript">// Apply to all Tesira React Query hooks
+const { data } = useQuery({
+  queryKey: TESIRA_KEYS.deviceDetail(deviceId),
+  queryFn: () =&gt; tesiraApi.getDevice(deviceId),
+  refetchInterval: useRealtimePollingGating(5000), // Returns false when hidden
+});
+</code></pre>
+<hr>
+<h2 id="17-diagnostics-and-observability">17. Diagnostics and Observability</h2>
+<h3 id="device-diagnostics-surface-frontend">Device Diagnostics Surface (frontend)</h3>
+<table>
+<thead>
+<tr>
+<th>Section</th>
+<th>Data Source</th>
+<th>Visualization</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Fault list</td>
+<td><code>GET .../faults</code></td>
+<td>Severity-colored list with timestamps</td>
+</tr>
+<tr>
+<td>TTP stats</td>
+<td>New field on device detail</td>
+<td>Latency histogram, timeout count, reconnect history</td>
+</tr>
+<tr>
+<td>PTP status</td>
+<td><code>tesira:ptp</code> WS + history</td>
+<td>State badge + offset-over-time chart</td>
+</tr>
+<tr>
+<td>AVB stream health</td>
+<td><code>GET .../avb/streams</code> + stats</td>
+<td>Per-stream: frames, errors, latency table</td>
+</tr>
+<tr>
+<td>Metering history</td>
+<td><code>GET .../meters/{tag}/history</code></td>
+<td>Peak levels over time (30s chart)</td>
+</tr>
+</tbody>
+</table>
+<h3 id="backend-logging">Backend Logging</h3>
+<table>
+<thead>
+<tr>
+<th>Event</th>
+<th>Level</th>
+<th>Format</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>TTP command send/response</td>
+<td>DEBUG</td>
+<td><code>[TTP] {device_id} {tag} {cmd} → {result} ({latency_ms}ms)</code></td>
+</tr>
+<tr>
+<td>Connection state change</td>
+<td>INFO</td>
+<td><code>[Tesira] {device_id} state: {old} → {new}</code></td>
+</tr>
+<tr>
+<td>PTP role change</td>
+<td>WARNING</td>
+<td><code>[PTP] {device_id} role changed: {old} → {new}</code></td>
+</tr>
+<tr>
+<td>DSP block probe result</td>
+<td>INFO</td>
+<td><code>[DSP] {device_id} probe: found {n} blocks in {duration}s</code></td>
+</tr>
+<tr>
+<td>Fault detected</td>
+<td>WARNING</td>
+<td><code>[Tesira] {device_id} fault: {fault_text}</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="prometheus-metrics-future">Prometheus Metrics (future)</h3>
+<pre><code># New endpoint: GET /api/tesira/fleet/metrics
+map2_tesira_device_connected{device_id=&quot;tesira_ABC123&quot;} 1
+map2_tesira_device_faults{device_id=&quot;tesira_ABC123&quot;} 0
+map2_tesira_ptp_offset_ns{device_id=&quot;tesira_ABC123&quot;} 42
+map2_tesira_ttp_latency_ms{device_id=&quot;tesira_ABC123&quot;} 12.5
+map2_tesira_avb_streams_active{device_id=&quot;tesira_ABC123&quot;} 4
+map2_tesira_fleet_devices_connected 2
+map2_tesira_fleet_devices_total 3
+</code></pre>
+<hr>
+<h2 id="18-signal-and-block-diagram-model">18. Signal and Block Diagram Model</h2>
+<h3 id="representation-strategy">Representation Strategy</h3>
+<p>Since MAP2 cannot read <code>.tsc</code> design files, signal flow diagrams operate in two modes:</p>
+<p><strong>Mode 1: Flat Block View (default)</strong></p>
+<p>All discovered DSP blocks shown in a categorized list without wiring. Each block shows its type, channel count, and parameters. This is the <code>TesiraDspExplorer</code> component.</p>
+<pre><code>[Level Controls] → [Mixers] → [Processing] → [Routing] → [AVB Streams]
+</code></pre>
+<p><strong>Mode 2: Template-Based Signal Flow (optional)</strong></p>
+<p>Users can define a block topology template that specifies connections. This uses the existing <code>TesiraLoopTemplate</code> DB model which already has <code>input_router_tag</code>, <code>output_router_tag</code>, <code>stream_in_tags</code>, <code>stream_out_tags</code>, etc.</p>
+<p>When a template is applied, the UI renders a React Flow diagram:</p>
+<pre><code>┌────────┐     ┌─────────┐     ┌─────┐     ┌──────────┐     ┌────────────┐
+│Analog  │────▶│ Level   │────▶│ PEQ │────▶│ AVB Out  │────▶│ MAP2 Chain │
+│Input   │     │ Control │     │     │     │ Stream   │     │ (JUCE-GRID) │
+└────────┘     └─────────┘     └─────┘     └──────────┘     └────────────┘
+</code></pre>
+<p><strong>Backend data model</strong> for templates:</p>
+<pre><code class="language-python"># Existing TesiraLoopTemplate (in database.py) — already has:
+# - stream_in_tags, stream_out_tags (JSON lists)
+# - crosspoint_tags (JSON list)
+# - input_router_tag, output_router_tag
+# - meter_tags, bypass_tags (JSON lists)
+#
+# This is sufficient for template-based signal flow rendering.
+</code></pre>
+<p><strong>Frontend rendering</strong>: Reuse the existing <code>chainToFlow.ts</code> pattern (React Flow nodes and edges) adapted for Tesira DSP blocks. Each block becomes a React Flow node; connections become edges.</p>
+<h3 id="avb-aware-signal-flow">AVB-Aware Signal Flow</h3>
+<p>When the signal path crosses AVB boundaries:</p>
+<pre><code>[Forte CI Analog In] ──▶ [AVB Talker] ══════▶ [MAP2 AVB Listener] ──▶ [MAP2 Plugin Chain]
+                          ║ AVB Stream ║
+                          ╚════════════╝
+</code></pre>
+<p>The <code>══▶</code> edge uses a distinct visual style (dashed, with AVB badge) to indicate network audio transport.</p>
+<hr>
+<h2 id="19-workflow-definitions">19. Workflow Definitions</h2>
+<h3 id="workflow-1-first-connection-new-device">Workflow 1: First Connection (New Device)</h3>
+<pre><code>1. User navigates to /tesira
+2. Clicks &quot;Scan Network&quot; → DiscoveryDialog opens
+3. System runs mDNS + port-61451 scan (existing)
+4. Discovered devices appear in real-time (WS broadcast)
+5. User clicks &quot;Adopt&quot; on desired device
+6. Device persisted to config + hot-connected to fleet (existing)
+7. Device card appears in fleet overview
+8. User clicks card → navigates to /tesira/:id (dashboard)
+9. System auto-probes DSP blocks (if tesira.auto_probe_dsp=true) [NEW]
+10. Dashboard shows connection + audio + health summary
+</code></pre>
+<h3 id="workflow-2-dsp-block-discovery">Workflow 2: DSP Block Discovery</h3>
+<pre><code>1. User navigates to /tesira/:id/dsp
+2. If no blocks discovered: &quot;No blocks discovered. Click 'Probe Device' to scan.&quot;
+3. User clicks &quot;Probe Device&quot;
+4. POST /api/tesira/devices/:id/dsp/probe fires
+5. Progress indicator shows blocks being probed
+6. Results populate the block tree sidebar
+7. User clicks a block → parameter panel shows current values
+8. User adjusts parameters → optimistic update + TTP SET in background
+</code></pre>
+<h3 id="workflow-3-effects-loop-creation">Workflow 3: Effects Loop Creation</h3>
+<pre><code>1. User on JUCE-GRID page (/juce-grid)
+2. Opens the JUCE-GRID audio port modal for chain input/output
+3. Selects Tesira AVB endpoint (existing flow)
+4. OR: navigates to /tesira/:id/loops
+5. Creates new effects loop (topology, endpoints) — existing LoopBuilder
+6. Clicks &quot;Insert into chain&quot; → navigates to /juce-grid with loop pre-selected
+7. System creates AVB send/return streams (existing)
+8. Signal chain shows Tesira loop insertion point
+</code></pre>
+<h3 id="workflow-4-preset-interlock">Workflow 4: Preset Interlock</h3>
+<pre><code>1. User navigates to /tesira/:id/presets
+2. Creates interlock rule: MAP2 preset 3 → Tesira preset 5
+3. Rule saved to DB (existing)
+4. When MAP2 recalls preset 3:
+   a. PluginPresetLifecycle fires event
+   b. TesiraPresetInterlock receives event
+   c. Tesira device recalls preset 5 via TTP
+   d. WS broadcast: tesira:preset_change
+5. [NEW] If Tesira preset changes externally:
+   a. TTP subscription detects change
+   b. WS broadcast: tesira:preset_change with direction=tesira_to_map2
+   c. UI shows &quot;drift detected&quot; warning
+</code></pre>
+<h3 id="workflow-5-multi-device-avb-routing">Workflow 5: Multi-Device AVB Routing</h3>
+<pre><code>1. User navigates to /avb-routing
+2. Node tree shows MAP2 + all Tesira devices
+3. Click Tesira device node → shows talker/listener streams
+4. Routing matrix allows connecting any talker to any listener
+5. Tesira-to-Tesira connections visible (unit A → unit B) [NEW]
+6. Scene save captures full routing state
+7. Scene recall restores all connections
+</code></pre>
+<h3 id="workflow-6-diagnostics-investigation">Workflow 6: Diagnostics Investigation</h3>
+<pre><code>1. Fleet overview shows red fault badge on device card
+2. User clicks card → dashboard shows fault count
+3. User navigates to /tesira/:id/faults
+4. Fault list shows active faults with timestamps
+5. PTP section shows offset history chart
+6. AVB section shows per-stream transport stats
+7. Metering history shows peak levels over last 30 seconds
+8. User identifies issue (e.g., PTP offset spike correlating with audio dropout)
+</code></pre>
+<hr>
+<h2 id="20-persistence-and-storage">20. Persistence and Storage</h2>
+<h3 id="database-tables-sqlalchemy-sqlite">Database Tables (SQLAlchemy, SQLite)</h3>
+<p><strong>Existing (keep)</strong>:</p>
+<pre><code class="language-python">class TesiraInterlockRule(Base):
+    __tablename__ = &quot;tesira_interlock_rules&quot;
+    id = Column(Integer, primary_key=True)
+    map2_preset_id = Column(Integer, index=True)
+    tesira_device_id = Column(String(64))
+    tesira_preset_index = Column(Integer)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+class TesiraLoopTemplate(Base):
+    __tablename__ = &quot;tesira_loop_templates&quot;
+    id = Column(Integer, primary_key=True)
+    template_id = Column(String(128), unique=True, index=True)
+    tesira_device_id = Column(String(128), index=True)
+    stream_in_tags = Column(JSON)
+    stream_out_tags = Column(JSON)
+    crosspoint_tags = Column(JSON)
+    input_router_tag = Column(String(255))
+    output_router_tag = Column(String(255))
+    meter_tags = Column(JSON)
+    bypass_tags = Column(JSON)
+    channel_map_policy = Column(String(64), default=&quot;direct&quot;)
+    validation_status = Column(String(32), default=&quot;unknown&quot;)
+    validation_error = Column(Text)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, onupdate=datetime.utcnow)
+</code></pre>
+<p><strong>New</strong>:</p>
+<pre><code class="language-python">class TesiraBlockDeclaration(Base):
+    &quot;&quot;&quot;Discovered or user-declared DSP block on a Tesira device.&quot;&quot;&quot;
+    __tablename__ = &quot;tesira_block_declarations&quot;
+
+    id = Column(Integer, primary_key=True)
+    device_id = Column(String(128), nullable=False, index=True)
+    instance_tag = Column(String(255), nullable=False)
+    block_type = Column(String(64), nullable=False)
+    channel_count = Column(Integer, default=1)
+    discovered_at = Column(DateTime, default=datetime.utcnow)
+    is_user_declared = Column(Boolean, default=False)
+
+    __table_args__ = (
+        UniqueConstraint('device_id', 'instance_tag'),
+    )
+
+class TesiraSceneSnapshot(Base):
+    &quot;&quot;&quot;Stored DSP parameter snapshot for recall.&quot;&quot;&quot;
+    __tablename__ = &quot;tesira_scene_snapshots&quot;
+
+    id = Column(Integer, primary_key=True)
+    scene_id = Column(String(128), unique=True, nullable=False, index=True)
+    device_id = Column(String(128), nullable=False, index=True)
+    name = Column(String(255), nullable=False)
+    block_states = Column(JSON, default=dict)  # {instance_tag: {param: value, ...}}
+    created_at = Column(DateTime, default=datetime.utcnow)
+</code></pre>
+<h3 id="config-map2configjson">Config (<code>~/.map2/config.json</code>)</h3>
+<p><strong>Existing keys (keep)</strong>:<br>
+- <code>tesira.enabled</code> — master enable/disable<br>
+- <code>tesira.devices</code> — device list <code>[{host, port, name, enabled, metering_tags}]</code><br>
+- <code>tesira.metering_interval_ms</code> — TTP subscription interval (default 100)<br>
+- <code>tesira.ptp_slave_mode</code> — PTP coordination enable (default true)</p>
+<p><strong>New keys</strong>:<br>
+- <code>tesira.max_devices</code> — fleet size limit (default 5, max 16)<br>
+- <code>tesira.auto_probe_dsp</code> — auto-discover DSP blocks on connect (default true)<br>
+- <code>tesira.ssh_enabled</code> — allow SSH TTP transport (default true)<br>
+- <code>tesira.ssh_credentials</code> — <code>{username, password}</code> for SSH (default: <code>{default, default}</code>)<br>
+- <code>tesira.probe_interval_s</code> — re-probe DSP blocks interval (default 300)</p>
+<h3 id="in-memory-storage-not-persisted">In-Memory Storage (not persisted)</h3>
+<table>
+<thead>
+<tr>
+<th>Data</th>
+<th>Store</th>
+<th>Lifetime</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Metering history</td>
+<td><code>TesiraMetricsStore</code> (deque, 300 entries per tag)</td>
+<td>Process lifetime</td>
+</tr>
+<tr>
+<td>Probe state per block</td>
+<td><code>TesiraDspModel._probe_state</code> dict</td>
+<td>Process lifetime</td>
+</tr>
+<tr>
+<td>Connection stats (latency, reconnects)</td>
+<td><code>TTPClient._stats</code></td>
+<td>Per connection</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="21-security-and-safety">21. Security and Safety</h2>
+<h3 id="authentication">Authentication</h3>
+<table>
+<thead>
+<tr>
+<th>Transport</th>
+<th>Auth Method</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>TTP (Telnet) port 23</td>
+<td>None</td>
+<td>Factory-reset units have no password. Biamp design.</td>
+</tr>
+<tr>
+<td>TTP over SSH port 22</td>
+<td>Username/password</td>
+<td>Stored in config <code>tesira.ssh_credentials</code>. Never logged.</td>
+</tr>
+<tr>
+<td>Port 61451</td>
+<td>None</td>
+<td>Undocumented Biamp protocol, no auth.</td>
+</tr>
+<tr>
+<td>MAP2 REST API</td>
+<td>None (localhost)</td>
+<td>Assumes secured network. Add auth hook if needed.</td>
+</tr>
+<tr>
+<td>MAP2 WebSocket</td>
+<td>None (localhost)</td>
+<td>Same as REST.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="safety-guards">Safety Guards</h3>
+<table>
+<thead>
+<tr>
+<th>Operation</th>
+<th>Guard</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Device reboot</td>
+<td>Confirmation dialog in UI + rate limit (1 per 60s)</td>
+</tr>
+<tr>
+<td>Preset recall</td>
+<td>Confirmation if chain is active (audio will change)</td>
+</tr>
+<tr>
+<td>Crosspoint mute-all</td>
+<td>Undo buffer (store previous matrix state before bulk mute)</td>
+</tr>
+<tr>
+<td>Scene recall</td>
+<td>Show diff of what will change before applying</td>
+</tr>
+<tr>
+<td>GPIO write</td>
+<td>Confirmation for each pin state change</td>
+</tr>
+<tr>
+<td>Bulk-set</td>
+<td>Validate all params before applying any (atomic fail-fast)</td>
+</tr>
+<tr>
+<td>PTP master demotion</td>
+<td>Automatic but has config kill-switch (<code>tesira.ptp_slave_mode=false</code>)</td>
+</tr>
+</tbody>
+</table>
+<h3 id="rate-limiting">Rate Limiting</h3>
+<p>TTP commands are serialized per-device via <code>asyncio.Lock</code> in <code>TTPClient</code> (existing). Add configurable rate limit:</p>
+<pre><code class="language-python"># In ttp_client.py, after acquiring lock:
+if self._rate_limiter:
+    await self._rate_limiter.acquire()  # Token bucket, default 50 cmd/s
+</code></pre>
+<h3 id="network-security">Network Security</h3>
+<ul>
+<li>TTP port 23 traffic is LAN-only (Tesira units on isolated audio VLAN)</li>
+<li>MAP2 FastAPI bound to localhost or LAN interface</li>
+<li>SSH passwords never appear in API responses or logs</li>
+<li>No credentials in WebSocket broadcasts</li>
+</ul>
+<hr>
+<h2 id="22-migration-and-replacement-plan">22. Migration and Replacement Plan</h2>
+<h3 id="strategy-in-place-enhancement">Strategy: In-Place Enhancement</h3>
+<p>This is <strong>not</strong> a rewrite. All existing services are kept and extended. The migration is primarily a frontend navigation restructure + backend endpoint additions.</p>
+<h3 id="phase-by-phase-migration">Phase-by-Phase Migration</h3>
+<p><strong>Phase 1 (Backend)</strong>:<br>
+- Add new services alongside existing ones<br>
+- New endpoints added to existing route files<br>
+- Database migration adds new tables (non-destructive)<br>
+- All existing API contracts preserved<br>
+- Zero breaking changes</p>
+<p><strong>Phase 2 (Frontend)</strong>:<br>
+- <code>TesiraControlPanel.tsx</code> refactored from tabs to <code>&lt;Outlet&gt;</code> router<br>
+- Existing tab components extracted to standalone route components<br>
+- Old tab URLs (<code>/tesira?tab=levels</code>) redirect to new routes (<code>/tesira/:id/levels</code>)<br>
+- All existing React Query keys preserved</p>
+<p><strong>Phase 3 (AVB)</strong>:<br>
+- Extend <code>AvbRouting</code> node tree to show Tesira-to-Tesira connections<br>
+- Add new components alongside existing ones<br>
+- No changes to <code>avb_router.py</code> API contracts</p>
+<p><strong>Phase 4 (Advanced)</strong>:<br>
+- SSH transport is additive (new class, existing interface)<br>
+- Reverse sync adds WS events (additive, no breaking changes)<br>
+- Scene snapshots are new DB table (non-destructive)</p>
+<h3 id="rollback-safety">Rollback Safety</h3>
+<ul>
+<li>All database migrations are additive (new tables/columns, no drops)</li>
+<li>All new endpoints are additive (no existing endpoints modified or removed)</li>
+<li>Feature flags: <code>tesira.auto_probe_dsp</code>, <code>tesira.ssh_enabled</code> default off for conservative rollout</li>
+<li>Git branch per phase — independent merge and revert</li>
+</ul>
+<h3 id="validation-approach">Validation Approach</h3>
+<p>After each phase:<br>
+1. Existing tests must pass (<code>tests/tesira/test_tesira_fleet.py</code>, <code>test_routes_tesira.py</code>)<br>
+2. New tests for new functionality<br>
+3. <code>tsc --noEmit</code> + <code>vite build</code> must pass<br>
+4. Manual verification: fleet discovery → device control → parameter edit</p>
+<hr>
+<h2 id="23-testing-strategy">23. Testing Strategy</h2>
+<h3 id="backend-tests-pytest">Backend Tests (pytest)</h3>
+<p><strong>Existing (must continue passing)</strong>:<br>
+- <code>tests/tesira/test_tesira_fleet.py</code> — fleet lifecycle, config, device lists<br>
+- <code>tests/tesira/test_routes_tesira.py</code> — API endpoint mocks</p>
+<p><strong>New tests</strong>:</p>
+<table>
+<thead>
+<tr>
+<th>Test File</th>
+<th>Coverage</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>tests/tesira/test_dsp_model.py</code></td>
+<td>Block probing with mock TTP responses, parameter read/write, bulk operations</td>
+</tr>
+<tr>
+<td><code>tests/tesira/test_metrics.py</code></td>
+<td>Ring buffer overflow, history queries, peak calculation</td>
+</tr>
+<tr>
+<td><code>tests/tesira/test_capabilities.py</code></td>
+<td>Model string lookup, fallback for unknown models</td>
+</tr>
+<tr>
+<td><code>tests/tesira/test_dsp_routes.py</code></td>
+<td>DSP endpoint validation (404/503/200 responses)</td>
+</tr>
+<tr>
+<td><code>tests/tesira/test_gpio_routes.py</code></td>
+<td>GPIO read/write endpoints</td>
+</tr>
+<tr>
+<td><code>tests/tesira/test_scene_routes.py</code></td>
+<td>Scene capture/recall/delete lifecycle</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Mock strategy</strong>: All TTP commands mocked via <code>AsyncMock</code> on <code>TTPClient.send()</code>. No real hardware required.</p>
+<h3 id="frontend-tests-vitest-react-testing-library">Frontend Tests (Vitest + React Testing Library)</h3>
+<table>
+<thead>
+<tr>
+<th>Test</th>
+<th>Coverage</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>TesiraDeviceCard.test.tsx</code></td>
+<td>Renders all connection states correctly</td>
+</tr>
+<tr>
+<td><code>TesiraDspExplorer.test.tsx</code></td>
+<td>Block tree filtering, parameter editing</td>
+</tr>
+<tr>
+<td><code>TesiraMixerView.test.tsx</code></td>
+<td>Crosspoint grid interaction (click, double-click)</td>
+</tr>
+<tr>
+<td><code>TesiraDeviceDashboard.test.tsx</code></td>
+<td>Summary cards with mock data</td>
+</tr>
+<tr>
+<td><code>TesiraSettingsView.test.tsx</code></td>
+<td>GPIO toggle, firmware display</td>
+</tr>
+</tbody>
+</table>
+<h3 id="integration-tests">Integration Tests</h3>
+<table>
+<thead>
+<tr>
+<th>Test</th>
+<th>Scope</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Discovery → adopt → dashboard</td>
+<td>Full fleet management flow with mock WS</td>
+</tr>
+<tr>
+<td>DSP probe → param edit</td>
+<td>Block discovery + parameter control</td>
+</tr>
+<tr>
+<td>Preset interlock trigger</td>
+<td>MAP2 preset → Tesira recall chain</td>
+</tr>
+<tr>
+<td>Scene capture → recall</td>
+<td>Full snapshot lifecycle</td>
+</tr>
+</tbody>
+</table>
+<h3 id="device-simulation">Device Simulation</h3>
+<p>For E2E testing without hardware, use a <strong>mock TTP server</strong>:</p>
+<pre><code class="language-python"># tests/tesira/mock_ttp_server.py
+class MockTTPServer:
+    &quot;&quot;&quot;TCP server that speaks TTP protocol with canned responses.&quot;&quot;&quot;
+
+    CANNED_RESPONSES = {
+        (&quot;device&quot;, &quot;get&quot;, &quot;hostname&quot;): '+OK value=&quot;MockForte&quot;',
+        (&quot;device&quot;, &quot;get&quot;, &quot;serialNumber&quot;): '+OK value=&quot;MOCK123456&quot;',
+        (&quot;LevelControl1&quot;, &quot;get&quot;, &quot;level&quot;, &quot;1&quot;): '+OK value=&quot;-6.000000&quot;',
+        # ... more canned responses
+    }
+</code></pre>
+<hr>
+<h2 id="24-performance-and-scalability">24. Performance and Scalability</h2>
+<h3 id="backend-performance-targets">Backend Performance Targets</h3>
+<table>
+<thead>
+<tr>
+<th>Operation</th>
+<th>Target</th>
+<th>Bottleneck</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>TTP command round-trip</td>
+<td>&lt;50ms</td>
+<td>Network latency (LAN)</td>
+</tr>
+<tr>
+<td>DSP block probe (full device, 100 blocks)</td>
+<td>&lt;5s</td>
+<td>Sequential TTP queries</td>
+</tr>
+<tr>
+<td>Metering push → WS broadcast</td>
+<td>&lt;50ms</td>
+<td>Python event loop</td>
+</tr>
+<tr>
+<td>Fleet operations (5 devices, parallel)</td>
+<td>&lt;1s total</td>
+<td>Concurrent TTP connections</td>
+</tr>
+<tr>
+<td>Bulk-set (20 params)</td>
+<td>&lt;500ms</td>
+<td>Sequential TTP per device</td>
+</tr>
+<tr>
+<td>Scene capture (30 blocks × 5 params)</td>
+<td>&lt;3s</td>
+<td>Sequential TTP reads</td>
+</tr>
+</tbody>
+</table>
+<h3 id="frontend-performance-targets">Frontend Performance Targets</h3>
+<table>
+<thead>
+<tr>
+<th>View</th>
+<th>Render Target</th>
+<th>Strategy</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Fleet overview (5 devices)</td>
+<td>&lt;100ms</td>
+<td>React Query cache + memo'd cards</td>
+</tr>
+<tr>
+<td>Device dashboard</td>
+<td>&lt;200ms</td>
+<td>Parallel API calls via Promise.all</td>
+</tr>
+<tr>
+<td>DSP block tree (100 blocks)</td>
+<td>&lt;100ms</td>
+<td>Virtualized list if &gt;50 items</td>
+</tr>
+<tr>
+<td>Mixer matrix (12×8)</td>
+<td>&lt;50ms per interaction</td>
+<td>Optimistic update, debounced PUT</td>
+</tr>
+<tr>
+<td>Metering animation</td>
+<td>60fps</td>
+<td>RequestAnimationFrame, canvas for history chart</td>
+</tr>
+</tbody>
+</table>
+<h3 id="scalability-limits">Scalability Limits</h3>
+<table>
+<thead>
+<tr>
+<th>Dimension</th>
+<th>Current</th>
+<th>Target</th>
+<th>Hard Limit</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Fleet devices</td>
+<td>5</td>
+<td>16 (configurable)</td>
+<td>TTP connection count</td>
+</tr>
+<tr>
+<td>Metering subscriptions per device</td>
+<td>~10</td>
+<td>64</td>
+<td>TTP push bandwidth</td>
+</tr>
+<tr>
+<td>DSP blocks tracked per device</td>
+<td>0</td>
+<td>500</td>
+<td>In-memory storage</td>
+</tr>
+<tr>
+<td>Metering history per instance_tag</td>
+<td>0</td>
+<td>300 readings (30s at 10Hz)</td>
+<td>Memory</td>
+</tr>
+<tr>
+<td>WebSocket clients</td>
+<td>10</td>
+<td>10</td>
+<td>Existing WS manager</td>
+</tr>
+<tr>
+<td>Concurrent TTP commands per device</td>
+<td>1 (lock-serialized)</td>
+<td>1</td>
+<td>TTP protocol limitation</td>
+</tr>
+</tbody>
+</table>
+<h3 id="optimization-notes">Optimization Notes</h3>
+<ul>
+<li>TTP is inherently serial per connection (one command at a time). Bulk operations help by reducing HTTP overhead but TTP commands are still sequential.</li>
+<li>DSP block probing parallelizes across devices (5 concurrent probes for 5 devices) but is sequential within a device.</li>
+<li>Metering history uses <code>collections.deque(maxlen=300)</code> — O(1) append, O(n) read, negligible memory (~50KB per instance_tag).</li>
+</ul>
+<hr>
+<h2 id="25-delivery-roadmap">25. Delivery Roadmap</h2>
+<h3 id="phase-1-backend-foundations-week-1-2">Phase 1: Backend Foundations (Week 1-2)</h3>
+<p><strong>Week 1</strong>:<br>
+- [ ] Create <code>app/services/tesira/tesira_dsp_model.py</code> with block probing<br>
+- [ ] Create <code>app/services/tesira/capabilities.py</code> with device family registry<br>
+- [ ] Add EQ gain/Q route endpoints to <code>app/routes/tesira.py</code><br>
+- [ ] Add crosspoint mute + full matrix read endpoints<br>
+- [ ] Create <code>TesiraBlockDeclaration</code> DB table + Alembic migration</p>
+<p><strong>Week 2</strong>:<br>
+- [ ] Create <code>app/services/tesira/tesira_metrics.py</code> ring buffer<br>
+- [ ] Add bulk-get/bulk-set endpoints<br>
+- [ ] Add GPIO endpoints<br>
+- [ ] Add scene snapshot endpoints + <code>TesiraSceneSnapshot</code> DB table<br>
+- [ ] Add fleet health + PTP topology endpoints<br>
+- [ ] Write backend tests for all new services</p>
+<h3 id="phase-2-frontend-unification-week-3-4">Phase 2: Frontend Unification (Week 3-4)</h3>
+<p><strong>Week 3</strong>:<br>
+- [ ] Refactor <code>TesiraControlPanel.tsx</code> from tabs to React Router <code>&lt;Outlet&gt;</code><br>
+- [ ] Add routes in <code>App.tsx</code>: <code>/tesira/:id/dashboard|dsp|levels|mixer|eq|presets|loops|faults|settings</code><br>
+- [ ] Create <code>TesiraDeviceDashboard.tsx</code> (3 summary cards + quick links)<br>
+- [ ] Create <code>TesiraDeviceSettings.tsx</code> (firmware + network + GPIO)<br>
+- [ ] Enhance <code>TesiraLevelsTab</code> with <code>AudioMeter</code> component</p>
+<p><strong>Week 4</strong>:<br>
+- [ ] Create <code>TesiraDspExplorer.tsx</code> + <code>TesiraDspBlockPanel.tsx</code> + <code>TesiraDspProbeDialog.tsx</code><br>
+- [ ] Enhance <code>TesiraMixerTab</code> with interactive crosspoint grid<br>
+- [ ] Enhance <code>TesiraEQTab</code> with SVG frequency response curve<br>
+- [ ] Relocate <code>TesiraLoopBuilderTab</code> to device sub-route<br>
+- [ ] Extend <code>useTesiraApi.ts</code> with DSP/GPIO/scene queries<br>
+- [ ] Write frontend component tests</p>
+<h3 id="phase-3-avb-integration-week-5">Phase 3: AVB Integration (Week 5)</h3>
+<ul>
+<li>[ ] Extend AvbRouting node tree to show Tesira-to-Tesira connections</li>
+<li>[ ] Add stream health indicators to Tesira device views</li>
+<li>[ ] Create <code>TesiraPtpTopology.tsx</code> component</li>
+<li>[ ] Create <code>TesiraFleetHealth.tsx</code> aggregated fleet status view</li>
+<li>[ ] Add cross-navigation links (fleet → routing, device → routing, routing → device)</li>
+<li>[ ] Apply <code>useRealtimePollingGating</code> to all Tesira queries</li>
+</ul>
+<h3 id="phase-4-advanced-features-week-6">Phase 4: Advanced Features (Week 6)</h3>
+<ul>
+<li>[ ] Create <code>app/services/tesira/ttp_ssh_client.py</code> (asyncssh)</li>
+<li>[ ] Add transport selection to <code>TesiraDevice</code> (auto/telnet/ssh)</li>
+<li>[ ] Implement reverse preset sync detection via TTP subscription</li>
+<li>[ ] Create scene capture/recall UI in <code>TesiraSettingsView</code></li>
+<li>[ ] Create GPIO control UI in <code>TesiraSettingsView</code></li>
+<li>[ ] Add metering history charts to <code>TesiraDiagnosticsView</code></li>
+<li>[ ] End-to-end integration testing</li>
+</ul>
+<hr>
+<h2 id="26-final-implementation-ready-specification">26. Final Implementation-Ready Specification</h2>
+<h3 id="summary-of-deliverables">Summary of Deliverables</h3>
+<table>
+<thead>
+<tr>
+<th>Category</th>
+<th>New</th>
+<th>Modified</th>
+<th>Kept As-Is</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Backend services</strong></td>
+<td>4 new files</td>
+<td>3 extended</td>
+<td>5 unchanged</td>
+</tr>
+<tr>
+<td><strong>API endpoints</strong></td>
+<td>~15 new</td>
+<td>~5 extended</td>
+<td>~25 unchanged</td>
+</tr>
+<tr>
+<td><strong>Frontend components</strong></td>
+<td>~8 new files</td>
+<td>~5 refactored</td>
+<td>~10 unchanged</td>
+</tr>
+<tr>
+<td><strong>Database tables</strong></td>
+<td>2 new</td>
+<td>0</td>
+<td>2 unchanged</td>
+</tr>
+<tr>
+<td><strong>C++ engine</strong></td>
+<td>0</td>
+<td>0</td>
+<td>3 unchanged</td>
+</tr>
+<tr>
+<td><strong>Config keys</strong></td>
+<td>5 new</td>
+<td>0</td>
+<td>4 unchanged</td>
+</tr>
+<tr>
+<td><strong>WebSocket topics</strong></td>
+<td>3 new</td>
+<td>1 extended</td>
+<td>4 unchanged</td>
+</tr>
+<tr>
+<td><strong>Tests</strong></td>
+<td>~8 new test files</td>
+<td>0</td>
+<td>2 unchanged</td>
+</tr>
+</tbody>
+</table>
+<h3 id="file-manifest">File Manifest</h3>
+<p><strong>Create</strong>:</p>
+<pre><code>app/services/tesira/tesira_dsp_model.py
+app/services/tesira/ttp_ssh_client.py
+app/services/tesira/tesira_metrics.py
+app/services/tesira/capabilities.py
+app/routes/tesira_dsp.py  (or merge into tesira.py)
+web/src/app/components/Tesira/components/TesiraDeviceDashboard.tsx
+web/src/app/components/Tesira/components/TesiraDspExplorer.tsx
+web/src/app/components/Tesira/components/TesiraDspBlockPanel.tsx
+web/src/app/components/Tesira/components/TesiraDspProbeDialog.tsx
+web/src/app/components/Tesira/components/TesiraDeviceSettings.tsx
+web/src/app/components/Tesira/components/TesiraGpioPanel.tsx
+web/src/app/components/Tesira/components/TesiraPtpTopology.tsx
+web/src/app/components/Tesira/components/TesiraFleetHealth.tsx
+web/src/app/components/Tesira/components/TesiraCrosspointCell.tsx
+web/src/app/components/Tesira/components/TesiraEqCurve.tsx
+tests/tesira/test_dsp_model.py
+tests/tesira/test_metrics.py
+tests/tesira/test_capabilities.py
+tests/tesira/test_dsp_routes.py
+tests/tesira/test_gpio_routes.py
+tests/tesira/test_scene_routes.py
+tests/tesira/mock_ttp_server.py
+</code></pre>
+<p><strong>Modify</strong>:</p>
+<pre><code>app/services/tesira/tesira_device.py      — transport selection, DSP model accessor, GPIO, capabilities
+app/services/tesira/tesira_fleet.py       — configurable max_devices, fleet health, metrics integration
+app/services/tesira/preset_interlock.py   — reverse sync detection
+app/routes/tesira.py                      — extended EQ/crosspoint/GPIO/scene/fleet endpoints
+app/database.py                           — TesiraBlockDeclaration, TesiraSceneSnapshot tables
+web/src/app/App.tsx                       — Tesira sub-routes
+web/src/app/components/Tesira/components/TesiraControlPanel.tsx  — refactor to router outlet
+web/src/app/components/Tesira/context/TesiraContext.tsx          — extend with DSP state
+web/src/app/components/Tesira/hooks/useTesiraApi.ts             — add DSP/GPIO/scene queries
+web/src/app/components/Tesira/components/TesiraLevelsTab.tsx     — add AudioMeter
+web/src/app/components/Tesira/components/TesiraMixerTab.tsx      — interactive grid
+web/src/app/components/Tesira/components/TesiraEQTab.tsx         — visual curve
+web/src/app/components/Tesira/components/TesiraFaultsTab.tsx     — expanded diagnostics
+</code></pre>
+<p><strong>Keep unchanged</strong>:</p>
+<pre><code>app/services/tesira/ttp_client.py
+app/services/tesira/discovery.py
+app/services/tesira/ptp_coordinator.py
+app/services/tesira/firmware_service.py
+app/services/tesira/port61451_probe.py
+juce-engine/Source/TesiraAvbNode.h/cpp
+juce-engine/Source/AvdeccController.h/cpp
+juce-engine/Source/Map2AudioEngine.h/cpp
+</code></pre>
+<h3 id="verification-checklist">Verification Checklist</h3>
+<p>After each phase:<br>
+- [ ] All existing tests pass: <code>pytest tests/tesira/</code><br>
+- [ ] All new tests pass: <code>pytest tests/tesira/test_dsp_model.py tests/tesira/test_metrics.py ...</code><br>
+- [ ] TypeScript compiles: <code>cd web &amp;&amp; npx tsc --noEmit</code><br>
+- [ ] Frontend builds: <code>cd web &amp;&amp; npx vite build</code><br>
+- [ ] Manual smoke test: discover device → dashboard → DSP explorer → parameter control → effects loop<br>
+- [ ] WebSocket events fire correctly in browser console</p>
+<h3 id="risk-areas">Risk Areas</h3>
+<table>
+<thead>
+<tr>
+<th>Risk</th>
+<th>Mitigation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>TTP probing may miss non-standard block names</td>
+<td>Allow manual block declaration; probe patterns are configurable</td>
+</tr>
+<tr>
+<td>SSH transport may not work on all Tesira firmware versions</td>
+<td>Feature flagged (<code>tesira.ssh_enabled</code>); Telnet remains primary</td>
+</tr>
+<tr>
+<td>Large DSP configs (100+ blocks) may slow probing</td>
+<td>Parallel probing across devices; sequential within device is TTP limitation</td>
+</tr>
+<tr>
+<td>Crosspoint matrix read for large mixers (56x56) may be slow</td>
+<td>Cache matrix state; incremental updates via WS</td>
+</tr>
+<tr>
+<td>Scene snapshot recall may audibly glitch</td>
+<td>Rate-limit TTP SET commands during recall; consider preset recall instead</td>
+</tr>
+</tbody>
+</table>
+<h2 id="-">---</h2>
+<h2 id="appendix-a-codex-spark-execution-guide">Appendix A — Codex Spark Execution Guide</h2>
+<blockquote>
+<p><strong>This appendix contains step-by-step implementation instructions with exact file paths, imports, class definitions, and code patterns.</strong> Each task is self-contained and can be executed independently. Tasks are ordered by dependency — complete them in sequence within each phase.</p>
+<p><strong>Conventions</strong>: All Python code uses <code>async/await</code>. All FastAPI routes use <code>APIRouter</code>. All React components use functional components with hooks. All database models use SQLAlchemy declarative base from <code>app/database.py</code>. Config uses <code>app/config.py</code>'s <code>config_get()</code> / <code>config_set()</code>.</p>
+</blockquote>
+<hr>
+<h3 id="phase-1-backend-foundations">PHASE 1: Backend Foundations</h3>
+<hr>
+<h4 id="task-11-create-appservicestesiracapabilitiespy">Task 1.1: Create <code>app/services/tesira/capabilities.py</code></h4>
+<p><strong>Purpose</strong>: Static device family capability registry. No external dependencies.</p>
+<p><strong>Create file</strong> at <code>app/services/tesira/capabilities.py</code>:</p>
+<pre><code class="language-python">&quot;&quot;&quot;Biamp Tesira device family capability registry.&quot;&quot;&quot;
+
+from dataclasses import dataclass
+from typing import Dict, Optional
+
+
+@dataclass(frozen=True)
+class TesiraCapabilities:
+    analog_inputs: int
+    analog_outputs: int
+    usb_channels: int
+    avb_max_channels: int
+    aec_channels: int
+    gpio_count: int
+    rs232: bool
+    dsp_partitions: int
+    has_dante: bool
+    has_avb: bool
+
+
+TESIRA_CAPABILITIES: Dict[str, TesiraCapabilities] = {
+    &quot;TesiraFORTE CI&quot;: TesiraCapabilities(
+        analog_inputs=12, analog_outputs=8, usb_channels=8,
+        avb_max_channels=32, aec_channels=12, gpio_count=4,
+        rs232=True, dsp_partitions=4, has_dante=False, has_avb=True,
+    ),
+    &quot;TesiraFORTE AVB CI&quot;: TesiraCapabilities(
+        analog_inputs=12, analog_outputs=8, usb_channels=8,
+        avb_max_channels=32, aec_channels=12, gpio_count=4,
+        rs232=True, dsp_partitions=4, has_dante=False, has_avb=True,
+    ),
+    &quot;TesiraFORTE VI&quot;: TesiraCapabilities(
+        analog_inputs=4, analog_outputs=4, usb_channels=8,
+        avb_max_channels=32, aec_channels=4, gpio_count=4,
+        rs232=True, dsp_partitions=4, has_dante=False, has_avb=True,
+    ),
+    &quot;TesiraFORTE AVB VI&quot;: TesiraCapabilities(
+        analog_inputs=4, analog_outputs=4, usb_channels=8,
+        avb_max_channels=32, aec_channels=4, gpio_count=4,
+        rs232=True, dsp_partitions=4, has_dante=False, has_avb=True,
+    ),
+    &quot;TesiraFORTE DAN CI&quot;: TesiraCapabilities(
+        analog_inputs=12, analog_outputs=8, usb_channels=8,
+        avb_max_channels=0, aec_channels=12, gpio_count=4,
+        rs232=True, dsp_partitions=4, has_dante=True, has_avb=False,
+    ),
+    &quot;TesiraFORTE TI&quot;: TesiraCapabilities(
+        analog_inputs=12, analog_outputs=8, usb_channels=8,
+        avb_max_channels=0, aec_channels=12, gpio_count=4,
+        rs232=True, dsp_partitions=4, has_dante=True, has_avb=False,
+    ),
+    &quot;TesiraSERVER&quot;: TesiraCapabilities(
+        analog_inputs=0, analog_outputs=0, usb_channels=0,
+        avb_max_channels=32, aec_channels=0, gpio_count=0,
+        rs232=False, dsp_partitions=4, has_dante=False, has_avb=True,
+    ),
+    &quot;TesiraSERVER-IO&quot;: TesiraCapabilities(
+        analog_inputs=0, analog_outputs=0, usb_channels=0,
+        avb_max_channels=32, aec_channels=0, gpio_count=0,
+        rs232=False, dsp_partitions=0, has_dante=False, has_avb=True,
+    ),
+}
+
+
+def get_capabilities(model: str) -&gt; Optional[TesiraCapabilities]:
+    &quot;&quot;&quot;Lookup capabilities by model string from TTP 'device get model'.
+
+    Tries exact match first, then substring match for variants.
+    &quot;&quot;&quot;
+    if model in TESIRA_CAPABILITIES:
+        return TESIRA_CAPABILITIES[model]
+    # Fuzzy match: &quot;TesiraFORTE AVB CI&quot; should match &quot;TesiraFORTE CI&quot; entry
+    for key, caps in TESIRA_CAPABILITIES.items():
+        if key in model or model in key:
+            return caps
+    return None
+</code></pre>
+<p><strong>Verification</strong>: <code>python -c "from app.services.tesira.capabilities import get_capabilities; print(get_capabilities('TesiraFORTE CI'))"</code> should print the dataclass.</p>
+<hr>
+<h4 id="task-12-create-appservicestesiratesira_metricspy">Task 1.2: Create <code>app/services/tesira/tesira_metrics.py</code></h4>
+<p><strong>Purpose</strong>: In-memory ring buffer for metering history.</p>
+<p><strong>Create file</strong> at <code>app/services/tesira/tesira_metrics.py</code>:</p>
+<pre><code class="language-python">&quot;&quot;&quot;Metering history ring buffer for Tesira devices.&quot;&quot;&quot;
+
+import time
+from collections import defaultdict, deque
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Tuple
+
+
+@dataclass
+class MeterReading:
+    timestamp: float
+    levels_dbu: List[float]
+
+
+@dataclass
+class MeterSummary:
+    instance_tag: str
+    peak_dbu: List[float]
+    rms_dbu: List[float]
+    reading_count: int
+
+
+class TesiraMetricsStore:
+    &quot;&quot;&quot;Ring buffer storing last N meter readings per (device_id, instance_tag).
+
+    Thread safety: designed for single-writer (fleet callback) / multi-reader (API).
+    deque is thread-safe for append/iterate in CPython.
+    &quot;&quot;&quot;
+
+    RING_SIZE = 300  # ~30 seconds at 10Hz
+
+    def __init__(self, ring_size: int = RING_SIZE) -&gt; None:
+        self._ring_size = ring_size
+        # Key: (device_id, instance_tag) -&gt; deque of MeterReading
+        self._buffers: Dict[Tuple[str, str], deque] = defaultdict(
+            lambda: deque(maxlen=self._ring_size)
+        )
+
+    def push(
+        self,
+        device_id: str,
+        instance_tag: str,
+        levels_dbu: List[float],
+        timestamp: Optional[float] = None,
+    ) -&gt; None:
+        &quot;&quot;&quot;Add a meter reading to the ring buffer.&quot;&quot;&quot;
+        ts = timestamp if timestamp is not None else time.time()
+        key = (device_id, instance_tag)
+        self._buffers[key].append(MeterReading(timestamp=ts, levels_dbu=list(levels_dbu)))
+
+    def get_history(
+        self,
+        device_id: str,
+        instance_tag: str,
+        count: int = 300,
+    ) -&gt; List[MeterReading]:
+        &quot;&quot;&quot;Get last N readings, oldest first.&quot;&quot;&quot;
+        key = (device_id, instance_tag)
+        buf = self._buffers.get(key)
+        if not buf:
+            return []
+        readings = list(buf)
+        return readings[-count:] if count &lt; len(readings) else readings
+
+    def get_peak(
+        self,
+        device_id: str,
+        instance_tag: str,
+        window_s: float = 5.0,
+    ) -&gt; List[float]:
+        &quot;&quot;&quot;Get peak level per channel over given time window.&quot;&quot;&quot;
+        key = (device_id, instance_tag)
+        buf = self._buffers.get(key)
+        if not buf:
+            return []
+        cutoff = time.time() - window_s
+        peaks: Optional[List[float]] = None
+        for reading in buf:
+            if reading.timestamp &lt; cutoff:
+                continue
+            if peaks is None:
+                peaks = list(reading.levels_dbu)
+            else:
+                for i, lvl in enumerate(reading.levels_dbu):
+                    if i &lt; len(peaks):
+                        peaks[i] = max(peaks[i], lvl)
+                    else:
+                        peaks.append(lvl)
+        return peaks or []
+
+    def get_summary(self, device_id: str) -&gt; Dict[str, MeterSummary]:
+        &quot;&quot;&quot;Get peak + approximate RMS per instance_tag for a device.&quot;&quot;&quot;
+        result: Dict[str, MeterSummary] = {}
+        for (dev_id, tag), buf in self._buffers.items():
+            if dev_id != device_id or not buf:
+                continue
+            readings = list(buf)
+            if not readings:
+                continue
+            ch_count = len(readings[0].levels_dbu)
+            peaks = [-200.0] * ch_count
+            sums = [0.0] * ch_count
+            for r in readings:
+                for i in range(min(ch_count, len(r.levels_dbu))):
+                    peaks[i] = max(peaks[i], r.levels_dbu[i])
+                    sums[i] += r.levels_dbu[i]
+            n = len(readings)
+            rms = [s / n for s in sums]  # Approximate: mean of dB values
+            result[tag] = MeterSummary(
+                instance_tag=tag,
+                peak_dbu=peaks,
+                rms_dbu=rms,
+                reading_count=n,
+            )
+        return result
+
+    def clear_device(self, device_id: str) -&gt; None:
+        &quot;&quot;&quot;Remove all history for a device (e.g., on disconnect).&quot;&quot;&quot;
+        keys_to_remove = [k for k in self._buffers if k[0] == device_id]
+        for k in keys_to_remove:
+            del self._buffers[k]
+</code></pre>
+<p><strong>Verification</strong>: <code>python -c "from app.services.tesira.tesira_metrics import TesiraMetricsStore; s = TesiraMetricsStore(); s.push('d1', 'LevelControl1', [-6.0, -9.0]); print(s.get_history('d1', 'LevelControl1'))"</code> should print one MeterReading.</p>
+<hr>
+<h4 id="task-13-create-appservicestesiratesira_dsp_modelpy">Task 1.3: Create <code>app/services/tesira/tesira_dsp_model.py</code></h4>
+<p><strong>Purpose</strong>: Runtime DSP block discovery via TTP probing.</p>
+<p><strong>Dependencies</strong>: Requires <code>TesiraDevice</code> from <code>tesira_device.py</code> (uses its <code>_client.send()</code> method).</p>
+<p><strong>Create file</strong> at <code>app/services/tesira/tesira_dsp_model.py</code>:</p>
+<pre><code class="language-python">&quot;&quot;&quot;Runtime DSP block discovery and parameter control for Tesira devices.
+
+Probes standard Tesira block naming conventions via TTP to discover
+what DSP blocks exist on a device, then provides bulk read/write access
+to their parameters.
+&quot;&quot;&quot;
+
+import asyncio
+import logging
+import time
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Tuple
+
+logger = logging.getLogger(__name__)
+
+
+# ── Block type → parameter definitions ──────────────────────────────────────
+
+BLOCK_PARAM_MAP: Dict[str, Dict[str, Dict[str, Any]]] = {
+    &quot;level_control&quot;: {
+        &quot;level&quot;:    {&quot;type&quot;: &quot;float&quot;, &quot;unit&quot;: &quot;dB&quot;, &quot;min&quot;: -100.0, &quot;max&quot;: 12.0, &quot;canary&quot;: True, &quot;index_arg&quot;: True},
+        &quot;mute&quot;:     {&quot;type&quot;: &quot;bool&quot;, &quot;unit&quot;: &quot;&quot;, &quot;index_arg&quot;: True},
+        &quot;minLevel&quot;: {&quot;type&quot;: &quot;float&quot;, &quot;unit&quot;: &quot;dB&quot;},
+        &quot;maxLevel&quot;: {&quot;type&quot;: &quot;float&quot;, &quot;unit&quot;: &quot;dB&quot;},
+    },
+    &quot;mixer&quot;: {
+        &quot;crosspointLevelOut&quot;: {&quot;type&quot;: &quot;float&quot;, &quot;unit&quot;: &quot;dB&quot;, &quot;min&quot;: -100.0, &quot;max&quot;: 12.0, &quot;canary&quot;: True, &quot;matrix_arg&quot;: True},
+        &quot;crosspointMuteOut&quot;:  {&quot;type&quot;: &quot;bool&quot;, &quot;unit&quot;: &quot;&quot;, &quot;matrix_arg&quot;: True},
+    },
+    &quot;router&quot;: {
+        &quot;output&quot;: {&quot;type&quot;: &quot;int&quot;, &quot;unit&quot;: &quot;&quot;, &quot;canary&quot;: True, &quot;index_arg&quot;: True},
+    },
+    &quot;peq&quot;: {
+        &quot;eqBandFrequency&quot;: {&quot;type&quot;: &quot;float&quot;, &quot;unit&quot;: &quot;Hz&quot;, &quot;min&quot;: 20.0, &quot;max&quot;: 20000.0, &quot;canary&quot;: True, &quot;index_arg&quot;: True},
+        &quot;eqBandGain&quot;:      {&quot;type&quot;: &quot;float&quot;, &quot;unit&quot;: &quot;dB&quot;, &quot;min&quot;: -15.0, &quot;max&quot;: 15.0, &quot;index_arg&quot;: True},
+        &quot;eqBandQ&quot;:         {&quot;type&quot;: &quot;float&quot;, &quot;unit&quot;: &quot;&quot;, &quot;min&quot;: 0.1, &quot;max&quot;: 35.0, &quot;index_arg&quot;: True},
+        &quot;eqBandType&quot;:      {&quot;type&quot;: &quot;int&quot;, &quot;unit&quot;: &quot;&quot;, &quot;index_arg&quot;: True},
+        &quot;bypass&quot;:          {&quot;type&quot;: &quot;bool&quot;, &quot;unit&quot;: &quot;&quot;},
+    },
+    &quot;geq&quot;: {
+        &quot;bandLevel&quot;: {&quot;type&quot;: &quot;float&quot;, &quot;unit&quot;: &quot;dB&quot;, &quot;min&quot;: -15.0, &quot;max&quot;: 15.0, &quot;canary&quot;: True, &quot;index_arg&quot;: True},
+        &quot;bypass&quot;:    {&quot;type&quot;: &quot;bool&quot;, &quot;unit&quot;: &quot;&quot;},
+    },
+    &quot;compressor&quot;: {
+        &quot;threshold&quot;: {&quot;type&quot;: &quot;float&quot;, &quot;unit&quot;: &quot;dB&quot;, &quot;min&quot;: -60.0, &quot;max&quot;: 0.0, &quot;canary&quot;: True},
+        &quot;ratio&quot;:     {&quot;type&quot;: &quot;float&quot;, &quot;unit&quot;: &quot;&quot;, &quot;min&quot;: 1.0, &quot;max&quot;: 20.0},
+        &quot;attack&quot;:    {&quot;type&quot;: &quot;float&quot;, &quot;unit&quot;: &quot;ms&quot;, &quot;min&quot;: 0.1, &quot;max&quot;: 200.0},
+        &quot;release&quot;:   {&quot;type&quot;: &quot;float&quot;, &quot;unit&quot;: &quot;ms&quot;, &quot;min&quot;: 1.0, &quot;max&quot;: 5000.0},
+        &quot;gain&quot;:      {&quot;type&quot;: &quot;float&quot;, &quot;unit&quot;: &quot;dB&quot;},
+        &quot;bypass&quot;:    {&quot;type&quot;: &quot;bool&quot;, &quot;unit&quot;: &quot;&quot;},
+    },
+    &quot;limiter&quot;: {
+        &quot;threshold&quot;: {&quot;type&quot;: &quot;float&quot;, &quot;unit&quot;: &quot;dB&quot;, &quot;min&quot;: -60.0, &quot;max&quot;: 0.0, &quot;canary&quot;: True},
+        &quot;attack&quot;:    {&quot;type&quot;: &quot;float&quot;, &quot;unit&quot;: &quot;ms&quot;, &quot;min&quot;: 0.1, &quot;max&quot;: 200.0},
+        &quot;release&quot;:   {&quot;type&quot;: &quot;float&quot;, &quot;unit&quot;: &quot;ms&quot;, &quot;min&quot;: 1.0, &quot;max&quot;: 5000.0},
+        &quot;bypass&quot;:    {&quot;type&quot;: &quot;bool&quot;, &quot;unit&quot;: &quot;&quot;},
+    },
+    &quot;gate&quot;: {
+        &quot;threshold&quot;: {&quot;type&quot;: &quot;float&quot;, &quot;unit&quot;: &quot;dB&quot;, &quot;min&quot;: -80.0, &quot;max&quot;: 0.0, &quot;canary&quot;: True},
+        &quot;depth&quot;:     {&quot;type&quot;: &quot;float&quot;, &quot;unit&quot;: &quot;dB&quot;, &quot;min&quot;: 0.0, &quot;max&quot;: 80.0},
+        &quot;attack&quot;:    {&quot;type&quot;: &quot;float&quot;, &quot;unit&quot;: &quot;ms&quot;, &quot;min&quot;: 0.01, &quot;max&quot;: 200.0},
+        &quot;hold&quot;:      {&quot;type&quot;: &quot;float&quot;, &quot;unit&quot;: &quot;ms&quot;, &quot;min&quot;: 0.0, &quot;max&quot;: 4000.0},
+        &quot;release&quot;:   {&quot;type&quot;: &quot;float&quot;, &quot;unit&quot;: &quot;ms&quot;, &quot;min&quot;: 1.0, &quot;max&quot;: 5000.0},
+        &quot;bypass&quot;:    {&quot;type&quot;: &quot;bool&quot;, &quot;unit&quot;: &quot;&quot;},
+    },
+    &quot;ducker&quot;: {
+        &quot;threshold&quot;: {&quot;type&quot;: &quot;float&quot;, &quot;unit&quot;: &quot;dB&quot;, &quot;min&quot;: -80.0, &quot;max&quot;: 0.0, &quot;canary&quot;: True},
+        &quot;depth&quot;:     {&quot;type&quot;: &quot;float&quot;, &quot;unit&quot;: &quot;dB&quot;, &quot;min&quot;: 0.0, &quot;max&quot;: 80.0},
+        &quot;attack&quot;:    {&quot;type&quot;: &quot;float&quot;, &quot;unit&quot;: &quot;ms&quot;, &quot;min&quot;: 0.01, &quot;max&quot;: 200.0},
+        &quot;hold&quot;:      {&quot;type&quot;: &quot;float&quot;, &quot;unit&quot;: &quot;ms&quot;, &quot;min&quot;: 0.0, &quot;max&quot;: 4000.0},
+        &quot;release&quot;:   {&quot;type&quot;: &quot;float&quot;, &quot;unit&quot;: &quot;ms&quot;, &quot;min&quot;: 1.0, &quot;max&quot;: 5000.0},
+        &quot;bypass&quot;:    {&quot;type&quot;: &quot;bool&quot;, &quot;unit&quot;: &quot;&quot;},
+    },
+    &quot;leveler&quot;: {
+        &quot;targetLevel&quot;: {&quot;type&quot;: &quot;float&quot;, &quot;unit&quot;: &quot;dB&quot;, &quot;canary&quot;: True},
+        &quot;speed&quot;:       {&quot;type&quot;: &quot;float&quot;, &quot;unit&quot;: &quot;&quot;},
+        &quot;bypass&quot;:      {&quot;type&quot;: &quot;bool&quot;, &quot;unit&quot;: &quot;&quot;},
+    },
+    &quot;anc&quot;: {
+        &quot;ambientLevel&quot;: {&quot;type&quot;: &quot;float&quot;, &quot;unit&quot;: &quot;dB&quot;, &quot;canary&quot;: True},
+        &quot;maxBoost&quot;:     {&quot;type&quot;: &quot;float&quot;, &quot;unit&quot;: &quot;dB&quot;},
+        &quot;bypass&quot;:       {&quot;type&quot;: &quot;bool&quot;, &quot;unit&quot;: &quot;&quot;},
+    },
+    &quot;delay&quot;: {
+        &quot;delay&quot;:  {&quot;type&quot;: &quot;float&quot;, &quot;unit&quot;: &quot;ms&quot;, &quot;min&quot;: 0.0, &quot;max&quot;: 2000.0, &quot;canary&quot;: True},
+        &quot;bypass&quot;: {&quot;type&quot;: &quot;bool&quot;, &quot;unit&quot;: &quot;&quot;},
+    },
+    &quot;aec&quot;: {
+        &quot;aecEnabled&quot;: {&quot;type&quot;: &quot;bool&quot;, &quot;unit&quot;: &quot;&quot;, &quot;canary&quot;: True},
+        &quot;nlpMode&quot;:    {&quot;type&quot;: &quot;int&quot;, &quot;unit&quot;: &quot;&quot;},
+        &quot;nlpLevel&quot;:   {&quot;type&quot;: &quot;float&quot;, &quot;unit&quot;: &quot;dB&quot;},
+    },
+    &quot;source_selector&quot;: {
+        &quot;sourceSelection&quot;: {&quot;type&quot;: &quot;int&quot;, &quot;unit&quot;: &quot;&quot;, &quot;canary&quot;: True},
+    },
+    &quot;room_combiner&quot;: {
+        &quot;wallState&quot;: {&quot;type&quot;: &quot;bool&quot;, &quot;unit&quot;: &quot;&quot;, &quot;canary&quot;: True, &quot;index_arg&quot;: True},
+        &quot;group&quot;:     {&quot;type&quot;: &quot;int&quot;, &quot;unit&quot;: &quot;&quot;, &quot;index_arg&quot;: True},
+    },
+    &quot;logic_state&quot;: {
+        &quot;state&quot;: {&quot;type&quot;: &quot;bool&quot;, &quot;unit&quot;: &quot;&quot;, &quot;canary&quot;: True, &quot;index_arg&quot;: True},
+    },
+}
+
+# ── Naming conventions: block_type → TTP instance tag prefix + max index ──
+
+PROBE_PATTERNS: Dict[str, Tuple[str, int]] = {
+    &quot;level_control&quot;:    (&quot;LevelControl&quot;, 32),
+    &quot;mixer&quot;:            (&quot;Mixer&quot;, 8),
+    &quot;router&quot;:           (&quot;Router&quot;, 8),
+    &quot;peq&quot;:              (&quot;PEQ&quot;, 32),
+    &quot;geq&quot;:              (&quot;GEQ&quot;, 8),
+    &quot;compressor&quot;:       (&quot;Compressor&quot;, 16),
+    &quot;limiter&quot;:          (&quot;Limiter&quot;, 16),
+    &quot;gate&quot;:             (&quot;Gate&quot;, 16),
+    &quot;ducker&quot;:           (&quot;Ducker&quot;, 8),
+    &quot;leveler&quot;:          (&quot;Leveler&quot;, 8),
+    &quot;anc&quot;:              (&quot;ANC&quot;, 8),
+    &quot;delay&quot;:            (&quot;Delay&quot;, 16),
+    &quot;aec&quot;:              (&quot;AEC&quot;, 12),
+    &quot;source_selector&quot;:  (&quot;SourceSelector&quot;, 8),
+    &quot;room_combiner&quot;:    (&quot;RoomCombiner&quot;, 4),
+    &quot;logic_state&quot;:      (&quot;LogicState&quot;, 16),
+}
+
+
+# ── Data classes ────────────────────────────────────────────────────────────
+
+@dataclass
+class TesiraParam:
+    name: str
+    value_type: str
+    current_value: Any = None
+    min_value: Optional[float] = None
+    max_value: Optional[float] = None
+    step: Optional[float] = None
+    unit: str = &quot;&quot;
+    is_subscribable: bool = False
+
+
+@dataclass
+class TesiraDspBlock:
+    block_id: str           # Instance tag, e.g., &quot;LevelControl1&quot;
+    block_type: str         # Key in BLOCK_PARAM_MAP
+    channel_count: int = 1
+    parameters: Dict[str, TesiraParam] = field(default_factory=dict)
+    is_probed: bool = False
+    is_user_declared: bool = False
+    last_probed_at: Optional[float] = None
+
+
+@dataclass
+class ProbeResult:
+    found: int = 0
+    failed: int = 0
+    blocks: List[TesiraDspBlock] = field(default_factory=list)
+    duration_s: float = 0.0
+
+
+# ── Main class ──────────────────────────────────────────────────────────────
+
+class TesiraDspModel:
+    &quot;&quot;&quot;Runtime DSP block discovery and parameter control for one Tesira device.
+
+    Usage:
+        model = TesiraDspModel(device)
+        result = await model.probe_all()
+        params = await model.get_block_params(&quot;LevelControl1&quot;)
+        await model.set_block_param(&quot;LevelControl1&quot;, &quot;level&quot;, -12.0, channel=1)
+    &quot;&quot;&quot;
+
+    def __init__(self, device: Any) -&gt; None:
+        &quot;&quot;&quot;Args:
+            device: TesiraDevice instance (must be connected).
+        &quot;&quot;&quot;
+        self._device = device
+        self._blocks: Dict[str, TesiraDspBlock] = {}
+
+    @property
+    def blocks(self) -&gt; Dict[str, TesiraDspBlock]:
+        return dict(self._blocks)
+
+    async def probe_all(
+        self,
+        block_types: Optional[List[str]] = None,
+    ) -&gt; ProbeResult:
+        &quot;&quot;&quot;Probe device for DSP blocks using standard naming conventions.
+
+        Args:
+            block_types: List of block type keys (e.g., [&quot;level_control&quot;, &quot;peq&quot;]).
+                         If None, probes all types in PROBE_PATTERNS.
+
+        Returns:
+            ProbeResult with found/failed counts and list of discovered blocks.
+        &quot;&quot;&quot;
+        start = time.monotonic()
+        types_to_probe = block_types or list(PROBE_PATTERNS.keys())
+        result = ProbeResult()
+
+        for btype in types_to_probe:
+            if btype not in PROBE_PATTERNS:
+                logger.warning(&quot;Unknown block type for probing: %s&quot;, btype)
+                continue
+            prefix, max_idx = PROBE_PATTERNS[btype]
+            # Probe sequentially; stop after 3 consecutive misses per type
+            consecutive_misses = 0
+            for idx in range(1, max_idx + 1):
+                tag = f&quot;{prefix}{idx}&quot;
+                block = await self.probe_block(tag, btype)
+                if block:
+                    result.found += 1
+                    result.blocks.append(block)
+                    consecutive_misses = 0
+                else:
+                    consecutive_misses += 1
+                    if consecutive_misses &gt;= 3:
+                        break
+
+        result.failed = sum(1 for _ in types_to_probe) - len(
+            {b.block_type for b in result.blocks}
+        )
+        result.duration_s = time.monotonic() - start
+        logger.info(
+            &quot;DSP probe complete for %s: found %d blocks in %.1fs&quot;,
+            self._device.device_id if hasattr(self._device, 'device_id') else '?',
+            result.found,
+            result.duration_s,
+        )
+        return result
+
+    async def probe_block(
+        self,
+        instance_tag: str,
+        block_type: str,
+    ) -&gt; Optional[TesiraDspBlock]:
+        &quot;&quot;&quot;Probe a specific block by trying its canary attribute.
+
+        Returns TesiraDspBlock if found, None if block doesn't exist.
+        &quot;&quot;&quot;
+        param_defs = BLOCK_PARAM_MAP.get(block_type)
+        if not param_defs:
+            return None
+
+        # Find canary attribute
+        canary_attr = None
+        for attr_name, attr_def in param_defs.items():
+            if attr_def.get(&quot;canary&quot;):
+                canary_attr = attr_name
+                break
+        if canary_attr is None:
+            canary_attr = next(iter(param_defs))
+
+        # Build canary command args
+        attr_def = param_defs[canary_attr]
+        args: List[Any] = []
+        if attr_def.get(&quot;index_arg&quot;):
+            args.append(1)  # Probe channel/band 1
+        elif attr_def.get(&quot;matrix_arg&quot;):
+            args.extend([1, 1])  # Probe row 1, col 1
+
+        try:
+            resp = await self._device._client.send(
+                instance_tag, &quot;get&quot;, canary_attr, *args
+            )
+            if not resp.ok:
+                return None
+        except Exception:
+            return None
+
+        # Block exists — create entry
+        block = TesiraDspBlock(
+            block_id=instance_tag,
+            block_type=block_type,
+            is_probed=True,
+            last_probed_at=time.time(),
+        )
+
+        # Populate parameter definitions (values not read yet — too slow during probe)
+        for attr_name, attr_def in param_defs.items():
+            block.parameters[attr_name] = TesiraParam(
+                name=attr_name,
+                value_type=attr_def.get(&quot;type&quot;, &quot;float&quot;),
+                min_value=attr_def.get(&quot;min&quot;),
+                max_value=attr_def.get(&quot;max&quot;),
+                unit=attr_def.get(&quot;unit&quot;, &quot;&quot;),
+            )
+
+        self._blocks[instance_tag] = block
+        return block
+
+    async def get_block_params(
+        self,
+        instance_tag: str,
+    ) -&gt; Dict[str, Any]:
+        &quot;&quot;&quot;Read all known parameters for a block via TTP GET commands.
+
+        Returns dict of {param_name: current_value}.
+        &quot;&quot;&quot;
+        block = self._blocks.get(instance_tag)
+        if not block:
+            return {}
+
+        param_defs = BLOCK_PARAM_MAP.get(block.block_type, {})
+        result: Dict[str, Any] = {}
+
+        for attr_name, attr_def in param_defs.items():
+            args: List[Any] = []
+            if attr_def.get(&quot;index_arg&quot;):
+                args.append(1)
+            elif attr_def.get(&quot;matrix_arg&quot;):
+                args.extend([1, 1])
+
+            try:
+                resp = await self._device._client.send(
+                    instance_tag, &quot;get&quot;, attr_name, *args
+                )
+                if resp.ok:
+                    result[attr_name] = resp.value
+                    if attr_name in block.parameters:
+                        block.parameters[attr_name].current_value = resp.value
+            except Exception as e:
+                logger.debug(&quot;Failed to read %s.%s: %s&quot;, instance_tag, attr_name, e)
+
+        return result
+
+    async def set_block_param(
+        self,
+        instance_tag: str,
+        param: str,
+        value: Any,
+        channel: Optional[int] = None,
+        row: Optional[int] = None,
+        col: Optional[int] = None,
+    ) -&gt; bool:
+        &quot;&quot;&quot;Set a single parameter on a block via TTP SET command.
+
+        Args:
+            instance_tag: Block instance tag (e.g., &quot;LevelControl1&quot;)
+            param: Attribute name (e.g., &quot;level&quot;, &quot;mute&quot;)
+            value: New value (float, bool, int)
+            channel: Channel index for indexed params (1-based)
+            row: Row index for matrix params (1-based)
+            col: Column index for matrix params (1-based)
+
+        Returns True on success.
+        &quot;&quot;&quot;
+        args: List[Any] = []
+        if row is not None and col is not None:
+            args.extend([row, col])
+        elif channel is not None:
+            args.append(channel)
+        args.append(value)
+
+        try:
+            resp = await self._device._client.send(
+                instance_tag, &quot;set&quot;, param, *args
+            )
+            if resp.ok:
+                block = self._blocks.get(instance_tag)
+                if block and param in block.parameters:
+                    block.parameters[param].current_value = value
+                return True
+            logger.warning(&quot;SET failed: %s.%s = %s → %s&quot;, instance_tag, param, value, resp.error_detail)
+            return False
+        except Exception as e:
+            logger.error(&quot;SET error: %s.%s = %s → %s&quot;, instance_tag, param, value, e)
+            return False
+
+    async def bulk_get(
+        self,
+        requests: List[Tuple[str, str]],
+    ) -&gt; Dict[str, Dict[str, Any]]:
+        &quot;&quot;&quot;Bulk-read: list of (instance_tag, param) → {tag: {param: value}}.
+
+        Executes TTP GET commands sequentially (TTP is serial per connection).
+        &quot;&quot;&quot;
+        result: Dict[str, Dict[str, Any]] = {}
+        for tag, param in requests:
+            try:
+                resp = await self._device._client.send(tag, &quot;get&quot;, param)
+                if resp.ok:
+                    result.setdefault(tag, {})[param] = resp.value
+            except Exception:
+                pass
+        return result
+
+    async def bulk_set(
+        self,
+        updates: List[Tuple[str, str, Any]],
+    ) -&gt; List[bool]:
+        &quot;&quot;&quot;Bulk-write: list of (instance_tag, param, value) → success flags.
+
+        Executes TTP SET commands sequentially.
+        &quot;&quot;&quot;
+        results: List[bool] = []
+        for tag, param, value in updates:
+            try:
+                resp = await self._device._client.send(tag, &quot;set&quot;, param, value)
+                results.append(resp.ok)
+            except Exception:
+                results.append(False)
+        return results
+
+    def add_user_block(
+        self,
+        instance_tag: str,
+        block_type: str,
+        channel_count: int = 1,
+    ) -&gt; TesiraDspBlock:
+        &quot;&quot;&quot;Manually declare a block (user knows the instance tag).&quot;&quot;&quot;
+        param_defs = BLOCK_PARAM_MAP.get(block_type, {})
+        block = TesiraDspBlock(
+            block_id=instance_tag,
+            block_type=block_type,
+            channel_count=channel_count,
+            is_user_declared=True,
+        )
+        for attr_name, attr_def in param_defs.items():
+            block.parameters[attr_name] = TesiraParam(
+                name=attr_name,
+                value_type=attr_def.get(&quot;type&quot;, &quot;float&quot;),
+                min_value=attr_def.get(&quot;min&quot;),
+                max_value=attr_def.get(&quot;max&quot;),
+                unit=attr_def.get(&quot;unit&quot;, &quot;&quot;),
+            )
+        self._blocks[instance_tag] = block
+        return block
+
+    def to_dict_list(self) -&gt; List[Dict[str, Any]]:
+        &quot;&quot;&quot;Serialize all discovered blocks for API response.&quot;&quot;&quot;
+        return [
+            {
+                &quot;block_id&quot;: b.block_id,
+                &quot;block_type&quot;: b.block_type,
+                &quot;channel_count&quot;: b.channel_count,
+                &quot;is_probed&quot;: b.is_probed,
+                &quot;is_user_declared&quot;: b.is_user_declared,
+                &quot;last_probed_at&quot;: b.last_probed_at,
+                &quot;parameter_count&quot;: len(b.parameters),
+            }
+            for b in self._blocks.values()
+        ]
+</code></pre>
+<p><strong>Verification</strong>: Unit test — see Task 1.8.</p>
+<hr>
+<h4 id="task-14-add-new-db-tables-to-appdatabasepy">Task 1.4: Add new DB tables to <code>app/database.py</code></h4>
+<p><strong>Action</strong>: Add two new SQLAlchemy model classes. Find the <code>TesiraInterlockRule</code> class (around line 899) and add the new classes AFTER it.</p>
+<p><strong>Exact edit</strong> — append after the <code>TesiraInterlockRule</code> class definition:</p>
+<pre><code class="language-python">class TesiraBlockDeclaration(Base):
+    &quot;&quot;&quot;Discovered or user-declared DSP block on a Tesira device.&quot;&quot;&quot;
+    __tablename__ = &quot;tesira_block_declarations&quot;
+
+    id = Column(Integer, primary_key=True)
+    device_id = Column(String(128), nullable=False, index=True)
+    instance_tag = Column(String(255), nullable=False)
+    block_type = Column(String(64), nullable=False)
+    channel_count = Column(Integer, default=1)
+    discovered_at = Column(DateTime, default=datetime.utcnow)
+    is_user_declared = Column(Boolean, default=False)
+
+    __table_args__ = (
+        UniqueConstraint('device_id', 'instance_tag', name='uq_tesira_block_device_tag'),
+    )
+
+
+class TesiraSceneSnapshot(Base):
+    &quot;&quot;&quot;Stored DSP parameter snapshot for recall.&quot;&quot;&quot;
+    __tablename__ = &quot;tesira_scene_snapshots&quot;
+
+    id = Column(Integer, primary_key=True)
+    scene_id = Column(String(128), unique=True, nullable=False, index=True)
+    device_id = Column(String(128), nullable=False, index=True)
+    name = Column(String(255), nullable=False)
+    block_states = Column(JSON, default=dict)
+    created_at = Column(DateTime, default=datetime.utcnow)
+</code></pre>
+<p><strong>Required imports</strong> — verify these exist at the top of <code>database.py</code> (add if missing):<br>
+- <code>from sqlalchemy import UniqueConstraint</code><br>
+- <code>from sqlalchemy import Boolean</code> (should already be imported)</p>
+<p><strong>Verification</strong>: <code>python -c "from app.database import TesiraBlockDeclaration, TesiraSceneSnapshot; print('OK')"</code> should print OK.</p>
+<hr>
+<h4 id="task-15-add-new-config-keys-to-appconfigpy">Task 1.5: Add new config keys to <code>app/config.py</code></h4>
+<p><strong>Action</strong>: Find the <code>"tesira.ptp_slave_mode"</code> ConfigOption in the CONFIG_SCHEMA dict (around line 776) and add new entries AFTER it.</p>
+<p><strong>Exact entries to add</strong>:</p>
+<pre><code class="language-python">&quot;tesira.max_devices&quot;: ConfigOption(
+    key=&quot;tesira.max_devices&quot;,
+    default=5,
+    description=&quot;Maximum number of Tesira devices in fleet (1-16)&quot;,
+    value_type=int,
+    min_value=1,
+    max_value=16,
+),
+&quot;tesira.auto_probe_dsp&quot;: ConfigOption(
+    key=&quot;tesira.auto_probe_dsp&quot;,
+    default=True,
+    description=&quot;Auto-discover DSP blocks when a device connects&quot;,
+    value_type=bool,
+),
+&quot;tesira.ssh_enabled&quot;: ConfigOption(
+    key=&quot;tesira.ssh_enabled&quot;,
+    default=False,
+    description=&quot;Allow SSH as alternative TTP transport (port 22)&quot;,
+    value_type=bool,
+),
+&quot;tesira.probe_interval_s&quot;: ConfigOption(
+    key=&quot;tesira.probe_interval_s&quot;,
+    default=300,
+    description=&quot;Interval to re-probe DSP blocks for staleness (seconds)&quot;,
+    value_type=int,
+    min_value=60,
+    max_value=3600,
+),
+</code></pre>
+<p><strong>Verification</strong>: <code>python -c "from app.config import config_get; print(config_get('tesira.max_devices', 5))"</code> should print 5.</p>
+<hr>
+<h4 id="task-16-extend-approutestesirapy-with-new-endpoints">Task 1.6: Extend <code>app/routes/tesira.py</code> with new endpoints</h4>
+<p><strong>Action</strong>: Add the following endpoints to the existing router. Add them AFTER the existing endpoints (before the file ends). Follow the exact same pattern as existing endpoints.</p>
+<p><strong>New Pydantic models to add</strong> (add near existing models at top of file):</p>
+<pre><code class="language-python">class SetEQBandGainRequest(BaseModel):
+    gain_db: float = Field(..., ge=-15.0, le=15.0)
+
+class SetEQBandQRequest(BaseModel):
+    q: float = Field(..., ge=0.1, le=35.0)
+
+class SetCrosspointMuteRequest(BaseModel):
+    row: int = Field(..., ge=1)
+    col: int = Field(..., ge=1)
+    muted: bool
+
+class SetGpioRequest(BaseModel):
+    state: bool
+
+class BulkGetRequest(BaseModel):
+    requests: List[List[str]]  # [[instance_tag, param], ...]
+
+class BulkSetRequest(BaseModel):
+    updates: List[List[Any]]  # [[instance_tag, param, value], ...]
+
+class CaptureSceneRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=255)
+    block_ids: Optional[List[str]] = None
+</code></pre>
+<p><strong>New endpoints to add</strong> (follow existing <code>_get_fleet()</code> / <code>_get_device()</code> pattern):</p>
+<pre><code class="language-python"># ── EQ band gain and Q ──────────────────────────────────────────────────
+
+@router.put(&quot;/devices/{device_id}/eq/{instance_tag}/band/{band}/gain&quot;)
+async def set_eq_band_gain(device_id: str, instance_tag: str, band: int, req: SetEQBandGainRequest):
+    device = _get_device(device_id)
+    _require_connected(device)
+    await device.set_eq_band_gain(instance_tag, band, req.gain_db)
+    return {&quot;ok&quot;: True}
+
+
+@router.put(&quot;/devices/{device_id}/eq/{instance_tag}/band/{band}/q&quot;)
+async def set_eq_band_q(device_id: str, instance_tag: str, band: int, req: SetEQBandQRequest):
+    device = _get_device(device_id)
+    _require_connected(device)
+    await device.set_eq_band_q(instance_tag, band, req.q)
+    return {&quot;ok&quot;: True}
+
+
+@router.get(&quot;/devices/{device_id}/eq/{instance_tag}/band/{band}&quot;)
+async def get_eq_band(device_id: str, instance_tag: str, band: int):
+    device = _get_device(device_id)
+    _require_connected(device)
+    freq = await device._client.send(instance_tag, &quot;get&quot;, &quot;eqBandFrequency&quot;, band)
+    gain = await device._client.send(instance_tag, &quot;get&quot;, &quot;eqBandGain&quot;, band)
+    q = await device._client.send(instance_tag, &quot;get&quot;, &quot;eqBandQ&quot;, band)
+    return {
+        &quot;frequency&quot;: freq.value if freq.ok else None,
+        &quot;gain&quot;: gain.value if gain.ok else None,
+        &quot;q&quot;: q.value if q.ok else None,
+    }
+
+
+# ── Crosspoint mute + full matrix read ──────────────────────────────────
+
+@router.put(&quot;/devices/{device_id}/crosspoint/{instance_tag}/mute&quot;)
+async def set_crosspoint_mute(device_id: str, instance_tag: str, req: SetCrosspointMuteRequest):
+    device = _get_device(device_id)
+    _require_connected(device)
+    await device.set_crosspoint_mute(instance_tag, req.row, req.col, req.muted)
+    return {&quot;ok&quot;: True}
+
+
+# ── GPIO ─────────────────────────────────────────────────────────────────
+
+@router.get(&quot;/devices/{device_id}/gpio&quot;)
+async def get_gpio(device_id: str):
+    device = _get_device(device_id)
+    _require_connected(device)
+    pins = []
+    for pin in range(1, 5):
+        tag = f&quot;LogicState{pin}&quot;
+        try:
+            resp = await device._client.send(tag, &quot;get&quot;, &quot;state&quot;, 1)
+            pins.append({&quot;pin&quot;: pin, &quot;state&quot;: bool(resp.value) if resp.ok else None})
+        except Exception:
+            pins.append({&quot;pin&quot;: pin, &quot;state&quot;: None})
+    return {&quot;pins&quot;: pins}
+
+
+@router.get(&quot;/devices/{device_id}/gpio/{pin}&quot;)
+async def get_gpio_pin(device_id: str, pin: int):
+    device = _get_device(device_id)
+    _require_connected(device)
+    tag = f&quot;LogicState{pin}&quot;
+    resp = await device._client.send(tag, &quot;get&quot;, &quot;state&quot;, 1)
+    if not resp.ok:
+        raise HTTPException(status_code=502, detail=f&quot;GPIO read failed: {resp.error_detail}&quot;)
+    return {&quot;pin&quot;: pin, &quot;state&quot;: bool(resp.value)}
+
+
+@router.put(&quot;/devices/{device_id}/gpio/{pin}&quot;)
+async def set_gpio_pin(device_id: str, pin: int, req: SetGpioRequest):
+    device = _get_device(device_id)
+    _require_connected(device)
+    tag = f&quot;LogicState{pin}&quot;
+    resp = await device._client.send(tag, &quot;set&quot;, &quot;state&quot;, 1, req.state)
+    if not resp.ok:
+        raise HTTPException(status_code=502, detail=f&quot;GPIO write failed: {resp.error_detail}&quot;)
+    return {&quot;ok&quot;: True, &quot;pin&quot;: pin, &quot;state&quot;: req.state}
+
+
+# ── DSP Block Discovery ─────────────────────────────────────────────────
+
+@router.post(&quot;/devices/{device_id}/dsp/probe&quot;)
+async def probe_dsp_blocks(device_id: str):
+    device = _get_device(device_id)
+    _require_connected(device)
+    from app.services.tesira.tesira_dsp_model import TesiraDspModel
+    model = TesiraDspModel(device)
+    result = await model.probe_all()
+    return {
+        &quot;found&quot;: result.found,
+        &quot;failed&quot;: result.failed,
+        &quot;duration_s&quot;: round(result.duration_s, 1),
+        &quot;blocks&quot;: model.to_dict_list(),
+    }
+
+
+@router.get(&quot;/devices/{device_id}/dsp/blocks&quot;)
+async def list_dsp_blocks(device_id: str):
+    device = _get_device(device_id)
+    _require_connected(device)
+    from app.services.tesira.tesira_dsp_model import TesiraDspModel
+    model = TesiraDspModel(device)
+    # If auto-probe hasn't run, return empty
+    return model.to_dict_list()
+
+
+@router.get(&quot;/devices/{device_id}/dsp/blocks/{instance_tag}/params&quot;)
+async def get_dsp_block_params(device_id: str, instance_tag: str):
+    device = _get_device(device_id)
+    _require_connected(device)
+    from app.services.tesira.tesira_dsp_model import TesiraDspModel
+    model = TesiraDspModel(device)
+    # Probe this specific block to discover its type
+    # Try common types until one works
+    for btype in [&quot;level_control&quot;, &quot;mixer&quot;, &quot;peq&quot;, &quot;compressor&quot;, &quot;limiter&quot;,
+                   &quot;gate&quot;, &quot;delay&quot;, &quot;aec&quot;, &quot;leveler&quot;, &quot;anc&quot;, &quot;geq&quot;,
+                   &quot;router&quot;, &quot;source_selector&quot;, &quot;logic_state&quot;]:
+        block = await model.probe_block(instance_tag, btype)
+        if block:
+            params = await model.get_block_params(instance_tag)
+            return {
+                &quot;block_id&quot;: instance_tag,
+                &quot;block_type&quot;: btype,
+                &quot;params&quot;: params,
+            }
+    raise HTTPException(status_code=404, detail=f&quot;Block '{instance_tag}' not found on device&quot;)
+
+
+@router.put(&quot;/devices/{device_id}/dsp/blocks/{instance_tag}/params/{param}&quot;)
+async def set_dsp_block_param(device_id: str, instance_tag: str, param: str, req: dict = Body(...)):
+    device = _get_device(device_id)
+    _require_connected(device)
+    value = req.get(&quot;value&quot;)
+    channel = req.get(&quot;channel&quot;)
+    row = req.get(&quot;row&quot;)
+    col = req.get(&quot;col&quot;)
+    from app.services.tesira.tesira_dsp_model import TesiraDspModel
+    model = TesiraDspModel(device)
+    ok = await model.set_block_param(instance_tag, param, value, channel=channel, row=row, col=col)
+    if not ok:
+        raise HTTPException(status_code=502, detail=f&quot;SET {instance_tag}.{param} failed&quot;)
+    return {&quot;ok&quot;: True, &quot;value&quot;: value}
+
+
+@router.post(&quot;/devices/{device_id}/dsp/bulk-get&quot;)
+async def bulk_get_params(device_id: str, req: BulkGetRequest):
+    device = _get_device(device_id)
+    _require_connected(device)
+    from app.services.tesira.tesira_dsp_model import TesiraDspModel
+    model = TesiraDspModel(device)
+    tuples = [(r[0], r[1]) for r in req.requests if len(r) &gt;= 2]
+    result = await model.bulk_get(tuples)
+    return result
+
+
+@router.post(&quot;/devices/{device_id}/dsp/bulk-set&quot;)
+async def bulk_set_params(device_id: str, req: BulkSetRequest):
+    device = _get_device(device_id)
+    _require_connected(device)
+    from app.services.tesira.tesira_dsp_model import TesiraDspModel
+    model = TesiraDspModel(device)
+    tuples = [(r[0], r[1], r[2]) for r in req.updates if len(r) &gt;= 3]
+    results = await model.bulk_set(tuples)
+    return {&quot;results&quot;: results}
+
+
+# ── Scene Snapshots ──────────────────────────────────────────────────────
+
+@router.post(&quot;/devices/{device_id}/scenes/capture&quot;)
+async def capture_scene(device_id: str, req: CaptureSceneRequest):
+    import uuid
+    device = _get_device(device_id)
+    _require_connected(device)
+    from app.services.tesira.tesira_dsp_model import TesiraDspModel
+    model = TesiraDspModel(device)
+
+    # Probe all blocks first
+    await model.probe_all()
+    blocks_to_capture = req.block_ids or list(model.blocks.keys())
+
+    block_states = {}
+    for tag in blocks_to_capture:
+        params = await model.get_block_params(tag)
+        if params:
+            block_states[tag] = params
+
+    scene_id = str(uuid.uuid4())
+
+    # Persist to DB
+    from app.database import TesiraSceneSnapshot, get_session
+    async with get_session() as session:
+        snapshot = TesiraSceneSnapshot(
+            scene_id=scene_id,
+            device_id=device_id,
+            name=req.name,
+            block_states=block_states,
+        )
+        session.add(snapshot)
+        await session.commit()
+
+    return {&quot;scene_id&quot;: scene_id, &quot;name&quot;: req.name, &quot;block_count&quot;: len(block_states)}
+
+
+@router.get(&quot;/devices/{device_id}/scenes&quot;)
+async def list_scenes(device_id: str):
+    from app.database import TesiraSceneSnapshot, get_session
+    from sqlalchemy import select
+    async with get_session() as session:
+        stmt = select(TesiraSceneSnapshot).where(
+            TesiraSceneSnapshot.device_id == device_id
+        ).order_by(TesiraSceneSnapshot.created_at.desc())
+        result = await session.execute(stmt)
+        scenes = result.scalars().all()
+    return [
+        {
+            &quot;scene_id&quot;: s.scene_id,
+            &quot;name&quot;: s.name,
+            &quot;block_count&quot;: len(s.block_states) if s.block_states else 0,
+            &quot;created_at&quot;: s.created_at.isoformat() if s.created_at else None,
+        }
+        for s in scenes
+    ]
+
+
+@router.get(&quot;/devices/{device_id}/scenes/{scene_id}&quot;)
+async def get_scene(device_id: str, scene_id: str):
+    from app.database import TesiraSceneSnapshot, get_session
+    from sqlalchemy import select
+    async with get_session() as session:
+        stmt = select(TesiraSceneSnapshot).where(
+            TesiraSceneSnapshot.scene_id == scene_id,
+            TesiraSceneSnapshot.device_id == device_id,
+        )
+        result = await session.execute(stmt)
+        scene = result.scalar_one_or_none()
+    if not scene:
+        raise HTTPException(status_code=404, detail=&quot;Scene not found&quot;)
+    return {
+        &quot;scene_id&quot;: scene.scene_id,
+        &quot;name&quot;: scene.name,
+        &quot;block_states&quot;: scene.block_states,
+        &quot;created_at&quot;: scene.created_at.isoformat() if scene.created_at else None,
+    }
+
+
+@router.post(&quot;/devices/{device_id}/scenes/{scene_id}/recall&quot;)
+async def recall_scene(device_id: str, scene_id: str):
+    from app.database import TesiraSceneSnapshot, get_session
+    from sqlalchemy import select
+    async with get_session() as session:
+        stmt = select(TesiraSceneSnapshot).where(
+            TesiraSceneSnapshot.scene_id == scene_id,
+            TesiraSceneSnapshot.device_id == device_id,
+        )
+        result = await session.execute(stmt)
+        scene = result.scalar_one_or_none()
+    if not scene:
+        raise HTTPException(status_code=404, detail=&quot;Scene not found&quot;)
+
+    device = _get_device(device_id)
+    _require_connected(device)
+
+    params_set = 0
+    params_failed = 0
+    for tag, params in (scene.block_states or {}).items():
+        for param, value in params.items():
+            try:
+                resp = await device._client.send(tag, &quot;set&quot;, param, value)
+                if resp.ok:
+                    params_set += 1
+                else:
+                    params_failed += 1
+            except Exception:
+                params_failed += 1
+
+    return {&quot;ok&quot;: True, &quot;params_set&quot;: params_set, &quot;params_failed&quot;: params_failed}
+
+
+@router.delete(&quot;/devices/{device_id}/scenes/{scene_id}&quot;)
+async def delete_scene(device_id: str, scene_id: str):
+    from app.database import TesiraSceneSnapshot, get_session
+    from sqlalchemy import select, delete as sa_delete
+    async with get_session() as session:
+        stmt = sa_delete(TesiraSceneSnapshot).where(
+            TesiraSceneSnapshot.scene_id == scene_id,
+            TesiraSceneSnapshot.device_id == device_id,
+        )
+        result = await session.execute(stmt)
+        await session.commit()
+    if result.rowcount == 0:
+        raise HTTPException(status_code=404, detail=&quot;Scene not found&quot;)
+    return {&quot;ok&quot;: True}
+
+
+# ── Metering History ─────────────────────────────────────────────────────
+
+@router.get(&quot;/devices/{device_id}/meters/{instance_tag}/history&quot;)
+async def get_meter_history(device_id: str, instance_tag: str, count: int = 300):
+    fleet = _get_fleet()
+    if not hasattr(fleet, '_metrics_store') or fleet._metrics_store is None:
+        return []
+    readings = fleet._metrics_store.get_history(device_id, instance_tag, count)
+    return [{&quot;timestamp&quot;: r.timestamp, &quot;levels_dbu&quot;: r.levels_dbu} for r in readings]
+
+
+@router.get(&quot;/devices/{device_id}/meters/{instance_tag}/peak&quot;)
+async def get_meter_peak(device_id: str, instance_tag: str, window_s: float = 5.0):
+    fleet = _get_fleet()
+    if not hasattr(fleet, '_metrics_store') or fleet._metrics_store is None:
+        return {&quot;peak_levels_dbu&quot;: [], &quot;window_s&quot;: window_s}
+    peaks = fleet._metrics_store.get_peak(device_id, instance_tag, window_s)
+    return {&quot;peak_levels_dbu&quot;: peaks, &quot;window_s&quot;: window_s}
+
+
+# ── Fleet Health ─────────────────────────────────────────────────────────
+
+@router.get(&quot;/fleet/health&quot;)
+async def get_fleet_health():
+    fleet = _get_fleet()
+    devices = fleet.list_devices()
+    connected = [d for d in devices if d.get(&quot;connected&quot;)]
+    offline = [d for d in devices if not d.get(&quot;connected&quot;)]
+    total_faults = sum(d.get(&quot;fault_count&quot;, 0) for d in devices)
+    return {
+        &quot;devices_total&quot;: len(devices),
+        &quot;devices_connected&quot;: len(connected),
+        &quot;devices_offline&quot;: len(offline),
+        &quot;total_faults&quot;: total_faults,
+        &quot;devices&quot;: [
+            {
+                &quot;device_id&quot;: d.get(&quot;device_id&quot;),
+                &quot;connected&quot;: d.get(&quot;connected&quot;),
+                &quot;faults&quot;: d.get(&quot;fault_count&quot;, 0),
+                &quot;ptp_state&quot;: d.get(&quot;ptp_state&quot;),
+            }
+            for d in devices
+        ],
+    }
+</code></pre>
+<p><strong>Verification</strong>: Start the backend (<code>uvicorn app.main:app</code>) and test:<br>
+- <code>curl http://localhost:8080/api/tesira/fleet/health</code> should return JSON<br>
+- <code>curl http://localhost:8080/api/tesira/devices/FAKE/gpio</code> should return 404</p>
+<hr>
+<h4 id="task-17-integrate-tesirametricsstore-into-tesirafleet">Task 1.7: Integrate <code>TesiraMetricsStore</code> into <code>TesiraFleet</code></h4>
+<p><strong>Action</strong>: Modify <code>app/services/tesira/tesira_fleet.py</code>.</p>
+<p><strong>Edit 1</strong> — Add import at top of file:</p>
+<pre><code class="language-python">from app.services.tesira.tesira_metrics import TesiraMetricsStore
+</code></pre>
+<p><strong>Edit 2</strong> — In <code>TesiraFleet.__init__()</code>, add after <code>self._stopping = False</code>:</p>
+<pre><code class="language-python">        self._metrics_store = TesiraMetricsStore()
+</code></pre>
+<p><strong>Edit 3</strong> — In the <code>_on_meter_push</code> method, find the line where it broadcasts via WebSocket (the <code>asyncio.create_task(self._broadcast('tesira:meters', ...))</code> call). Add this line BEFORE the broadcast:</p>
+<pre><code class="language-python">        self._metrics_store.push(device_id, instance_tag, levels_dbu)
+</code></pre>
+<p>where <code>levels_dbu</code> is the parsed list of float values from the TTP push (it's already extracted in the method as part of building the payload).</p>
+<p><strong>Edit 4</strong> — In <code>TesiraFleet.__init__()</code>, change <code>MAX_DEVICES = 5</code> to:</p>
+<pre><code class="language-python">    @property
+    def MAX_DEVICES(self):
+        from app.config import config_get
+        return config_get(&quot;tesira.max_devices&quot;, 5)
+</code></pre>
+<p>Or simpler: just change the <code>_load_config</code> method to read it:</p>
+<pre><code class="language-python">    # In _load_config, replace the hardcoded 5-device limit check with:
+    max_devices = config_get(&quot;tesira.max_devices&quot;, 5)
+    self._configs = configs[:max_devices]
+</code></pre>
+<p><strong>Verification</strong>: Existing tests must still pass: <code>pytest tests/tesira/test_tesira_fleet.py</code></p>
+<hr>
+<h4 id="task-18-create-backend-tests">Task 1.8: Create backend tests</h4>
+<p><strong>Create file</strong> <code>tests/tesira/test_dsp_model.py</code>:</p>
+<pre><code class="language-python">&quot;&quot;&quot;Tests for TesiraDspModel block probing.&quot;&quot;&quot;
+import pytest
+from unittest.mock import AsyncMock, MagicMock
+from app.services.tesira.tesira_dsp_model import TesiraDspModel, ProbeResult
+
+
+@pytest.fixture
+def mock_device():
+    device = MagicMock()
+    device.device_id = &quot;tesira_TEST123&quot;
+    device._client = AsyncMock()
+    return device
+
+
+@pytest.fixture
+def dsp_model(mock_device):
+    return TesiraDspModel(mock_device)
+
+
+class TestProbeBlock:
+    @pytest.mark.asyncio
+    async def test_probe_existing_level_control(self, dsp_model, mock_device):
+        mock_device._client.send.return_value = MagicMock(ok=True, value=-6.0)
+        block = await dsp_model.probe_block(&quot;LevelControl1&quot;, &quot;level_control&quot;)
+        assert block is not None
+        assert block.block_id == &quot;LevelControl1&quot;
+        assert block.block_type == &quot;level_control&quot;
+        assert block.is_probed is True
+        assert &quot;level&quot; in block.parameters
+        assert &quot;mute&quot; in block.parameters
+
+    @pytest.mark.asyncio
+    async def test_probe_nonexistent_block(self, dsp_model, mock_device):
+        mock_device._client.send.return_value = MagicMock(ok=False, error_detail=&quot;not found&quot;)
+        block = await dsp_model.probe_block(&quot;LevelControl99&quot;, &quot;level_control&quot;)
+        assert block is None
+
+    @pytest.mark.asyncio
+    async def test_probe_all_finds_blocks(self, dsp_model, mock_device):
+        call_count = 0
+        def side_effect(*args, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            tag = args[0] if args else &quot;&quot;
+            # Only LevelControl1 and PEQ1 exist
+            if tag in (&quot;LevelControl1&quot;, &quot;PEQ1&quot;):
+                return MagicMock(ok=True, value=0.0)
+            return MagicMock(ok=False, error_detail=&quot;not found&quot;)
+
+        mock_device._client.send.side_effect = side_effect
+        result = await dsp_model.probe_all(block_types=[&quot;level_control&quot;, &quot;peq&quot;])
+        assert result.found == 2
+        assert len(result.blocks) == 2
+
+
+class TestSetBlockParam:
+    @pytest.mark.asyncio
+    async def test_set_level(self, dsp_model, mock_device):
+        mock_device._client.send.return_value = MagicMock(ok=True)
+        ok = await dsp_model.set_block_param(&quot;LevelControl1&quot;, &quot;level&quot;, -12.0, channel=1)
+        assert ok is True
+        mock_device._client.send.assert_called_with(&quot;LevelControl1&quot;, &quot;set&quot;, &quot;level&quot;, 1, -12.0)
+
+    @pytest.mark.asyncio
+    async def test_set_crosspoint(self, dsp_model, mock_device):
+        mock_device._client.send.return_value = MagicMock(ok=True)
+        ok = await dsp_model.set_block_param(&quot;Mixer1&quot;, &quot;crosspointLevelOut&quot;, -6.0, row=2, col=3)
+        assert ok is True
+        mock_device._client.send.assert_called_with(&quot;Mixer1&quot;, &quot;set&quot;, &quot;crosspointLevelOut&quot;, 2, 3, -6.0)
+
+
+class TestBulkOps:
+    @pytest.mark.asyncio
+    async def test_bulk_get(self, dsp_model, mock_device):
+        mock_device._client.send.return_value = MagicMock(ok=True, value=-6.0)
+        result = await dsp_model.bulk_get([(&quot;LevelControl1&quot;, &quot;level&quot;), (&quot;PEQ1&quot;, &quot;eqBandFrequency&quot;)])
+        assert &quot;LevelControl1&quot; in result
+        assert &quot;PEQ1&quot; in result
+
+    @pytest.mark.asyncio
+    async def test_bulk_set(self, dsp_model, mock_device):
+        mock_device._client.send.return_value = MagicMock(ok=True)
+        results = await dsp_model.bulk_set([
+            (&quot;LevelControl1&quot;, &quot;level&quot;, -12.0),
+            (&quot;LevelControl1&quot;, &quot;mute&quot;, True),
+        ])
+        assert results == [True, True]
+</code></pre>
+<p><strong>Create file</strong> <code>tests/tesira/test_metrics.py</code>:</p>
+<pre><code class="language-python">&quot;&quot;&quot;Tests for TesiraMetricsStore.&quot;&quot;&quot;
+import time
+import pytest
+from app.services.tesira.tesira_metrics import TesiraMetricsStore
+
+
+class TestMetricsStore:
+    def test_push_and_history(self):
+        store = TesiraMetricsStore(ring_size=10)
+        store.push(&quot;d1&quot;, &quot;LevelControl1&quot;, [-6.0, -9.0])
+        store.push(&quot;d1&quot;, &quot;LevelControl1&quot;, [-3.0, -5.0])
+        history = store.get_history(&quot;d1&quot;, &quot;LevelControl1&quot;)
+        assert len(history) == 2
+        assert history[0].levels_dbu == [-6.0, -9.0]
+        assert history[1].levels_dbu == [-3.0, -5.0]
+
+    def test_ring_overflow(self):
+        store = TesiraMetricsStore(ring_size=3)
+        for i in range(5):
+            store.push(&quot;d1&quot;, &quot;tag&quot;, [float(i)])
+        history = store.get_history(&quot;d1&quot;, &quot;tag&quot;)
+        assert len(history) == 3
+        assert history[0].levels_dbu == [2.0]  # Oldest kept
+
+    def test_peak(self):
+        store = TesiraMetricsStore()
+        now = time.time()
+        store.push(&quot;d1&quot;, &quot;tag&quot;, [-10.0, -20.0], timestamp=now - 1)
+        store.push(&quot;d1&quot;, &quot;tag&quot;, [-3.0, -15.0], timestamp=now)
+        peaks = store.get_peak(&quot;d1&quot;, &quot;tag&quot;, window_s=5.0)
+        assert peaks == [-3.0, -15.0]
+
+    def test_empty_device(self):
+        store = TesiraMetricsStore()
+        assert store.get_history(&quot;d1&quot;, &quot;tag&quot;) == []
+        assert store.get_peak(&quot;d1&quot;, &quot;tag&quot;) == []
+
+    def test_clear_device(self):
+        store = TesiraMetricsStore()
+        store.push(&quot;d1&quot;, &quot;tag1&quot;, [-6.0])
+        store.push(&quot;d1&quot;, &quot;tag2&quot;, [-9.0])
+        store.push(&quot;d2&quot;, &quot;tag1&quot;, [-3.0])
+        store.clear_device(&quot;d1&quot;)
+        assert store.get_history(&quot;d1&quot;, &quot;tag1&quot;) == []
+        assert store.get_history(&quot;d1&quot;, &quot;tag2&quot;) == []
+        assert len(store.get_history(&quot;d2&quot;, &quot;tag1&quot;)) == 1
+</code></pre>
+<p><strong>Create file</strong> <code>tests/tesira/test_capabilities.py</code>:</p>
+<pre><code class="language-python">&quot;&quot;&quot;Tests for device capability registry.&quot;&quot;&quot;
+from app.services.tesira.capabilities import get_capabilities
+
+
+class TestCapabilities:
+    def test_exact_match(self):
+        caps = get_capabilities(&quot;TesiraFORTE CI&quot;)
+        assert caps is not None
+        assert caps.analog_inputs == 12
+        assert caps.analog_outputs == 8
+        assert caps.avb_max_channels == 32
+        assert caps.has_avb is True
+        assert caps.has_dante is False
+
+    def test_avb_variant(self):
+        caps = get_capabilities(&quot;TesiraFORTE AVB CI&quot;)
+        assert caps is not None
+        assert caps.analog_inputs == 12
+
+    def test_dan_model(self):
+        caps = get_capabilities(&quot;TesiraFORTE DAN CI&quot;)
+        assert caps is not None
+        assert caps.has_dante is True
+        assert caps.has_avb is False
+
+    def test_unknown_model(self):
+        caps = get_capabilities(&quot;UnknownDevice&quot;)
+        assert caps is None
+
+    def test_server(self):
+        caps = get_capabilities(&quot;TesiraSERVER&quot;)
+        assert caps is not None
+        assert caps.analog_inputs == 0
+        assert caps.dsp_partitions == 4
+</code></pre>
+<p><strong>Verification</strong>: <code>pytest tests/tesira/test_dsp_model.py tests/tesira/test_metrics.py tests/tesira/test_capabilities.py -v</code></p>
+<hr>
+<h3 id="phase-1-completion-checklist">PHASE 1 COMPLETION CHECKLIST</h3>
+<p>Run these commands after completing all Phase 1 tasks:</p>
+<pre><code class="language-bash"># All existing tests still pass
+pytest tests/tesira/ -v
+
+# New tests pass
+pytest tests/tesira/test_dsp_model.py tests/tesira/test_metrics.py tests/tesira/test_capabilities.py -v
+
+# Python imports work
+python -c &quot;
+from app.services.tesira.capabilities import get_capabilities
+from app.services.tesira.tesira_metrics import TesiraMetricsStore
+from app.services.tesira.tesira_dsp_model import TesiraDspModel
+from app.database import TesiraBlockDeclaration, TesiraSceneSnapshot
+print('All Phase 1 imports OK')
+&quot;
+</code></pre>
+<hr>
+<h3 id="phase-2-4-frontend-advanced-execution-guide">PHASE 2-4: Frontend &amp; Advanced (Execution Guide)</h3>
+<blockquote>
+<p><strong>Note</strong>: Phase 2-4 frontend tasks follow existing patterns exactly. The key files to study before starting:</p>
+<ul>
+<li><strong>Route pattern</strong>: <code>web/src/app/App.tsx</code> line 44 &amp; 201 — lazy imports + <code>&lt;Route&gt;</code> elements</li>
+<li><strong>Tab→Route refactor target</strong>: <code>web/src/app/components/Tesira/components/TesiraControlPanel.tsx</code> — currently renders tabs 0-7 conditionally. Replace with React Router <code>&lt;Outlet&gt;</code>.</li>
+<li><strong>Context pattern</strong>: <code>web/src/app/components/Tesira/context/TesiraContext.tsx</code> — useState-based, extend with DSP state</li>
+<li><strong>Query hook pattern</strong>: <code>web/src/app/components/Tesira/hooks/useTesiraApi.ts</code> — <code>TESIRA_KEYS</code> object + <code>useQuery</code>/<code>useMutation</code> from <code>@tanstack/react-query</code></li>
+<li><strong>API client pattern</strong>: <code>web/src/map2/api.ts</code> lines 3579-3728 — <code>tesiraApi</code> object with <code>fetch()</code> + <code>_json()</code> helper</li>
+<li><strong>Component pattern</strong>: All Tesira tabs use <code>deviceId: string</code> prop, MUI components, <code>useTesiraDevice()</code> for data</li>
+</ul>
+<p>Phase 2-4 frontend tasks are lower-risk and can be implemented iteratively. Each new component follows the exact same patterns as existing tabs. The critical backend work is all in Phase 1 above.</p>
+</blockquote>

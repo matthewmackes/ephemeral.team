@@ -1,0 +1,70 @@
+<h1 id="wl-crit-006-browser-release-profile-snapshot-r528">WL-CRIT-006 Browser release-profile snapshot — r528</h1>
+<p>Date: 2026-08-13</p>
+<h2 id="result">Result</h2>
+<p>The tracked Browser profile is now a source template with the explicit,<br>
+non-authoritative <code>@RELEASE_REVISION@</code> marker. It no longer claims that its own<br>
+bytes contain the Git commit which contains those bytes.</p>
+<p><code>release-profile.py</code> accepts one externally supplied full Git revision, reads<br>
+the governed template blob from that commit (never from working-tree bytes),<br>
+requires exactly one marker, and publishes a bounded <code>0400</code> snapshot by an<br>
+fsynced exclusive hard-link operation. Existing outputs, null/malformed or<br>
+non-commit revisions, missing/changed markers, symlinks, and group/other-<br>
+writable output parents are refused.</p>
+<p><code>build-image.sh</code> requires the frozen snapshot and exact revision before RPM,<br>
+base-image, Podman, or output mutation. <code>verify-profile.sh</code> reproduces the<br>
+snapshot from Git and compares every byte. Image-manifest creation refuses a<br>
+template, and verification cross-binds the requested revision, frozen profile,<br>
+manifest, image, and runtime assets.</p>
+<p>The image builder also passes that snapshot into its existing static image and<br>
+artifact verifier; no post-build verifier falls back to the tracked template.</p>
+<p>The canonical derivative orchestrator freezes the profile before RPM admission<br>
+or either image builder, then passes the same snapshot and revision to the<br>
+Browser builder and final manifest verifier. A freeze failure cannot publish a<br>
+collection or invoke RPM verifiers/builders.</p>
+<p>The immutable derivative collection retains that exact snapshot as<br>
+<code>browser-vm-chromium.profile.env</code>, records its digest and size in<br>
+<code>derivative-images.json</code>, and performs final Browser manifest verification<br>
+against the retained copy. The release-output plan can therefore resume from<br>
+the collection without reconstructing or substituting profile authority.</p>
+<h2 id="exact-farm-gates">Exact farm gates</h2>
+<ul>
+<li><code>.50</code>, <code>crit006-browser-profile-hostile-r528e</code>: initialized a slot-local Git<br>
+  history (farm sync excludes <code>.git</code>), then ran<br>
+<code>packaging/browser-vm/test-profile-source-freeze.sh</code>; passed. The suite covers<br>
+  exact snapshot acceptance plus stale, dirty, substituted, mismatched,<br>
+  existing-output, and writable-parent refusal.</li>
+<li><code>.50</code>, same slot: ran<br>
+<code>install-helpers/test-build-release-derivative-images.sh</code>; passed. The hostile<br>
+  suite covers argument propagation, failed freeze/build/manifest paths,<br>
+  no partial publication, and preservation of signed RPM inputs.</li>
+<li><code>.50</code>, same slot: produced a frozen profile at the slot-local commit, asserted<br>
+  mode <code>0400</code>, and ran <code>verify-image-manifest.py self-test</code>; passed.</li>
+<li><code>.50</code>, <code>crit006-browser-profile-shellcheck-r528d</code>: strict ShellCheck and Bash<br>
+  syntax checks over both Browser and derivative producer/test shell scripts;<br>
+  passed with no diagnostics.</li>
+<li><code>.196</code>, <code>crit006-browser-profile-python-r528c</code>: Python bytecode compilation<br>
+  and tabnanny for <code>release-profile.py</code> and <code>verify-image-manifest.py</code>; passed.</li>
+<li>Local scoped <code>git diff --check</code>; passed.</li>
+</ul>
+<p>Follow-up collection integration gates:</p>
+<ul>
+<li><code>.50</code>, <code>crit006-derivative-profile-publish-r529</code>: derivative hostile<br>
+  orchestration suite passed, including retained-profile existence and revision,<br>
+  exact digest/size manifest entry, collection-path Browser verification, failed<br>
+  freeze/build/manifest handling, and no partial publication.</li>
+<li><code>.50</code>, <code>crit006-derivative-profile-shellcheck-r529</code>: strict ShellCheck and<br>
+  Bash syntax checks for the derivative orchestrator and hostile suite passed<br>
+  with no diagnostics.</li>
+</ul>
+<p>An initial producer run exposed and led to correction of a mode-<code>000</code> umask;<br>
+an initial static route found that <code>.170</code> lacks ShellCheck, so the authoritative<br>
+strict gate was routed to <code>.50</code>. Neither failed attempt is acceptance evidence.</p>
+<h2 id="remaining-release-acceptance">Remaining release acceptance</h2>
+<ul>
+<li>Supply the real release revision and governed inputs, then produce the frozen<br>
+  Browser profile and all immutable first-release artifacts.</li>
+<li>Run the first full release and verify its RPM signatures, payloads, image<br>
+  manifests, and collected release integrity.</li>
+<li>Perform deferred, non-blocking post-release one-node acceptance and recovery<br>
+  proof.</li>
+</ul>

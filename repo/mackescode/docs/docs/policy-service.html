@@ -1,0 +1,46 @@
+<h1 id="policyservice-boundary">PolicyService Boundary</h1>
+<p><code>src.console.policy.PolicyService</code> is the console-side policy facade for decisions that handlers and services need to explain, audit, and report.</p>
+<h2 id="decision-shape">Decision Shape</h2>
+<p>Every policy adapter returns a <code>PolicyDecision</code> with:</p>
+<ul>
+<li><code>domain</code>: policy area, such as <code>rbac</code>, <code>quota</code>, <code>dedicated</code>, or <code>gateway</code>.</li>
+<li><code>action</code>: selected action, denial, fallback, warning, or lifecycle outcome.</li>
+<li><code>allowed</code>: whether the caller may continue without changing route or behavior.</li>
+<li><code>reason</code>: stable machine-readable reason.</li>
+<li><code>actor</code>: actor identity when available.</li>
+<li><code>subject</code>: resource or route being evaluated.</li>
+<li><code>matched_policy</code>: the policy rows, checks, thresholds, or metadata that drove the result.</li>
+<li><code>inputs</code>: bounded request inputs used for the decision.</li>
+<li><code>effects</code>: side effects the caller may perform, such as audit action names or teardown intent.</li>
+<li><code>overrides</code>: explicit operator overrides and reason metadata.</li>
+</ul>
+<p><code>PolicyDecision.to_dict()</code> is JSON-safe and is the shape expected by traces, audit records, Explain views, reporting export, and future event projectors.</p>
+<h2 id="boundaries">Boundaries</h2>
+<p>Policy modules are pure decision code. They do not write files, call providers, mutate runtime state, append audit records, or emit events.</p>
+<p>Services keep side effects:</p>
+<ul>
+<li>HTTP handlers enforce RBAC decisions and write audit records.</li>
+<li><code>QuotaPlannerService</code> evaluates usage, records ledger entries, and includes a <code>policy_decision</code> on every quota result.</li>
+<li><code>DedicatedInferenceService</code> owns lifecycle state changes and provider calls, while <code>PolicyService</code> classifies budget, keep-alive, idle, and unhealthy decisions.</li>
+<li>Gateway metadata remains produced by the proxy path, and the facade can normalize it for Explain/reporting without changing routing internals.</li>
+</ul>
+<h2 id="precedence">Precedence</h2>
+<p>RBAC route policy preserves the existing sensitive route maps. Unmapped routes are allowed by policy and still require a valid console identity when auth is enabled.</p>
+<p>Quota precedence remains:</p>
+<ol>
+<li>default policy</li>
+<li>actor role policies</li>
+<li>action policy</li>
+<li>model policy, including wildcard model policy</li>
+<li>project policy</li>
+</ol>
+<p>Any hard block denies the request. Warnings are allowed and recorded.</p>
+<p>Dedicated lifecycle precedence is:</p>
+<ol>
+<li>inactive servers produce a no-op decision</li>
+<li>unhealthy teardown due</li>
+<li>idle teardown due</li>
+<li>idle warning</li>
+<li>within policy</li>
+</ol>
+<p>Budget-critical Dedicated build decisions deny unless the service receives an explicit budget override, which is recorded in the decision <code>overrides</code> field.</p>

@@ -1,0 +1,116 @@
+<h1 id="philosophy-avb">Philosophy — AVB</h1>
+<blockquote>
+<p><strong>Audience:</strong> Engineers building or operating networked audio paths between MAP2 nodes and third-party AVB endpoints.<br>
+<strong>Scope:</strong> AVTP transport, gPTP timing, AVDECC discovery and connection management, multi-node routing, and the latency budgets that anchor the whole stack.</p>
+</blockquote>
+<h2 id="1-the-thesis">1. The thesis</h2>
+<p>AVB exists in MAP2 because <em>no other standard</em> delivers deterministic sub-2 ms audio across a switched network with bounded jitter, without proprietary licensing. The design commits to three things:</p>
+<ol>
+<li><strong>Standards-conformant on the wire.</strong> IEEE 1722 AVTP, IEEE 802.1AS gPTP, IEEE 802.1Qav credit-based shaping. No bespoke wrappers, no proprietary headers — anything we ship interoperates with Biamp, MOTU, QSC, and other AVB-Milan equipment.</li>
+<li><strong>Production-tested control plane.</strong> The AVDECC controller is L-Acoustics <code>la_avdecc</code> v4.3.1.1 wrapped, not a bespoke implementation. Stream connection management uses the same library that ships in commercial AVB consoles.</li>
+<li><strong>Multi-node from day zero.</strong> AVB is treated as the audio interconnect for a cluster, not as a single-node feature. Talker and listener identities are <em>node-scoped</em>, and the routing UI exposes that explicitly.</li>
+</ol>
+<h2 id="2-the-transport-layer-ieee-1722-avtp">2. The transport layer (IEEE 1722 AVTP)</h2>
+<p><code>juce-engine/Source/AvbStream.{h,cpp}</code> is the C++ abstraction. It uses <strong>libavtp</strong> for packetization and raw <code>AF_PACKET</code> sockets so packets ship without a userspace network stack adding jitter. Each stream:</p>
+<ul>
+<li>Carries AAF-format PCM (16/24/32-bit, 2–16 channels).</li>
+<li>Sends 256 samples per AVTP frame (~5.33 ms at 48 kHz). <strong>This is the on-the-wire packet size, not the audio buffer</strong>, and it is independent of the engine's 64-sample callback. The 256-sample value is the IEEE 1722 sweet spot for Class A streams and is not user-tunable.</li>
+<li>Defaults to a 2 000 µs presentation offset, configurable from 500–10 000 µs.</li>
+<li>Returns three RT-safe send/receive states: 0 (sent), 1 (transient back-pressure), negative (hard failure).</li>
+</ul>
+<p>Stream identity is built from the network interface's MAC plus a stream ID; the destination MAC defaults to the AVB Milan multicast MAC unless overridden. Class A (<code>priority=3</code>, 2 ms bounded latency) is the default and only documented class — Class B is not currently emitted.</p>
+<h2 id="3-the-clock-layer-gptp">3. The clock layer (gPTP)</h2>
+<p>AVB without working gPTP is not AVB; it is just multicast UDP that drifts. MAP2 verifies clock health at three points:</p>
+<ol>
+<li><code>/run/ptp4l.pid</code> exists.</li>
+<li><code>pidof ptp4l</code> returns a PID.</li>
+<li><code>systemctl is-active map2-ptp4l.service</code> returns <code>active</code>.</li>
+</ol>
+<p><code>map2-ptp4l.service</code> runs <code>ptp4l -f /etc/ptp4l.conf</code> and <code>map2-phc2sys.service</code> syncs <code>CLOCK_REALTIME</code> to the PTP hardware clock. Both are gated by the file <code>/etc/map2/avb-enabled</code> (<code>ConditionPathExists=</code>) — AVB is opt-in per host.</p>
+<p>Discovered AVDECC entities expose grandmaster ID and PTP domain in <code>DiscoveredEntity</code> (<code>AvdeccController.h</code>), and the engine surfaces a <code>ptpReady</code> flag the UI uses to refuse stream creation until the clock is locked. TAI timestamps are preferred over UTC when the kernel exposes them.</p>
+<h2 id="4-the-control-layer-avdecc-via-la_avdecc">4. The control layer (AVDECC via <code>la_avdecc</code>)</h2>
+<p>The AVDECC controller is wrapped in <code>juce-engine/Source/AvdeccController.{h,cpp}</code> as <code>Map2AvdeccController</code>, inheriting <code>la::avdecc::controller::Controller::DefaultedObserver</code>. The wrapper:</p>
+<ul>
+<li>Receives <code>onEntityOnline()</code> callbacks <em>after</em> full AEM enumeration (so the entity cache is complete when the UI sees it).</li>
+<li>Bridges async library calls to sync engine calls via <code>std::promise</code>/<code>std::future</code> for connect, disconnect, and <code>setStreamFormat</code> operations.</li>
+<li>Uses ACMP (Connection Management Protocol) to bind talkers to listeners and AECP (Enumeration &amp; Control Protocol) to negotiate stream formats at runtime.</li>
+</ul>
+<p>Why <code>la_avdecc</code> rather than a custom implementation: the AVDECC AEM model is large and the failure modes are subtle. The L-Acoustics library is what real AVB-Milan consoles use to talk to MOTU AVB, Biamp Tesira, and QSC Q-Sys, and reusing it makes interoperability bugs <em>their</em> problem upstream.</p>
+<p>The build flag <code>HAS_AVDECC=1</code> is set when <code>USE_AVDECC=ON</code> and libpcap is found. AVDECC is independent of the AVB transport flag — it is possible to build a control-only node that observes streams without emitting them.</p>
+<h2 id="5-multi-node-routing">5. Multi-node routing</h2>
+<p><code>docs/AVB_MULTI_NODE_ARCHITECTURE.md</code> is the canonical design document; the implementation is split across:</p>
+<ul>
+<li><code>app/services/avb/avb_discovery.py</code> — enumerates local and remote endpoints (mDNS for MAP2-to-MAP2, AVDECC for third-party gear).</li>
+<li><code>app/services/avb/avb_router.py</code> — N-to-M talker/listener bookkeeping, per-node SRP reservation tracking, <code>effects_loop_send</code>/<code>effects_loop_return</code>/<code>general_route</code> connection roles. Writes through <code>AvbBindingAuthority</code> (see §5.1) on connect/disconnect; reads back its own state on startup.</li>
+<li><code>web/src/app/components/AvbRouting/</code> — the React routing UI: matrix view, node tree sidebar, ReactFlow-based cross-node visualisation.</li>
+<li><code>web/src/app/pages/avb-services/</code> — the canonical operator mount at <code>/avb/*</code> (six regions: Overview, Connections, Bindings, Devices, Routing, Network).</li>
+</ul>
+<p>Endpoints carry <code>node_id</code> and <code>node_address</code>, so a "connect talker A to listener B" request is unambiguous about which node holds each side. The matrix exposes node membership through colour and grouping rather than burying it in a tooltip.</p>
+<p>SRP (Stream Reservation Protocol) admission is tracked per stream. A failed reservation surfaces as <code>SRP_RELEASE_FAILED</code> with a remediation hint rather than a silent dropout.</p>
+<h2 id="51-canonical-authority-pattern-t2490-t2496">5.1 Canonical authority pattern (T2490 + T2496)</h2>
+<p>AVB Services is one of the four standing first-class platform services (MIDI, AVB, Sampler, Audio Effects per <code>docs/architecture/FIRST_CLASS_SERVICES.md</code>). The discipline is <strong>single canonical authority + single canonical surface + no parallel implementations</strong>. For AVB, that authority is <code>AvbBindingAuthority</code> (<code>app/services/avb/binding_authority.py</code>):</p>
+<ul>
+<li><strong>Single writer.</strong> Every AVB binding write — talker/listener pairing, AVDECC stream, Tesira preset recall, Tesira block subscription, cluster route, SRP reservation — goes through this service. Vocab: <code>consumer_type ∈ {avdecc_stream, tesira_preset, tesira_block, cluster_route, srp_reservation}</code>.</li>
+<li><strong>Source of truth across restarts.</strong> <code>AvbRouter._reconcile_connections_from_authority()</code> rebuilds the in-memory <code>connections</code> dict from durable rows on <code>start()</code>. The dict is a transient cache; the authority is the durable record. This is the same posture MIDI Services takes (T2482) and the same posture every other first-class service must take.</li>
+<li><strong>Observable through one REST surface.</strong> <code>/api/avb/bindings*</code> (CRUD + matrix + count + cluster fan-out). The operator UI at <code>/avb/*</code> reads exclusively from this surface; there is no parallel "live router state" endpoint.</li>
+<li><strong>Defensive coupling.</strong> Authority writes are non-fatal — a DB exception logs a warning but does not fail the audio routing operation. Authority drift self-heals on next operator action against the same talker/listener pair.</li>
+</ul>
+<p>The Tesira fold-in mirrors this pattern: <code>TesiraFleet</code>'s in-memory DSP-block model remains source-of-truth for moment-to-moment block parameters, but every operator-visible decision (subscription pin, preset recall, design push) is a row in the binding authority. The Tesira adapter (<code>app/services/tesira/binding_adapter.py</code>) writes <code>consumer_type="tesira_block"</code> for raw subscriptions and <code>consumer_type="tesira_preset"</code> for preset/design recall (with <code>metadata.kind</code> discriminating preset vs. design). Pending recalls are written with <code>enabled=False</code>; the device-ack handler flips them to <code>enabled=True</code>.</p>
+<h2 id="6-the-hardware-contract">6. The hardware contract</h2>
+<p>AVB is not "any NIC will do". The platform requires:</p>
+<ul>
+<li>IEEE 802.1AS gPTP support <strong>with hardware timestamping</strong>.</li>
+<li>IEEE 802.1Qav credit-based shaper offload.</li>
+<li>ETF qdisc support in the kernel.</li>
+<li>A PHC (PTP Hardware Clock).</li>
+</ul>
+<p>Reference NICs are Intel I210 (1 Gbps) and I225 (2.5 Gbps). The interface is selected exclusively via the <code>MAP2_AVB_INTERFACE</code> environment variable (<code>juce-engine/Source/AvbAudioIODeviceType.cpp</code>). There is no auto-probing — picking the wrong interface is the kind of silent failure that ruins a show, so it is opt-in and explicit.</p>
+<h2 id="7-latency-budget">7. Latency budget</h2>
+<p>The end-to-end target documented in <code>AVB_MULTI_NODE_ARCHITECTURE.md</code> is <strong>&lt;2 ms</strong> for multi-node audio routing. The components:</p>
+<table>
+<thead>
+<tr>
+<th>Component</th>
+<th>Budget</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Talker buffering</td>
+<td>dictated by AVTP frame size (~5.33 ms window, but pipelined)</td>
+</tr>
+<tr>
+<td>Bridge hop delay</td>
+<td>gPTP-bounded; switch-dependent</td>
+</tr>
+<tr>
+<td>Listener buffering</td>
+<td>symmetric to talker</td>
+</tr>
+<tr>
+<td>Presentation offset</td>
+<td>2 000 µs default</td>
+</tr>
+<tr>
+<td>Engine processing margin</td>
+<td>1.33 ms (64 samples @ 48 kHz)</td>
+</tr>
+</tbody>
+</table>
+<p>The latency optimiser (<code>AVB_LATENCY_OPTIMIZER.md</code>) is an audit CLI that takes these inputs and produces a deterministic budget; it is the tool of record for "is this network path fast enough?" before a show.</p>
+<h2 id="8-what-we-deliberately-do-not-do">8. What we deliberately do not do</h2>
+<ul>
+<li><strong>No Class B streams.</strong> 20 ms-latency streams are out of scope; everything is Class A.</li>
+<li><strong>No proprietary AVB extensions.</strong> If it is not in the IEEE specs or AVB-Milan, MAP2 does not emit it.</li>
+<li><strong>No automatic interface selection.</strong> <code>MAP2_AVB_INTERFACE</code> is required; we will not guess.</li>
+<li><strong>No control-plane fallback.</strong> If gPTP is not locked, stream creation is refused, not "best-effort". A wobbling clock is a worse outcome than a clear error.</li>
+</ul>
+<h2 id="9-where-to-read-next">9. Where to read next</h2>
+<ul>
+<li><code>docs/avb-setup.md</code> — operator setup runbook.</li>
+<li><code>docs/AVB_MULTI_NODE_ARCHITECTURE.md</code> — design rationale, network-first approach.</li>
+<li><code>docs/AVB_MULTI_NODE_IMPLEMENTATION_SUMMARY.md</code> — phase-by-phase code map.</li>
+<li><code>docs/AVB_LATENCY_OPTIMIZER.md</code> — the budget audit tool.</li>
+<li><code>docs/MAP2_AVB_Capabilities_and_Usecases_2026-02-14.md</code> — discovery/enumeration walkthrough.</li>
+<li><code>docs/design/CARBON_CONFORMANCE_STANDARD.md</code> §10 — operator-state discipline (T2474). The AVB routing UI at <code>web/src/app/components/AvbRouting/</code> consumes the canonical <code>--map2-avb-*</code> (locked / unlocked / grandmaster), <code>--map2-clock-*</code>, and <code>--map2-state-*</code> semantic tokens for stream and PTP status presentation; new AVB-side surfaces must use those tokens rather than raw Carbon support colors.</li>
+</ul>

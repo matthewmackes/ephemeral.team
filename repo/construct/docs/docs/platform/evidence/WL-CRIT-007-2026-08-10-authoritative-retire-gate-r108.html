@@ -1,0 +1,47 @@
+<h1 id="wl-crit-007-authoritative-lighthouse-retirement-gate-r108">WL-CRIT-007 — authoritative lighthouse retirement gate (r108)</h1>
+<p>Date: 2026-08-10</p>
+<p>Base revision: <code>4ba2428d</code></p>
+<h2 id="defect">Defect</h2>
+<p><code>mackesd lighthouse retire</code> decided whether a destructive retirement preserved<br>
+the HA floor by counting lighthouse rows in the replicated peer directory.<br>
+Those rows are desired/discovery state, not authoritative etcd membership, and<br>
+can outlive an unreachable voter. A stale row could therefore satisfy the<br>
+floor before certificate revocation, membership removal, and droplet deletion.</p>
+<h2 id="correction">Correction</h2>
+<p>Retirement now fails closed before any local decommission or revoke unless it<br>
+can:</p>
+<ol>
+<li>connect to the configured etcd cluster and read its authoritative member<br>
+   list;</li>
+<li>derive each member's client endpoint from its advertised raft endpoint;</li>
+<li>complete a bounded linearizable read through each exact member; and</li>
+<li>prove that removing the selected reachable voter leaves at least<br>
+<code>HA_MIN_LIGHTHOUSES</code> directly reachable, started, non-learner voters.</li>
+</ol>
+<p>Unstarted members, learners, and unreachable members never count as survivors.<br>
+An already-absent target remains an idempotent retry only when the surviving<br>
+live voters independently satisfy the floor. <code>--force</code> still overrides the HA<br>
+floor, but cannot bypass the authoritative preflight or configured-endpoint<br>
+requirement. The unused directory-count authority was deleted.</p>
+<h2 id="current-live-boundary">Current live boundary</h2>
+<p>A read-only probe through lighthouse <code>.1</code> found all three current members<br>
+started and directly reachable at <code>10.42.0.1</code> through <code>.3</code>. All held term 5534<br>
+with raft/applied index 456477 and no endpoint errors. This means the corrected<br>
+gate refuses to retire any current member from the three-voter fleet; a fourth<br>
+replacement must first join and converge.</p>
+<p>No membership, certificate, directory, package, or droplet mutation was made<br>
+for this checkpoint. Lighthouses <code>.2</code> and <code>.3</code> therefore remain on release 5;<br>
+their corrected-forward package rollout still requires the supported<br>
+add/converge/retire sequence.</p>
+<h2 id="focused-farm-proof">Focused farm proof</h2>
+<ul>
+<li>machine 196, slot <code>lh-retire-policy-r108</code>: the two authoritative policy<br>
+  tests passed, covering stale/unstarted/learner exclusion, safe four-to-three,<br>
+  idempotent retry, floor refusal, and explicit force behavior;</li>
+<li>machine 193, slot <code>lh-retire-probe-r108</code>: the exact raft-to-client endpoint<br>
+  mapping test passed; and</li>
+<li>machine 193, slot <code>lh-retire-live-gate</code>: exact Rust formatting passed for the<br>
+  three changed lifecycle files.</li>
+</ul>
+<p>The tests compile the production <code>mackesd</code> library path. No broad suite or<br>
+destructive live retirement was run.</p>

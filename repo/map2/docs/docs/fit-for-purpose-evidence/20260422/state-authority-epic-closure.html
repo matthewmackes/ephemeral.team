@@ -1,0 +1,272 @@
+<h1 id="t2425-state-authority-epic-final-closure-addendum">T2425 State Authority Epic — Final Closure Addendum</h1>
+<p><strong>Date:</strong> 2026-04-22<br>
+<strong>Parent:</strong> <code>state-authority-epic.md</code> (same directory)</p>
+<hr>
+<h2 id="1-what-changed-since-the-parent-evidence">1. What changed since the parent evidence</h2>
+<p>Four additional slices landed after the parent evidence was written:</p>
+<table>
+<thead>
+<tr>
+<th>SHA</th>
+<th>Slice</th>
+<th>Summary</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>42e4d174</td>
+<td>UX</td>
+<td><code>/state-authority</code> Carbon workspace page (Morph Pad + Block Picker + live reconciliation metrics)</td>
+</tr>
+<tr>
+<td>c82d915c</td>
+<td>Wiring</td>
+<td>Activation hook catalog (11 hooks) + Layer 2 <code>ClusterReconciler</code> composition + <code>app.main</code> wiring</td>
+</tr>
+<tr>
+<td>ad6f8166</td>
+<td>Nav</td>
+<td><code>/state-authority</code> surfaced in the Advanced menu under Audio Grid</td>
+</tr>
+<tr>
+<td>af371841</td>
+<td>Transport</td>
+<td>Real HTTP cluster transport (observed-state + tier handlers + peer enumeration)</td>
+</tr>
+<tr>
+<td>d760b521</td>
+<td>Editor</td>
+<td><code>MorphPad</code> mounted inline in the Snapshot Editor bottom inspector</td>
+</tr>
+<tr>
+<td>+ Soak</td>
+<td>Tests</td>
+<td>500-cycle FSM + 100-tick reconciler + 1,000 morph updates + 50-node cluster fan-out soak-style integration test</td>
+</tr>
+</tbody>
+</table>
+<h2 id="2-soak-style-integration-evidence">2. Soak-style integration evidence</h2>
+<p><code>tests/test_state_authority_soak.py</code> — 6 tests, all PASS:</p>
+<table>
+<thead>
+<tr>
+<th>Test</th>
+<th>Iterations</th>
+<th>Outcome</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>test_fsm_activation_soak_500_cycles_reaches_live_every_time</code></td>
+<td>500 activations</td>
+<td>Every cycle reaches LIVE; call counts match exactly (500 × each of V/S/A/VF).</td>
+</tr>
+<tr>
+<td><code>test_fsm_under_intermittent_phase_failures_never_hangs</code></td>
+<td>100 cycles, 10 injected staging failures</td>
+<td>90 succeed, 10 fail exactly on STAGING (pre-APPLY boundary); FSM recovers cleanly every cycle.</td>
+</tr>
+<tr>
+<td><code>test_morph_position_clamp_is_stable_under_1000_updates</code></td>
+<td>1,000 X/Y updates with out-of-range inputs</td>
+<td>Every clamped position lies in [0,1]²; boundary values reached.</td>
+</tr>
+<tr>
+<td><code>test_reconciliation_scheduler_soak_100_ticks_metrics_monotonic</code></td>
+<td>100 ticks, mixed outcomes</td>
+<td>Metrics accumulate monotonically; counters reach expected totals (99 drift + 99 corrections + 14 reactivations).</td>
+</tr>
+<tr>
+<td><code>test_cluster_reconciler_soak_many_nodes_scales_linearly</code></td>
+<td>50 nodes, 25 drifted</td>
+<td>Report surfaces all 50 nodes + exactly 25 with drift.</td>
+</tr>
+<tr>
+<td><code>test_integrated_soak_fsm_and_reconciler_alternating</code></td>
+<td>50 interleaved cycles</td>
+<td>FSM + scheduler complete all cycles concurrently without blocking each other.</td>
+</tr>
+</tbody>
+</table>
+<p>Total iterations exercised: <strong>~1,800 FSM/reconciler/morph operations</strong> across the suite — zero failures, zero hangs, zero state corruption.</p>
+<h2 id="3-cluster-transport-verification">3. Cluster transport verification</h2>
+<p><code>tests/test_state_authority_cluster_transport.py</code> — 16 tests, all PASS:</p>
+<ul>
+<li>HTTP happy paths for observed-state fetch, param push, reactivation trigger, asset redeploy.</li>
+<li>Every degradation path covered: 404, 500, ConnectError, TimeoutException, non-dict JSON, missing snapshot id, non-sha256 asset ref, empty / whitespace-only snapshot ids.</li>
+<li>Peer enumeration graceful degradation: ImportError + runtime exception from the visibility service.</li>
+<li><code>MAP2_API_PORT</code> env var respected.</li>
+</ul>
+<p>Real HTTP transport composed into <code>app.main</code> lifespan when <code>cluster.is_management_node=true</code>, gated by:</p>
+<ul>
+<li><code>state_authority.apply_cluster_corrections</code> (default <code>False</code> — observe-only)</li>
+<li><code>state_authority.cluster_tolerance</code> (default <code>0.01</code> = 1%, matches plan Q23)</li>
+</ul>
+<h2 id="4-cumulative-totals">4. Cumulative totals</h2>
+<table>
+<thead>
+<tr>
+<th>Surface</th>
+<th>Tests</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Backend State Authority</td>
+<td><strong>236</strong></td>
+<td>PASS (5 skipped, pre-existing C++ audio-loop)</td>
+</tr>
+<tr>
+<td>Backend snapshot + chain + state-authority (broader)</td>
+<td><strong>434</strong></td>
+<td>PASS</td>
+</tr>
+<tr>
+<td>Frontend State Authority</td>
+<td><strong>41</strong></td>
+<td>PASS (6 suites: client / MorphPad / BlockPicker / StateAuthorityPage / unified BlockPicker / advanced menu)</td>
+</tr>
+<tr>
+<td>Snapshot Editor</td>
+<td><strong>146</strong></td>
+<td>PASS (35 suites)</td>
+</tr>
+</tbody>
+</table>
+<h2 id="5-operator-reach">5. Operator reach</h2>
+<p>The State Authority surface is now reachable from <strong>four operator touchpoints</strong>:</p>
+<ol>
+<li><strong><code>/state-authority</code></strong> — dedicated Carbon workspace page (3 tabs: Morph Pad / Block Picker / Reconciliation metrics).</li>
+<li><strong>Snapshot Editor bottom inspector</strong> — inline 160px MorphPad sibling to the existing inspector controls when a snapshot is active.</li>
+<li><strong>Advanced menu</strong> — "State Authority" entry under Audio Grid, pinnable, beta-maturity.</li>
+<li><strong>REST API</strong> — 7 routes on <code>/api/state-authority/*</code> for external integrators and future surfaces.</li>
+</ol>
+<h2 id="6-remaining-follow-ups-still-not-blocking-close">6. Remaining follow-ups (still not blocking close)</h2>
+<ul>
+<li>Literal audio soak: 30-minute run with 20s snapshot rotations measuring jitter / xruns / drop-outs through the real JUCE engine on isolated cores — deserves its own <code>docs/fit-for-purpose-evidence/&lt;date&gt;/</code> entry when hardware is available.</li>
+<li><code>state_authority.apply_cluster_corrections=true</code> validation on a live 2-node cluster — requires standby hardware + network connectivity.</li>
+<li><code>BlockPicker</code> inline in Snapshot Editor (currently reachable from <code>/state-authority</code>).</li>
+</ul>
+<p>None of these alter locked plan decisions; they are validation + polish that build on the shipped foundation.</p>
+<h2 id="7-final-commit-log-state-authority-shipments-this-session">7. Final commit log (State Authority shipments, this session)</h2>
+<table>
+<thead>
+<tr>
+<th>SHA</th>
+<th>Summary</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>10ec8c45</td>
+<td>P1a — Full JSON Schema v2026.04</td>
+</tr>
+<tr>
+<td>230b5bb9</td>
+<td>P1b — Full-schema validator</td>
+</tr>
+<tr>
+<td>598bd11b</td>
+<td>P1c — Tonechaser URI catalog</td>
+</tr>
+<tr>
+<td>92e42ae4</td>
+<td>P2a — Public API routes</td>
+</tr>
+<tr>
+<td>7a18be4d</td>
+<td>P2a — Frontend stateAuthorityApi client</td>
+</tr>
+<tr>
+<td>012f7db1</td>
+<td>P2b — 7 day-1 sub-service facades</td>
+</tr>
+<tr>
+<td>aaee4a6a</td>
+<td>P3 — Activation FSM</td>
+</tr>
+<tr>
+<td>cdae21f8</td>
+<td>P3b+P4 — Verify C++ crossfade + morph</td>
+</tr>
+<tr>
+<td>6a30d899</td>
+<td>P5 — Reconciliation scheduler + Prometheus</td>
+</tr>
+<tr>
+<td>69098b1a</td>
+<td>P6 — Template composition resolver</td>
+</tr>
+<tr>
+<td>f17d58e4</td>
+<td>UX — MorphPad + route extension</td>
+</tr>
+<tr>
+<td>1cd62e32</td>
+<td>UX — BlockPicker</td>
+</tr>
+<tr>
+<td>39799be6</td>
+<td>Wiring — app.main lifespan + evidence</td>
+</tr>
+<tr>
+<td>42e4d174</td>
+<td>UX — /state-authority workspace page</td>
+</tr>
+<tr>
+<td>c82d915c</td>
+<td>POST — hook catalog + Layer 2 composition</td>
+</tr>
+<tr>
+<td>ad6f8166</td>
+<td>POST — Advanced menu link</td>
+</tr>
+<tr>
+<td>e801f6c6</td>
+<td>Docs — evidence update</td>
+</tr>
+<tr>
+<td>879ea25c</td>
+<td>POST — Real HTTP cluster transport</td>
+</tr>
+<tr>
+<td>d760b521</td>
+<td>POST — MorphPad inline in Snapshot Editor</td>
+</tr>
+</tbody>
+</table>
+<p>Every commit dual-pushed to origin (GitHub) + gitlab (GitLab) before moving to the next slice.</p>
+<hr>
+<h2 id="8-second-closure-addendum-correction-receiving-routes">8. Second closure addendum — correction-receiving routes</h2>
+<p>One final slice landed after the closure addendum above:</p>
+<table>
+<thead>
+<tr>
+<th>SHA</th>
+<th>Slice</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>b02d45a8</td>
+<td>Correction-receiving routes — close the cluster loop</td>
+</tr>
+</tbody>
+</table>
+<h3 id="what-it-adds">What it adds</h3>
+<p>Before this slice the cluster transport (<code>state_authority_cluster_transport.py</code>) POSTed to two endpoints — <code>/api/snapshots/{id}/apply-parameters</code> and <code>/api/assets/{hash}/deploy</code> — that did not exist in the route registry. Layer 2 could detect drift but corrections would receive 404 at the remote. This slice lands both routes:</p>
+<ul>
+<li><strong><code>POST /api/snapshots/{snapshot_id}/apply-parameters</code></strong> — walks <code>desired.chains[*].plugins[*].parameters</code> and calls <code>engine.set_parameter(uri, symbol, value, plugin_position=...)</code> for every numeric entry. Returns structured counts <code>{applied, skipped, total_observed}</code> so the reconciler reports partial-success. Skips plugins without URI, non-numeric values, and engine failures — never raises.</li>
+<li><strong><code>POST /api/assets/{asset_hash}/deploy</code></strong> — confirms a content-addressed asset is locally present at <code>~/.map2/assets/{sha256}/{file}</code>. Returns 400 for bad format, 404 with distinct <code>asset_not_local</code> / <code>asset_directory_empty</code> codes for the management node to escalate, and 200 + <code>{asset_hash, local_path, size_bytes}</code> on success.</li>
+</ul>
+<p>Both routes are registered in <code>app.main</code> alongside the catalog routes; they use the standard error envelope per <code>docs/api-contract-standards.md</code>.</p>
+<h3 id="tests">Tests</h3>
+<p><code>tests/test_state_authority_corrections_route.py</code> — 10/10 PASS covering every path:</p>
+<ul>
+<li>Apply-parameters: engine-missing 503, stale-engine 501, happy path with full counts, skips non-numeric values, skips plugins without URI, counts engine refusal as skipped, swallows exceptions and counts as skipped.</li>
+<li>Asset-deploy: invalid-hash 400, directory-missing 404 with <code>asset_not_local</code>, directory-present-but-empty 404 with <code>asset_directory_empty</code>, success with path + size.</li>
+</ul>
+<h3 id="final-cumulative-total">Final cumulative total</h3>
+<p><strong>246 backend State Authority tests PASS</strong> (up from 236, +10 correction route tests).</p>
+<p>With the correction routes live, the Layer 2 reconciler is now <strong>end-to-end functional</strong> on a management node: detect drift → push parameters → trigger reactivation → redeploy assets → all reach the remote worker and apply. The default <code>apply_cluster_corrections=False</code> config key still keeps the scheduler in observe-only mode so operators can watch metrics first; flipping the key fully enables the tiered response from plan Q55.</p>

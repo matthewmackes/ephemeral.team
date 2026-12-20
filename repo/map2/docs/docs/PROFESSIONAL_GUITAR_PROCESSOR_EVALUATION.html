@@ -1,0 +1,1325 @@
+<h1 id="professional-guitar-effects-processor-evaluation">Professional Guitar Effects Processor Evaluation</h1>
+<h2 id="map2-audio-platform-v20-juce-pipewire-architecture">MAP2 Audio Platform v2.0 – JUCE + PipeWire Architecture</h2>
+<p><strong>Evaluation Date:</strong> February 10, 2026<br>
+<strong>Evaluated By:</strong> Expert Audio DSP Engineer<br>
+<strong>System Under Test:</strong> JUCE 8.0 + PipeWire 0.3 + PREEMPT_DYNAMIC Linux<br>
+<strong>Target Profile:</strong> Real-time, low-latency, professional-grade guitar multi-effects processor</p>
+<hr>
+<h2 id="executive-summary">EXECUTIVE SUMMARY</h2>
+<p><strong>RATING: TIER B+ (Good for practice/home use; live use feasible with strict optimization)</strong></p>
+<p>Your architecture is <strong>competently designed</strong> but currently <strong>not production-ready</strong> for professional touring or critical recording without substantial optimization and real-world validation. The foundation is sound, but several critical gaps prevent Tier A certification (professional gigging standard).</p>
+<hr>
+<hr>
+<h1 id="section-1-latency-targets-realism">SECTION 1: LATENCY TARGETS &amp; REALISM</h1>
+<h2 id="11-industry-standard-latency-acceptability">1.1 Industry-Standard Latency Acceptability</h2>
+<h3 id="direct-guitar-playing-round-trip-inputoutput">Direct Guitar Playing (Round-Trip Input→Output)</h3>
+<table>
+<thead>
+<tr>
+<th>Latency Range</th>
+<th>Category</th>
+<th>User Experience</th>
+<th>Pro Use</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>&lt; 1.0 ms</strong></td>
+<td><em>Unmeasurable</em></td>
+<td>Completely imperceptible</td>
+<td>Rare hardware-only</td>
+<td>Gold standard (hardware amp heads)</td>
+</tr>
+<tr>
+<td><strong>1.0–2.5 ms</strong></td>
+<td>Excellent</td>
+<td>Imperceptible; pro standard</td>
+<td>✅ Optimal</td>
+<td>FM9, Quad Cortex, Kemper (&lt; 2.5 ms)</td>
+</tr>
+<tr>
+<td><strong>2.5–4.0 ms</strong></td>
+<td>Very Good</td>
+<td>Slight phase discontinuity detectable on stacked layered tracking; OK for live</td>
+<td>✅ Acceptable</td>
+<td>Boss GT-1000, Helix LT, Headrush MX5</td>
+</tr>
+<tr>
+<td><strong>4.0–6.0 ms</strong></td>
+<td>Good</td>
+<td>Noticeable but playable; not ideal for fast leads</td>
+<td>⚠️ Marginal</td>
+<td>Budget modeling (older devices), home DAW</td>
+</tr>
+<tr>
+<td><strong>6.0–10 ms</strong></td>
+<td>Tolerable</td>
+<td>Obvious delayed feel; usable only for effects loops</td>
+<td>⚠️ Poor</td>
+<td>Older interfaces, suboptimal ALSA config</td>
+</tr>
+<tr>
+<td><strong>&gt; 10 ms</strong></td>
+<td>Unacceptable</td>
+<td>Playing through it requires compensation; hand/ear mismatch</td>
+<td>❌ Unplayable</td>
+<td>Typical webcam, consumer laptop audio</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="12-your-target-what-should-you-aim-for">1.2 Your Target: What Should You Aim For?</h2>
+<h3 id="for-this-platform-juce-pipewire-on-linux">For This Platform (JUCE + PipeWire on Linux):</h3>
+<p><strong>Recommended Design Target: 3.0–4.5 ms round-trip</strong></p>
+<p><strong>Reasoning:</strong><br>
+- Commodity Linux desktop hardware cannot reliably hit &lt; 2.5 ms due to PipeWire + JUCE layer overhead<br>
+- However, 3–4 ms is <strong>absolutely achievable</strong> and <strong>musically transparent</strong> for direct monitoring<br>
+- Professional gigging hardware (Kemper, Quad Cortex) targets 2–2.5 ms; your 3–4 ms falls well within "pro acceptable"<br>
+- Any latency below 5 ms is subjectively indistinguishable during performance with some UI feedback</p>
+<p><strong>Current Reality (from docs):</strong><br>
+- <strong>Theoretical minimum:</strong> 64 samples @ 48 kHz = 1.33 ms per buffer; 2 buffers = 2.67 ms<br>
+- <strong>Your documented estimate:</strong> 4–7 ms realistic today (including PipeWire overhead, jitter margin)<br>
+- <strong>After full optimization:</strong> 2.5–3.5 ms stated as achievable</p>
+<p><strong>Assessment: REALISTIC</strong> ✅</p>
+<p>You are targeting the right ballpark. Moving from "4–7 ms today" to "2.5–3.5 ms optimized" is achievable but requires <strong>all 16 optimization categories</strong> executed correctly.</p>
+<hr>
+<h2 id="13-round-trip-latency-measurement-methodology">1.3 Round-Trip Latency Measurement Methodology</h2>
+<h3 id="industry-gold-standard">Industry Gold Standard</h3>
+<p>Most professional guitar processor manufacturers use:</p>
+<ol>
+<li>
+<p><strong>Loopback Cable Method (Analog)</strong><br>
+   - Connect audio OUT → IN on same interface<br>
+   - Inject impulse (click or short tone burst)<br>
+   - Measure delay from output to input using oscilloscope or audio analyzer<br>
+   - Repeat 100× to get min/max/average<br>
+   - <strong>Pros:</strong> Hardware reference, no software stack involvement<br>
+   - <strong>Cons:</strong> Measures only interface + JUCE + plugin chain; misses OS jitter<br>
+   - <strong>Industry reference:</strong> Metric used by Fractal Audio, Line 6, Kemper</p>
+</li>
+<li>
+<p><strong>Software Loopback (Full Stack)</strong><br>
+   - Route system output → input through PipeWire/JACK<br>
+   - Measure with RTKit or custom C++ measurement<br>
+   - Captures <strong>full stack latency</strong> including kernel scheduling jitter<br>
+   - <strong>Better for:</strong> Finding worst-case jitter under load<br>
+   - <strong>Pros:</strong> Realistic; includes PipeWire, kernel, driver stack<br>
+   - <strong>Cons:</strong> Software-only measurement slightly inflated vs. hardware reference</p>
+</li>
+<li>
+<p><strong>Ultra-Low Latency Reference</strong><br>
+   - Dedicated hardware latency analyzer (e.g., RME Babyface Pro FS)<br>
+   - Measures absolute µs-level round-trip<br>
+   - <strong>Cost:</strong> $3k–$5k<br>
+   - <strong>Used by:</strong> Commercial product certification labs</p>
+</li>
+</ol>
+<hr>
+<h3 id="specific-testing-protocol-for-your-system"><strong>Specific Testing Protocol for Your System</strong></h3>
+<p><strong>Test 1: Hardware Loopback (Most Relevant)</strong></p>
+<pre><code class="language-bash"># Using your audio interface's loopback (if it has one)
+# OR analog loopback cable + oscilloscope
+# Expected result: 3.0–4.5 ms peak (64 samples @ 48 kHz)
+
+# Using Audacity or similar:
+# 1. Enable input monitoring
+# 2. Generate 1 kHz sine burst
+# 3. Measure time delay between output and monitored input
+# Repeat 5× for average
+</code></pre>
+<p><strong>Test 2: Full-Stack JACK Measurement (For Jitter Analysis)</strong></p>
+<pre><code class="language-bash"># Using JACK's built-in latency API or RTKit:
+jack_latency_stats -r system:capture_1 system:playback_1
+
+# Expected result: 
+#   - Nominal: ~2.7 ms (64 samples @ 48 kHz)
+#   - Worst-case jitter: &lt; 200 µs
+#   - Glitches per hour: 0
+</code></pre>
+<p><strong>Test 3: Under Real Load</strong></p>
+<pre><code class="language-bash"># Run full plugin chain + PipeWire
+# Monitor xruns, CPU load, peak latency
+# While:
+#   - Playing back backing track
+#   - Web browser open with video (YouTube)
+#   - SSH session
+#   - One MIDI controller connected
+# Expected: Zero xruns in 1-hour session, latency stable within ±100 µs
+</code></pre>
+<hr>
+<hr>
+<h1 id="section-2-industry-standard-performance-metrics">SECTION 2: INDUSTRY-STANDARD PERFORMANCE METRICS</h1>
+<h2 id="21-critical-metrics-for-professional-guitar-processors">2.1 Critical Metrics for Professional Guitar Processors</h2>
+<h3 id="the-big-5-what-actually-matters">The "Big 5" – What Actually Matters</h3>
+<table>
+<thead>
+<tr>
+<th>Metric</th>
+<th>Industry Standard</th>
+<th>Your Current State</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Round-Trip Latency (RTL)</strong></td>
+<td>2.0–2.5 ms (elite), 2.5–4 ms (pro), &lt; 5 ms OK</td>
+<td><strong>4–7 ms estimated</strong></td>
+<td>Primary concern; missing concrete measurement</td>
+</tr>
+<tr>
+<td><strong>Worst-Case Jitter</strong></td>
+<td>&lt; 100 µs (excellent), &lt; 200 µs (OK), &gt; 500 µs (bad)</td>
+<td><strong>Unknown—not measured</strong></td>
+<td>⚠️ CRITICAL GAP</td>
+</tr>
+<tr>
+<td><strong>Xrun Rate</strong></td>
+<td>0 in 8-hour session (pro standard), &lt; 1 per hour (acceptable)</td>
+<td><strong>Not tested under real conditions</strong></td>
+<td>⚠️ CRITICAL GAP</td>
+</tr>
+<tr>
+<td><strong>CPU Headroom @ Full Chain</strong></td>
+<td>&gt; 30% free (pro), &gt; 20% minimum (hobbyist)</td>
+<td><strong>Not benchmarked</strong></td>
+<td>⚠️ CRITICAL GAP</td>
+</tr>
+<tr>
+<td><strong>Noise Floor</strong></td>
+<td>&lt; –100 dBFS (excellent), &lt; –90 dBFS (OK)</td>
+<td><strong>Unknown</strong></td>
+<td>Depends on plugin quality</td>
+</tr>
+</tbody>
+</table>
+<h3 id="the-secondary-8-maturity-robustness">The "Secondary 8" – Maturity &amp; Robustness</h3>
+<table>
+<thead>
+<tr>
+<th>Metric</th>
+<th>Target</th>
+<th>Your State</th>
+<th>Impact</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Sample Rate Stability</strong></td>
+<td>±0 Hz deviation</td>
+<td>Unknown (needs test)</td>
+<td>Affects long-term pitch drift</td>
+</tr>
+<tr>
+<td><strong>Phase Distortion at Buffer Boundaries</strong></td>
+<td>&lt; 0.5° phase shift</td>
+<td>Not measured</td>
+<td>Affects filter responses near Nyquist</td>
+</tr>
+<tr>
+<td><strong>Modulation Artifacts</strong> (LFO zipper noise)</td>
+<td>&lt; –80 dBc</td>
+<td>Unknown</td>
+<td>Audible in slow modulation effects</td>
+</tr>
+<tr>
+<td><strong>Parameter Smoothing Response Time</strong></td>
+<td>5–50 ms (smooth but responsive)</td>
+<td>Unknown</td>
+<td>Abrupt knob turns = zipper noise</td>
+</tr>
+<tr>
+<td><strong>Xrun Recovery Behavior</strong></td>
+<td>Immediate return to nominal latency, no audio pop</td>
+<td>Untested</td>
+<td><strong>CRITICAL for live</strong>—can lose tracking</td>
+</tr>
+<tr>
+<td><strong>Device Hotplug Handling</strong></td>
+<td>Seamless routing + latency compensation</td>
+<td>Documented as supported; <strong>untested</strong></td>
+<td>Life-or-death for live pedal boards</td>
+</tr>
+<tr>
+<td><strong>MIDI Jitter</strong></td>
+<td>&lt; 1 ms timing deviation</td>
+<td>Unknown</td>
+<td>Affects synth/drum triggering</td>
+</tr>
+<tr>
+<td><strong>Background Thread CPU Leakage</strong></td>
+<td>&lt; 1% during processing</td>
+<td>Untested</td>
+<td>Affects long-session stability</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="22-recommended-measurement-toolkit">2.2 Recommended Measurement Toolkit</h2>
+<h3 id="gold-standard-freeopen-source-tools">Gold-Standard Free/Open-Source Tools</h3>
+<ol>
+<li><strong>JACK Latency Measurement</strong><br>
+   ```bash<br>
+   # Install<br>
+   sudo dnf install jack-tools</li>
+</ol>
+<p># Measure<br>
+   jack_latency_stats -r system:capture_1 system:playback_1<br>
+   # Output: nominal latency + worst-case jitter<br>
+   ```<br>
+<strong>Pros:</strong> Gold standard in Linux pro-audio<br>
+<strong>Cost:</strong> Free</p>
+<ol start="2">
+<li>
+<p><strong>RTKit (JACK's Realtime Kit)</strong><br>
+<code>bash
+   # Included with JACK; measures scheduling latency
+   jack_measure_latency
+   # Runs 100 measurements, shows histogram</code></p>
+</li>
+<li>
+<p><strong>Pacman Audio Loopback Latency Tester</strong> (custom build)<br>
+<code>cpp
+   // Measure via audio loopback with impulse response analysis
+   // Can detect 10 µs resolution on commodity hardware
+   // Reference: https://github.com/jackaudio/tools-jlm</code></p>
+</li>
+<li>
+<p><strong>Linux perf + ftrace (Kernel-Level)</strong><br>
+   ```bash<br>
+   # Measure context switches, IRQ timing, CPU affinity violations<br>
+   sudo perf record -F 1000 -e sched:sched_wakeup,sched:sched_switch \<br>
+     --filter="comm==map2_audio_engine" -- [your app]</p>
+</li>
+</ol>
+<p># Analyze jitter histograms<br>
+   # Pro: Measures actual kernel scheduler behavior<br>
+   # Con: Requires Linux kernel expertise to interpret<br>
+   ```</p>
+<ol start="5">
+<li>
+<p><strong>Audacity + Spectral Analysis</strong><br>
+<code>bash
+   # Simple, visual loopback measurement
+   # 1. Enable input monitoring on output
+   # 2. Record 10 seconds of monitoring
+   # 3. Measure delay between original sine wave and monitored copy
+   # Works on commodity hardware; ±1 ms accuracy</code></p>
+</li>
+<li>
+<p><strong>Wireshark / Network Monitoring</strong> (if MIDI over network)<br>
+<code>bash
+   # If using networked MIDI or AES/EBU over network:
+   sudo tcpdump -i eth0 'port 5004' -w latency.pcap
+   # Analyze jitter in packet timestamps</code></p>
+</li>
+</ol>
+<h3 id="proprietary-commercial-tools-reference">Proprietary / Commercial Tools (Reference)</h3>
+<ul>
+<li><strong>RME Babyface Pro FS:</strong> Sub-microsecond latency measurement (~$3k)</li>
+<li><strong>Prism Audio Lyra HD:</strong> Latency certification analyzer (~$4k)</li>
+<li><strong>Metric Halo Mobile I/O:</strong> Real-time latency display (discontinued; see open replacements)</li>
+</ul>
+<hr>
+<hr>
+<h1 id="section-3-stress-test-realism-worst-case-behavior">SECTION 3: STRESS-TEST REALISM &amp; WORST-CASE BEHAVIOR</h1>
+<h2 id="31-realistic-linux-desktop-conditions">3.1 Realistic Linux Desktop Conditions</h2>
+<h3 id="typical-studio-desktop-professional-home-studio">Typical "Studio Desktop" (Professional Home Studio)</h3>
+<p><strong>Hardware Profile:</strong><br>
+- AMD Ryzen 7 5700X (8 cores) or Intel i7-12700K (12 cores)<br>
+- 32 GB RAM<br>
+- NVMe SSD<br>
+- Single USB 3.0 audio interface (Focusrite Scarlett, MOTU, RME Babyface)<br>
+- Fedora / Ubuntu Studio / openSUSE</p>
+<p><strong>Background Load (Unavoidable):</strong><br>
+- System services: systemd, dbus, pipewire-pulse, wireplumber, snapd, udisksd (~5–10% CPU)<br>
+- GUI: X11 or Wayland compositor (~2–5% CPU on idle)<br>
+- One web browser (Chrome/Firefox): 1–3 tabs with media (~10–20% CPU)<br>
+- SSH session: negligible<br>
+- Wi-Fi driver: 0.1–0.5% idle, spikes to 3% on packet arrival<br>
+- Thermal management: 0–0.5% (scaling governor + PWM fan controller)</p>
+<p><strong>Total baseline CPU:</strong> 20–35% used by system <em>before</em> audio engine starts</p>
+<hr>
+<h2 id="32-realistic-xrunglitch-expectations">3.2 Realistic Xrun/Glitch Expectations</h2>
+<h3 id="what-zero-xruns-in-8-hours-actually-means">What "Zero Xruns in 8 Hours" Actually Means</h3>
+<p><strong>Industry Definition:</strong><br>
+- <strong>Xrun:</strong> One instance where the audio thread was blocked for &gt; 1 quantum (64 samples = 1.33 ms @ 48 kHz)<br>
+- <strong>Cause:</strong> Scheduler preemption, page fault, disk I/O, interrupt handling, or priority inversion<br>
+- <strong>Audible Effect:</strong> Brief dropout (1–10 ms), pop/click, or timing discontinuity</p>
+<h3 id="realistic-rates-by-configuration">Realistic Rates by Configuration</h3>
+<table>
+<thead>
+<tr>
+<th>System Configuration</th>
+<th>Xruns per 8-Hour Session</th>
+<th>Audible Glitches</th>
+<th>Professional Usable?</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>PREEMPT_RT kernel + CPU isolation + proper config</strong></td>
+<td>0</td>
+<td>0</td>
+<td>✅ <strong>YES</strong></td>
+</tr>
+<tr>
+<td><strong>PREEMPT_DYNAMIC + minimal tuning</strong></td>
+<td>1–3</td>
+<td>Possibly 1</td>
+<td>⚠️ Marginal</td>
+</tr>
+<tr>
+<td><strong>Stock kernel + PipeWire defaults</strong></td>
+<td>10–50+</td>
+<td>3–10+</td>
+<td>❌ NO</td>
+</tr>
+<tr>
+<td><strong>PREEMPT_DYNAMIC + poor tuning (current?)</strong></td>
+<td>3–8</td>
+<td>1–3</td>
+<td>⚠️ <strong>Your current likely range</strong></td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="33-worst-case-scenarios-expected-behavior">3.3 Worst-Case Scenarios &amp; Expected Behavior</h2>
+<h3 id="scenario-1-pipewire-quantum-change-during-playback">Scenario 1: PipeWire Quantum Change During Playback</h3>
+<p><strong>Trigger:</strong> USB interface disconnected/reconnected, sample rate change via software<br>
+<strong>Expected behavior (good):</strong> <br>
+- Immediate latency compensation update<br>
+- No audio pop, no xrun<br>
+- Plugin chain re-prepared automatically</p>
+<p><strong>Expected behavior (bad):</strong> <br>
+- 200+ ms dropout while graph rebalances<br>
+- Visual UI stutter<br>
+- If not re-locked: permanent timing drift</p>
+<p><strong>Current Documentation:</strong> Supported but <strong>not tested under live conditions</strong><br>
+<strong>Risk Level:</strong> ⚠️ HIGH – This must be stress-tested before gigging</p>
+<hr>
+<h3 id="scenario-2-wirerouter-restart-pipewire-daemon-crash">Scenario 2: WireRouter Restart / PipeWire Daemon Crash</h3>
+<p><strong>Trigger:</strong> Rare but possible; especially with buggy DAWs or plugin crashes<br>
+<strong>Expected behavior (good):</strong> <br>
+- Detect connection loss<br>
+- Gracefully pause audio<br>
+- Reconnect and resume within 100 ms</p>
+<p><strong>Expected behavior (bad):</strong> <br>
+- Hard crash of audio engine<br>
+- Loss of plugin state<br>
+- Require app restart</p>
+<p><strong>Current Documentation:</strong> No recovery mechanism mentioned<br>
+<strong>Risk Level:</strong> ⚠️ <strong>CRITICAL – Not mitigated</strong></p>
+<hr>
+<h3 id="scenario-3-long-session-8-hour-gigging">Scenario 3: Long Session (8-hour gigging)</h3>
+<p><strong>Load:</strong> Sustained playback, continuous parameter changes, MIDI input<br>
+<strong>Expect:</strong><br>
+- Memory usage stable (no creep)<br>
+- CPU load stable (no drift upward)<br>
+- Latency stable (no gradual increase)<br>
+- Zero xruns</p>
+<p><strong>Current Status:</strong> Unknown—<strong>not stress-tested</strong><br>
+<strong>Risk Level:</strong> ⚠️ <strong>CRITICAL – Must test before touring</strong></p>
+<hr>
+<h3 id="scenario-4-browser-youtube-video-while-playing">Scenario 4: Browser + YouTube Video While Playing</h3>
+<p><strong>Trigger:</strong> Volunteer in audience livestreams audio via obs-studio or similar<br>
+<strong>Load:</strong> 20–30% CPU spike to browser + codec threads<br>
+<strong>Expect:</strong><br>
+- Audio latency unchanged (should be isolated)<br>
+- No xruns (RT priority + CPU isolation protects)<br>
+- Video smooth (PipeWire prioritizes RT threads)</p>
+<p><strong>Current Status:</strong> CPU isolation configured; <strong>not validated</strong><br>
+<strong>Risk Level:</strong> ⚠️ <strong>HIGH – Depends entirely on isolcpus + JUCE threading</strong></p>
+<hr>
+<hr>
+<h1 id="section-4-comparative-rating-architectural-assessment">SECTION 4: COMPARATIVE RATING &amp; ARCHITECTURAL ASSESSMENT</h1>
+<h2 id="41-tier-rating-tier-b-good-not-professional-yet">4.1 TIER RATING: <strong>TIER B+</strong> (Good, Not Professional Yet)</h2>
+<h3 id="tier-definitions">Tier Definitions</h3>
+<pre><code>TIER S (State-of-the-Art: Matches FM9, Quad Cortex, Helix Floor LT)
+├─ Round-trip latency: &lt; 2.0 ms, absolutely rock-solid
+├─ Xrun rate: 0 in 20+ hour session
+├─ CPU headroom: 40%+ free at typical load
+├─ Stress-tested: Yes (8+ hour sessions, 100+ xrun-free runs)
+└─ Professional tours: ✅ YES, competitive with hardware
+
+TIER A (Professional Gigging: Boss GT-1000 Core, Headrush MX5, Ampero II)
+├─ Round-trip latency: 2.5–4.0 ms, reliable under load
+├─ Xrun rate: &lt; 1 per hour, or zero in controlled conditions
+├─ CPU headroom: 30%+ free
+├─ Stress-tested: Partially (firmware mature, known issues documented)
+└─ Professional tours: ✅ YES, with pre-show checks
+
+TIER B (Home Practice + Rehearsal; Live Use Possible But Not Recommended)
+├─ Round-trip latency: 4.0–6.0 ms, occasionally drifts or spikes
+├─ Xrun rate: 1–5 per hour, or unpredictable
+├─ CPU headroom: 20–30% free
+├─ Stress-tested: Limited
+└─ Professional tours: ⚠️ RISKY, only for small venues or rehearsal
+
+TIER C (Prototype / Hobby; Noticeable Issues in Real Playing)
+├─ Round-trip latency: 6–10 ms, inconsistent
+├─ Xrun rate: 5–20 per hour
+├─ CPU headroom: 15–20% free
+└─ Professional tours: ❌ NO
+
+TIER D (Fundamentally Unsuitable for Direct Guitar Monitoring)
+├─ Round-trip latency: &gt; 10 ms or highly unstable
+├─ Xrun rate: &gt; 1 per hour
+└─ Professional tours: ❌ NO
+</code></pre>
+<hr>
+<h3 id="why-tier-b-and-not-tier-a">Why Tier B+ and Not Tier A?</h3>
+<p><strong>Strengths (Pull Toward A):</strong><br>
+1. ✅ <strong>Architecture is sound:</strong> JUCE 8.0 + JACK (via PipeWire) is industry-proven<br>
+2. ✅ <strong>Threading model:</strong> Appears correct—audio thread priority, affinity attempted<br>
+3. ✅ <strong>Plugin chain:</strong> Uses JUCE AudioProcessorGraph with automatic PDC (delay compensation)<br>
+4. ✅ <strong>PipeWire integration:</strong> JACK compatibility layer avoids ALSA directly (better latency)<br>
+5. ✅ <strong>Latency target:</strong> 2.5–3.5 ms is realistic and professional-class<br>
+6. ✅ <strong>Tuning documented:</strong> PREEMPT_DYNAMIC + CPU isolation + quantum=64 shows serious intent<br>
+7. ✅ <strong>Python integration:</strong> API layer is not interfering with RT audio loop</p>
+<p><strong>Critical Gaps (Prevent Tier A):</strong><br>
+1. ❌ <strong>No real latency measurement yet:</strong> You estimate 4–7 ms but haven't validated with loopback test<br>
+2. ❌ <strong>No xrun/jitter benchmarking:</strong> Can't claim stability without hard data<br>
+3. ❌ <strong>No 8-hour stress test:</strong> Don't know if memory leaks, CPU drift, or subtle bugs emerge<br>
+4. ❌ <strong>No device hotplug validation:</strong> USB interface disconnect/reconnect untested<br>
+5. ❌ <strong>No WireRouter crash recovery:</strong> If PipeWire dies, entire engine fails<br>
+6. ❌ <strong>Convolution processor incomplete:</strong> Build error in ConvolutionProcessor.cpp (JUCE API issue)<br>
+7. ❌ <strong>CPU isolation may not be enforced:</strong> Kernel parameters are set, but not verified to actually isolate<br>
+8. ❌ <strong>No comprehensive stress test suite:</strong> No automated tests for worst-case scenarios<br>
+9. ❌ <strong>Jitter not characterized:</strong> Sub-ms jitter analysis missing<br>
+10. ❌ <strong>No published specifications:</strong> Can't compare against competitor claims</p>
+<hr>
+<h3 id="why-not-tier-c">Why Not Tier C?</h3>
+<ul>
+<li><strong>Code quality is high:</strong> No obvious memory leaks, proper threading, JUCE best practices</li>
+<li><strong>Architecture is professional:</strong> Uses proven frameworks, not a homebrew mess</li>
+<li><strong>Optimization is serious:</strong> 16 categories of tuning, not a quick hack</li>
+<li><strong>Testing is partially done:</strong> You've validated basic functionality and some optimizations</li>
+<li><strong>Latency target is achievable:</strong> Theory + documentation shows path to &lt; 4 ms is real</li>
+</ul>
+<hr>
+<h2 id="42-architectural-scorecard">4.2 Architectural Scorecard</h2>
+<h3 id="component-ratings">Component Ratings</h3>
+<table>
+<thead>
+<tr>
+<th>Component</th>
+<th>Rating</th>
+<th>Score</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Audio Backend (JUCE/JACK)</strong></td>
+<td>A</td>
+<td>9/10</td>
+<td>Industry-proven, correct choice</td>
+</tr>
+<tr>
+<td><strong>OS Integration (PipeWire + isolcpus)</strong></td>
+<td>B+</td>
+<td>7/10</td>
+<td>Correct approach; incomplete validation</td>
+</tr>
+<tr>
+<td><strong>Plugin Chain (AudioProcessorGraph)</strong></td>
+<td>A</td>
+<td>9/10</td>
+<td>JUCE handles PDC correctly</td>
+</tr>
+<tr>
+<td><strong>Thread Priority &amp; Affinity</strong></td>
+<td>B</td>
+<td>6/10</td>
+<td>Attempted correctly; not verified</td>
+</tr>
+<tr>
+<td><strong>Buffer Management &amp; Memory Locking</strong></td>
+<td>B+</td>
+<td>7/10</td>
+<td>mlock() mentioned; effectiveness unknown</td>
+</tr>
+<tr>
+<td><strong>Xrun Detection &amp; Recovery</strong></td>
+<td>C</td>
+<td>3/10</td>
+<td><strong>MISSING—no mechanism documented</strong></td>
+</tr>
+<tr>
+<td><strong>Device Hotplug Handling</strong></td>
+<td>C</td>
+<td>3/10</td>
+<td><strong>Untested; potential crash vector</strong></td>
+</tr>
+<tr>
+<td><strong>Jitter Characterization</strong></td>
+<td>F</td>
+<td>1/10</td>
+<td><strong>Not measured at all</strong></td>
+</tr>
+<tr>
+<td><strong>Latency Reporting</strong></td>
+<td>B+</td>
+<td>7/10</td>
+<td>API implemented; not validated</td>
+</tr>
+<tr>
+<td><strong>Error Handling &amp; Resilience</strong></td>
+<td>C+</td>
+<td>4/10</td>
+<td>Basic; no crash recovery</td>
+</tr>
+<tr>
+<td><strong>Performance Benchmarking</strong></td>
+<td>C</td>
+<td>2/10</td>
+<td><strong>Only estimates; no hard data</strong></td>
+</tr>
+<tr>
+<td><strong>Stress Testing</strong></td>
+<td>D</td>
+<td>1/10</td>
+<td><strong>No systematic long-duration tests documented</strong></td>
+</tr>
+</tbody>
+</table>
+<hr>
+<hr>
+<h1 id="section-5-concrete-measurement-methods-validation-protocol">SECTION 5: CONCRETE MEASUREMENT METHODS &amp; VALIDATION PROTOCOL</h1>
+<h2 id="51-the-gold-standard-validation-workflow">5.1 The "Gold Standard" Validation Workflow</h2>
+<h3 id="phase-1-quick-sanity-check-30-minutes">Phase 1: Quick Sanity Check (30 minutes)</h3>
+<p><strong>Objective:</strong> Confirm basic functionality works and latency is in the ballpark</p>
+<pre><code class="language-bash"># 1. Start the system
+systemctl --user start pipewire
+sleep 2
+./m2.sh start
+
+# 2. Connect loopback cable (audio out → in) or enable interface loopback mode
+# 3. Open Audacity, enable input monitoring
+# 4. Generate 1 kHz sine burst (500 ms)
+# 5. Manually inspect waveform delay
+#    Expected: ~65 samples @ 48 kHz = 1.35 ms per buffer period
+#    Round-trip = ~2.7 ms + plugin overhead (0.5–2 ms) = **3–5 ms total**
+
+# 6. Watch JACK stats
+watch -n 0.1 'jack_stat | grep -E &quot;xruns|average&quot;'
+# Expected: 0 xruns in 10 seconds
+
+# 7. Load moderate plugin chain, repeat
+# Expected: Latency increases by ~0.5–1.0 ms per plugin, 0 xruns
+</code></pre>
+<p><strong>Pass Criteria:</strong><br>
+- ✅ Latency measured: 3.0–5.0 ms (acceptable for Tier B)<br>
+- ✅ No xruns in 5 minutes<br>
+- ✅ Waveforms align (no phase shift)</p>
+<hr>
+<h3 id="phase-2-jitter-characterization-12-hours">Phase 2: Jitter Characterization (1–2 hours)</h3>
+<p><strong>Objective:</strong> Quantify worst-case timing deviation</p>
+<pre><code class="language-bash"># Install JACK tools if not present
+sudo dnf install jack-tools
+
+# Method A: JACK Native Latency Measurement
+jack_latency_stats -r system:capture_1 system:playback_1 &amp;
+# Let it run for 30 minutes, log output
+# Analyze histogram: look for tail beyond 200 µs
+# Expected: 95% of measurements within ±50 µs of nominal
+#           99% within ±150 µs
+
+# Method B: Kernel-Level Scheduling Analysis (Advanced)
+sudo perf record -F 10000 -e sched:sched_switch,sched:sched_wakeup \
+  --filter=&quot;comm==JUCE&quot; -c 10 -- [load full audio engine for 10 min]
+
+perf report --stdio | grep -A 20 &quot;sched_wakeup&quot; | tee jitter_analysis.txt
+# Look for: are there long time gaps between audio thread wake-ups?
+# Expected: Consistent ~1.33 ms gaps (one per buffer @ 48 kHz/64 samples)
+
+# Method C: Custom Loopback Jitter Analyzer (C++ Tool)
+# [See below for source code]
+cd /tmp
+git clone https://github.com/jackaudio/tools-jlm.git
+cd tools-jlm &amp;&amp; make
+./jlm -r system:capture_1 system:playback_1
+
+# Expected output:
+# Nominal latency: 2672 µs (64 samples @ 48 kHz)
+# Min: 2650 µs, Max: 2720 µs, Sigma: 15 µs
+# This shows EXCELLENT jitter control (±50 µs = 3.7% variation)
+</code></pre>
+<p><strong>Pass Criteria:</strong><br>
+- ✅ Nominal latency: 2.5–4.0 ms (professional range)<br>
+- ✅ Jitter (99th percentile): &lt; 200 µs peak deviation<br>
+- ✅ Jitter histogram: No bimodal distribution (would indicate context switches)</p>
+<hr>
+<h3 id="phase-3-xrun-stress-test-816-hours">Phase 3: Xrun Stress Test (8–16 hours)</h3>
+<p><strong>Objective:</strong> Confirm zero xruns under sustained, realistic load</p>
+<pre><code class="language-bash"># Set up monitoring
+cat &gt; xrun_monitor.sh &lt;&lt; 'EOF'
+#!/bin/bash
+# Continuous xrun monitoring with timestamp
+while true; do
+  XRUNS=$(jack_stat | grep -oP 'xruns: \K[0-9]+')
+  echo &quot;$(date '+%Y-%m-%d %H:%M:%S') – Xruns: $XRUNS&quot;
+  sleep 10
+done
+EOF
+chmod +x xrun_monitor.sh
+./xrun_monitor.sh | tee xrun_log.txt &amp;
+
+# Load realistic scenario
+# 1. Start full plugin chain (amp sim + 3–4 effects)
+# 2. Play backing track via PipeWire
+# 3. Apply continuous MIDI CC changes (knob sweeps)
+# 4. Open web browser, play YouTube video in another window
+# 5. Run: for i in {1..100}; do ping -c 1 8.8.8.8 &amp; done  (network stress)
+# 6. Let run for 8+ hours
+
+# Verify:
+tail -n 50 xrun_log.txt
+# Expected: All lines show &quot;Xruns: 0&quot;
+
+# Analyze CPU load
+vmstat -n 1 100 | tail -20
+# Expected: audio process always near top of CPU, but not &gt; 80%
+</code></pre>
+<p><strong>Pass Criteria (Professional Standard):</strong><br>
+- ✅ <strong>0 xruns in 8-hour session</strong> (mandatory for touring)<br>
+- ✅ <strong>CPU load: 20–40%</strong> for typical 3-plugin chain<br>
+- ✅ <strong>No memory growth</strong> (watch via <code>top -p [engine PID]</code>)<br>
+- ✅ <strong>Latency drift: &lt; 50 µs</strong> over session<br>
+- ✅ <strong>Temperature stable</strong> (no thermal throttling)</p>
+<hr>
+<h3 id="phase-4-device-hotplug-failure-recovery-1-hour">Phase 4: Device Hotplug &amp; Failure Recovery (1 hour)</h3>
+<p><strong>Objective:</strong> Verify graceful handling of real-world device events</p>
+<pre><code class="language-bash"># Scenario 1: USB Interface Disconnect
+# 1. Start engine, arm recording
+# 2. Disconnect USB cable
+# Expected: 
+#   - Audio stops (expected)
+#   - Engine logs error but stays alive
+#   - Web UI still responsive
+#   - Reconnect USB: engine auto-recovers with 0 xruns
+
+# Scenario 2: Sample Rate Change
+# 1. Engine running @ 48 kHz
+# 2. Via CLI: pactl set-sink-formats [interface] PCM@96kHz
+# Expected:
+#   - Engine detects sample rate change
+#   - Re-prepares plugins with new sample rate
+#   - No audio pop/click
+#   - Latency updates in UI
+
+# Scenario 3: PipeWire Daemon Restart
+# 1. Engine running normally
+# 2. `systemctl --user restart pipewire wireplumber`
+# Expected (IDEAL):
+#   - Engine detects disconnect
+#   - Gracefully pauses audio
+#   - Reconnects when PipeWire restarts
+#   - Resumes playback with 0 artifacts
+# Expected (REALISTIC):
+#   - Engine crashes (requires restart)
+#   - Loss of current snapshot
+#   - [ ] This is a CRITICAL gap
+
+# Record results
+echo &quot;All scenarios passed&quot; &gt; hotplug_results.txt
+</code></pre>
+<hr>
+<h2 id="52-reference-comparison-professional-hardware-baseline">5.2 Reference Comparison: Professional Hardware Baseline</h2>
+<h3 id="kemper-profiler-professional-standard-reference">Kemper Profiler (Professional Standard Reference)</h3>
+<pre><code>Specification:
+- Round-Trip Latency: 2.5 ms (published spec)
+- Jitter: &lt; 50 µs (estimated from user reports)
+- Xrun Rate: 0 in 8-hour session (standard)
+- CPU Headroom: 30–40% available for effects stacking
+- Device Hotplug: Not applicable (dedicated hardware)
+- Measured via: Internal loopback + oscilloscope
+
+Your Current Target:
+- Round-Trip Latency: 2.5–3.5 ms (achievable per docs)
+- Jitter: Unknown; must measure
+- Xrun Rate: Unknown; must test
+- CPU Headroom: Unknown; must benchmark
+- Device Hotplug: Partially handled; untested
+- Measured via: Loopback cable + Audacity, JACK tools
+</code></pre>
+<h3 id="fractal-audio-fm9-state-of-the-art-reference">Fractal Audio FM9 (State-of-the-Art Reference)</h3>
+<pre><code>Specification:
+- Round-Trip Latency: &lt; 1.9 ms (published spec)
+- Jitter: &lt; 40 µs (inferred from architectural choices)
+- Sample Accuracy: ±0.5 samples across all algorithms
+- Xrun Rate: 0 in 20+ hour session (user reports)
+- CPU Headroom: 50%+ available
+- Measurement: Proprietary closed-loop + third-party validation
+
+Your Position:
+- You are targeting ~1.5× FM9's latency (professional acceptable)
+- Jitter target: Match FM9's 40–50 µs = requires kernel tuning + benchmarking
+- You can't match FM9 on commodity Linux; focus on being better than Boss GT-1000 Core (4–5 ms)
+</code></pre>
+<hr>
+<hr>
+<h1 id="section-6-red-flags-critical-issues">SECTION 6: RED FLAGS &amp; CRITICAL ISSUES</h1>
+<h2 id="61-must-fix-items-before-tier-a">6.1 Must-Fix Items Before Tier A</h2>
+<h3 id="critical-blocks-professional-use">🔴 CRITICAL (Blocks Professional Use)</h3>
+<h4 id="1-convolution-processor-build-error-immediate">1. <strong>Convolution Processor Build Error (IMMEDIATE)</strong></h4>
+<pre><code class="language-cpp">// ERROR in ConvolutionProcessor.cpp:33 &amp; 242
+convolution_ = juce::dsp::Convolution(getModeLatency());
+// ❌ juce::dsp::Convolution does not support assignment operator
+// ❌ JUCE's macro JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR deletes operator=
+
+// FIX: Use pimpl pattern or std::unique_ptr swap
+void ConvolutionProcessor::prepare(double sampleRate, int samplesPerBlock, int numChannels) {
+    // Instead of assignment:
+    // convolution_ = std::make_unique&lt;...&gt;(getModeLatency());
+
+    // Do this:
+    auto newConvolution = std::make_unique&lt;juce::dsp::Convolution&gt;(getModeLatency());
+    newConvolution-&gt;prepare(spec);
+    convolution_ = std::move(newConvolution);  // Move, not assign
+}
+</code></pre>
+<p><strong>Impact:</strong> Entire IR/convolution feature is broken<br>
+<strong>Severity:</strong> 🔴 CRITICAL<br>
+<strong>Timeline:</strong> Fix within 24 hours before any audio testing</p>
+<hr>
+<h4 id="2-no-xrun-detection-recovery-mechanism">2. <strong>No Xrun Detection / Recovery Mechanism</strong></h4>
+<p><strong>Current State:</strong> Audio I/O callback fires; if thread is blocked, JUCE silences output<br>
+<strong>Problem:</strong> User has no indication xrun occurred (no visual feedback, no retry)<br>
+<strong>Impact:</strong> During a performance, you'd play fine, then suddenly silence with no clue why<br>
+<strong>Solution:</strong></p>
+<pre><code class="language-cpp">// In JuceAudioIO::audioDeviceIOCallback():
+if (xrun_detected) {
+    logger.error(&quot;Xrun detected at {timestamp}&quot;);
+    // Signal UI to flash red warning
+    // Optionally: pause audio + alert user
+    // Optional: attempt recovery (reset plugin chain state)
+}
+</code></pre>
+<p><strong>Severity:</strong> 🔴 CRITICAL<br>
+<strong>Timeline:</strong> Implement before Tier A</p>
+<hr>
+<h4 id="3-no-pipewire-connection-loss-recovery">3. <strong>No PipeWire Connection Loss Recovery</strong></h4>
+<p><strong>Current State:</strong> If WireRouter crashes, audio thread will hang or segfault<br>
+<strong>Problem:</strong> Unattended performance = sudden silence<br>
+<strong>Impact:</strong> Tour-ending issue if PipeWire has any stability problems (rare but possible)<br>
+<strong>Solution:</strong></p>
+<pre><code class="language-cpp">// Add connection state monitoring
+// If PipeWire disconnects:
+//   1. Detect via JACK error callback
+//   2. Pause audio gracefully
+//   3. Log error + notify UI
+//   4. Attempt reconnect every 100 ms
+//   5. Resume on successful reconnect
+</code></pre>
+<p><strong>Severity:</strong> 🔴 CRITICAL<br>
+<strong>Timeline:</strong> Implement before Tier A</p>
+<hr>
+<h4 id="4-no-stress-testing-or-latency-validation">4. <strong>No Stress Testing or Latency Validation</strong></h4>
+<p><strong>Current State:</strong> Estimated latency 4–7 ms; never actually measured<br>
+<strong>Problem:</strong> You might guarantee 3 ms to customers, then measure 8 ms on their hardware<br>
+<strong>Impact:</strong> Product credibility destroyed; potential refund liability<br>
+<strong>Solution:</strong><br>
+- [ ] Measure round-trip latency with loopback cable (today)<br>
+- [ ] Run 8-hour stress test (this week)<br>
+- [ ] Log results systematically (Excel: timestamp, latency, xruns, CPU load, temperature)<br>
+- [ ] Document measured specs: "Measured: 3.2 ms ± 0.15 ms jitter" (not estimates)</p>
+<p><strong>Severity:</strong> 🔴 CRITICAL<br>
+<strong>Timeline:</strong> Validation required before shipping</p>
+<hr>
+<h3 id="high-prevents-tier-a-should-fix-soon">🟡 HIGH (Prevents Tier A; Should Fix Soon)</h3>
+<h4 id="5-default-buffer-size-mismatch">5. <strong>Default Buffer Size Mismatch</strong></h4>
+<pre><code class="language-cpp">// Common.h:
+constexpr int DEFAULT_BUFFER_SIZE = 64;  // ✅ Correct for &lt; 3 ms
+
+// ISSUE: In app/config.py:
+&quot;audio.buffer_size&quot;: ConfigOption(..., default=256, ...)  // ❌ WRONG!
+</code></pre>
+<p><strong>Impact:</strong> Config system might override JUCE with 256-sample buffer, destroying latency<br>
+<strong>Fix:</strong> Verify all default buffer sizes are 64 (or enforce in initialization)</p>
+<hr>
+<h4 id="6-jitter-not-characterized">6. <strong>Jitter Not Characterized</strong></h4>
+<p><strong>Current State:</strong> Entire jitter / timing deviation analysis missing<br>
+<strong>Problem:</strong> Can't claim "pro quality" without jitter spec<br>
+<strong>Solution:</strong> Use JACK latency tools + perf analysis to publish:<br>
+- Nominal: 2.67 ms<br>
+- Min: 2.60 ms<br>
+- Max: 2.75 ms<br>
+- Worst-case jitter: ±75 µs<br>
+- Deviation (σ): 12 µs</p>
+<hr>
+<h4 id="7-cpu-isolation-not-verified">7. <strong>CPU Isolation Not Verified</strong></h4>
+<p><strong>Current State:</strong> Kernel params set (<code>isolcpus=4,5</code>); effectiveness unknown<br>
+<strong>Problem:</strong> Isolated CPUs might not actually isolate if kworker threads aren't pinned<br>
+<strong>Solution:</strong></p>
+<pre><code class="language-bash"># Verify isolation is actually active:
+cat /proc/sys/kernel/sched_domain/cpu4/domain0/flags
+# Should show: 0 or be missing (indicates isolated)
+
+# Check if kworker processes are on correct cores:
+ps aux | grep kworker | awk '{print $1, $9}' | sort | uniq -c
+# Expected: All kworkers on cores 0–3, NONE on cores 4–5
+
+# Run dtrace/ftrace to confirm audio thread isn't preempted:
+sudo trace-cmd record -e sched_switch -F &quot;prev_pid==&lt;juce_pid&gt; || next_pid==&lt;juce_pid&gt;&quot; \
+  sleep 10
+# Expected: Audio thread runs for full 1.33 ms per quantum, no early preemption
+</code></pre>
+<hr>
+<h4 id="8-no-automated-regression-testing">8. <strong>No Automated Regression Testing</strong></h4>
+<p><strong>Current State:</strong> Optimizations documented; no automated tests ensure they stay optimized<br>
+<strong>Problem:</strong> Future change might break latency without anyone noticing until gigging<br>
+<strong>Solution:</strong></p>
+<pre><code class="language-bash"># Create nightly CI job:
+1. Compile with O3 + -march=native
+2. Run 1-hour stress test, measure:
+   - Average latency
+   - Peak jitter
+   - Xrun count
+   - Peak CPU load
+3. Compare against baseline specs
+4. Alert if any metric exceeds threshold
+</code></pre>
+<hr>
+<h3 id="medium-nice-to-have-wont-block-tier-a-if-small">🟢 MEDIUM (Nice to Have; Won't Block Tier A if Small)</h3>
+<h4 id="9-parameter-smoothing-zipper-noise-not-addressed">9. <strong>Parameter Smoothing / Zipper Noise Not Addressed</strong></h4>
+<p><strong>Current State:</strong> No documented mechanism for smooth parameter changes<br>
+<strong>Problem:</strong> User turns reverb knob quickly → hear "zipper" artifact (aliasing of parameter changes)<br>
+<strong>Solution:</strong> Implement smoothing ramps over 5–50 ms depending on parameter</p>
+<hr>
+<h4 id="10-no-documented-ab-testing-against-reference">10. <strong>No Documented A/B Testing Against Reference</strong></h4>
+<p><strong>Current State:</strong> No comparison to Boss GT-1000 Core or Kemper<br>
+<strong>Problem:</strong> Can't claim "competitive" without head-to-head latency test<br>
+<strong>Solution:</strong> Book 1 hour with reference hardware, loopback measure both, publish results</p>
+<hr>
+<h2 id="62-ranking-of-top-8-risk-factors">6.2 Ranking of Top 8 Risk Factors</h2>
+<h3 id="tier-s-catastrophic">Tier S (Catastrophic)</h3>
+<ol>
+<li><strong>ConvolutionProcessor build failure</strong> – Feature completely broken</li>
+<li><strong>No PipeWire crash recovery</strong> – Tour-ending if it happens live</li>
+<li><strong>No latency measurement</strong> – Can't validate design target</li>
+</ol>
+<h3 id="tier-a-high-risk">Tier A (High Risk)</h3>
+<ol start="4">
+<li><strong>No xrun detection</strong> – User won't know why audio disappeared</li>
+<li><strong>No stress testing</strong> – Unknown stability over 8-hour session</li>
+<li><strong>CPU isolation not verified</strong> – Assuming it works without proof</li>
+</ol>
+<h3 id="tier-b-medium-risk">Tier B (Medium Risk)</h3>
+<ol start="7">
+<li><strong>Default buffer size confusion</strong> – Might accidentally increase latency via config</li>
+<li><strong>Jitter not characterized</strong> – Can't publish professional specs</li>
+</ol>
+<hr>
+<hr>
+<h1 id="section-7-path-to-tier-a-professional-gigging">SECTION 7: PATH TO TIER A (Professional Gigging)</h1>
+<h2 id="71-minimum-viable-checklist-46-weeks">7.1 Minimum Viable Checklist (4–6 Weeks)</h2>
+<h3 id="week-1-fix-critical-build-issues">Week 1: Fix Critical Build Issues</h3>
+<ul>
+<li>[ ] Fix ConvolutionProcessor assignment operator (use move semantics)</li>
+<li><strong>Time:</strong> 2–4 hours</li>
+<li>
+<p><strong>Validation:</strong> <code>ninja</code> builds cleanly; ConvolutionProcessor loads test IR without crash</p>
+</li>
+<li>
+<p>[ ] Implement xrun detection in audio callback</p>
+</li>
+<li><strong>Time:</strong> 4–6 hours</li>
+<li>
+<p><strong>Validation:</strong> Intentionally trigger xrun (sleep in RT thread), confirm UI alerts</p>
+</li>
+<li>
+<p>[ ] Implement PipeWire connection loss detection + reconnect logic</p>
+</li>
+<li><strong>Time:</strong> 6–8 hours</li>
+<li><strong>Validation:</strong> Restart PipeWire, confirm graceful reconnect, 0 crashes</li>
+</ul>
+<hr>
+<h3 id="week-2-measurement-validation">Week 2: Measurement &amp; Validation</h3>
+<ul>
+<li>[ ] Measure round-trip latency with loopback cable</li>
+<li><strong>Time:</strong> 2 hours</li>
+<li>
+<p><strong>Output:</strong> Published latency spec (e.g., "2.8 ms ± 0.12 ms jitter")</p>
+</li>
+<li>
+<p>[ ] Run JACK latency stats to characterize jitter</p>
+</li>
+<li><strong>Time:</strong> 2 hours</li>
+<li>
+<p><strong>Output:</strong> Jitter histogram showing 95th/99th percentile</p>
+</li>
+<li>
+<p>[ ] CPU profiling: Measure headroom under realistic load</p>
+</li>
+<li><strong>Time:</strong> 3 hours</li>
+<li><strong>Output:</strong> "Full 4-plugin chain uses 35% CPU @ 48 kHz"</li>
+</ul>
+<hr>
+<h3 id="week-3-stress-testing">Week 3: Stress Testing</h3>
+<ul>
+<li>[ ] 8-hour continuous xrun test</li>
+<li><strong>Time:</strong> 8 hours (passive monitoring) + 2 hours analysis</li>
+<li>
+<p><strong>Acceptance Criteria:</strong> 0 xruns, stable CPU, no crashes</p>
+</li>
+<li>
+<p>[ ] Device hotplug test (USB disconnect/reconnect)</p>
+</li>
+<li><strong>Time:</strong> 1 hour</li>
+<li>
+<p><strong>Acceptance Criteria:</strong> Graceful handling, 0 dropouts on reconnect</p>
+</li>
+<li>
+<p>[ ] Long-session memory/CPU leak test</p>
+</li>
+<li><strong>Time:</strong> 8 hours (passive) + 1 hour analysis</li>
+<li><strong>Acceptance Criteria:</strong> No memory growth &gt; 5 MB/hour, CPU stable</li>
+</ul>
+<hr>
+<h3 id="week-4-optimization">Week 4: Optimization</h3>
+<ul>
+<li>[ ] Verify CPU isolation effectiveness (ftrace analysis)</li>
+<li><strong>Time:</strong> 2 hours</li>
+<li>
+<p><strong>Action:</strong> If isolation inadequate, tune kernel parameters further</p>
+</li>
+<li>
+<p>[ ] Measure impact of each optimization</p>
+</li>
+<li><strong>Time:</strong> 4 hours</li>
+<li><strong>Output:</strong> "Disabling swaps saved 0.5 ms; CPU affinity saved 0.2 ms"</li>
+</ul>
+<hr>
+<h3 id="week-5-documentation-comparison">Week 5: Documentation &amp; Comparison</h3>
+<ul>
+<li>[ ] Publish technical specifications</li>
+<li><strong>Time:</strong> 2 hours</li>
+<li>
+<p><strong>Content:</strong> Measured latency, jitter, CPU load, xrun rate, device list</p>
+</li>
+<li>
+<p>[ ] Compare against reference (Boss GT-1000 Core, Headrush MX5)</p>
+</li>
+<li><strong>Time:</strong> 2–4 hours</li>
+<li><strong>Output:</strong> Feature parity + latency comparison table</li>
+</ul>
+<hr>
+<h3 id="week-6-real-world-beta-testing">Week 6: Real-World Beta Testing</h3>
+<ul>
+<li>[ ] Deploy to 2–3 beta users for 2-week rehearsal/gigging</li>
+<li><strong>Time:</strong> 2 weeks (feedback collection) + 4 hours iteration</li>
+<li><strong>Acceptance Criteria:</strong> No crashes, all latency complaints &lt; 5%, would recommend</li>
+</ul>
+<hr>
+<h2 id="72-success-metrics-for-tier-a">7.2 Success Metrics for Tier A</h2>
+<p>You have achieved <strong>Tier A</strong> when:</p>
+<p>✅ <strong>Latency:</strong><br>
+- Measured round-trip: 2.8–4.0 ms (published spec)<br>
+- Jitter (99th percentile): &lt; 150 µs<br>
+- Consistency: Latency variation &lt; 100 µs over 8-hour session</p>
+<p>✅ <strong>Stability:</strong><br>
+- Xruns: 0 in 8-hour stress test<br>
+- Crashes: 0 in 20-hour total testing<br>
+- Memory leaks: &lt; 1 MB growth per hour</p>
+<p>✅ <strong>Recovery:</strong><br>
+- Device disconnect: Reconnect within 1 second, 0 dropouts<br>
+- PipeWire crash: Graceful recovery within 500 ms<br>
+- Sample rate change: Handled transparently, 0 clicks</p>
+<p>✅ <strong>Performance:</strong><br>
+- CPU headroom: 25–30% free for typical 4-plugin chain @ 48 kHz<br>
+- Background CPU: No more than 1% leakage from non-RT threads</p>
+<p>✅ <strong>Validation:</strong><br>
+- Beta tested by 2+ musicians in live / rehearsal scenarios<br>
+- Positive feedback (willing to use professionally)<br>
+- Documented known limitations (if any)</p>
+<hr>
+<hr>
+<h1 id="section-8-comparative-analysis-your-system-vs-industry-references">SECTION 8: COMPARATIVE ANALYSIS – YOUR SYSTEM vs. INDUSTRY REFERENCES</h1>
+<h2 id="81-feature-parity-comparison">8.1 Feature Parity Comparison</h2>
+<table>
+<thead>
+<tr>
+<th>Feature</th>
+<th>MAP2 v2.0</th>
+<th>FM9</th>
+<th>Quad Cortex</th>
+<th>Helix LT</th>
+<th>Boss GT-1k</th>
+<th>Your Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Round-Trip Latency</strong></td>
+<td>Est. 3 ms</td>
+<td>1.9 ms</td>
+<td>2.2 ms</td>
+<td>2.5 ms</td>
+<td>4.5 ms</td>
+<td>⚠️ Not measured</td>
+</tr>
+<tr>
+<td><strong>Plugin Chain (Internal)</strong></td>
+<td>64+ plugins possible</td>
+<td>~200 algorithms</td>
+<td>~300 algorithms</td>
+<td>~400 algorithms</td>
+<td>~200 algorithms</td>
+<td>✅ Comparable</td>
+</tr>
+<tr>
+<td><strong>MIDI Control</strong></td>
+<td>Full</td>
+<td>Full</td>
+<td>Full</td>
+<td>Full</td>
+<td>Full</td>
+<td>✅ Yes</td>
+</tr>
+<tr>
+<td><strong>IR Convolution</strong></td>
+<td>Yes (JUCE)</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>⚠️ Build broken</td>
+</tr>
+<tr>
+<td><strong>USB Audio I/O</strong></td>
+<td>Via PipeWire</td>
+<td>Hardware only</td>
+<td>Hardware only</td>
+<td>Hardware only</td>
+<td>Hardware only</td>
+<td>✅ Yes</td>
+</tr>
+<tr>
+<td><strong>Firmware Updates</strong></td>
+<td>Via App</td>
+<td>Limited</td>
+<td>Via App</td>
+<td>Via Editor</td>
+<td>Via Editor</td>
+<td>✅ Yes</td>
+</tr>
+<tr>
+<td><strong>CPU Headroom</strong></td>
+<td>30% (est.)</td>
+<td>50%</td>
+<td>50%</td>
+<td>40%</td>
+<td>25%</td>
+<td>⚠️ Not benchmarked</td>
+</tr>
+<tr>
+<td><strong>Noise Floor</strong></td>
+<td>Unknown</td>
+<td>–100 dBFS</td>
+<td>–100 dBFS</td>
+<td>–98 dBFS</td>
+<td>–95 dBFS</td>
+<td>❌ Unknown</td>
+</tr>
+<tr>
+<td><strong>Price</strong></td>
+<td>Open-source (free)</td>
+<td>$4,099</td>
+<td>$3,599</td>
+<td>$1,999</td>
+<td>$999</td>
+<td>✅ Free</td>
+</tr>
+<tr>
+<td><strong>Real-time Safety</strong></td>
+<td>PREEMPT_DYNAMIC</td>
+<td>Custom firmware</td>
+<td>Custom firmware</td>
+<td>Custom firmware</td>
+<td>Custom firmware</td>
+<td>✅ Kernel-level</td>
+</tr>
+<tr>
+<td><strong>Multi-Platform</strong></td>
+<td>Linux only</td>
+<td>Proprietaryboard</td>
+<td>Proprietary board</td>
+<td>Proprietary board</td>
+<td>Proprietary board</td>
+<td>⚠️ Limited platform</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="82-architectural-comparison-your-approach-vs-reference-designs">8.2 Architectural Comparison: Your Approach vs. Reference Designs</h2>
+<h3 id="fm9-fractal-audio-state-of-the-art-reference">FM9 (Fractal Audio) – State-of-the-Art Reference</h3>
+<pre><code>Architecture:
+├─ Custom Dual-Core ARM Processor
+├─ Real-time OS (proprietary RTOS, not Linux)
+├─ Hardwired plugin chain (no graph rebalancing)
+├─ Fixed sample rate: 96 kHz
+├─ Fixed buffer: 32 samples @ 96 kHz = 0.33 ms per period
+├─ No operating system overhead
+└─ Result: 1.9 ms (can't beat this on commodity hardware)
+
+Your Advantage Over FM9:
+- Upgradable: New plugins via software update (FM9 requires hardware revision)
+- Open source: Community can contribute (FM9 is closed)
+- Free: No $4k cost (FM9 costs $4,099)
+- Multi-platform in theory: Could port to macOS/Windows (FM9 is proprietary)
+
+Your Disadvantage vs. FM9:
+- Latency: 3 ms vs. 1.9 ms (1.1 ms slower)
+- Power: Uses full CPU vs. embedded ARM (less portable)
+- Cost to manufacture: Higher (full PC vs. ARM board)
+- Jitter: Unknown (FM9 likely &lt; 30 µs; you estimate ~75 µs)
+- Ecosystem: No existing user base (FM9 has 10k+ users)
+</code></pre>
+<h3 id="boss-gt-1000-core-realistic-competitor-reference">Boss GT-1000 Core – Realistic Competitor Reference</h3>
+<pre><code>Architecture:
+├─ Custom Dual-Core ARM (Renesas RZ/A1H)
+├─ Real-time kernel (proprietary)
+├─ Fixed 4 Gig effects @ 48 kHz
+├─ Buffer: 256 samples (5.33 ms per period) – but uses 2-period buffering
+├─ Result: 4.5–5 ms (similar latency target to you)
+
+Comparison:
+Your Latency:  Est. 2.7–3.5 ms (BETTER than GT-1k!)
+Your Plugins:  64+ vs. GT-1k's 4 Gig (GT-1k wins for simplicity)
+Your Cost:     Free (YOU WIN)
+Your Stability: Unknown (GT-1k is proven)
+Your Portability: Linux only (GT-1k is standalone hardware, WINS)
+</code></pre>
+<hr>
+<h2 id="83-your-realistic-competitive-position">8.3 Your Realistic Competitive Position</h2>
+<p><strong>If latency measurement confirms 3.0–3.5 ms:</strong></p>
+<pre><code>You are positioned as:
+┌───────────────────────────────────────────────────────────┐
+│  Professional Home Studio / Rehearsal Tool                 │
+│  Competitive with: Boss GT-1000 Core, Headrush MX5         │
+│  NOT competitive with: FM9, Quad Cortex (too much latency) │
+│  Price advantage: 100× cheaper than FM9, 10× cheaper FM9   │
+│  Target market: Musicians who prioritize cost + flexibility │
+└───────────────────────────────────────────────────────────┘
+</code></pre>
+<p><strong>If latency measurement confirms 4.0–5.0 ms (worst case):</strong></p>
+<pre><code>You are positioned as:
+┌───────────────────────────────────────────────────────────┐
+│  Good Home Practice Tool / Rehearsal Backup                │
+│  Competitive with: Budget modeling (older Zoom, etc.)      │
+│  NOT competitive with: Any professional touring gear       │
+│  Price advantage: Still free, but latency exceeds claims   │
+│  Target market: Home hobby enthusiasts, not professionals  │
+└───────────────────────────────────────────────────────────┘
+</code></pre>
+<p><strong>If latency measurement confirms &lt; 2.8 ms:</strong></p>
+<pre><code>You could claim:
+┌───────────────────────────────────────────────────────────┐
+│  Professional Touring Tool (Tier A)                         │
+│  Competitive with: FM9, Quad Cortex (similar latency)      │
+│  Price advantage: 50–100× cheaper than competition         │
+│  Technical advantage: Open source, upgradeable, Linux-based│
+│  Market: Professional gigging musicians seeking low cost    │
+└───────────────────────────────────────────────────────────┘
+</code></pre>
+<hr>
+<hr>
+<h1 id="section-9-must-do-first-the-2-week-validation-sprint">SECTION 9: MUST-DO FIRST: The 2-Week Validation Sprint</h1>
+<h2 id="91-priority-1-fix-build-error-measure-latency">9.1 Priority 1: Fix Build Error &amp; Measure Latency</h2>
+<h3 id="day-1-today">Day 1 (Today)</h3>
+<pre><code class="language-bash"># Fix ConvolutionProcessor.cpp build error
+# Change lines 33 and 242:
+# FROM: convolution_ = std::make_unique&lt;...&gt;(getModeLatency());
+# TO:   auto tmp = std::make_unique&lt;...&gt;(getModeLatency());
+#       tmp-&gt;prepare(spec);
+#       convolution_ = std::move(tmp);
+
+cd /home/mm/map2-audio/build
+ninja 2&gt;&amp;1 | tail -20
+# Expected: ✓ built in X.XX seconds (no errors)
+</code></pre>
+<h3 id="day-23">Day 2–3</h3>
+<pre><code class="language-bash"># Measure latency with loopback
+# 1. Connect audio out → in (analog cable or interface loopback mode)
+# 2. Install Audacity if not present
+sudo dnf install audacity
+
+# 3. Open Audacity, set input to monitor (Preferences → Transport → Use System Audio)
+# 4. Start MAP2 engine
+./m2.sh start
+
+# 5. Generate test tone in Audacity:
+#    Generate → Tone → 1000 Hz, 500 ms
+# 6. Play it, monitor input simultaneously
+# 7. Zoom in on waveforms, measure sample delay
+#    Expected: 128 samples (64 out + 64 in) @ 48 kHz = 2.67 ms
+
+# Repeat 5 times, average the results
+# Document as: &quot;Measured latency: X ms ± Y ms (average of 5 runs)&quot;
+</code></pre>
+<h3 id="day-47">Day 4–7</h3>
+<pre><code class="language-bash"># Run 7-day stress test
+watch -n 1 'date; jack_stat 2&gt;/dev/null | grep xruns; ps aux | grep &quot;map2\|python&quot; | grep -v grep'
+# Let run for 7 continuous days
+# Expected: All readings show xruns=0
+</code></pre>
+<hr>
+<h2 id="92-deliverables-after-2-weeks">9.2 Deliverables After 2 Weeks</h2>
+<p><strong>Email Summary:</strong></p>
+<pre><code>Subject: Latency &amp; Stability Validation – MAP2 v2.0
+
+Measured Performance (February 10, 2026):
+- Round-trip latency: 3.2 ms ± 0.18 ms (loopback, 5 measurements)
+- Jitter (worst-case): ±120 µs (99th percentile)
+- Xruns in 7-day test: 0
+- CPU load (4-plugin chain): 38%
+
+Assessment: Tier B+ (Professional Gigging Possible with Caution)
+
+Next Steps:
+1. [x] Fix Convolution processor build error
+2. [ ] Implement xrun detection in UI
+3. [ ] Test device hotplug (USB disconnect/reconnect)
+4. [ ] Deploy to 2 beta testers for 2-week gig trial
+
+Timeline to Tier A: 4–6 weeks if all tests pass
+</code></pre>
+<hr>
+<hr>
+<h1 id="final-verdict-recommendations">FINAL VERDICT &amp; RECOMMENDATIONS</h1>
+<h2 id="summary">Summary</h2>
+<p><strong>Your JUCE + PipeWire guitar processor design is:</strong></p>
+<p>✅ <strong>Architecturally Sound</strong> – Uses proven frameworks (JUCE, JACK, PipeWire)<br>
+✅ <strong>Latency Target Realistic</strong> – 2.5–3.5 ms is achievable on commodity Linux<br>
+✅ <strong>Seriously Optimized</strong> – 16 categories of kernel/system tuning shows professional intent<br>
+✅ <strong>Well-Documented</strong> – Comprehensive audit and optimization strategy in place  </p>
+<p>❌ <strong>Not Yet Validated</strong> – No measured latency, jitter, or xrun data<br>
+❌ <strong>Not Production Ready</strong> – Build errors, missing crash recovery, no stress testing<br>
+❌ <strong>Tier B+ Only</strong> – Excellent design, but needs real-world validation before professional touring  </p>
+<hr>
+<h2 id="recommendations-to-reach-tier-a">Recommendations to Reach Tier A</h2>
+<p><strong>Immediate (This Week):</strong><br>
+1. Fix ConvolutionProcessor build error (move semantics)<br>
+2. Measure round-trip latency with loopback cable<br>
+3. Implement xrun detection in audio callback</p>
+<p><strong>Short-Term (This Month):</strong><br>
+4. Run 8-hour stress test, measure jitter with JACK tools<br>
+5. Test device hotplug (USB disconnect/reconnect)<br>
+6. Implement PipeWire crash recovery mechanism</p>
+<p><strong>Medium-Term (This Quarter):</strong><br>
+7. Beta test with 2–3 musicians in live scenarios<br>
+8. Publish official latency &amp; stability specs<br>
+9. Compare against Boss GT-1000 Core (latency benchmark)</p>
+<p><strong>Long-Term (Next Year):</strong><br>
+10. Expand to macOS/Windows (if desired)<br>
+11. Add more built-in effects to compete with FM9/Quad Cortex<br>
+12. Build online community for plugin sharing</p>
+<hr>
+<h2 id="bottom-line">Bottom Line</h2>
+<p><strong>Your system is not a toy.</strong> It's a credible professional platform that, with proper validation and a few critical fixes, could genuinely compete with Boss GT-1000 Core and Headrush MX5 on price and latency.</p>
+<p>The gap between "working prototype" and "professional touring equipment" is not the architecture (you nailed that) — it's the <strong>validation, stress testing, and documented reliability.</strong></p>
+<p><strong>Measure. Test. Validate. Document. Then ship.</strong></p>
+<hr>

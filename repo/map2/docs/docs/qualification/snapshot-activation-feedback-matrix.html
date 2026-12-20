@@ -1,0 +1,142 @@
+<h1 id="snapshot-activation-feedback-matrix">Snapshot Activation Feedback Matrix</h1>
+<p>Last updated: 2026-04-16</p>
+<p>This matrix is the operator-facing contract for <code>T2299</code>. It ties live publish-readiness blockers and activation outcomes to their machine-readable codes, correlation fields, remediation, and implementation surfaces.</p>
+<h2 id="correlation-fields">Correlation fields</h2>
+<p>Every direct activation or publish-repair response should expose:</p>
+<ul>
+<li><code>request_id</code>: canonical activation request correlation id</li>
+<li><code>node_id</code>: node that attempted the activation</li>
+<li><code>result_code</code>: stable outcome code for the activation result</li>
+<li><code>operator_message</code>: exact operator-safe summary</li>
+<li><code>technical_detail</code>: implementation detail safe for diagnostics</li>
+<li><code>recommended_action</code>: the next operator step</li>
+<li><code>repair_action_id</code>: matching repair action when one exists</li>
+<li><code>related_node_ids</code> / <code>related_path_ids</code>: scoped impact identifiers</li>
+</ul>
+<p>The publish workspace should also show the latest activation-event <code>request_id</code>, <code>node_id</code>, <code>triggered_by</code>, and the current blocker code so operators can correlate the UI with logs and activation-event history.</p>
+<h2 id="publish-readiness-blocker-matrix">Publish-readiness blocker matrix</h2>
+<table>
+<thead>
+<tr>
+<th>Surface</th>
+<th>Code</th>
+<th>Guardrail / meaning</th>
+<th>Operator message shape</th>
+<th>Recommended remediation</th>
+<th>Correlation fields</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Publish readiness</td>
+<td><code>unsaved_draft</code></td>
+<td>No saved revision exists for this snapshot</td>
+<td>Save before publishing</td>
+<td>Save draft</td>
+<td>Snapshot id</td>
+</tr>
+<tr>
+<td>Publish readiness</td>
+<td><code>plugin_missing</code></td>
+<td>Required plugin unavailable on target node</td>
+<td>Name the missing plugin/channel</td>
+<td>Install or redeploy plugin</td>
+<td>Related node/path ids</td>
+</tr>
+<tr>
+<td>Publish readiness</td>
+<td><code>asset_missing</code></td>
+<td>Required model or IR asset missing</td>
+<td>Name missing asset family</td>
+<td>Restore asset</td>
+<td>Related path ids</td>
+</tr>
+<tr>
+<td>Publish readiness</td>
+<td><code>engine_unavailable</code></td>
+<td>Required runtime is stopped or offline</td>
+<td>Distinguish local-only engine vs cluster runtime</td>
+<td>Start/recover audio engine</td>
+<td>Related node ids, repair action</td>
+</tr>
+<tr>
+<td>Publish readiness</td>
+<td><code>observation_stale</code></td>
+<td>Confirmation window exceeded with no matching observation</td>
+<td>Name the node still missing confirmation</td>
+<td>Retry publish</td>
+<td>Related node ids, repair action</td>
+</tr>
+<tr>
+<td>Publish readiness</td>
+<td><code>authority_diverged</code></td>
+<td>Runtime and committed state disagree</td>
+<td>Name runtime-vs-authority disagreement</td>
+<td>Review diagnostics before retrying</td>
+<td>Snapshot id, runtime snapshot mismatch</td>
+</tr>
+<tr>
+<td>Publish readiness</td>
+<td><code>authority_confirmation_failed</code></td>
+<td>Runtime applied but authority confirmation did not complete</td>
+<td>Keep this explicit even after stale timeouts</td>
+<td>Retry publish</td>
+<td>Request id from activation event, node ids, repair action</td>
+</tr>
+</tbody>
+</table>
+<h2 id="activation-outcome-matrix">Activation outcome matrix</h2>
+<table>
+<thead>
+<tr>
+<th>Surface</th>
+<th>Result code</th>
+<th>Meaning</th>
+<th>Operator message shape</th>
+<th>Recommended remediation</th>
+<th>Correlation fields</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Direct activation / publish retry / publish repair</td>
+<td><code>live_confirmed</code></td>
+<td>Runtime applied and authority confirmation completed</td>
+<td>Success confirmation</td>
+<td>None</td>
+<td><code>request_id</code>, <code>node_id</code>, related scope ids</td>
+</tr>
+<tr>
+<td>Direct activation / publish retry / publish repair</td>
+<td><code>authority_confirmation_failed</code></td>
+<td>Runtime applied but committed and/or observed authority publish failed</td>
+<td>Explicit degraded authority-confirmation failure</td>
+<td><code>retry_publish</code></td>
+<td><code>request_id</code>, <code>node_id</code>, <code>repair_action_id=retry_publish</code></td>
+</tr>
+<tr>
+<td>Direct activation / publish retry / publish repair</td>
+<td><code>authority_confirmation_unavailable</code></td>
+<td>Backend can refresh desired state but lacks committed/observed confirmation capability</td>
+<td>Explicit degraded capability gap</td>
+<td><code>retry_publish</code> after backend recovery</td>
+<td><code>request_id</code>, <code>node_id</code>, <code>repair_action_id=retry_publish</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="implementation-anchors">Implementation anchors</h2>
+<ul>
+<li>Typed blocker and readiness enums: <code>app/models/audio_state.py</code></li>
+<li>Publish-readiness derivation: <code>app/services/publish_readiness_service.py</code></li>
+<li>Canonical activation result envelope and logs: <code>app/services/state_authority_activation_service.py</code></li>
+<li>Publish retry / repair response passthrough: <code>app/routes/unified_snapshots.py</code></li>
+<li>Web client activation response contract: <code>web/src/map2/clients/snapshots.ts</code></li>
+<li>Publish workspace issue rendering: <code>web/src/app/pages/SnapshotPublishPage.tsx</code></li>
+</ul>
+<h2 id="operator-usage-notes">Operator usage notes</h2>
+<ul>
+<li>Use the blocker <code>code</code> plus latest event <code>request_id</code> as the primary correlation pair when escalating an issue.</li>
+<li>If the issue card shows <code>repair_action_id</code>, prefer that repair path over ad hoc retries.</li>
+<li>If <code>authority_confirmation_failed</code> is present, treat stale observation symptoms as secondary; the control-plane confirmation failure is the real blocking layer.</li>
+<li>If a publish repair succeeds, the same <code>request_id</code> and <code>node_id</code> fields returned by the mutation should be visible in logs and the latest activation-event stream.</li>
+</ul>

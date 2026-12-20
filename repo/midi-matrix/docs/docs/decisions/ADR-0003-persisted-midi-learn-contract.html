@@ -1,0 +1,37 @@
+<h1 id="adr-0003-persisted-midi-learn-contract">ADR-0003: Persisted MIDI Learn contract</h1>
+<ul>
+<li>Status: Accepted</li>
+<li>Date: 2026-08-28</li>
+</ul>
+<h2 id="context">Context</h2>
+<p>MIDI Learn previously produced only an in-memory routing draft. That omitted the selected global<br>
+input and the source signature needed to reconstruct, audit, and safely edit a learned mapping<br>
+after restart.</p>
+<h2 id="decision">Decision</h2>
+<p>Schema version 1 gains two backward-compatible, defaulted fields:</p>
+<ul>
+<li><code>settings.learn_input_alias</code> stores the one operator-selected capture endpoint alias.</li>
+<li><code>learned_mappings</code> stores one source signature, explicit channel policy, bounded raw wire<br>
+  evidence, one destination, execution mode, enabled state, and priority per mapping.</li>
+</ul>
+<p>All endpoint references are validated. Channel-bearing and channel-less messages use distinct<br>
+policies. Mapping creation remains transactional and is available from the TUI only after its<br>
+mandatory live test and explicit commit. Existing version-1 documents deserialize with empty<br>
+defaults, so no migration or version increment is required.</p>
+<h3 id="live-test-boundary">Live-test boundary</h3>
+<p>The live test is a separate, versioned local-IPC operation owned by the daemon. Its request carries<br>
+the selected source endpoint ID, validated candidate signature, channel policy, destination ID, and<br>
+a bounded request identifier. The daemon returns exactly one terminal result: <code>passed</code>, <code>failed</code>,<br>
+<code>timed_out</code>, <code>denied</code>, or <code>unavailable</code>, with a bounded operator-safe reason and audit reference.<br>
+Only a <code>passed</code> result may unlock the existing explicit commit. The TUI must never infer success from<br>
+keypresses, elapsed time, or an unverified echo. Device profiles own the actual probe/observation<br>
+semantics; unsupported or non-readable destinations return <code>unavailable</code> and remain uncommitted.<br>
+Requests are generation-checked and idempotent by request identifier, and all failure paths fail<br>
+closed without mutating persisted mappings.</p>
+<h2 id="consequences">Consequences</h2>
+<p>Learned mappings survive restart and retain enough evidence for deterministic review. Exact<br>
+duplicates, dangling endpoints, invalid channels, unknown message/mode tags, empty evidence, and<br>
+oversized evidence are rejected before persistence.</p>
+<p>The explicit live-test boundary makes hardware acknowledgment an auditable daemon decision while<br>
+keeping the TUI renderer-neutral and preventing a local UI action from manufacturing qualification<br>
+evidence.</p>

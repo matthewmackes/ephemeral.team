@@ -1,0 +1,203 @@
+<h1 id="midi-backend-implementation-state">MIDI backend — implementation state</h1>
+<p><strong>Status</strong>: Living document, updated per phase ship.<br>
+<strong>Companion to</strong>: <code>docs/architecture/MIDI_SERVICES.md</code> (the design-intent doc + canonical reference).<br>
+<strong>Epic</strong>: T2482 (MIDI Services).<br>
+<strong>Originally planned by</strong>: T2459-H (since subsumed under T2482 Phase 1).</p>
+<p>This document tracks the <strong>as-built state</strong> of the MIDI backend implementation. <code>MIDI_SERVICES.md</code> describes what we're building and why; this doc describes what exists today, what's still in place from before the unification, and where the seams are.</p>
+<hr>
+<h2 id="1-process-topology">1. Process topology</h2>
+<p>MIDI on this platform spans three processes:</p>
+<pre><code>┌──────────────────────────────┐    UDS control plane    ┌──────────────────────────────┐
+│  app/ (FastAPI on :8080)     │ ◄────────────────────► │  map2-controller-host         │
+│  - REST + WS routes          │                         │  - libremidi I/O (planned)   │
+│  - MidiBindingAuthority      │                         │  - QJSEngine mapping host    │
+│  - Per-consumer projections  │    SPSC shm event ring │  - Device-pack JS execution  │
+│  - Snapshot integration      │    (audio-rate events) │                              │
+└──────────────────────────────┘                         └──────────────────────────────┘
+                                                                  │
+                                                          shm event ring
+                                                                  │
+                                                                  ▼
+                                                       ┌──────────────────────────────┐
+                                                       │  juce-engine                 │
+                                                       │  - Audio callback consumers  │
+                                                       │  - Sample-accurate triggers  │
+                                                       │  - Clock sync                │
+                                                       └──────────────────────────────┘
+</code></pre>
+<ul>
+<li><strong>app/</strong> (Python FastAPI, this is the host's main process): owns the <code>MidiBinding</code> authority, snapshot/Brain/per-device projections, REST + WebSocket endpoints, and the operator-facing surfaces.</li>
+<li><strong>map2-controller-host</strong> (separate C++ binary; <code>juce-engine/build/map2-controller-host</code>): owns MIDI I/O via libremidi (planned — currently routes through legacy paths), QuickJS-driven mapping execution per-controller, device-pack JS hosting.</li>
+<li><strong>juce-engine</strong> (the C++ audio engine, embedded in the same Python process via JUCE bindings): consumes audio-rate MIDI events from the shm ring; never speaks to MIDI hardware directly (planned — currently still uses <code>Map2MidiController.cpp</code> for raw ALSA, which P1.3 retires).</li>
+</ul>
+<hr>
+<h2 id="2-current-implementation-state-as-of-2026-05-01">2. Current implementation state (as of 2026-05-01)</h2>
+<h3 id="21-what-exists">2.1 What exists</h3>
+<table>
+<thead>
+<tr>
+<th>Component</th>
+<th>Location</th>
+<th>State</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>MIDI Hub registry</td>
+<td><code>app/services/midi_hub/device_registry.py</code></td>
+<td><strong>Active</strong>. <code>MidiDeviceState</code> + <code>MidiDeviceBinding</code> (T2480-5 seed).</td>
+</tr>
+<tr>
+<td>MIDI Hub router</td>
+<td><code>app/services/midi_hub/router.py</code></td>
+<td><strong>Active</strong>. Routes inbound/outbound MIDI through the singleton hub.</td>
+</tr>
+<tr>
+<td>MIDI Hub <code>inbound_traffic_bridge</code></td>
+<td><code>app/services/midi_hub/inbound_traffic_bridge.py</code></td>
+<td><strong>Active</strong> (T2480-3). Mirrors every inbound MIDI message into the <code>midi:traffic</code> WS topic. Installed unconditionally in app startup since 2026-05-01 (the cluster-gated install bug fixed in commit <code>fc5b3c2e</code>).</td>
+</tr>
+<tr>
+<td>MIDI Hub clock</td>
+<td><code>app/services/midi_hub/clock_engine.py</code> + <code>cluster_clock.py</code></td>
+<td><strong>Active</strong>. Clock master/slave + cluster sync.</td>
+</tr>
+<tr>
+<td>MIDI Hub presets</td>
+<td><code>app/services/midi_hub/preset_service.py</code></td>
+<td><strong>Active</strong>.</td>
+</tr>
+<tr>
+<td>MIDI Hub macros, scheduler, recorder, scripts, transforms</td>
+<td><code>app/services/midi_hub/{macros,scheduler,recorder,script_engine,transforms}.py</code></td>
+<td><strong>Active</strong>.</td>
+</tr>
+<tr>
+<td>MIDI Hub network: RTP-MIDI, MIDI 2.0, OSC, Tesira TTP, virtual GPIO, string interface</td>
+<td><code>app/services/midi_hub/{rtp_transport,midi2,osc_namespace,tesira_client,virtual_gpio,string_interface}.py</code></td>
+<td><strong>Active</strong>.</td>
+</tr>
+<tr>
+<td>MIDI Hub event lists</td>
+<td><code>app/services/midi_hub/event_list_service.py</code></td>
+<td><strong>Active</strong>.</td>
+</tr>
+<tr>
+<td>MIDI Hub message mapper</td>
+<td><code>app/services/midi_hub/message_mapper.py</code></td>
+<td><strong>Active</strong>.</td>
+</tr>
+<tr>
+<td>MIDI Hub gateway + cluster</td>
+<td><code>app/services/midi_hub/gateway.py</code>, <code>cluster_gateway.py</code>, <code>cluster_router.py</code>, <code>midi_discovery.py</code></td>
+<td><strong>Active</strong>.</td>
+</tr>
+<tr>
+<td>Routes consolidation</td>
+<td><code>app/routes/midi.py</code></td>
+<td><strong>Active per T2459-H5 ship 2026-04-28</strong>. Replaces 7 prior route files.</td>
+</tr>
+<tr>
+<td>Controller-host process</td>
+<td><code>juce-engine/Source/ControllerHost/</code> + <code>juce-engine/build/map2-controller-host</code></td>
+<td><strong>Active per T2459 ship 2026-04-27</strong>. QuickJS-driven mapping execution; UDS control plane wired.</td>
+</tr>
+<tr>
+<td>Controller-host MIDI I/O</td>
+<td><em>planned</em></td>
+<td><strong>Not yet implemented (T2482-P1.1)</strong>. The host does not yet own MIDI I/O — <code>Map2MidiController.cpp</code> still does.</td>
+</tr>
+<tr>
+<td>Controller-host ControllerEngine</td>
+<td><em>planned</em></td>
+<td><strong>Not yet implemented (T2482-P1.2)</strong>. QJSEngine instances per-controller + XML profile loader + B5 fixture golden tests.</td>
+</tr>
+<tr>
+<td>Cluster MIDI host-to-host protocol</td>
+<td><em>planned</em></td>
+<td><strong>Not yet implemented (T2482-P1.4)</strong>. <code>app/routes/midi_cluster_proxy.py</code> still active.</td>
+</tr>
+<tr>
+<td>Device-packs migrated to controller-host JS</td>
+<td><code>device-packs/{meloaudio,native-instruments}/profiles/</code></td>
+<td><strong>2 of 8 shipped</strong> per the P1.5 audit (2026-05-01): MeloAudio MIDI Commander, NI Maschine MK1. Missing: Lexicon MPX-1, Rocktron IntelFX, Mackie MCU Pro, Novation Launch Control, Ableton Push, Voodoo Lab Ground Control Pro, Biamp Tesira.</td>
+</tr>
+<tr>
+<td>JUCE engine raw-ALSA path</td>
+<td><code>juce-engine/Source/Controllers/Midi/Map2MidiController.cpp</code></td>
+<td><strong>Active</strong> (slated for retirement in T2482-P1.3).</td>
+</tr>
+<tr>
+<td>Python MIDI library</td>
+<td><code>python-rtmidi</code> (in <code>requirements-backend-runtime.txt</code>)</td>
+<td><strong>Active</strong> (PyPI ~12 months stale per T2459-H ship report). Slated for removal once libremidi pybind11 wrapper lands.</td>
+</tr>
+<tr>
+<td>Per-device SysEx parsers</td>
+<td><code>app/services/mpx1_syx_parser.py</code>, <code>intelfx_syx_parser.py</code></td>
+<td><strong>Active</strong>. Slated for re-implementation as device-pack JS scripts (T2482-P1.5).</td>
+</tr>
+<tr>
+<td>MIDI curves consolidation</td>
+<td><code>app/midi/curves.py</code> (per H4 ship)</td>
+<td><strong>Active</strong>. Replaces four parallel <code>CurveType</code> definitions. Confirmed during H4 (2026-04-28).</td>
+</tr>
+</tbody>
+</table>
+<h3 id="22-whats-been-deleted">2.2 What's been deleted</h3>
+<p>Per the T2459-H ship reports:</p>
+<ul>
+<li><strong>H3 (2026-04-28)</strong>: dispatcher slice — MeloAudio Commander hardcoded Python dict (669 lines) deleted; replaced by device-pack <code>device-packs/meloaudio/profiles/midi-commander.midi.yaml</code> + JS scripts.</li>
+<li><strong>H4 (2026-04-28)</strong>: shared/runtime SysEx-tag consolidation — four parallel <code>CurveType</code> defs collapsed into <code>app/midi/curves.py</code>.</li>
+<li><strong>H5 (2026-04-28)</strong>: route consolidation — 7 separate MIDI route files (<code>midi_v2.py</code>, <code>midi_hub.py</code>, <code>midi_cluster.py</code>, <code>midi_cluster_proxy.py</code>, <code>midi_learn.py</code>, <code>midi_commander_surface.py</code>, <code>enriched_midi_physical_surfaces.py</code>) consolidated into <code>app/routes/midi.py</code>. <strong>Note</strong>: <code>midi_cluster_proxy.py</code> still exists as an active dependency until T2482-P1.4 ships the host-to-host protocol.</li>
+</ul>
+<h3 id="23-whats-not-yet-been-deleted-despite-plans">2.3 What's NOT yet been deleted (despite plans)</h3>
+<p>Per the T2482-P1.6a audit (2026-05-01):</p>
+<ul>
+<li><strong><code>app/services/midi_hub/</code> (29 Python files)</strong> — every file the H5 plan said would be absorbed into the controller-host. None have been deleted. The file-level absorption requires P1.1 (libremidi I/O) + P1.2 (ControllerEngine) to be complete first, and those haven't shipped yet.</li>
+</ul>
+<p>This is the largest remaining cleanup. P1.6 will execute once P1.1 + P1.2 land.</p>
+<h3 id="24-whats-been-added-since-the-h-plan">2.4 What's been added since the H plan</h3>
+<ul>
+<li><strong>T2480-3 (2026-04-30)</strong>: <code>app/services/midi_hub/inbound_traffic_bridge.py</code> — installs at app startup, subscribes to MidiHub, mirrors every inbound message into the <code>midi:traffic</code> WS topic. The Brain Setup task's Test phase visualizer depends on this. The bridge is part of the <code>midi_hub/</code> directory that's slated for absorption; its install will need to move to the controller-host equivalent in P1.6.</li>
+<li><strong>T2480-5 (2026-04-30)</strong>: <code>MidiDeviceState.bindings</code> field on the registry — first-class device→consumer bindings. This field is <strong>the seed of the canonical <code>MidiBinding</code> table</strong>. T2482-P2.1 promotes it to a standalone table; T2482-P2.4 migrates Brain's consumer pattern; T2482-P2.5+ add the per-device consumers.</li>
+</ul>
+<hr>
+<h2 id="3-the-shape-phase-2-introduces">3. The shape Phase 2 introduces</h2>
+<h3 id="31-midibinding-table">3.1 <code>MidiBinding</code> table</h3>
+<p>Single source of truth for every binding on the platform. See <code>MIDI_SERVICES.md</code> §3.1 for the full schema.</p>
+<p>Migration semantics:<br>
+- Forward-only by design. Rollback is "restore from backup," not "reverse the migration."<br>
+- Every migrated row carries <code>source="legacy-migration"</code> + <code>metadata.legacy_table=&lt;table_name&gt;</code> + <code>metadata.legacy_row_id=&lt;id&gt;</code> for audit traceability.<br>
+- Round-trip verification gate: 100-row sample per consumer type must read identically before/after migration.</p>
+<h3 id="32-midibindingauthority">3.2 <code>MidiBindingAuthority</code></h3>
+<p>Single writer. Lives at <code>app/services/midi/authority.py</code> (new directory, will be created in P2.2).</p>
+<p>Per-consumer projections live at <code>app/services/midi/projections/{snapshot,brain,plugin_param,device_pack,transport,tesira_ttp,gpio}.py</code>. Each projection translates between the canonical <code>MidiBinding</code> shape and the consumer-specific request/response shape, so consumers don't have to change their public API to consume the authority.</p>
+<h3 id="33-surface-integration">3.3 Surface integration</h3>
+<p>The canonical <code>/midi</code> surface (Phase 3) reads exclusively through the <code>MidiBindingAuthority</code> API. Snapshot Editor inline MIDI editors (per-effect mappings, A/B switch, expression) <strong>stay in place visually</strong> but rewire their backend to the authority via <code>projections/snapshot.py</code> and <code>projections/plugin_param.py</code>. Brain Setup task wires through <code>projections/brain.py</code>.</p>
+<hr>
+<h2 id="4-open-questions-risks-documented-at-this-point">4. Open questions / risks documented at this point</h2>
+<ol>
+<li>
+<p><strong>Inbound traffic bridge migration into controller-host</strong> (T2480-3 → T2482-P1.6 dependency): when <code>app/services/midi_hub/</code> is absorbed, the bridge install needs a new home. Likely candidate: a controller-host startup hook that subscribes to the libremidi I/O layer the same way the bridge subscribes to the MIDI hub today. Phase 1 work, not Phase 2.</p>
+</li>
+<li>
+<p><strong>Ground Control Pro SysEx field-map structure</strong> (T2482-P2.5 risk): the GCP storage is offset-aligned binary blobs, not flat key/value bindings. The <code>MidiBinding.metadata</code> JSONB column should accommodate this via projection adapter, but P2.5 is the canary that proves it.</p>
+</li>
+<li>
+<p><strong>Snapshot schema version bump</strong> (T2482-P2.3): when <code>controls.midi_map</code> migration lands, the snapshot schema version increments from <code>2026.04</code> → <code>2026.05</code>. Coordinate with the State Authority epic to avoid version collisions.</p>
+</li>
+<li>
+<p><strong>JUCE engine still talks raw ALSA</strong> (P1.3 dependency): <code>Map2MidiController.cpp</code> is the engine's current MIDI I/O. Until P1.1 ships libremidi + the shm event ring, the engine bypasses any controller-host MIDI work. P1.3 is the final cutover that makes the controller-host the sole MIDI owner.</p>
+</li>
+</ol>
+<hr>
+<h2 id="5-references">5. References</h2>
+<ul>
+<li><code>docs/architecture/MIDI_SERVICES.md</code> — canonical design spec (read this first)</li>
+<li><code>docs/architecture/CONTROLLER_LAYER.md</code> — T2459 controller subsystem locked decisions (preserved as historical reference)</li>
+<li><code>docs/PROJECT_WORKLIST.md</code> — <code>T2482</code> epic with subtask plan + status</li>
+<li><code>~/.claude/projects/-home-mm-map2-audio/memory/project_first_class_services.md</code> — four-services platform directive</li>
+<li><code>~/.claude/projects/-home-mm-map2-audio/memory/project_t2459_controller_layer.md</code> — historical (subsumed)</li>
+<li><code>~/.claude/projects/-home-mm-map2-audio/memory/project_t2459h_midi_unification.md</code> — historical (subsumed)</li>
+</ul>

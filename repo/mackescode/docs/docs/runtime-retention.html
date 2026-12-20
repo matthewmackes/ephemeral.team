@@ -1,0 +1,39 @@
+<h1 id="runtime-jsonl-retention">Runtime JSONL Retention</h1>
+<p>The three append-per-request runtime logs — <code>usage.jsonl</code> (cost file), <code>traces.jsonl</code>, and the proxy request log — have bounded growth via size-based rotation (<code>src/console/services/retention.py</code>).</p>
+<h2 id="policy">Policy</h2>
+<ul>
+<li>Trigger: a file exceeding <strong>32 MB</strong> is rewritten to its last <strong>8 MB</strong>, aligned to a line boundary so every retained row is complete.</li>
+<li>Archive: the trimmed head is gzip-compressed to a sibling <code>&lt;name&gt;.1.jsonl.gz</code> (for example <code>usage.1.jsonl.gz</code>). The archive is <strong>single generation</strong> — each rotation overwrites the previous one.</li>
+<li>Replacement is atomic (temp file + <code>os.replace</code>), preserving file permissions; readers always see a complete old or new file.</li>
+</ul>
+<h2 id="where-it-runs">Where it runs</h2>
+<p>The V2 console's headless background worker (<code>dedicated_policy_worker</code> in <code>image-studio.py</code>) sweeps at most once every 10 minutes; between sweeps and rotations the cost is one timestamp check plus cheap <code>stat</code> calls. File paths come from the same runtime-config resolvers the console already uses (<code>cost_file</code>, <code>trace_file</code>, <code>log_file</code>), so config or env path overrides are honored. The proxy needs no writer-side hook: it reopens the log path on every append and covers the shared files through the console-side sweep.</p>
+<h2 id="operator-knobs">Operator knobs</h2>
+<table>
+<thead>
+<tr>
+<th>Env</th>
+<th>Default</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>MATTS_RETENTION_MAX_BYTES</code></td>
+<td><code>33554432</code> (32 MB)</td>
+<td>Size that triggers rotation</td>
+</tr>
+<tr>
+<td><code>MATTS_RETENTION_KEEP_BYTES</code></td>
+<td><code>8388608</code> (8 MB)</td>
+<td>Line-aligned tail kept in the live file</td>
+</tr>
+</tbody>
+</table>
+<p>Invalid or non-positive values fall back to defaults; a keep size at or above the trigger is clamped to a quarter of it.</p>
+<h2 id="correctness-across-rotation">Correctness across rotation</h2>
+<ul>
+<li>The proxy's incremental budget aggregator detects the inode change from <code>os.replace</code> and re-seeds from the rotated file; console usage/analytics caches key on <code>(mtime, size)</code> and invalidate naturally. Covered by <code>tests/test_retention_service.py</code>.</li>
+<li>Console-side writers (traces, audit) are serialized with rotation through the shared sidecar <code>&lt;name&gt;.lock</code> flock. The proxy appends without that lock, so a handful of rows appended during the instant of rotation can be lost — an accepted tradeoff for an operator-local log (documented in the module docstring).</li>
+<li>After rotation, "all time" and old-window totals computed from the live file reflect only the retained ~8 MB window (roughly tens of thousands of requests); daily and monthly budget enforcement is unaffected as long as the kept window covers the period. Trimmed history remains inspectable in the <code>.1.jsonl.gz</code> archive.</li>
+</ul>

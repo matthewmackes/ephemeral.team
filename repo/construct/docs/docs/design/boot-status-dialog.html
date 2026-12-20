@@ -1,0 +1,146 @@
+<h1 id="boot-status-desktop-boot-mesh-services-status-dialog">BOOT-STATUS — desktop boot mesh-services status dialog</h1>
+<blockquote>
+<p><strong>Design-standard note (2026-07-22):</strong> look-and-feel guidance in this doc is subordinate to the platform interface standard — see <a href="platform-interfaces.md">platform-interfaces.md</a> (Apple-HIG-principled Construct + Car). Feature/behavior content remains authoritative.</p>
+</blockquote>
+<p>Design survey locked 2026-06-17 (10-question <code>/plan</code>), prompted by the operator<br>
+wanting an informative, at-boot view of how the mesh fabric + app daemons come<br>
+up — the "connection handshake, setup, pings" sequence — surfaced in the<br>
+Workbench <strong>HOME</strong> tab. Pairs with [BOOT-PEERS-1] (the peers-settling indicator):<br>
+this is the richer, whole-fabric version.</p>
+<h2 id="locks-10">Locks (10)</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Q1</td>
+<td>Launch</td>
+<td><strong>Auto-popup at desktop session start + a persistent HOME-tab panel</strong> (same view both places)</td>
+</tr>
+<tr>
+<td>Q2</td>
+<td>When all-green</td>
+<td><strong>Shrink to a glanceable "mesh ready" status chip</strong> (re-expandable); don't fully close</td>
+</tr>
+<tr>
+<td>Q3</td>
+<td>Per-service detail</td>
+<td><strong>Full handshake sub-steps always shown</strong> (installer-style checklist), not just a pill</td>
+</tr>
+<tr>
+<td>Q4</td>
+<td>Service scope</td>
+<td><strong>Fabric + app daemons</strong> (Nebula, mackesd, mde-bus broker, QNM-Shared mount, lighthouse, directory <strong>+</strong> musicd, voice-hud, KDC, netdata)</td>
+</tr>
+<tr>
+<td>Q5</td>
+<td>Data source</td>
+<td><strong>A new mackesd <code>boot-readiness</code> aggregator worker</strong> probes each service (steps + pings) and publishes ONE snapshot to the bus; the dialog renders it</td>
+</tr>
+<tr>
+<td>Q6</td>
+<td>Liveness</td>
+<td><strong>Continuous pings/RTT to the lighthouse(s) + peers</strong> while open</td>
+</tr>
+<tr>
+<td>Q7</td>
+<td>Layout</td>
+<td><strong>Boot-sequence dependency chain</strong> — ordered the way the mesh actually comes up, showing what blocks what</td>
+</tr>
+<tr>
+<td>Q8</td>
+<td>On failure</td>
+<td><strong>Inline remediation actions</strong> per failed step (Retry / Restart service / View journal)</td>
+</tr>
+<tr>
+<td>Q9</td>
+<td>Refresh</td>
+<td><strong>Real-time bus stream</strong> (sub-second repaint as each step completes)</td>
+</tr>
+<tr>
+<td>Q10</td>
+<td>Node scope</td>
+<td><strong>This node in full detail + a compact roll-up row per other mesh node</strong> (ready / degraded / down)</td>
+</tr>
+</tbody>
+</table>
+<h2 id="architecture">Architecture</h2>
+<pre><code>  desktop session start ──► auto-popup (BOOT-STATUS dialog)  ◄── also in Workbench ▸ HOME
+                                      │  renders + streams
+                                      ▼
+                       bus topic: state/boot-readiness   (real-time)
+                                      ▲  publishes one snapshot/tick
+                          mackesd `boot_readiness` worker
+                            probes, IN DEPENDENCY ORDER:
+   ① Nebula up + cert loaded  ② overlay IP assigned  ③ mackesd serving
+   ④ mde-bus broker bound (overlay IP)  ⑤ QNM-Shared mounted + writable
+   ⑥ peer directory replicated (peer count)  ⑦ lighthouse reachable (ping/RTT)
+   ⑧ app daemons: musicd / voice-hud / KDC / netdata (active + reachable)
+                            + continuous ping RTT to LH + each peer
+                            + a compact readiness verdict per peer (roll-up)
+</code></pre>
+<ul>
+<li><strong>Each step is a struct</strong> <code>{ id, label, group, status: pending|ok|fail|degraded,
+  detail, blocked_by, since_ms, remediation? }</code>. The worker emits the ordered<br>
+  list; the dialog draws the dependency chain + per-step expandable detail.</li>
+<li><strong>Single authoritative source (Q5):</strong> the worker owns the probing; the GUI,<br>
+  the applet chip, and any CLI all render the same snapshot. Works headless<br>
+  (a Server/Lighthouse has the same readiness data even with no desktop).</li>
+<li><strong>Streaming (Q9):</strong> the worker publishes every tick during boot (fast cadence<br>
+  while anything is <code>pending</code>, slowing once steady); the dialog subscribes and<br>
+  repaints live, so you watch the handshake happen.</li>
+<li><strong>Chip (Q2):</strong> once every step is <code>ok</code>, the dialog collapses to a green "mesh<br>
+  ready" chip; any later regression re-expands / re-alerts.</li>
+<li><strong>Remediation (Q8):</strong> a failed step carries a <code>remediation</code> verb the dialog<br>
+  renders as a button → routed to the existing surfaces (<code>systemctl</code> restart via<br>
+  the Mesh Services path, a journal tail, or a re-probe).</li>
+</ul>
+<h2 id="tasks-boot-status-16-see-worklist">Tasks → BOOT-STATUS-1..6 (see WORKLIST)</h2>
+<ol>
+<li><strong>BOOT-STATUS-1</strong> — mackesd <code>boot_readiness</code> worker: probe the fabric steps in<br>
+   dependency order, publish the ordered snapshot to <code>state/boot-readiness</code>.</li>
+<li><strong>BOOT-STATUS-2</strong> — extend the worker with app-daemon probes (musicd, voice-hud,<br>
+   KDC, netdata) + continuous lighthouse/peer ping RTT.</li>
+<li><strong>BOOT-STATUS-3</strong> — peer roll-up: each node's readiness verdict aggregated for<br>
+   the "other nodes" rows.</li>
+<li><strong>BOOT-STATUS-4</strong> — Workbench HOME panel: render the dependency chain + always-on<br>
+   sub-steps, streaming live; collapse to the ready-chip when all-green.</li>
+<li><strong>BOOT-STATUS-5</strong> — auto-popup at session start (a .desktop autostart that opens<br>
+   the dialog), dismiss/minimize behavior.</li>
+<li><strong>BOOT-STATUS-6</strong> — inline remediation actions (Retry / Restart / View journal)<br>
+   wired to the existing service-control + journal paths.</li>
+</ol>
+<h2 id="acceptance-runtime-observable">Acceptance (runtime-observable)</h2>
+<ul>
+<li>On a fresh desktop login the dialog auto-opens and shows each fabric step<br>
+  transition pending → ok in dependency order, with live ping RTT to the<br>
+  lighthouse + peers; it collapses to a "mesh ready" chip once all-green.</li>
+<li>A deliberately-stopped daemon (e.g. <code>systemctl --user stop mde-musicd</code>) shows<br>
+  that step <code>fail</code> with a working <strong>Restart</strong> button that brings it back.</li>
+<li>Killing the overlay shows ② overlay-IP + everything downstream go <code>fail</code>/<br>
+<code>blocked_by</code>, and recovers live when Nebula returns — no manual refresh.</li>
+<li>The panel is reachable any time from Workbench ▸ HOME and renders the same<br>
+  state as the auto-popup.</li>
+<li>Other mesh nodes appear as compact ready/degraded/down roll-up rows.</li>
+</ul>
+<h2 id="risks">Risks</h2>
+<ul>
+<li><strong>Probe cost</strong> — continuous pings + per-tick probing must stay cheap on the<br>
+  947 MB lighthouses (reuse existing liveness data; back off once steady) so it<br>
+  never becomes a netdata-style load source.</li>
+<li><strong>Auto-popup nuisance</strong> — must collapse to the chip quickly on a healthy boot<br>
+  so it isn't a daily speed bump; the chip, not a modal, is the steady state.</li>
+<li><strong>Step model drift</strong> — the dependency order must track the real boot chain;<br>
+  keep it single-sourced in the worker, not duplicated in the GUI.</li>
+</ul>
+<h2 id="out-of-scope-v1">Out of scope (v1)</h2>
+<ul>
+<li>Historical boot-time trends / a boot-trace timeline (Q7 chose dependency-chain<br>
+  over timeline; a timeline view is a later add).</li>
+<li>Remediation beyond restart/retry/journal (no config editing from the dialog).</li>
+</ul>

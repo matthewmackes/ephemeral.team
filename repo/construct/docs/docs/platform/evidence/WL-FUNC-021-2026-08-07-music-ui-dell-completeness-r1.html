@@ -1,0 +1,95 @@
+<h1 id="wl-func-021-music-ui-dell-completeness-and-release-5-deployment-2026-08-07">WL-FUNC-021 Music UI Dell completeness and release-5 deployment (2026-08-07)</h1>
+<h2 id="finding">Finding</h2>
+<p>Dell was running a valid embedded Music daemon snapshot, but the Music top bar<br>
+derived its connection badge from the optional legacy worker command handle.<br>
+Embedded construction intentionally has no worker, so a reachable source could<br>
+be displayed as <code>Connect source</code>. The compact workspace also did not expose the<br>
+daemon-owned Sources, Queue, or Now Playing views as routes, and a daemon-owned<br>
+current track could lack Now Playing metadata when it was present only in a<br>
+bookmark or queue entry.</p>
+<h2 id="implementation">Implementation</h2>
+<ul>
+<li><code>crates/desktop/mde-music-egui/src/app.rs</code> now derives the status badge from<br>
+  retained <code>MusicWorkspaceSnapshotV1</code> source reachability, distinguishes<br>
+<code>Connected</code>, <code>Source unavailable</code>, and <code>Connecting</code>, and adds explicit<br>
+  Sources, Queue, and Now Playing routes to the compact navigation and library<br>
+  rail.</li>
+<li>The Sources view renders the daemon's source capabilities, authentication<br>
+  requirement, feature list, and playback targets without inventing provider<br>
+  state. Queue and Now Playing are reachable without the legacy worker.</li>
+<li><code>crates/desktop/mde-music-egui/src/model.rs</code> materializes Now Playing from<br>
+  catalog, collection, bookmark, and queue metadata, retaining honest fallback<br>
+  labels and durations from the typed daemon snapshot.</li>
+<li>Focused regression coverage verifies daemon-truth connection status, source<br>
+  capabilities/targets, and bookmark-backed Now Playing metadata.</li>
+</ul>
+<h2 id="farm-gates">Farm gates</h2>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.50 MCNF_BUILD_SLOT=music-ui-dell-completeness-r4 \
+  ./install-helpers/xcp-build.sh cargo test -p mde-music-egui --locked -- --nocapture
+PASS: 58 passed, 0 failed; main and doctest lanes passed
+
+MCNF_BUILD_HOST=172.20.0.90 MCNF_BUILD_SLOT=music-ui-dell-completeness-fmt-r4 \
+  ./install-helpers/xcp-build.sh cargo fmt -p mde-music-egui -- --check
+PASS
+
+MCNF_BUILD_HOST=172.20.0.130 MCNF_BUILD_SLOT=music-handoff-authority-r2 \
+  ./install-helpers/xcp-build.sh cargo test -p mde-musicd handoff_completion --locked -- --nocapture
+PASS: 3 passed, 0 failed
+
+MCNF_BUILD_HOST=172.20.0.130 MCNF_BUILD_SLOT=musicd-handoff-full-r2 \
+  ./install-helpers/xcp-build.sh cargo test -p mde-musicd --locked -- --nocapture
+PASS: 192 passed, 0 failed
+</code></pre>
+<p>The final Fedora 44 full RPM was rebuilt on BigBoy in slot<br>
+<code>music-current-release5-ui-rail-fix-r5</code>. The package passed the RPM payload<br>
+size gate and contains both <code>/usr/bin/mde-musicd</code> and<br>
+<code>/usr/bin/mde-shell-egui</code>:</p>
+<pre><code class="language-text">magic-mesh-12.1.6-5.x86_64.rpm
+size 87549583 bytes
+SHA-256 85694a7cd8608e0462b3705b949f5f32d02aa46050488924b6303d204d726352
+</code></pre>
+<h2 id="live-deployment">Live deployment</h2>
+<p>The exact SHA-256-matching artifact was copied, dry-run checked, installed with<br>
+<code>rpm -Uvh --replacepkgs --force</code>, and restarted on both seats:</p>
+<pre><code class="language-text">172.20.146.225  DELL-LAPTOP
+172.20.0.15      Basement-Test-Workstation (seat 15)
+</code></pre>
+<p><code>install-helpers/verify-music-live-seat.sh</code> passed on each host. Both report:</p>
+<pre><code class="language-text">mde-musicd.service active (NRestarts=0)
+RPM-owned /usr/bin/mde-musicd
+mde-musicd ping answered
+action/music/get-state answered on /run/mde-bus
+action/music/list-albums answered on /run/mde-bus
+rpm -V magic-mesh reports no installed-file differences
+verify-music-live-seat: PASS
+</code></pre>
+<p>Dell's first post-install restart left an old deleted executable inode behind;<br>
+the service was stopped and started explicitly, then the verifier passed with<br>
+the live process resolved to the RPM-owned <code>/usr/bin/mde-musicd</code>. The final<br>
+seat check therefore proves the running daemon, not only the installed payload.</p>
+<p>The retained workspace snapshots also show a reachable daemon source on both<br>
+seats. Dell is at revision 237 and seat 15 at revision 17; each has one source,<br>
+one reachable source, one shelf, one collection, one target, and no active<br>
+playback at the read-only checkpoint.</p>
+<h2 id="direct-dell-drm-proof">Direct Dell DRM proof</h2>
+<p>Dell has no compositor-backed X/Wayland/Sunshine capture path, so the final<br>
+visual proof used the shell's direct DRM EGL readback. With a temporary,<br>
+proof-only <code>require_login_at_boot:false</code> fixture, the Music route was captured<br>
+at 1366x768 after a bounded 10-second settle. The health modal was closed by a<br>
+single bounded Escape input before capture; no application or provider state<br>
+was changed.</p>
+<pre><code class="language-text">metadata: {&quot;source&quot;:&quot;direct-drm-egl-readback&quot;,&quot;width&quot;:1366,&quot;height&quot;:768,&quot;gbm_format&quot;:&quot;DrmFourcc(XR30)&quot;}
+size: 100822 bytes
+SHA-256: a60ca9a2c09c430ba392f89d396c2033b8a02d3c15659d1b4407b83747a2fa0f
+verify-music-drm-proof.py: passed
+</code></pre>
+<p>Visual inspection confirmed the green <code>Connected</code> badge, Music header/search,<br>
+library content, Now Playing/Queue/Sources navigation, and a vertical library<br>
+rail with no overlap. The temporary power fixture, systemd drop-in, proof PNG,<br>
+and metadata were removed afterward; Dell returned active with <code>NRestarts=0</code>,<br>
+no <code>MDE_DRM_PROOF_*</code> environment, and the secure boot-lock default restored.</p>
+<h2 id="boundary">Boundary</h2>
+<p>This closes the identified Dell incomplete/false-disconnected UI path and<br>
+deploys it to both live seats, with bounded direct-DRM pixel proof on Dell.<br>
+Provider-loss continuity, live cross-seat handoff, and five-seat CPU/NWS<br>
+acceptance remain open WL-FUNC-021 work.</p>

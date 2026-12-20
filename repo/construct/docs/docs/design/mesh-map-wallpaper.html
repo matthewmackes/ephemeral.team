@@ -1,0 +1,123 @@
+<h1 id="mesh-map-wallpaper-etherape-like-global-mesh-traffic-meshmap">Mesh-Map Wallpaper — EtherApe-like global mesh traffic (MESHMAP)</h1>
+<blockquote>
+<p><strong>HISTORICAL / SUPERSEDED IN PART (2026-07-19):</strong> describes the retired <code>mde-workbench</code> mesh-map wallpaper binary. The live desktop is the egui-native, DRM-native shell <code>mde-shell-egui</code> — see <a href="quasar-vdi-desktop.md"><code>quasar-vdi-desktop.md</code></a> and <a href="mesh-map-wallpaper.md"><code>mesh-map-wallpaper</code></a> as carried into the egui shell. Read the <code>mde-workbench</code> crate references below as historical.</p>
+</blockquote>
+<p><strong>Status:</strong> Locked (survey 2026-06-27). <strong>Vision:</strong> turn the static topology<br>
+wallpaper into an <strong>EtherApe-like animated global-mesh-traffic map</strong> — nodes placed<br>
+<strong>geographically</strong>, with <strong>per-direction packet-particle trails colored by the<br>
+sending node</strong>, intensity from the data each node collects. Ambient desktop<br>
+wallpaper (no interaction), zero-CPU at idle.</p>
+<h2 id="current-state-research">Current state (research)</h2>
+<p><code>mde-mesh-wallpaper</code> (<code>crates/workbench/mde-workbench/src/bin/mde-mesh-wallpaper.rs</code>)<br>
+is an iced/wgpu wlr-layer-shell background. It renders a <strong>static</strong> force-directed<br>
+<code>MapProgram</code> (shared with the Peers panel): presence-colored nodes, RTT-labeled<br>
+edges, lighthouse beacons. The particle-flow code exists in <code>MapProgram</code> but is<br>
+<strong>hardcoded off</strong> (<code>flow:0.0</code>). Data: <code>mackesd peers --json</code> roster, latency cache,<br>
+lighthouse IPs; the Netdata <code>system.net</code> flow sampler (<code>peers.rs::sample_flows</code>)<br>
+already exists for the Peers panel.</p>
+<h2 id="locks">Locks</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Area</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>W1</td>
+<td>Traffic data</td>
+<td><strong>Netdata per-node throughput as the intensity proxy</strong> (<code>sample_flows</code>); real per-link byte counters = Phase 2</td>
+</tr>
+<tr>
+<td>W2</td>
+<td>Node color</td>
+<td><strong>Stable hash(hostname) → hue</strong> (deterministic, same across reboots/nodes)</td>
+</tr>
+<tr>
+<td>W3</td>
+<td>Path color</td>
+<td><strong>Per-direction — two particle trails per edge, each colored by its SENDER</strong></td>
+</tr>
+<tr>
+<td>W4</td>
+<td>Layout</td>
+<td><strong>Geographic</strong> — nodes placed by location, faint world-map backdrop</td>
+</tr>
+<tr>
+<td>W5</td>
+<td>Animation</td>
+<td><strong>Packet particles</strong> (EtherApe): dots flow along edges, density+speed ∝ throughput</td>
+</tr>
+<tr>
+<td>W6</td>
+<td>Geo source</td>
+<td><strong>DO region</strong> (zone1-do tofu) for droplets + <strong>public-IP geo</strong> (netassess <code>public_ip</code>) for on-prem</td>
+</tr>
+<tr>
+<td>W7</td>
+<td>Relay paths</td>
+<td><strong>Relayed paths bend through the lighthouse</strong> (two segments via the relay node); direct = straight</td>
+</tr>
+<tr>
+<td>W8</td>
+<td>Idle/perf</td>
+<td><strong>Zero-CPU idle</strong> (gate particles on <code>has_flow</code>); roster/geo refresh 30s AC / 5min battery</td>
+</tr>
+</tbody>
+</table>
+<h2 id="architecture">Architecture</h2>
+<ul>
+<li><strong>Render:</strong> extend <code>mde-mesh-wallpaper</code> with a <strong>geographic map mode</strong> — a faint,<br>
+  low-contrast Carbon-toned world/region backdrop; nodes projected from lat/long.<br>
+  Reuse the iced/wgpu canvas + the Netdata flow sampler; replace the force-layout<br>
+  with geo-projection (keep force-layout as a fallback when geo is unknown).</li>
+<li><strong>Geo placement (W4/W6):</strong> per node → lat/long from DO region centroid (the<br>
+<code>zone1-do</code> droplet region) or a geoIP lookup of the node's netassess <code>public_ip</code><br>
+  (an offline geoIP table / coarse region centroids — no network call). Behind-NAT<br>
+  on-prem nodes resolve to their ISP/public-IP location (approximate, documented).</li>
+<li><strong>Node color (W2):</strong> <code>hue = hash(hostname) % 360</code>, fixed saturation/lightness from<br>
+  Carbon tokens → a stable distinct per-node color. Node dot still carries the<br>
+  presence tint (online/idle/offline) as a ring; the hue identifies the node.</li>
+<li><strong>Paths + particles (W3/W5):</strong> an edge exists between nodes that communicate (every<br>
+  node↔its lighthouses; peer↔peer where a path is tracked). Each edge renders <strong>two</strong><br>
+  particle streams — one per direction — each colored by that direction's <strong>sender</strong><br>
+  hue. Density/speed ∝ the sender's Netdata <code>system.net</code> throughput (the W1 proxy:<br>
+  a node's total throughput is attributed across its active edges).</li>
+<li><strong>Relay (W7):</strong> <code>mesh_router</code> <code>PeerPath.primary</code> tells direct vs <code>NebulaRelay</code>; a<br>
+  relayed path draws as two segments <strong>through the relaying lighthouse</strong> node; direct<br>
+  paths are straight.</li>
+<li><strong>Idle/perf (W8):</strong> particle ticks gated on <code>has_flow()</code> (zero ticks at rest, the<br>
+  current pattern); roster/geo refresh adaptive (30s AC / 5min battery); <strong>reduce-motion<br>
+  → static</strong> colored edges (no particles), per Carbon §4 + WCAG 2.3.1 (≤3Hz, 80ms cap).</li>
+<li><strong>Carbon (§4):</strong> node hues from a Carbon-derived hue wheel; map backdrop from the<br>
+  Gray ramp; all motion via <code>mde_theme::motion</code>; no raw hex.</li>
+</ul>
+<h2 id="data-gap-w1-honest">Data gap (W1, honest)</h2>
+<p>There is <strong>no per-link byte counter</strong> today — only per-node Netdata <code>system.net</code><br>
+throughput + path type (direct/relay). v1 attributes each node's throughput across<br>
+its active edges (a proxy: visually correct "who is busy", approximate per-edge<br>
+split). <strong>Phase 2 (MESHMAP-6):</strong> a mackesd collector reading per-peer-IP byte counters<br>
+(nftables accounting / Nebula stats) for true per-link traffic.</p>
+<h2 id="acceptance-runtime-observable">Acceptance (runtime-observable)</h2>
+<ul>
+<li>The wallpaper shows the live mesh: every node at its geographic position on a faint<br>
+  map, labeled, with a stable distinct hue + presence ring.</li>
+<li>Active edges animate per-direction packet particles colored by the sending node;<br>
+  speed/density rise with that node's throughput; an idle mesh shows no particles.</li>
+<li>A lighthouse-relayed path visibly bends through the lighthouse; direct paths are straight.</li>
+<li>reduce-motion → static colored edges (no animation); idle → zero CPU.</li>
+</ul>
+<h2 id="risks">Risks</h2>
+<ul>
+<li><strong>GeoIP source:</strong> needs an offline geoIP table (size/licensing) or coarse region<br>
+  centroids; behind-NAT nodes geo-locate to their ISP (approximate).</li>
+<li><strong>Per-node-as-per-link proxy</strong> is approximate until MESHMAP-6.</li>
+<li><strong>Wallpaper GPU cost</strong> must stay zero at idle (has_flow gate is load-bearing).</li>
+</ul>
+<h2 id="out-of-scope">Out of scope</h2>
+<p>Interactivity (it's an ambient wallpaper — clicks fall through); real-time packet<br>
+capture/DPI; protocol-level coloring (EtherApe colors by protocol — here we color by<br>
+node, per the operator's spec).</p>
+<h2 id="worklist-meshmap-16-see-docsworklistmd">Worklist → MESHMAP-1..6 (see docs/WORKLIST.md)</h2>

@@ -1,0 +1,60 @@
+<h1 id="digitalocean-small-lighthouse">DigitalOcean Small Lighthouse</h1>
+<p><strong>Status:</strong> design locked 2026-07-23; capacity floor corrected 2026-08-10. This<br>
+is the only supported DigitalOcean lighthouse profile: a thin control-plane<br>
+appliance. Media and file-sharing lighthouse classes are retired and must not<br>
+be provisioned.</p>
+<h2 id="decision">Decision</h2>
+<p>Every DigitalOcean lighthouse uses <code>s-1vcpu-1gb</code> (one shared vCPU and 1 GiB<br>
+RAM). Existing 10-GiB disks may be retained through a CPU/RAM-only resize. The<br>
+former 512-MiB plan is unsupported: a live three-voter fleet exhausted RAM,<br>
+thrashed swap, triggered OOM kills, and continuously lost raft leadership. The<br>
+provisioning scripts and the <code>mackesd onboard spawn-lighthouse</code><br>
+planner use this slug and reject role promotion or sizing that would create a<br>
+media, file-sharing, or general-purpose lighthouse.</p>
+<p>DO cloud-init installs the dedicated <code>magic-mesh-lighthouse</code> RPM variant (or a<br>
+direct URL to that artifact). It is a control-plane-only package: <code>mackesd</code>,<br>
+Nebula, etcd bootstrap, bounded Caddy ingress, health recovery, and the base<br>
+SELinux policy. The variant deliberately omits Navidrome/music ingestion,<br>
+Syncthing/file-sharing helpers and unit files, browser/desktop, virtualization,<br>
+and birthright/optional first-boot payloads. The full <code>magic-mesh</code> and<br>
+<code>magic-mesh-server</code> packages are not valid DO lighthouse inputs.</p>
+<p>The 1 GiB node is a relay/control-plane appliance. It runs Nebula, the local<br>
+etcd voter when it is a full lighthouse, <code>mackesd</code>, bounded Caddy ingress, and<br>
+<code>mesh-health</code> recovery.<br>
+It does not run a desktop, Navidrome, Netdata, the notification broker,<br>
+starship/shell bootstrap, file-sharing services, or other optional first-boot<br>
+fetches. There is no supported <code>Lighthouse_Media</code> or file-sharing subclass.</p>
+<h2 id="runtime-guardrails">Runtime guardrails</h2>
+<p><code>install-helpers/configure-small-lighthouse.sh</code> is applied by both DO cloud-init<br>
+paths after <code>found</code> or <code>join</code> pins the role. It is idempotent and writes:</p>
+<ul>
+<li>systemd cgroup ceilings for <code>mackesd</code>, etcd, Nebula and Caddy;</li>
+<li>a 512 MiB emergency swapfile only when no swap already exists;</li>
+<li>bounded journald retention (64 MiB persistent / 16 MiB runtime, seven days);</li>
+<li>low swap aggressiveness; and</li>
+<li>a reversible disable list for optional workstation/bootstrap units.</li>
+</ul>
+<p>The helper leaves package files installed for upgrade compatibility, but no<br>
+optional unit is enabled and the daemon refuses a lighthouse role with media<br>
+capability. <code>/etc/mackesd/lighthouse-profile</code> records the effective profile as<br>
+<code>small</code>, and <code>MDE_LIGHTHOUSE_PROFILE=small</code> is visible to the daemon without<br>
+putting a secret in the environment.</p>
+<h2 id="acceptance-contract">Acceptance contract</h2>
+<p>A small lighthouse is effective when a fresh or joined node can, without manual<br>
+service surgery:</p>
+<ol>
+<li>boot and keep Nebula reachable on UDP 4242;</li>
+<li>serve enrollment on TCP 4243 and HTTPS fallback on TCP 443;</li>
+<li>participate as an etcd voter and survive a mackesd restart;</li>
+<li>maintain a two-lighthouse roster and reconnect after the peer is restarted;</li>
+<li>remain below the 1 GiB host ceiling during a 30-minute join/reconcile soak<br>
+   with no host OOM kill (service-level cgroup pressure is allowed); and</li>
+<li>retain at least 1 GiB free disk after bootstrap and bounded logs.</li>
+</ol>
+<p>The live add/retire/add drill remains part of <code>WL-RUN-003</code>; the design and<br>
+local packaging proof do not pretend to replace that live DigitalOcean gate.</p>
+<h2 id="explicit-non-goals">Explicit non-goals</h2>
+<p>This profile does not promise media serving, file sharing, general-purpose<br>
+workload execution, desktop rendering, or arbitrary peer counts on 1 GiB.<br>
+Those duties belong on non-lighthouse nodes; no larger or media lighthouse<br>
+variant is supported.</p>

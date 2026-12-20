@@ -1,0 +1,100 @@
+<h1 id="midi-hub-integration-regression-report-t066-subr">MIDI Hub Integration Regression Report (T066-subR)</h1>
+<p>Date: 2026-03-09<br>
+Owner: Codex</p>
+<h2 id="summary">Summary</h2>
+<p>Software-only integration regression is largely green across the MIDI Hub API and service surfaces. Hardware-in-the-loop and long-duration performance gates remain blocked in this environment.</p>
+<p>The current rerun path is the unified qualification runner:</p>
+<pre><code class="language-bash">python3 scripts/run_t066_midi_hub_qualification.py \
+  --output-dir &quot;/tmp/map2-t066-qualification-$(date +%Y%m%d-%H%M%S)&quot;
+</code></pre>
+<p>That command wraps the regression suites, <code>npm --prefix web run typecheck</code>, the virtual-port performance microbench, the delegated <code>T066-subQ</code> adapter precheck, and an explicit soak-duration gate into one summary bundle.</p>
+<h2 id="executed-validation">Executed Validation</h2>
+<h3 id="unified-qualification-rerun">Unified qualification rerun</h3>
+<pre><code class="language-bash">python3 scripts/run_t066_midi_hub_qualification.py \
+  --output-dir /tmp/map2-t066-qualification-check-fixed \
+  --adapter-label &quot;Generic USB-to-DIN Adapter&quot;
+</code></pre>
+<p>Result: <code>BLOCKED</code>.</p>
+<p>Latest host evidence (<code>2026-03-14</code>):<br>
+- Software regression bundle: <code>PASS</code> (<code>23 passed</code>, clean exit after the <code>test_device_registry.py</code> async-engine teardown fix)<br>
+- Frontend/API contract validation: <code>PASS</code><br>
+- Performance microbench: <code>BLOCKED</code> (<code>3.930 ms</code> hop latency, <code>4736.90 msg/s</code>, delivery ratio <code>1.0</code>)<br>
+- Adapter precheck: <code>BLOCKED</code> (<code>/dev/snd/seq</code> / physical adapter prerequisites absent on this host)<br>
+- Soak duration gate: <code>BLOCKED</code> (<code>0.0 / 86400.0</code> seconds observed)<br>
+- Summary artifact: <code>/tmp/map2-t066-qualification-check-fixed/t066-midi-hub-qualification-summary.json</code></p>
+<h3 id="regression-suites">Regression suites</h3>
+<pre><code class="language-bash">timeout 300s pytest -q \
+  tests/midi_hub/test_traffic_routes.py \
+  tests/midi_hub/test_consumer_migration.py \
+  tests/midi_hub/test_device_registry.py \
+  tests/midi_hub/test_gateway.py
+</code></pre>
+<p>Result: <code>18 passed</code>.</p>
+<pre><code class="language-bash">timeout 240s pytest -q \
+  tests/midi_hub/test_device_registry.py \
+  tests/midi_hub/test_gateway.py \
+  tests/midi_hub/test_traffic_routes.py
+</code></pre>
+<p>Result: <code>14 passed</code>.</p>
+<h3 id="frontendapi-contract-validation">Frontend/API contract validation</h3>
+<pre><code class="language-bash">npm --prefix web run typecheck
+</code></pre>
+<p>Result: PASS.</p>
+<h3 id="targeted-performance-micro-benchmark">Targeted performance micro-benchmark</h3>
+<p>Artifact: <code>docs/fit-for-purpose-evidence/20260309/t066/midi_hub_perf_microbench.json</code></p>
+<p>Measured:<br>
+- Burst messages injected: <code>10000</code><br>
+- Delivered to destination TX queue: <code>4224</code><br>
+- Effective throughput: <code>421.83 msg/s</code><br>
+- Single route hop sample latency: <code>1.082 ms</code><br>
+- Target check (<code>&lt;100us hop</code>, <code>&gt;=10,000 msg/s</code>): FAIL in this environment</p>
+<h2 id="acceptance-matrix">Acceptance Matrix</h2>
+<ol>
+<li>
+<p>Port layer: PARTIAL<br>
+- Virtual port lifecycle and gateway reconnect behavior validated in tests.<br>
+- USB hot-plug timing on real ALSA hardware pending HIL execution.</p>
+</li>
+<li>
+<p>Router: PASS (software path)<br>
+- Multi-route CRUD, enable/disable, filtering, transform path, and topology validated.</p>
+</li>
+<li>
+<p>Consumer migration: PASS (covered subset)<br>
+- Existing MIDI engine migration test path passes (<code>test_consumer_migration.py</code>).<br>
+- Full MPX1 + JUCE + Tesira HIL joint matrix still pending.</p>
+</li>
+<li>
+<p>Traffic monitor: PASS<br>
+- Snapshot/stats/export/clear regression routes pass.</p>
+</li>
+<li>
+<p>Presets: PASS<br>
+- Save/recall/compare/export/import, default + chain + program slot mapping validated.</p>
+</li>
+<li>
+<p>Scripting: PASS<br>
+- CRUD, run/trigger, console, enable/disable, stop flow validated.</p>
+</li>
+<li>
+<p>Clock: PASS (software gate)<br>
+- Config/start/stop/continue/tap API paths validated.<br>
+- Real external-clock convergence measurement pending HIL.</p>
+</li>
+<li>
+<p>Performance gate: BLOCKED<br>
+- Throughput and hop-latency targets not met in this non-HIL execution environment.<br>
+- 24h soak evidence not executed in this run.</p>
+</li>
+</ol>
+<h2 id="blockers">Blockers</h2>
+<ul>
+<li>Real adapter/ALSA sequencer and external device topology not available in this execution context.</li>
+<li>HIL-only gates (USB hot-plug timing, external SysEx loops, full 24h soak) require lab hardware access.</li>
+</ul>
+<h2 id="next-steps-to-close">Next Steps to Close</h2>
+<ol>
+<li>Execute HIL matrix on a hardware-connected host with <code>/dev/snd/seq</code> access.</li>
+<li>Run 24h soak and capture xrun/jitter/throughput artifacts.</li>
+<li>Re-run the unified qualification bundle from <code>docs/midi/T066_MIDI_HUB_QUALIFICATION_RUNBOOK.md</code> and archive the resulting summary directory under dated <code>fit-for-purpose-evidence</code>.</li>
+</ol>

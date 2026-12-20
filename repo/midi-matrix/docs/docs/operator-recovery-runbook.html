@@ -1,0 +1,82 @@
+<h1 id="operator-recovery-runbook">Operator recovery runbook</h1>
+<p>Use the daemon-owned inventory as the source of truth when a USB MIDI device is missing,<br>
+reconnected under a new ALSA address, or reported ambiguous.</p>
+<ol>
+<li>Inspect the current inventory without editing configuration:</li>
+</ol>
+<p><code>text
+   mackes devices --json
+   mackes endpoints --json</code></p>
+<ol start="2">
+<li>Ask the daemon to perform one bounded native rescan. This is local-only and does not<br>
+   restart the service:</li>
+</ol>
+<p><code>text
+   mackes rescan --json</code></p>
+<ol start="3">
+<li>
+<p>Accept a candidate only when the persisted alias identity is proven by serial, or by the<br>
+   operator's explicit serial-less binding with matching vendor/product and logical direction.<br>
+   Display names, ALSA client numbers, endpoint hashes, and MIDI tuples are not proof.</p>
+</li>
+<li>
+<p>For legacy configuration, preview before applying and retain the generated backup:</p>
+</li>
+</ol>
+<p><code>text
+   mackes migrate /path/to/config.json5 --dry-run
+   mackes migrate /path/to/config.json5 --json</code></p>
+<p>An ambiguous or unverified reference must remain unresolved and be repaired explicitly.</p>
+<p>For persisted PiPedal destinations, preview the stable identities before any future live<br>
+   repair:</p>
+<p><code>text
+   mackes pipedal mappings /path/to/config.json5
+   mackes pipedal mappings /path/to/config.json5 --json</code></p>
+<p>The preview validates physical-control ID, plugin URI, symbol, and optional scope, rejects<br>
+   duplicates, and performs no PiPedal or MIDI write. A valid preview does not prove that the<br>
+   external plugin or parameter is currently available.</p>
+<ol start="5">
+<li>Recheck <code>mackes devices --json</code> and the daemon snapshot. A host MIDI send counter proves<br>
+   delivery to the host only; pedal response and visible LED recovery must be observed separately.</li>
+</ol>
+<p><code>text
+   mackes status --json</code></p>
+<p>In the JSON response, inspect <code>led.phase</code>, <code>led.target_id</code>, <code>led.desired_indices</code>,<br>
+<code>led.pending_indices</code>, <code>led.sent</code>, <code>led.failed</code>, and <code>led.last_error</code>:</p>
+<ul>
+<li><code>absent</code> means no uniquely selected Launch Control XL MIDI output is available; HUI is not an<br>
+     LED target.</li>
+<li><code>initializing</code> means the daemon is sending the template-scoped reset/template setup.</li>
+<li><code>animating</code> means the bounded reconnect indication is active; it will restore the desired<br>
+     surface when complete.</li>
+<li><code>ready</code> means the host-side surface is eligible for normal writes. It is not proof that the<br>
+     controller visibly accepted or rendered the bytes.</li>
+<li>A nonzero <code>pending_indices</code> or <code>failed</code> requires retaining the snapshot and <code>last_error</code> for<br>
+     diagnosis; do not repeatedly restart the service.</li>
+</ul>
+<p><code>mackes rescan --json</code> is the supported targeted recovery action. It rechecks native endpoint<br>
+   identity and subscriptions without restarting the service; it does not claim hardware LED<br>
+   acknowledgment. There is no generic force-resync command: a matching output return, template<br>
+   change, scene change, or reconnect invalidates the daemon's sent cache and schedules replay.</p>
+<ol start="6">
+<li>Check the <code>config_persistence</code> object in <code>mackes status --json</code> (or the dashboard's<br>
+<code>config=...</code> line):</li>
+</ol>
+<ul>
+<li><code>ready</code>: the configured file is writable and validates successfully.</li>
+<li><code>unconfigured</code> or <code>missing</code>: set or restore the intended configuration file.</li>
+<li><code>read_only</code>: fix ownership/permissions for the daemon service account.</li>
+<li><code>corrupt</code>: restore a verified backup before attempting further edits.</li>
+</ul>
+<p>Do not treat a successful command response as proof that a persistence failure is resolved;<br>
+   recheck the state after the repair.</p>
+<p>Preview and then explicitly apply a verified backup with the expected profile and device<br>
+   identity:</p>
+<p><code>text
+   mackes backup restore /path/to/backup.bin /path/to/config.json5 reflex serial:A
+   mackes backup restore /path/to/backup.bin /path/to/config.json5 reflex serial:A --apply</code></p>
+<p>The first command is non-mutating. The second is compatibility-gated and reports an identity<br>
+   warning when the backup came from a different device; inspect that warning before proceeding.</p>
+<p>If the device remains ambiguous or permission-denied, leave the mapping unchanged, record the<br>
+reported reason, and escalate with the identity/subscription snapshot. Do not guess an endpoint,<br>
+edit hashes by hand, or restart the daemon as a repair step.</p>

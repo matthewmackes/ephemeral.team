@@ -1,0 +1,115 @@
+<h1 id="t2481-e1-canary-midiassignmentspage-calibration-form-carbon-migration">T2481-E1 Canary — MidiAssignmentsPage Calibration Form Carbon Migration</h1>
+<p><strong>Status:</strong> Scoped 2026-05-04 (cycle 52 of autonomous-loop session) — execution deferred to a focused operator session because the form's dense layout + visual contract requires bench-side visual verification per the rubric's "canary first, soak for one session, then sweep" rule.</p>
+<p><strong>Filed by:</strong> the T2481-G4 closing audit (cycle 51) — the only sub-4 axis-page in the entire 25-page rubric walk.</p>
+<h2 id="why-this-is-the-canary">Why this is the canary</h2>
+<p>T2481-E1's spec explicitly names this surface:</p>
+<blockquote>
+<p>E1 Forms: canary = MIDI Mapping wizard form. Sweep = every <code>&lt;input&gt;</code> / <code>&lt;select&gt;</code> / <code>&lt;textarea&gt;</code> / <code>&lt;form&gt;</code> site → Carbon <code>&lt;TextInput&gt;</code> / <code>&lt;NumberInput&gt;</code> / <code>&lt;Dropdown&gt;</code> / <code>&lt;MultiSelect&gt;</code> / <code>&lt;TextArea&gt;</code> / <code>&lt;Form&gt;</code>. Validation rules use Carbon's <code>invalidText</code> / <code>warnText</code> patterns. React Hook Form integration verified.</p>
+</blockquote>
+<p>The calibration form is the canonical example of the pattern (raw <code>&lt;input&gt;</code> / <code>&lt;select&gt;</code> with separate <code>&lt;div className="lbl"&gt;</code> labels, dense per-field layout, switch-style toggles, conditional render-arms based on mapping kind). Every other form in the codebase will follow the same migration shape; getting the canary right defines the sweep pattern.</p>
+<h2 id="surface">Surface</h2>
+<p><code>web/src/app/pages/MidiAssignmentsPage.tsx</code> lines 1312-1408 — the <code>&lt;div className="cal"&gt;</code> calibration block.</p>
+<p><strong>Inventory:</strong></p>
+<table>
+<thead>
+<tr>
+<th>Site</th>
+<th>Current</th>
+<th>Carbon target</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Line 1316</td>
+<td><code>&lt;input type="text"&gt;</code> (mapping name)</td>
+<td><code>&lt;TextInput labelText="Mapping name" id="mapping-name"&gt;</code></td>
+</tr>
+<tr>
+<td>Line 1320</td>
+<td><code>&lt;select&gt;</code> (scope: global / per-chain)</td>
+<td><code>&lt;Select labelText="Scope" id="scope"&gt;</code> + 2× <code>&lt;SelectItem&gt;</code></td>
+</tr>
+<tr>
+<td>Lines 1331, 1333</td>
+<td><code>&lt;input type="number"&gt;</code> (input range min, max)</td>
+<td>2× <code>&lt;NumberInput labelText="..."&gt;</code> in a flex pair</td>
+</tr>
+<tr>
+<td>Lines 1339, 1341</td>
+<td><code>&lt;input type="number"&gt;</code> (output range min, max)</td>
+<td>2× <code>&lt;NumberInput&gt;</code></td>
+</tr>
+<tr>
+<td>Lines 1347, 1349</td>
+<td><code>&lt;input type="number"&gt;</code> (deadzone L, H)</td>
+<td>2× <code>&lt;NumberInput&gt;</code></td>
+</tr>
+<tr>
+<td>Lines 1354-1361</td>
+<td><code>&lt;button role="switch"&gt;</code> (invert)</td>
+<td><code>&lt;Toggle labelText="Invert"&gt;</code></td>
+</tr>
+<tr>
+<td>Lines 1365-1372</td>
+<td><code>&lt;button role="switch"&gt;</code> (LED feedback)</td>
+<td><code>&lt;Toggle labelText="LED feedback"&gt;</code></td>
+</tr>
+<tr>
+<td>Line 1380</td>
+<td><code>&lt;input type="number" min="0" max="127"&gt;</code> (velocity threshold)</td>
+<td><code>&lt;NumberInput min={0} max={127}&gt;</code></td>
+</tr>
+<tr>
+<td>Line 1388</td>
+<td><code>&lt;input type="number" min="0"&gt;</code> (from flow)</td>
+<td><code>&lt;NumberInput min={0}&gt;</code></td>
+</tr>
+<tr>
+<td>Line 1392</td>
+<td><code>&lt;input type="number" min="0"&gt;</code> (to flow)</td>
+<td><code>&lt;NumberInput min={0}&gt;</code></td>
+</tr>
+<tr>
+<td>Lines 1399-1406</td>
+<td><code>&lt;button role="switch"&gt;</code> (enabled)</td>
+<td><code>&lt;Toggle labelText="Enabled"&gt;</code></td>
+</tr>
+</tbody>
+</table>
+<p><strong>Total:</strong> 1 <code>&lt;TextInput&gt;</code>, 1 <code>&lt;Select&gt;</code>, 8 <code>&lt;NumberInput&gt;</code>, 3 <code>&lt;Toggle&gt;</code> — 13 primitive swaps.</p>
+<h2 id="risk-soak-plan">Risk + soak plan</h2>
+<p>The calibration form is the most-visible mapping-management surface (rendered for every selected MIDI assignment). Visual regression risk:</p>
+<ol>
+<li><strong>Carbon <code>&lt;NumberInput&gt;</code> brings spinner buttons</strong> — the existing <code>&lt;input type="number"&gt;</code> is bare. The dense <code>range-pair</code> layout (<code>min → max</code> two-input row) may need explicit <code>&lt;NumberInput hideSteppers&gt;</code> or a custom CSS override to keep the side-by-side rhythm.</li>
+<li><strong>Carbon <code>&lt;TextInput&gt;</code> / <code>&lt;Select&gt;</code> embed the label</strong> — the current code uses <code>&lt;div className="lbl"&gt;Mapping name&lt;/div&gt;&lt;input&gt;</code>. The <code>.lbl</code> <code>&lt;div&gt;</code> becomes redundant and must be removed (one per field), but the <code>.field</code> wrapper's flex / spacing rules may need updates.</li>
+<li><strong>Carbon <code>&lt;Toggle&gt;</code> is wider than the current 36px switch</strong> — needs visual approval; may need <code>size="sm"</code> to match the existing density.</li>
+<li><strong>Conditional render-arms</strong> (<code>isContinuous</code>, <code>isTrigger</code>, <code>isRouting</code>) drive different field subsets. Each arm needs its own visual sign-off.</li>
+</ol>
+<p><strong>Per the spec:</strong> "every primitive phase migrates a canary surface first and soaks for one session before the sweep. Bespoke validation, async hydration, and live-sync semantics (especially MPX1 + Mixxx round-trip + Brain library) explicitly tested per canary."</p>
+<h2 id="why-this-cant-be-done-in-an-autonomous-loop-cycle">Why this can't be done in an autonomous-loop cycle</h2>
+<ul>
+<li>Visual regression check requires operator at the browser. The Carbon <code>&lt;NumberInput&gt;</code> spinner / <code>&lt;Toggle&gt;</code> width / <code>.field</code> wrapper changes are all visual contracts.</li>
+<li>The lint rules <code>no-raw-button</code> / <code>no-raw-input</code> / <code>no-raw-select</code> / <code>no-raw-dialog</code> (called for in T2481-E-lint) aren't yet in the MAP2 plugin; they should be authored alongside the canary so the sweep can ratchet them to <code>'error'</code> after the canary soaks.</li>
+<li>The "soak for one session before the sweep" phrase is from the spec — non-negotiable.</li>
+</ul>
+<h2 id="execution-runbook-for-the-focused-session">Execution runbook (for the focused session)</h2>
+<ol>
+<li>Add the four lint rules to <code>web/eslint-rules/index.js</code>: <code>no-raw-button</code>, <code>no-raw-input</code>, <code>no-raw-select</code>, <code>no-raw-dialog</code>. Land them at <code>'warn'</code> so the existing violation count surfaces without breaking CI.</li>
+<li>Migrate the calibration form per the inventory table above. Update the surrounding <code>.cal</code> / <code>.field</code> CSS to match Carbon's intrinsic spacing / label rhythm.</li>
+<li>Run <code>npm --prefix web run typecheck</code> + <code>npm --prefix web run lint</code> + <code>npm --prefix web run build</code>.</li>
+<li>Operator visual check at <code>localhost:3000/midi/assignments</code> — exercise each conditional arm (continuous / trigger / routing).</li>
+<li>Soak for one session — leave the canary live, watch for regressions in Maschine / MPX-1 / Brain library forms (which use related primitives).</li>
+<li>After soak, sweep every other raw <code>&lt;input&gt;</code> / <code>&lt;select&gt;</code> / <code>&lt;textarea&gt;</code> / <code>&lt;form&gt;</code> in <code>web/src/app/</code> (5+ pages, ~30+ sites total — see <code>grep -rn "&lt;input " web/src/app/</code> for the inventory).</li>
+<li>Ratchet the four <code>no-raw-*</code> lint rules to <code>'error'</code> after the sweep clears.</li>
+<li>Update <code>docs/design/CARBON_FIT_AND_FINISH_RUBRIC.md</code> Audit-progress section to mark page #7 (MIDI Assignments) Primitives axis 3 → 5.</li>
+</ol>
+<h2 id="acceptance">Acceptance</h2>
+<ul>
+<li>All 13 primitives in the calibration form route through Carbon.</li>
+<li>The <code>.cal</code> form maintains visual parity with the pre-migration look (sign-off via operator).</li>
+<li>No regressions in <code>MidiAssignmentsPage.test.tsx</code> or related integration tests.</li>
+<li>Lint <code>no-raw-*</code> rules at <code>'warn'</code> (or <code>'error'</code> after the post-sweep ratchet).</li>
+<li>Rubric Audit-progress section updated.</li>
+</ul>
+<hr>
+<p>This document is the contract for the next operator session that picks up T2481-E1.</p>

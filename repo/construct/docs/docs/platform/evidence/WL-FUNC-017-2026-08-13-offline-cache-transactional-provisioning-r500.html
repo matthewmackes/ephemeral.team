@@ -1,0 +1,42 @@
+<h1 id="wl-func-017-transactional-offline-cache-provisioning-r500">WL-FUNC-017 — transactional offline-cache provisioning (r500)</h1>
+<p>Date: 2026-08-13</p>
+<p>Branch: <code>agent/drain-worklist-20260725</code></p>
+<p>Source scope: <code>crates/desktop/mde-maps-location-egui/src/offline_cache.rs</code></p>
+<h2 id="gap-closed">Gap closed</h2>
+<p><code>OfflineTileCache::store_verified</code> previously removed and durably de-indexed<br>
+expired, replacement, and LRU entries before the incoming tile payload and<br>
+replacement index were durable. A later filesystem or index-publication failure<br>
+could therefore destroy valid provisioned offline coverage even though the new<br>
+tile was rejected.</p>
+<p>Provisioning now computes the complete bounded replacement index in memory,<br>
+writes the catalog-approved payload, atomically publishes that index once, and<br>
+only then removes payloads no longer referenced by the durable index. A failure<br>
+before publication leaves the prior in-memory and on-disk index and every<br>
+referenced payload intact. Expiry, replacement, deterministic LRU selection,<br>
+catalog digest provenance, and the configured quota remain part of the one<br>
+candidate transaction.</p>
+<p>The hostile regression fills the cache to quota, causes the next tile to select<br>
+the existing tile for eviction, and then blocks the incoming tile with a<br>
+non-directory parent. It proves the previously verified tile remains available<br>
+both immediately and after reopening the cache.</p>
+<h2 id="farm-evidence">Farm evidence</h2>
+<ul>
+<li>BigBoy <code>.130</code>, slot <code>func017-offline-atomic-test-r500</code>:<br>
+<code>cargo test -p mde-maps-location-egui offline_cache::tests::failed_provisioning_preserves_tiles_selected_for_eviction -- --exact --nocapture</code><br>
+  passed <strong>1/1</strong> (<code>318</code> filtered). An earlier short-name invocation selected<br>
+  zero tests and was explicitly rejected as evidence.</li>
+<li><code>.170</code>, slot <code>func017-offline-atomic-clippy-r500</code>:<br>
+<code>cargo clippy -p mde-maps-location-egui --all-targets -- -D warnings</code> passed.</li>
+<li><code>.196</code>, slot <code>func017-offline-atomic-fmt-r500b</code>:<br>
+<code>cargo fmt -p mde-maps-location-egui -- --check</code> passed after correcting the<br>
+  touched region and two pre-existing rustfmt drifts in the authorized file.</li>
+<li><code>.90</code>, slot <code>func017-offline-cache-module-r500</code>:<br>
+<code>cargo test -p mde-maps-location-egui offline_cache::tests:: -- --nocapture</code><br>
+  passed <strong>11/11</strong> (<code>308</code> filtered).</li>
+</ul>
+<h2 id="remaining-epic-acceptance">Remaining epic acceptance</h2>
+<p>This closes the provisioned cache transaction-loss gap in S5. WL-FUNC-017 still<br>
+requires the remaining Maps/weather integration and packaging gates. Installed<br>
+offline map/route, provider-loss, restart, sleep/rejoin, MG90, and weather proof<br>
+remains deferred and non-blocking until after the first full release under the<br>
+operator's current acceptance policy.</p>

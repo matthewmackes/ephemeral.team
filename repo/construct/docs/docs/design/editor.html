@@ -1,0 +1,128 @@
+<h1 id="editor-native-zed-style-code-editor-surface-mde-editor-egui">EDITOR — native Zed-style code editor surface (<code>mde-editor-egui</code>)</h1>
+<p>Operator-locked 2026-07-03 (2-round <code>/plan</code> survey). A native code editor surface for<br>
+the DRM-native egui platform, inspired by <a href="https://zed.dev">Zed</a> — a fast, keyboard-driven,<br>
+Rust code editor — adapted to the platform's egui shell + mesh. Mounts as a dock surface<br>
+(<code>Surface::Editor</code>) alongside Files/Terminal/etc., following the embedded-lib-panel idiom.</p>
+<h2 id="locked-decisions">Locked decisions</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Text core</td>
+<td><strong>Custom rope-backed egui widget</strong> — a <code>ropey</code>-backed buffer + a hand-built egui text widget (line layout, gutter, cursor, selection, multi-cursor), the Zed-grade architecture in egui. Not egui's <code>TextEdit</code> (too limited for code).</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Syntax highlighting</td>
+<td><strong>Tree-sitter</strong> — incremental per-language parse trees (what Zed uses); enables structural selection, folding, symbols. Pure-Rust grammars, farm-vendorable.</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Language intelligence (LSP)</td>
+<td><strong>Follow-on phase</strong> — ship the solo editor first (buffer + tree-sitter + files + find), add the LSP client (diagnostics/completion/goto/hover/rename) as <strong>Phase 2</strong>.</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Collaboration</td>
+<td><strong>Mesh-native CRDT co-editing as its own phase</strong> — Zed's multiplayer, but <strong>P2P over the mesh</strong> (mde-bus/Nebula, no cloud/account). <strong>Phase 3</strong>, reusing the mesh-sync seam other surfaces use.</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Keymap / modality</td>
+<td><strong>Standard keymap only</strong> (conventional Ctrl-based) — no Vim mode.</td>
+</tr>
+<tr>
+<td>6</td>
+<td>Layout</td>
+<td><strong>Tabs + splittable panes</strong> — tabbed buffers with horizontal/vertical splits (side-by-side compare), <strong>reusing <code>mde-term-egui</code>'s split-pane machinery</strong> (TERM-4/5).</td>
+</tr>
+<tr>
+<td>7</td>
+<td>Navigation</td>
+<td><strong>Full</strong> — fuzzy file finder (Cmd-P), command palette (Cmd-Shift-P), and project-wide search (ripgrep-style), reusing the shell's existing search/ladder patterns.</td>
+</tr>
+<tr>
+<td>8</td>
+<td>Platform integration</td>
+<td><strong>Reuse Files + Terminal, own project tree</strong> — the editor has its own lightweight project panel; reuses <code>mde-files</code> "Send-to-Editor" to open files; embeds <code>mde-term-egui</code> as the integrated terminal (§6: glue, not reimplementation).</td>
+</tr>
+</tbody>
+</table>
+<h2 id="architecture">Architecture</h2>
+<p><strong>New crate <code>crates/desktop/mde-editor-egui</code></strong> exposing an <code>editor_panel(ctx, ...)</code> seam +<br>
+<code>EditorSurface</code> (mirroring <code>mde_files_egui::files_panel</code>/<code>real_browser</code>), mounted in<br>
+<code>mde-shell-egui/src/dock.rs</code> as <code>Surface::Editor</code> (enum + <code>ALL</code>/<code>SURFACES</code> + label + render<br>
+arm), with a new <code>IconId::Editor</code> glyph (<code>assets/brand/construct/surface-editor.svg</code> + the<br>
+<code>brand::icons</code> registry).</p>
+<ul>
+<li><strong>Buffer core</strong> (<code>ropey</code>): open/save (encoding-aware), an efficient line index, undo/redo<br>
+  (grouped edits), large-file tolerance. One <code>Buffer</code> per open document; buffers are shared<br>
+  across panes (a split shows the same buffer).</li>
+<li><strong>Text widget</strong> (egui): custom paint of visible lines + gutter (line numbers, diagnostics<br>
+  later), block/bar cursor, single + <strong>multi-cursor</strong> + column selection, mouse (click/drag/<br>
+  double/triple-select) + keyboard editing, soft-wrap toggle, horizontal + vertical scroll.<br>
+  Fonts via the shell's existing mono font stack (reuse <code>mde-term-egui::fonts</code> idiom).</li>
+<li><strong>Highlighting</strong> (tree-sitter): incremental re-parse on edit; a grammar set (rust, python,<br>
+  js/ts, toml, json, markdown, bash, C/C++, go, yaml); highlight → Carbon token colors via<br>
+<code>mde-theme</code> (§4, a code-theme token module). Structural features (folding, expand-selection,<br>
+  symbol outline) ride the same tree.</li>
+<li><strong>Panes</strong> (reuse TERM-4/5 split machinery): a pane tree with tabbed buffers per pane +<br>
+  horizontal/vertical splits; a shared tab/close/focus model.</li>
+<li><strong>Navigation:</strong> fuzzy file finder + command palette + project-search reuse the shell's<br>
+  search/ladder store; project search shells <code>ripgrep</code> (already a build-farm tool) honestly<br>
+  (fallback message if absent).</li>
+<li><strong>Integration (§6):</strong> own project-tree panel; <code>mde-files</code> gains a "Send-to-Editor" action<br>
+  (reuse the existing surface-launch/Bus path the other Send-to actions use); <code>mde-term-egui</code><br>
+  embedded as an integrated terminal panel (reuse its <code>TabbedTerminal</code>, like TERM-16 mounted it).</li>
+</ul>
+<h2 id="phases">Phases</h2>
+<p><strong>Phase 1 — the solo code editor</strong> (EDITOR-1..12): the surface, buffer, text widget,<br>
+multi-cursor, tree-sitter highlighting, tabs+splits, finder+palette+search, project tree,<br>
+Files/Terminal integration, save/reload, folding+symbols. Ships as a complete, reachable,<br>
+dock-mounted editor.</p>
+<p><strong>Phase 2 — LSP</strong> (EDITOR-LSP-1..N): an LSP client subsystem — server lifecycle per language,<br>
+diagnostics (gutter + inline), completion, hover, goto-definition, find-references, rename,<br>
+signature help, formatting.</p>
+<p><strong>Phase 3 — mesh-native collaboration</strong> (EDITOR-COLLAB-1..N): a CRDT buffer, share-session<br>
+published over mde-bus/Nebula (P2P, no cloud), remote cursors/selections, follow mode,<br>
+per-session permissions, presence in the Mesh Map.</p>
+<h2 id="acceptance-phase-1-runtime-observable">Acceptance (Phase 1, runtime-observable)</h2>
+<ul>
+<li><code>Surface::Editor</code> is in the dock (its Carbon glyph renders), opens, and edits a real file<br>
+  on disk (open → type → save → the bytes change).</li>
+<li>Rope buffer handles a large file (e.g. 100k lines) without stalling; undo/redo works;<br>
+  multi-cursor edits apply to every cursor.</li>
+<li>Tree-sitter highlights rust/python/etc. correctly, re-highlighting incrementally on edit,<br>
+  through the Carbon code-theme tokens (no raw hex).</li>
+<li>Tabs + a horizontal/vertical split show two buffers side-by-side; focus/close work.</li>
+<li>Cmd-P fuzzy-opens a file by name; Cmd-Shift-P runs a command; project search finds a string<br>
+  across the tree (ripgrep) and jumps to the hit.</li>
+<li>The project tree lists the open folder; <code>mde-files</code> "Send-to-Editor" opens a file in the<br>
+  editor; the embedded terminal panel runs a real shell (mde-term-egui).</li>
+<li><code>--version</code>/reachability: launched from the dock, it does real work (not a mockup).</li>
+</ul>
+<h2 id="risks">Risks</h2>
+<ul>
+<li><strong>Custom text widget is substantial</strong> — cursor/selection/multi-cursor/scroll/soft-wrap in<br>
+  egui is real work; the biggest cost. Mitigate by reusing mde-term-egui's text-layout idioms.</li>
+<li><strong>Tree-sitter grammar vendoring on the airgapped farm</strong> — grammar crates must build offline<br>
+  (pure-Rust C-via-cc; confirm each vendors). Start with a core language set.</li>
+<li><strong>Split-pane reuse</strong> — mde-term-egui's split machinery is terminal-shaped; adapting it to<br>
+  buffer panes may need a generalization (a shared <code>mde-panes</code> helper) rather than a copy.</li>
+<li><strong>ripgrep dependency</strong> for project search — present on the farm/workstation; honest fallback.</li>
+</ul>
+<h2 id="out-of-scope-phase-1">Out of scope (Phase 1)</h2>
+<ul>
+<li>Vim mode (decision #5 — standard keymap only).</li>
+<li>LSP (Phase 2) and mesh collaboration (Phase 3).</li>
+<li>An extension/plugin marketplace (Zed has one; far-future, not planned).</li>
+<li>Debugger integration / notebook cells.</li>
+</ul>
+<h2 id="tasks-see-docsworklistmd-editor-112-phase-1-the-editor-lsp-editor-collab-phase-stubs">Tasks → see <code>docs/WORKLIST.md</code> EDITOR-1..12 (Phase 1), + the EDITOR-LSP / EDITOR-COLLAB phase stubs.</h2>

@@ -17,3 +17,6 @@ Then open http://localhost:8000
 - `index.html` — the Project Portal
 - `1994.html`, `pedal.html`, `map2.html`, `midi-matrix.html` — Audio
 - `mde-construct.html`, `browser-stack.html`, `fedora-ws-setup.html`, `mackescode.html`, `kdeconnect.html` — Systems
+
+Each details page has a left project tree, a gallery, and a document repository under `repo/`.
+Refresh those copies with `python3 tools/sync-project-repos.py`.

@@ -1,0 +1,183 @@
+<h1 id="historical-superseded-xcp-ng-vm-provisioning">HISTORICAL / SUPERSEDED — XCP-ng VM provisioning</h1>
+<p>The production VM lifecycle described below was retired by the Construct Cloud<br>
+Workloads cutover. External XCP-ng hosts remain farm infrastructure or optional<br>
+day-2 adopted inventory; they are not a platform VM lifecycle, capacity, or<br>
+identity authority. Typed Workload operations through libvirt/virtqemud are the<br>
+current production contract. This document is retained only as historical<br>
+context for the still-used farm/onboarding helpers.</p>
+<h1 id="xcp-ng-integration-provision-mde-vms-xcp-hosts-join-the-mesh">XCP-ng Integration — provision MDE-VMs + XCP hosts join the mesh</h1>
+<p>Status: <strong>locked</strong> (operator survey 2026-06-16). Owner epic prefix: <code>XCP</code>.<br>
+Community/back-reference: <a href="https://xcp-ng.org/#community">https://xcp-ng.org/#community</a>.</p>
+<blockquote>
+<p><strong>Note (post-SUBSTRATE-6):</strong> the B1 lock and host-join flow below describe a dom0<br>
+joining with <strong>nebula + lizardfs-client + mackesd</strong>. <strong>LizardFS is removed</strong> — the<br>
+substrate is now <strong>etcd</strong> (coordination) + <strong>Syncthing</strong> (files). The "Tested<br>
+onboarding (2026-06-19)" section already corrects B1 (mackesd/lizardfs-client<br>
+can't run on a CentOS-7 dom0 anyway; the dom0 is driven via <code>XeSsh</code>); etcd +<br>
+Syncthing both ship as static binaries, which is what could later let a dom0 carry<br>
+a real coordination/file agent. Read every <code>lizardfs-client</code> mention here as the<br>
+retired LizardFS plane.</p>
+</blockquote>
+<p>MCNF gains first-class XCP-ng integration in two halves that share one<br>
+hypervisor-access layer:</p>
+<ul>
+<li><strong>A — Provisioning:</strong> the platform spins up headless <strong>Server</strong>-role MDE-VMs on<br>
+  an XCP-ng host (local <em>or</em> remote) and auto-joins them to the mesh.</li>
+<li><strong>B — Host join:</strong> an XCP-ng host itself becomes a mesh member and advertises<br>
+  its compute capacity, so the XCP fleet is a distributed compute plane.</li>
+</ul>
+<h2 id="locked-decisions-survey">Locked decisions (survey)</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A1</td>
+<td>Hypervisor access</td>
+<td><strong>xe-over-SSH</strong> — mackesd SSHes to dom0 and drives <code>xe</code>; identical path local + remote (host + creds). Glue, not reimplementation (§6). A <code>Hypervisor</code> trait leaves room for a native rustls XAPI backend later.</td>
+</tr>
+<tr>
+<td>A2</td>
+<td>Base image</td>
+<td><strong>XCP template <code>MDE-VM-golden</code></strong> — built once (F44 cloud + UEFI + cloud-init, generalized: no host keys/machine-id); each spawn is a fast <code>xe vm-clone</code>.</td>
+</tr>
+<tr>
+<td>A3</td>
+<td>Mesh join</td>
+<td><strong>Auto-enroll join</strong> — provisioning runs <code>network-enroll join</code> so the node boots already a Server in the directory.</td>
+</tr>
+<tr>
+<td>A4</td>
+<td>Surface</td>
+<td><strong>CLI + bus + panel</strong> — <code>mackesd provision …</code>, <code>action/provision/*</code>, and a Workbench panel under the Provisioning plane (MESH: VIRTUAL WORKLOADS).</td>
+</tr>
+<tr>
+<td>B1</td>
+<td>Host join model</td>
+<td><strong>Native on dom0</strong> — nebula + (the substrate client) + mackesd installed on dom0; the hypervisor <em>is</em> the node. (Originally <code>lizardfs-client</code>, retired by SUBSTRATE-6 → etcd/Syncthing; further corrected in the 2026-06-19 onboarding section — mackesd/lizardfs can't run on a CentOS-7 dom0, so it's driven via <code>XeSsh</code>.)</td>
+</tr>
+<tr>
+<td>B2</td>
+<td>Host role</td>
+<td><strong>Compute provider</strong> — host advertises CPU/RAM/SRs/running-VMs into the directory; any node can target it to spawn MDE-VMs.</td>
+</tr>
+<tr>
+<td>B3</td>
+<td>Credentials</td>
+<td><strong>Mesh secret on the shared mesh-storage plane</strong> — XAPI/host creds encrypted on the replicated <code>/mnt/mesh-storage</code> dir (now Syncthing-synced, was the LizardFS plane), leader-managed, like the CA backup.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="conventions-hard-rules-all-spawns">Conventions (hard rules, all spawns)</h2>
+<ul>
+<li><strong>Hostname</strong> of every created machine starts with <strong><code>MDE-VM</code></strong> (operator rule<br>
+  2026-06-16): <code>MDE-VM-&lt;name&gt;</code>.</li>
+<li>Fresh identity per clone: regenerated SSH <strong>host</strong> keys + <code>machine-id</code>, the<br>
+  operator's authorized key injected (cloud-init <code>ssh_deletekeys</code> + a<br>
+<code>machine-id</code> reset on first boot via a new instance-id seed).</li>
+<li><strong>UEFI required</strong> (<code>HVM-boot-params:firmware=uefi</code>, <code>secureboot=false</code>) — Fedora<br>
+  Cloud Generic images do not boot under SeaBIOS (proven 2026-06-16).</li>
+<li>Headless <strong>Server</strong> role: <code>mackesd role-pin server</code>; no Cosmic desktop.</li>
+<li>Reuse the proven recipe (see <code>[[xcp-ng-test-host]]</code> memory): SR mount staging,<br>
+<code>xe vdi-import</code>, VIF on <code>xenbr0</code>, IP via <code>tcpdump</code> on the VIF MAC.</li>
+</ul>
+<h2 id="architecture">Architecture</h2>
+<pre><code>crates/mesh/mackes-xcp/         NEW — the hypervisor-access layer
+  trait Hypervisor { clone_golden, set_identity_seed, start, vm_ip, list, destroy, host_capacity }
+  impl XeSsh (A1)               ssh + xe; creds from the mesh secret (B3)
+mackesd:
+  ipc/provision.rs              action/provision/{spawn,list,destroy,hosts}
+  workers/xcp_host.rs           (B) on dom0: advertise host capacity to the directory
+  cmd: `mackesd provision …`    CLI surface (A4)
+mde-workbench:
+  panels/provisioning/vm_spawner.rs   (A4) GUI: spawn/list/destroy MDE-VMs, pick host
+secrets:
+  &lt;QNM-Shared&gt;/secrets/xcp/&lt;host&gt;.age (B3) leader-managed XAPI creds
+install:
+  install-helpers/xcp-host-join.sh    (B) native dom0 nebula (+ static etcd/Syncthing later; lizardfs retired SUBSTRATE-6); driven via XeSsh (appliance-guarded)
+  install-helpers/setup-xcp-golden-template.sh  (A2) one-time golden template builder
+</code></pre>
+<h3 id="a-provisioning-flow">A — provisioning flow</h3>
+<ol>
+<li>Resolve target host (default local) + creds (mesh secret, B3).</li>
+<li><code>xe vm-clone MDE-VM-golden → MDE-VM-&lt;name&gt;</code>; attach a fresh cloud-init seed<br>
+   (new instance-id, hostname <code>MDE-VM-&lt;name&gt;</code>, op key, regen host keys + machine-id).</li>
+<li>Start (UEFI inherited); resolve IP via <code>tcpdump</code> VIF MAC.</li>
+<li>Over SSH: <code>dnf -y upgrade</code>; <code>mackesd role-pin server</code>; <code>network-enroll join</code> (A3).</li>
+<li>Record the VM in the directory under the owning host's capacity rollup.</li>
+</ol>
+<h3 id="b-host-join-flow-native-dom0-appliance-guarded">B — host-join flow (native dom0, appliance-guarded)</h3>
+<ol>
+<li><code>xcp-host-join.sh</code> installs nebula on dom0 from a pinned bundle (originally<br>
+   "+ lizardfs-client + mackesd" — LizardFS retired by SUBSTRATE-6, and per the<br>
+   2026-06-19 correction mackesd doesn't run on dom0 at all; see below);<br>
+   idempotent; <strong>re-asserted by a boot unit</strong> so an XCP host upgrade that clobbers<br>
+   it self-heals (mitigates the dom0-appliance risk).</li>
+<li>dom0 pins <strong>Server</strong> role, joins the overlay + QNM-Shared, runs <code>xcp_host</code><br>
+   worker → publishes capacity (CPU/RAM/SR free/running VMs) to the directory.</li>
+<li>The Provisioning panel/<code>action/provision/hosts</code> lists every joined host as a<br>
+   spawn target (B2 compute plane).</li>
+</ol>
+<h2 id="acceptance-runtime-observable">Acceptance (runtime-observable)</h2>
+<ul>
+<li><code>mackesd provision spawn --name web1 [--host H]</code> → a booted <code>MDE-VM-web1</code>,<br>
+  Server role, in the mesh directory within the join window; SSH-reachable with<br>
+  the op key; <strong>hostname starts <code>MDE-VM</code></strong>.</li>
+<li><code>action/provision/list</code> + the panel show live MDE-VMs; <code>destroy</code> removes one.</li>
+<li>A joined XCP host appears in the directory with live capacity; spawning with<br>
+<code>--host &lt;that host&gt;</code> places the VM there.</li>
+<li>XAPI creds never appear in <code>ps</code>/logs (mesh-secret, B3).</li>
+<li>Re-run safety: a second <code>xcp-host-join</code> is a no-op; an XCP host reboot<br>
+  re-asserts the dom0 platform bits.</li>
+</ul>
+<h2 id="tested-onboarding-method-2026-06-19-and-a-b1-correction">Tested onboarding method (2026-06-19) — and a B1 correction</h2>
+<p>Designed + tested end-to-end against a real XCP-ng 8.3.0 dom0 (<code>172.20.0.4</code>) via a<br>
+<strong>self-contained throwaway CA + test lighthouse</strong> on the dev box (overlay <code>10.99.0.0/24</code>,<br>
+port 4299, tun <code>nebula9</code> — isolated from the production <code>nebula1</code>/<code>10.42</code> mesh).<br>
+Script: <code>install-helpers/onboard-xcp-host.sh</code>. <strong>Result: dom0 joined the test<br>
+overlay as <code>10.99.0.20</code> with 0% loss bidirectional to the lighthouse over Nebula,<br>
+then fully torn down; production mesh untouched.</strong></p>
+<p><strong>The method (proven):</strong> mint a node cert on the CA → push a <strong>statically-linked</strong><br>
+<code>nebula</code> + ca/host certs + a <code>config.yml</code> (static_host_map → lighthouse public IP,<br>
+non-lighthouse, open-mesh fw) to dom0 → install <code>nebula.service</code> (systemd, the right<br>
+persistence — a detached <code>nohup</code>/<code>setsid</code> over SSH does <strong>not</strong> survive) → verify<br>
+overlay ping.</p>
+<p><strong>B1 CORRECTION (load-bearing).</strong> The original B1 lock — "native nebula +<br>
+<strong>lizardfs-client + mackesd</strong> on dom0" — is <strong>only partly viable</strong> (and the<br>
+<code>lizardfs-client</code> half is moot anyway: LizardFS is retired by SUBSTRATE-6). An<br>
+XCP-ng dom0 is CentOS-7-based (<strong>glibc 2.17</strong>); the Fedora-packaged <code>nebula</code>,<br>
+<code>mackesd</code>, and the old lizardfs client are <strong>dynamically linked against glibc<br>
+≥2.32/2.34</strong> and die on dom0 with <code>version 'GLIBC_2.34' not found</code> (verified).<br>
+Therefore:<br>
+- <strong>Nebula on dom0: YES</strong>, but ONLY the <strong>official SlackHQ static</strong> release<br>
+  (<code>nebula-linux-amd64.tar.gz</code>, statically linked Go) — NOT the Fedora <code>/usr/bin/nebula</code>.<br>
+  The script now downloads/uses the static binary and <strong>refuses to push a dynamic one</strong>.<br>
+- <strong>mackesd on dom0: NO</strong> (glibc); the retired <code>lizardfs-client</code> likewise. The<br>
+  dom0 does <strong>not</strong> run mackesd. Drive it instead via the <strong>A1 <code>XeSsh</code> path</strong><br>
+  (<code>HostTarget::Ssh</code> over the<br>
+  overlay) from a real mesh node, and run the <strong><code>xcp_host</code> capacity worker on a<br>
+  designated Server node (or the leader)</strong> pointed at the dom0 over SSH — NOT on dom0<br>
+  locally. (This supersedes the XCP-6 "xcp_host self-gates on the dom0 marker and runs<br>
+<em>on</em> dom0" assumption — mackesd can't run there.) The 11.0 substrate move to<br>
+<strong>etcd + Syncthing</strong> (both shippable as static binaries) is what could later let a<br>
+  dom0 carry a real coordination/file agent without the glibc wall.</p>
+<p>So a dom0's mesh membership = <strong>overlay reachability + SSH-over-mesh + XAPI control<br>
+target</strong>, which is exactly enough for compute-provider duty (A-plane spawns target it<br>
+via <code>xe</code>). "Full native mackesd member" is retired for dom0.</p>
+<h2 id="risks-out-of-scope">Risks / out of scope</h2>
+<ul>
+<li><strong>dom0 fragility (B1):</strong> the static <code>nebula</code> + its <code>nebula.service</code> are the only<br>
+  dom0-resident bits; an XCP host upgrade clobbering them self-heals via the<br>
+  idempotent re-assert (a boot unit / re-run is a no-op). Far smaller surface than the<br>
+  original native-mackesd plan.</li>
+<li><strong>dom0 glibc wall:</strong> no Fedora RPM (mackesd; and the retired lizardfs) runs on<br>
+  dom0 — drive via <code>XeSsh</code>; only static binaries (nebula today; etcd/Syncthing under<br>
+  SUBSTRATE-V2, now the live substrate) are dom0-resident candidates.</li>
+<li>Native rustls XAPI backend (replacing xe-over-SSH) — deferred behind the trait.</li>
+<li>Windows/other guest images, live-migration orchestration — out of scope.</li>
+</ul>

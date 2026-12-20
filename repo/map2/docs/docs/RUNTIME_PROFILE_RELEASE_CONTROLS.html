@@ -1,0 +1,124 @@
+<h1 id="runtime-profile-release-controls-features-1357">Runtime Profile Release Controls (Features 1/3/5/7)</h1>
+<h2 id="scope">Scope</h2>
+<p>This document defines release-stage controls for:</p>
+<ol>
+<li>Runtime profile policy (<code>Edit</code> vs <code>Performance</code>) by node type.</li>
+<li>Effect residency as default churn-control behavior.</li>
+<li>Managed RT hardening verification/apply controls.</li>
+<li>Native JUCE inventory readiness gate.</li>
+</ol>
+<h2 id="apiobservability-fields">API/Observability Fields</h2>
+<h2 id="runtime-profile-state">Runtime Profile State</h2>
+<ul>
+<li><code>GET /api/runtime-profiles/status</code></li>
+<li><code>node_type</code></li>
+<li><code>audio_capable</code></li>
+<li><code>supported_profiles</code></li>
+<li><code>default_profile</code></li>
+<li><code>current_profile</code></li>
+<li><code>profile_policy.graph_mutation_policy</code></li>
+<li><code>profile_policy.target_buffer_size</code></li>
+<li>
+<p><code>profile_policy.effect_residency_default</code></p>
+</li>
+<li>
+<p><code>GET /api/runtime-profiles/matrix</code></p>
+</li>
+<li>
+<p>Canonical node-type capability matrix and default profile/policy mapping.</p>
+</li>
+<li>
+<p><code>GET /api/runtime-profiles/defaults-matrix</code></p>
+</li>
+<li>Standard defaults by environment (<code>dev</code>, <code>lab</code>, <code>release</code>) including kill-switch env vars.</li>
+</ul>
+<h2 id="effect-residency-telemetry">Effect Residency Telemetry</h2>
+<ul>
+<li><code>GET /api/plugins/residency/status</code></li>
+<li><code>enabled</code></li>
+<li><code>current_profile</code></li>
+<li><code>node_type</code></li>
+<li><code>loaded_count</code></li>
+<li><code>parked_count</code></li>
+<li><code>stats.parked</code></li>
+<li><code>stats.reused</code></li>
+<li>
+<p><code>stats.destroyed</code></p>
+</li>
+<li>
+<p><code>GET /api/plugins/discover</code></p>
+</li>
+<li><code>native_inventory.catalog_count</code></li>
+<li><code>native_inventory.discovered_count</code></li>
+<li><code>native_inventory.missing_count</code></li>
+<li><code>native_inventory.required</code></li>
+<li><code>native_inventory.gate_pass</code></li>
+</ul>
+<h2 id="rt-hardening-telemetry">RT Hardening Telemetry</h2>
+<ul>
+<li><code>POST /api/runtime-profiles/rt-harden/verify</code></li>
+<li>Script return status and parsed <code>grade</code>.</li>
+<li><code>POST /api/runtime-profiles/rt-harden/apply</code></li>
+<li>Managed wrapper over <code>scripts/setup_realtime.sh</code>.</li>
+<li><code>GET /api/deployment/health/status</code></li>
+<li>Includes <code>rt_hardening</code> check outcome via deployment health service.</li>
+</ul>
+<h2 id="native-inventory-gate-telemetry">Native Inventory Gate Telemetry</h2>
+<ul>
+<li><code>GET /api/runtime-profiles/native-inventory?probe_load=true</code></li>
+<li><code>catalog_count</code></li>
+<li><code>probe_count</code></li>
+<li><code>loadable_count</code></li>
+<li><code>failed_count</code></li>
+<li><code>failed_uris</code></li>
+<li><code>gate_mode</code></li>
+<li><code>gate_pass</code></li>
+</ul>
+<h2 id="release-rollback-runbook">Release Rollback Runbook</h2>
+<p>Use this rollback order when release behavior regresses:</p>
+<ol>
+<li>Switch runtime profile back to safe edit mode:<br>
+   - <code>POST /api/runtime-profiles/switch</code> with <code>{"profile":"Edit","force":true}</code></li>
+<li>Disable residency parking if needed:<br>
+   - <code>config_set("plugins.effect_residency", false)</code> or set <code>MAP2_DISABLE_EFFECT_RESIDENCY=1</code></li>
+<li>Disable strict runtime profile switching gate (temporary):<br>
+   - <code>MAP2_DISABLE_RUNTIME_PROFILE_SWITCH=1</code></li>
+<li>Disable RT hardening enforcement path (temporary):<br>
+   - <code>MAP2_DISABLE_RT_HARDENING=1</code></li>
+<li>Disable native inventory gate (temporary):<br>
+   - <code>MAP2_DISABLE_NATIVE_INVENTORY_GATE=1</code></li>
+<li>If parked plugin state must be fully destroyed, unload with explicit churn:<br>
+   - <code>POST /api/plugins/unload?destroy_instance=true</code></li>
+</ol>
+<h2 id="release-notes-callouts-template">Release Notes Callouts Template</h2>
+<ul>
+<li>Runtime profiles are node-type aware:</li>
+<li>Audio-capable nodes: <code>Edit</code> and <code>Performance</code></li>
+<li>Control-only nodes: runtime profile is <code>N/A</code></li>
+<li>Performance profile enforces preflight:</li>
+<li>RT hardening verification</li>
+<li>Native JUCE inventory readiness gate</li>
+<li>Effect residency defaults to churn-safe behavior in performance contexts with explicit destroy opt-in.</li>
+<li>Operator-visible health and readiness fields are exposed in runtime and plugin APIs.</li>
+</ul>
+<h2 id="current-risk-state-2026-03-08">Current Risk State (2026-03-08)</h2>
+<ul>
+<li><code>T062</code> is complete: native URI probe loadability is green on this host (<code>25/25</code>).</li>
+<li><code>T063-subE</code> decision is complete with <strong>GO (operational waiver)</strong> for release-default rollout of features <code>1/3/5/7</code>.</li>
+<li>Strict hard-RT gates remain red on this host profile and are explicitly not waived for certification/performance-claim use.</li>
+</ul>
+<h2 id="operational-waiver-gate-t064">Operational Waiver Gate (T064)</h2>
+<p>This waiver applies only to release-default rollout validation and does not replace strict hard-RT certification gates.</p>
+<ul>
+<li><code>xrun_rate_per_second &lt;= 1.35</code></li>
+<li><code>callback_jitter_max_ms &lt;= 2.0</code></li>
+<li><code>callback_jitter_p95_ms &lt;= 0.30</code></li>
+<li><code>budget_utilization_max_percent &lt;= 80.0</code></li>
+<li><code>flow_apply_error_count == 0</code></li>
+</ul>
+<p>Evidence:</p>
+<ul>
+<li><code>docs/fit-for-purpose-evidence/20260308/t063/T064_XRUN_JITTER_GAP_ANALYSIS.md</code></li>
+<li><code>docs/fit-for-purpose-evidence/20260308/t063/t064-xrun-jitter-waiver-evaluation.json</code></li>
+<li><code>docs/fit-for-purpose-evidence/20260308/t063/T063_SUBE_FINAL_GO_NO_GO.md</code></li>
+</ul>

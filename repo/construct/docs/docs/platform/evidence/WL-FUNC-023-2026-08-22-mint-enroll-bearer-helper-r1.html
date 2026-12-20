@@ -1,0 +1,109 @@
+<h1 id="wl-func-023-leftover-mint-enroll-bearer-helper-r1">WL-FUNC-023 leftover — mint-enroll-bearer helper — r1</h1>
+<p>Date: 2026-08-22<br>
+Classification: leftover-honesty / helper-only extract; <strong>not</strong> live mint,<br>
+enroll, offboard, SSH, login-env mutation, or freeze-bar closure<br>
+Worklist unit: <code>qu0026mb</code><br>
+Source revision: <code>7af62ace5</code><br>
+Control host: <code>rocky9-kvm2</code><br>
+<code>production_admitted: false</code><br>
+<code>enroll_succeeded: false</code></p>
+<p>This unit added a helper that wraps a caller-supplied <code>mackesd enroll-token</code><br>
+binary and writes a 43-character URL-safe bearer to a dest file. It does<br>
+not claim that a production bearer was minted.</p>
+<h2 id="authority">Authority</h2>
+<ul>
+<li>Worklist: <code>docs/platform/WORKLIST.md</code> <code>WL-FUNC-023</code>.</li>
+<li>Operator lock 2026-08-22: leftover (1) is a real 43-char enroll bearer<br>
+  through existing lifecycle authority. This unit was authorized only for<br>
+  leftover (1) <strong>helper glue</strong>. No live mint. No SSH to Dell / Seat 15 /<br>
+  Surface. No enroll. Login env was not mutated.</li>
+</ul>
+<h2 id="helper">Helper</h2>
+<p><code>install-helpers/mint-enroll-bearer.py</code> admits <code>--mackesd</code> as a regular<br>
+executable (symlink refused) and runs:</p>
+<pre><code class="language-text">mackesd enroll-token --mesh-id &lt;id&gt; [--lighthouse …] [--note …]
+</code></pre>
+<p>Optional <code>--workgroup-root</code> is passed only as <code>MDE_WORKGROUP_ROOT</code> (the<br>
+env <code>enroll-token</code> already honors). The helper does not invent a<br>
+<code>--workgroup-root</code> CLI flag or a second ledger.</p>
+<p>Stdout from <code>mackesd</code> is captured and never printed. The join-token shape<br>
+<code>mesh:&lt;id&gt;@&lt;host&gt;:&lt;port&gt;#&lt;bearer&gt;</code> with optional <code>?fp=hex</code> is parsed.<br>
+The bearer is refused unless it is exactly 43 URL-safe characters<br>
+(<code>A-Za-z0-9_-</code>) and is not <code>{{JOIN_TOKEN}}</code>. Stdout that is not exactly<br>
+one token line, or that contains more than one token, is refused. A<br>
+non-zero <code>mackesd</code> exit is refused.</p>
+<p><code>--output</code> is a no-replace regular file, mode <code>0600</code>, dest outside the<br>
+helper git worktree, parent not group/other writable. Symlink or<br>
+existing dest is refused. Default dest parent may be <code>/root/mcnf-private</code>;<br>
+self-test never writes there.</p>
+<p>Optional <code>--sidecar</code> writes a no-replace mode-<code>0400</code> JSON record of kind<br>
+<code>mcnf-enroll-bearer-mint</code>, <code>schema_version</code> 1, with<br>
+<code>production_admitted: false</code>, <code>enroll_succeeded: false</code>,<br>
+<code>bearer_sha256</code> (hash of dest bytes), dest path/mode/bytes, <code>mesh_id</code>,<br>
+and note length only. The sidecar never includes the bearer or join<br>
+token.</p>
+<p>Hostile tests in<br>
+<code>install-helpers/test-mint-enroll-bearer.py</code>: successful extract + dest<br>
+mode <code>0600</code> + sidecar hash match + helper stdout has no bearer;<br>
+<code>{{JOIN_TOKEN}}</code> refuse; bearer length 42 / 44 refuse; extra stdout<br>
+garbage or two tokens refuse; dest already exists refuse; dest inside<br>
+the git worktree refuse; fake <code>mackesd</code> non-zero exit refuse; never<br>
+touch <code>/root/mcnf-private/</code>. Tests use a fake <code>mackesd</code> script in a<br>
+temp dir. No network. No live enroll-token against a real workgroup.</p>
+<h2 id="local-result">Local result</h2>
+<pre><code class="language-text">python3 install-helpers/test-mint-enroll-bearer.py
+PASS
+</code></pre>
+<p>Control-host login env after the suite: both bootstrap env vars unset.</p>
+<h2 id="farm-result-light-slot-only">Farm result (light slot only)</h2>
+<p>Host <code>172.20.0.90</code> slot <code>0</code> (<code>MCNF_BUILD_SHAPE=small</code>). Not BigBoy.<br>
+Peer FUNC-033 uses <code>.50</code> slot 0; this unit did not share that slot.<br>
+Admission: <code>102733464 KiB</code> free (required <code>8388608 KiB</code>). Sync:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.90 MCNF_BUILD_SLOT=0 MCNF_BUILD_SHAPE=small \
+  install-helpers/xcp-build.sh sync
+</code></pre>
+<p>Remote workspace <code>~/magic-mesh-farm-0</code> (rsync excludes <code>.git</code>). Test:</p>
+<pre><code class="language-text">python3 install-helpers/test-mint-enroll-bearer.py
+PASS
+</code></pre>
+<p>Farm user <code>mm</code> cannot read <code>/root/mcnf-private</code> (<code>PermissionError</code>); the<br>
+suite treats that as "never touch" and writes only temp dirs. No live<br>
+<code>enroll-token</code> and no cargo.</p>
+<h2 id="control-host-dests-paths-and-modes-only-unread">Control-host dests (paths and modes only; unread)</h2>
+<p>This unit did not replace, read, or write production dest bytes. It did<br>
+not invoke Seat 15 <code>mackesd</code>. Preconditions observed after the suite<br>
+(2026-08-22T23:32:22Z on <code>rocky9-kvm2</code>): login env</p>
+<pre><code class="language-text">MACKESD_BOOTSTRAP_SSH_KEY unset
+MACKESD_BOOTSTRAP_KNOWN_HOSTS unset
+</code></pre>
+<p><code>/root/mcnf-private</code> listing was unchanged by the self-test. No<br>
+production enroll-bearer dest was written.</p>
+<h2 id="non-claims">Non-claims</h2>
+<ul>
+<li>A production enroll bearer was <strong>not</strong> minted. Live <code>mackesd enroll-token</code><br>
+  against a real workgroup was not attempted.</li>
+<li>Live SSH enroll did not succeed. It was not attempted.</li>
+<li>Offboard, reenroll, wipe, join, and package install were not attempted.</li>
+<li>Login env remains unset.</li>
+<li>Seat 15 (<code>172.20.0.15</code> / <code>Basement-Test-Workstation</code>) already has<br>
+<code>mackesd</code>; this unit did not invoke it. First-enroll of that IP is<br>
+  not the leftover.</li>
+<li>No unpublished signed candidate exists.</li>
+<li>Freeze bar is <strong>not</strong> closed.</li>
+</ul>
+<h2 id="leftover-freeze-bar">Leftover freeze bar</h2>
+<ol>
+<li>Mint a real 43-character enroll bearer through the existing live<br>
+   lifecycle authority. The helper exists; leftover (1) is still that<br>
+   production mint. <code>{{JOIN_TOKEN}}</code> is not a bearer.</li>
+<li>Child-only runner <code>install-helpers/run-with-bootstrap-ssh-env.py</code><br>
+   sources dests for a worker process only. Login env remains unset.</li>
+<li>Live enroll a not-yet-enrolled authorized seat, <strong>or</strong><br>
+   offboard/reenroll an already-enrolled authorized seat, under the red<br>
+<code>AI-GENERATED-ALERT</code> and the five-second delay.</li>
+</ol>
+<h2 id="blocker">Blocker</h2>
+<p><code>WL-FUNC-023</code> stays <code>Remaining</code>. The freeze bar stays open until an<br>
+authorized worker mints a real bearer through live lifecycle authority<br>
+and completes live enroll or authorized offboard/reenroll under red<br>
+alert + 5s. A helper without the live mint is not a substitute.</p>

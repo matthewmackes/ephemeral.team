@@ -1,0 +1,130 @@
+<h1 id="building-the-standalone-browser-stack">Building the standalone Browser stack</h1>
+<p>All commands in this document run from a clean clone of<br>
+<code>https://github.com/matthewmackes/magic-mesh-browser-stack.git</code>. No sibling<br>
+checkout, submodule, or Git dependency on <code>magic-mesh</code> is used.</p>
+<h2 id="prerequisites">Prerequisites</h2>
+<p>The committed <code>rust-toolchain.toml</code> selects Rust 1.94.0. A Fedora native build<br>
+needs the normal Rust/C toolchain plus <code>gcc</code>, <code>gcc-c++</code>, <code>cmake</code>, <code>pkg-config</code>,<br>
+<code>clang</code>, <code>llvm</code>, <code>python3</code>, <code>fontconfig-devel</code>, <code>freetype-devel</code>,<br>
+<code>harfbuzz-devel</code>, <code>mesa-libEGL-devel</code>, <code>mesa-libGL-devel</code>, <code>mesa-libgbm-devel</code>,<br>
+and <code>libxkbcommon-devel</code>. CEF is loaded dynamically, so its 311 MB runtime is<br>
+not required to compile or test the Rust bridge.</p>
+<p>Run the boundary check before a build. It validates all four workspace roots,<br>
+all path edges, locks, full-history provenance, legal files, and package inputs:</p>
+<pre><code class="language-text">install-helpers/verify-standalone-workspace.sh
+</code></pre>
+<h2 id="workspace-commands">Workspace commands</h2>
+<table>
+<thead>
+<tr>
+<th>Surface</th>
+<th>Workspace</th>
+<th>Focused command</th>
+<th>What it proves</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Shared contracts, preview client, verifier support, workers, ad-filter</td>
+<td>top level</td>
+<td><code>cargo test --workspace --locked</code></td>
+<td>The admitted root graph resolves, builds, and tests independently.</td>
+</tr>
+<tr>
+<td>Browser workers</td>
+<td>top level</td>
+<td><code>cargo test -p mde-browser-workers --locked</code></td>
+<td>The real extracted worker family builds and its focused tests run.</td>
+</tr>
+<tr>
+<td>Verifier executable</td>
+<td>top level</td>
+<td><code>cargo build -p mde-web-preview-client --features live-helper --bin cef-verify --locked</code></td>
+<td>The operational helper-wire verifier links.</td>
+</tr>
+<tr>
+<td>Shared native sandbox</td>
+<td><code>crates/desktop/mde-web-sandbox/Cargo.toml</code></td>
+<td><code>cargo test --manifest-path crates/desktop/mde-web-sandbox/Cargo.toml --locked</code></td>
+<td>The reusable Linux sandbox workspace builds/tests alone.</td>
+</tr>
+<tr>
+<td>Chromium/CEF helper and renderer</td>
+<td><code>crates/desktop/mde-web-cef/Cargo.toml</code></td>
+<td><code>cargo test --manifest-path crates/desktop/mde-web-cef/Cargo.toml --locked</code></td>
+<td>Both declared binaries, the library, bridge tests, and wire tests build without a CEF payload.</td>
+</tr>
+<tr>
+<td>Servo helper</td>
+<td><code>crates/desktop/mde-web-preview/Cargo.toml</code></td>
+<td><code>cargo build --manifest-path crates/desktop/mde-web-preview/Cargo.toml --locked</code></td>
+<td>The separately locked Servo helper produces a real executable.</td>
+</tr>
+</tbody>
+</table>
+<p>Use <code>cargo check --all-targets</code> against the CEF or Servo manifest for a faster<br>
+compile-only iteration. Do not pass <code>-p mde-web-preview</code> from the root: Servo's<br>
+native SQLite graph is intentionally isolated in its own lockfile/workspace.</p>
+<h2 id="cef-runtime-verification">CEF runtime verification</h2>
+<p>Compilation does not download CEF. For a live helper proof, install the pinned,<br>
+SHA-256-verified runtime and then run the verifier through the same socket/frame<br>
+path the old shell used:</p>
+<pre><code class="language-text">sudo install-helpers/install-cef-runtime.sh
+cargo build --manifest-path crates/desktop/mde-web-cef/Cargo.toml --locked
+cargo build -p mde-web-preview-client --features live-helper --bin cef-verify --locked
+MDE_CEF_ROOT=/opt/mde/cef target/debug/cef-verify \
+  crates/desktop/mde-web-cef/target/debug/mde-web-cef about:blank 20
+</code></pre>
+<p>The runtime installer executes its own paint and wire smoke checks when the<br>
+helper and verifier are installed in their package locations. Widevine and the<br>
+speech/translation models are separate operator-provided, SHA-pinned optional<br>
+artifacts and are never silently redistributed.</p>
+<h2 id="package-entrypoint">Package entrypoint</h2>
+<p>Validate the declarative payload without compiling:</p>
+<pre><code class="language-text">install-helpers/build-browser-stack-package.sh --verify
+</code></pre>
+<p>Build every admitted root, the Servo helper, both CEF binaries, and <code>cef-verify</code>,<br>
+then create a deterministic archive and checksum under <code>dist/</code>:</p>
+<pre><code class="language-text">install-helpers/build-browser-stack-package.sh
+</code></pre>
+<p><code>packaging/browser-stack-package.tsv</code> is the package payload authority. The<br>
+archive includes runtime provisioning, SELinux and systemd assets, ad-filter<br>
+seeds, license/notice files, and immutable extraction provenance. It does not<br>
+embed CEF, Widevine, or optional model downloads.</p>
+<h2 id="wl-arch-008-acceptance-status">WL-ARCH-008 acceptance status</h2>
+<table>
+<thead>
+<tr>
+<th>Acceptance 1-2 requirement</th>
+<th>Repository state</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Public, history-bearing repository</td>
+<td>Implemented and enforced by the provenance verifier; remote publication must still be checked with <code>git ls-remote</code>.</td>
+</tr>
+<tr>
+<td>Clean-clone root/helper/worker build with no sibling</td>
+<td>Implemented by the manifests and commands above; each release needs fresh farm evidence.</td>
+</tr>
+<tr>
+<td>Separate locked CEF and Servo roots</td>
+<td>Implemented.</td>
+</tr>
+<tr>
+<td>Helper, renderer, verifier, and workers</td>
+<td>Buildable from their real sources; no <code>todo!()</code>/<code>unimplemented!()</code> production body is admitted.</td>
+</tr>
+<tr>
+<td>Package-producing entrypoint</td>
+<td>Implemented for the independently buildable preservation payload.</td>
+</tr>
+<tr>
+<td>Old Construct Browser application</td>
+<td><strong>Open:</strong> its Browser UI source is preserved, but the mixed-purpose <code>mde-shell-egui</code> container was not extracted into a standalone application target. This criterion must not be marked complete until that target builds without production stubs.</td>
+</tr>
+</tbody>
+</table>
+<p>The open application row means this repository does not yet prove all of<br>
+WL-ARCH-008 acceptance criterion 2, even when every listed command passes.</p>

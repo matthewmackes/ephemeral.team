@@ -1,0 +1,78 @@
+<h1 id="lighthouse-release-11-payload-and-peer-publication-correction-2026-08-10">Lighthouse release-11 payload and peer-publication correction — 2026-08-10</h1>
+<h2 id="scope">Scope</h2>
+<p>Live upgrade inspection on lighthouse <code>104.236.118.177</code> found two independent<br>
+corrected-forward blockers after installing the signed<br>
+<code>magic-mesh-lighthouse-12.1.6-10.x86_64</code> package:</p>
+<ul>
+<li><code>mcnf-mesh-secret-recipient.service</code> failed because the thin RPM shipped its<br>
+  reconciler but omitted the reconciler's package-owned<br>
+<code>/opt/mcnf/automation/secrets/mcnf-secret.sh</code> dependency.</li>
+<li>authenticated peer publication was withheld as <code>machine-id-untrusted</code><br>
+  because the cloud image had left <code>/etc/machine-id</code> group-writable at mode<br>
+<code>0664</code>.</li>
+</ul>
+<p>The installed release-10 package verified cleanly with <code>rpm -V</code>; the missing<br>
+helper was therefore a manifest omission, not live filesystem corruption.</p>
+<h2 id="corrected-forward-source">Corrected-forward source</h2>
+<p>Implemented at repository revision <code>6d812175a6d459744f92bf9a54abd47ca1dc6654</code>:</p>
+<ul>
+<li>the lighthouse variant advances to release 11 and ships the secret helper;</li>
+<li>all daemon-bearing RPM shapes are required to carry the helper, reconciler,<br>
+  unit, and timer exactly once;</li>
+<li>the package's existing tmpfiles convergence normalizes <code>/etc/machine-id</code> to<br>
+  root-owned mode <code>0444</code>, preserving the daemon's fail-closed identity reader.</li>
+</ul>
+<p>Focused farm command:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.130 \
+MCNF_BUILD_SLOT=crit007-lighthouse-secret-helper-r116 \
+install-helpers/xcp-build.sh cargo test -p mackesd --lib \
+  onboard::role_provision::tests::every_daemon_rpm_bootstraps_mesh_secret_recipients \
+  -- --exact --nocapture
+</code></pre>
+<p>Result: PASS, 1 passed, 0 failed, 4,666 filtered out. The final warm rerun<br>
+completed in 0.38 seconds and exercised the exact-once payload assertion and<br>
+machine-ID convergence rule.</p>
+<h2 id="live-recovery-proof">Live recovery proof</h2>
+<p>The live mode was corrected from <code>0664</code> to the standard read-only <code>0444</code> without<br>
+changing machine-ID content. On the next heartbeat, the daemon wrote<br>
+<code>/run/mesh-health/peer-publication.ok</code> at <code>2026-08-10 10:27:33 UTC</code>. The next<br>
+watchdog run at <code>10:28:03 UTC</code> reported <code>mesh-health: ok</code> and completed<br>
+successfully. <code>/run</code> had recovered to 49% free; the earlier 0% warning stopped<br>
+once transient package pressure cleared and was not an arithmetic defect.</p>
+<h2 id="release-build-and-signature">Release build and signature</h2>
+<p>BigBoy built the exact revision as a promotable locked release. The optimized<br>
+build completed in 12 minutes 48 seconds, and both lighthouse size and payload<br>
+verification passed. The final 13.5 MiB artifact is:</p>
+<pre><code class="language-text">magic-mesh-lighthouse-12.1.6-11.x86_64.rpm
+sha256 90f239dba648a0b20cf1c4535fcdc670c0649e65874a12d7dcef7aa766c6df6c
+</code></pre>
+<p>The RPM carries the project RSA signing-subkey signature. Fedora 44 reported<br>
+<code>digests signatures OK</code>; the signed <code>SHA256SUMS</code> bundle also passed checksum and<br>
+GPG verification. <code>rpm -Uvh --test</code> passed before deployment.</p>
+<h2 id="corrected-forward-deployment">Corrected-forward deployment</h2>
+<p>Lighthouse <code>.1</code> was upgraded from release 10 to release 11 after the operator<br>
+alert and five-second hold. The transaction preserved the exact hashes of<br>
+<code>/etc/etcd/etcd.env</code> and <code>/etc/machine-id</code>. Post-upgrade proof established:</p>
+<ul>
+<li><code>rpm -V magic-mesh-lighthouse</code> passes;</li>
+<li><code>/etc/machine-id</code> is root-owned mode <code>0444</code> and the packaged secret helper is<br>
+  root-owned mode <code>0755</code>;</li>
+<li>etcd, Nebula, the six grouped daemons, their target, and both recovery timers<br>
+  are active;</li>
+<li>all three etcd voters remain healthy at term 5534 and applied index 462538;</li>
+<li>authenticated peer publication remains fresh; and</li>
+<li><code>mesh-health.service</code> reports <code>mesh-health: ok</code> with result/status <code>success/0</code>.</li>
+</ul>
+<p>The newly executable recipient service then exposed pre-existing key drift:<br>
+<code>.1</code> had registered a valid local public recipient but could not decrypt the<br>
+current ciphertext. Surface and seat 15 also failed closed; Dell was the<br>
+current holder. After a second alerted hold, Dell ran the designed<br>
+scope-preserving <code>reseal-all</code>: all four stored secrets were re-encrypted to the<br>
+six registered public recipients. Dell retained decryption authority, and <code>.1</code><br>
+then completed recipient reconciliation twice with result/status <code>success/0</code>.<br>
+No private identity or plaintext secret was printed or transferred.</p>
+<h2 id="remaining-boundary">Remaining boundary</h2>
+<p>Lighthouses <code>.2</code> and <code>.3</code> remain healthy voters but have not received release<br>
+11 because the available root key does not authenticate to those existing<br>
+droplets. This checkpoint proves the corrected package and recipient recovery<br>
+on <code>.1</code>; it does not claim three-lighthouse release convergence.</p>

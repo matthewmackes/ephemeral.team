@@ -1,0 +1,107 @@
+<h1 id="datacenter-23-dar-3743-disaster-recovery-of-the-substrate">DATACENTER-23 / DAR-37..43 — disaster recovery of the substrate</h1>
+<p>The MCNF substrate has <strong>no fixed center</strong>. The recoverable state lives in the<br>
+replicated etcd store, plus (Full tier) the Forgejo CI DB on the control VM:</p>
+<ul>
+<li><code>/tofu/state/*</code> — the OpenTofu IaC states (incl. <code>/tofu/state/edgeos</code>, DAR-9b).</li>
+<li><code>/mcnf/secret/*</code> — the mesh secrets, <strong>already age-encrypted</strong> in etcd.</li>
+<li><code>/mcnf/age-recipient</code> + <code>/mcnf/age-recipients/*</code> — the recipient set, so a<br>
+  restore can re-seal new secrets to the same identities.</li>
+<li>Forgejo sqlite DB + repos — control-VM-local CI state.</li>
+</ul>
+<h2 id="manifest-v2-dar-38">Manifest v2 (DAR-38)</h2>
+<p><code>dr-backup.sh</code> writes a single age-encrypted <code>dr-&lt;ts&gt;.age</code> with <code>dr_backup_version=2</code><br>
+and five components:</p>
+<table>
+<thead>
+<tr>
+<th>Component</th>
+<th>Capture</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>tofu-state</code></td>
+<td><code>/tofu/state/*</code> via the etcd v3 range API (read-only)</td>
+</tr>
+<tr>
+<td><code>secrets</code></td>
+<td><code>/mcnf/secret/*</code> (age ciphertext → <strong>age-in-age</strong>)</td>
+</tr>
+<tr>
+<td><code>age-recipients</code></td>
+<td><code>/mcnf/age-recipient</code> + <code>/mcnf/age-recipients/*</code></td>
+</tr>
+<tr>
+<td><code>forgejo-data</code></td>
+<td>Forgejo sqlite + repos with a <strong>sqlite quiesce</strong> (below)</td>
+</tr>
+<tr>
+<td><code>etcd-snapshot</code></td>
+<td>a <strong>consistent</strong> etcd v3 snapshot from the <strong>leader</strong> endpoint, revision recorded</td>
+</tr>
+</tbody>
+</table>
+<p>The whole manifest is single-<code>age</code>-encrypted to the mesh recipient; secrets stay<br>
+age-in-age. The top-level <code>entries</code> array is preserved for back-compat so the v1<br>
+<code>dr-restore.sh</code> re-puts the kv keys unchanged.</p>
+<h3 id="sqlite-quiesce-why-the-restore-isnt-corrupt-but-loadable">Sqlite quiesce — why the restore isn't corrupt-but-loadable</h3>
+<p>A naive <code>tar</code> of a live sqlite DB can capture a torn write. <code>dr-backup.sh</code>:<br>
+1. <strong>preferred:</strong> <code>sqlite3 .backup</code> — an online, atomic, consistent copy WITHOUT<br>
+   stopping Forgejo;<br>
+2. <strong>fallback (no sqlite3):</strong> WAL checkpoint + copy the DB (+ any <code>-wal</code>/<code>-shm</code>);<br>
+3. <strong>hard-consistent (documented):</strong> stop Forgejo, <code>tar</code>, restart — for a paranoid<br>
+   cold backup.</p>
+<p><code>dr-reconstitute.sh --restore</code> then content-VERIFIES the restored DB: <code>.tables</code><br>
+succeeds, an <strong>admin row exists</strong> in <code>user</code>, and the <strong>named seed repo</strong> is present<br>
+— not a healthz-only pass on an empty/torn DB (resolves the critique's STUB).</p>
+<h3 id="consistent-etcd-snapshot">Consistent etcd snapshot</h3>
+<p><code>dr-backup.sh</code> streams <code>/v3/maintenance/snapshot</code> from the resolved <strong>leader</strong><br>
+endpoint (a point-in-time bbolt snapshot) and records its revision. If the<br>
+maintenance API is unavailable the snapshot is omitted and the per-key manifest<br>
+still gives a portable restore — the backup never fails.</p>
+<h2 id="on-mesh-first-line-dar-39">On-mesh first line (DAR-39)</h2>
+<p><code>dr-snapshot-onmesh.sh</code> produces a fresh <code>dr-&lt;ts&gt;.age</code> and copies it into<br>
+<code>$MCNF_MESHFS_DIR/dr/</code> (Syncthing-replicated), updating <code>dr/INDEX.json</code><br>
+(ts + sha256 + size + components) and pruning to <code>MCNF_DR_KEEP</code> (default 14)<br>
+newest. It verifies the mesh dir is writable BEFORE relying on it. This is the<br>
+Full-tier <code>mcnf-dr-backup.{service,timer}</code> payload (leader-gated daily).</p>
+<h2 id="off-fleet-operator-run-the-explicit-next-step">Off-fleet (operator-run — the explicit NEXT step)</h2>
+<p>The on-mesh line survives single-node loss; a <strong>total-fleet</strong> loss needs an<br>
+off-fleet copy. Both off-fleet pushes are <strong>operator-run</strong> (the safety classifier<br>
+hard-blocks an automated agent from egress past the trust boundary):</p>
+<pre><code class="language-sh"># the newest DR artifact → s3://mcnf-dr-4533/age/  (Spaces key from the store)
+automation/dr/dr-push-offfleet.sh            # --dry-run (default): show the command, push nothing
+automation/dr/dr-push-offfleet.sh --push     # OPERATOR ONLY
+
+# the SEPARATE master bundle (Nebula CA + mesh age identity), passphrase-sealed,
+# to a DISTINCT keys/ prefix (the key cannot live inside the thing it decrypts):
+export MDE_BACKUP_PASSPHRASE=…               # never logged
+automation/dr/dr-ca-bundle.sh                # --dry-run (default)
+automation/dr/dr-ca-bundle.sh --push         # OPERATOR ONLY → s3://mcnf-dr-4533/keys/
+</code></pre>
+<h2 id="env-dar-37-dr-envsh">Env (DAR-37, <code>dr-env.sh</code>)</h2>
+<p>Every DR script sources <code>dr-env.sh</code>, which resolves <code>MCNF_ETCD</code> from<br>
+<code>/etc/mackesd/etcd-endpoints</code> (the DAR-1b resolver — <strong>NO</strong> <code>http://172.20.145.192:2379</code><br>
+default) and echoes the path defaults:</p>
+<pre><code class="language-sh">automation/dr/dr-env.sh print-config
+# MCNF_ETCD / MCNF_AGE_KEY / MCNF_MESHFS_DIR=/mnt/mesh-storage /
+# MCNF_FORGEJO_DATA=/var/lib/mcnf-forgejo / MCNF_DR_BUCKET=mcnf-dr-4533
+</code></pre>
+<h2 id="backup-restore-reconstitute">Backup / restore / reconstitute</h2>
+<pre><code class="language-sh">automation/dr/dr-backup.sh                          # → a v2 dr-&lt;ts&gt;.age (prints the path)
+automation/dr/dr-restore.sh &lt;dr.age&gt;                # safe temp prefix (/dr-restore-test/) by default
+automation/dr/dr-restore.sh &lt;dr.age&gt; --prod         # restore to the ORIGINAL live keys (DANGER)
+
+automation/dr/dr-reconstitute.sh --verify  &lt;dr.age&gt; # dearmor + list components, NO mutation (exit 0 = restorable)
+automation/dr/dr-reconstitute.sh --restore &lt;dr.age&gt; # restore + content-verify (admin row + named repo)
+</code></pre>
+<h2 id="separate-key-backup-caveat">⚠️ Separate-key-backup caveat</h2>
+<p>The mesh age <strong>identity</strong> (<code>$MCNF_AGE_KEY</code>) and the <strong>Nebula CA</strong> are NOT in the<br>
+<code>dr-&lt;ts&gt;.age</code> manifest and cannot be — a master key cannot live only inside the<br>
+thing it decrypts. Back them up via <code>dr-ca-bundle.sh</code> (passphrase-sealed, separate<br>
+<code>keys/</code> prefix). Without the age identity the manifest is undecryptable; <code>dr-backup.sh</code><br>
+prints this reminder on every run.</p>
+<h2 id="rpc">RPC</h2>
+<p><code>mackesd</code> exposes the backup over the Bus action layer: topic <code>action/dc/dr-backup</code>,<br>
+request <code>{"confirm":true}</code> (confirm-gated), runs <code>dr-backup.sh</code>, reply<br>
+<code>{"ok":true,"path":"&lt;dr-*.age path&gt;"}</code>.</p>

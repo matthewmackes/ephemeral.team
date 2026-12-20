@@ -1,0 +1,145 @@
+<h1 id="map2-audio-platform-dedicated-service-user">MAP2 Audio Platform — Dedicated Service User</h1>
+<p><strong>Status:</strong> Authoritative — T2529 lock 2026-05-15<br>
+<strong>Maintainer:</strong> Platform Audio team<br>
+<strong>See also:</strong> <a href="FHS_LAYOUT.md"><code>FHS_LAYOUT.md</code></a> (canonical install paths), <a href="SECURITY_MODEL.md"><code>SECURITY_MODEL.md</code></a> (sandboxing model)</p>
+<hr>
+<h2 id="tldr">TL;DR</h2>
+<p>MAP2 runs as the dedicated <code>map2</code> system service user with an auto-assigned<br>
+UID honoring <code>/etc/login.defs SYS_UID_MIN</code>. It is <strong>not</strong> tied to the<br>
+operator's account, UID 1000, or <code>/home/mm/</code>. The user is created at<br>
+package install time by <code>systemd-sysusers</code> and <strong>deliberately preserved<br>
+across package uninstall</strong> so operator state in <code>/var/lib/map2/</code> is never<br>
+orphaned.</p>
+<h2 id="why-this-exists">Why this exists</h2>
+<p>Through 2026-Q1 the platform was tied to the <code>mm</code> operator account in<br>
+multiple layers — 12 systemd unit files hardcoded <code>User=mm</code>,<br>
+<code>WorkingDirectory=/home/mm/map2-audio</code>, <code>XDG_RUNTIME_DIR=/run/user/1000</code>,<br>
+and <code>DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus</code>. 30+ paths<br>
+referenced <code>/home/mm/</code> directly. App config read from <code>~/.map2/</code> and<br>
+<code>~/.config/pipewire/</code>. The PipeWire integration assumed a per-user<br>
+session daemon at <code>/run/user/&lt;UID&gt;/pipewire-0</code>.</p>
+<p>Fresh install on a host where the first interactive user was <strong>not</strong><br>
+UID 1000 (or not named <code>mm</code>) silently failed at the audio path. T2529<br>
+filed 2026-05-15 to untie the platform from the operator account.</p>
+<h2 id="q1-q5-decision-locks-frozen-2026-05-15">Q1-Q5 decision locks (frozen 2026-05-15)</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Q1</td>
+<td><strong>Service user</strong>: <code>useradd --system</code> honoring <code>/etc/login.defs UID_MIN</code>. Groups: <code>audio</code>, <code>pipewire</code>, <code>pipewire-system</code>, <code>video</code>, <code>input</code>, <code>plugdev</code>. Shell: <code>/sbin/nologin</code>. Home: <code>/var/lib/map2</code>.</td>
+</tr>
+<tr>
+<td>Q2</td>
+<td><strong>PipeWire</strong>: system-wide instance (<code>pipewire-system.service</code>), socket at <code>/run/pipewire-system/pipewire-0</code>. <code>XDG_RUNTIME_DIR=/run/map2</code> bypasses per-user runtime dir.</td>
+</tr>
+<tr>
+<td>Q3</td>
+<td><strong>Install layout</strong>: strict FHS §3 split — see <a href="FHS_LAYOUT.md"><code>FHS_LAYOUT.md</code></a>.</td>
+</tr>
+<tr>
+<td>Q4</td>
+<td><strong>Migration</strong>: fresh install only, no migration shim. Existing <code>mm</code>-account installs keep their current layout.</td>
+</tr>
+<tr>
+<td>Q5</td>
+<td><strong>Verification</strong>: full test matrix — Fedora 41 VM + Ubuntu 24.04 VM + non-mm operator on dev host + RT audio gates.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="how-the-user-is-created">How the user is created</h2>
+<h3 id="declarative-source-packagingsysusersdmap2conf">Declarative source — <code>packaging/sysusers.d/map2.conf</code></h3>
+<pre><code>u  map2  -  &quot;MAP2 Audio Platform service&quot;  /var/lib/map2  /sbin/nologin
+</code></pre>
+<p>The <code>-</code> in the ID column tells <code>systemd-sysusers</code> to auto-assign a UID<br>
+in the system range (typically 100-999; honored from<br>
+<code>/etc/login.defs SYS_UID_MIN..SYS_UID_MAX</code>).</p>
+<h3 id="rpm-scriptlet-packagingrpmmap2spec-pre">RPM scriptlet — <code>packaging/rpm/map2.spec %pre</code></h3>
+<pre><code class="language-spec">%pre
+%sysusers_create_package map2 %{_sysusersdir}/map2.conf
+</code></pre>
+<p><code>%sysusers_create_package</code> is the Fedora-blessed RPM macro that invokes<br>
+<code>systemd-sysusers --replace</code> against the bundled conf file. It is<br>
+idempotent: re-running on an existing install is a no-op.</p>
+<h3 id="group-memberships-packagingrpmmap2spec-post">Group memberships — <code>packaging/rpm/map2.spec %post</code></h3>
+<pre><code class="language-bash">for grp in audio pipewire pipewire-system video input plugdev; do
+    if getent group &quot;$grp&quot; &gt;/dev/null 2&gt;&amp;1; then
+        usermod -aG &quot;$grp&quot; map2 &gt;/dev/null 2&gt;&amp;1 || true
+    fi
+done
+</code></pre>
+<p>Each group is checked with <code>getent</code> first so a minimal Fedora image<br>
+without (e.g.) the <code>pipewire-system</code> group doesn't fail the install<br>
+(Q1 portability requirement). The <code>-aG</code> flag <strong>appends</strong> to existing<br>
+groups — never replaces.</p>
+<h3 id="canonical-directories-packagingtmpfilesdmap2conf">Canonical directories — <code>packaging/tmpfiles.d/map2.conf</code></h3>
+<pre><code>d  /var/lib/map2    0755  map2  map2  -  -
+d  /var/cache/map2  0755  map2  map2  -  -
+d  /var/log/map2    0750  map2  map2  -  -
+d  /run/map2        0755  map2  map2  -  -
+</code></pre>
+<p><code>systemd-tmpfiles</code> runs at boot (<code>systemd-tmpfiles-setup.service</code>) and<br>
+re-creates <code>/run/map2</code> after every reboot since <code>/run</code> is tmpfs.</p>
+<p><code>/var/log/map2</code> is mode <code>0750</code> so non-<code>map2</code> / non-root users can't read<br>
+log files — avoids leaking process state through journald-via-syslog<br>
+mirrors. An operator who needs log access joins the <code>map2</code> group.</p>
+<h2 id="verification">Verification</h2>
+<p>Confirm the user exists and is in the right groups:</p>
+<pre><code class="language-bash">$ getent passwd map2
+map2:x:991:991:MAP2 Audio Platform service:/var/lib/map2:/sbin/nologin
+
+$ getent group map2
+map2:x:991:
+
+$ id map2
+uid=991(map2) gid=991(map2) groups=991(map2),63(audio),971(pipewire),970(pipewire-system),39(video),104(input),977(plugdev)
+</code></pre>
+<p>The exact UID/GID varies per machine. The <code>groups</code> set should always include<br>
+at least <code>map2</code>, <code>audio</code>, and either <code>pipewire</code> or <code>pipewire-system</code> (or both).</p>
+<p>Confirm the canonical dirs exist with the right ownership:</p>
+<pre><code class="language-bash">$ stat -c '%n %U:%G %a' /var/lib/map2 /var/cache/map2 /var/log/map2 /run/map2
+/var/lib/map2 map2:map2 755
+/var/cache/map2 map2:map2 755
+/var/log/map2 map2:map2 750
+/run/map2 map2:map2 755
+</code></pre>
+<h2 id="decommissioning">Decommissioning</h2>
+<p>Package uninstall <strong>deliberately does not remove</strong> the <code>map2</code> user. Per<br>
+FHS §5.5 + Fedora Packaging Guidelines + Debian Policy Manual §10.7,<br>
+operator data in <code>/var/lib/map2/</code> must be preserved across package<br>
+removal. To fully decommission:</p>
+<pre><code class="language-bash">sudo systemctl stop map2-backend.service map2-controller-host.service
+sudo systemctl disable map2-backend.service map2-controller-host.service
+sudo dnf remove map2                  # or: dpkg -r map2
+sudo rm -rf /var/lib/map2 /var/cache/map2 /var/log/map2
+sudo userdel map2
+sudo groupdel map2                    # only if no leftover files reference the GID
+</code></pre>
+<h2 id="operator-overrides">Operator overrides</h2>
+<p>The operator can override per-service environment by dropping <code>*.env</code><br>
+files into <code>/etc/map2/environment.d/</code>. That directory is mode <code>0775</code><br>
+with owner <code>root</code> and group <code>map2</code>, so any operator who runs <code>sudo -g map2</code><br>
+can drop in overrides without becoming root over the entire <code>/etc/map2/</code><br>
+tree (see <a href="FHS_LAYOUT.md"><code>FHS_LAYOUT.md</code></a> for the wider permissions model).</p>
+<p>Example — override PipeWire latency for a specific deployment:</p>
+<pre><code class="language-bash">$ sudo -g map2 tee /etc/map2/environment.d/site-latency.env &lt;&lt;'EOF'
+PIPEWIRE_LATENCY=128/48000
+EOF
+$ sudo systemctl restart map2-backend.service
+</code></pre>
+<h2 id="cross-references">Cross-references</h2>
+<ul>
+<li>T2529 epic and locked decisions: <code>docs/PROJECT_WORKLIST.md</code> § T2529</li>
+<li>Declarative source files: <code>packaging/sysusers.d/map2.conf</code> + <code>packaging/tmpfiles.d/map2.conf</code></li>
+<li>RPM spec: <code>packaging/rpm/map2.spec</code></li>
+<li>systemd units (installed copies): <code>/usr/lib/systemd/system/map2-*.service</code></li>
+<li>Path authority: <code>app/paths.py</code> — <code>Map2Paths</code></li>
+<li>Fedora Packaging Guidelines: https://docs.fedoraproject.org/en-US/packaging-guidelines/UsersAndGroups/</li>
+<li><code>man 5 sysusers.d</code> / <code>man 5 tmpfiles.d</code></li>
+<li><code>man 8 systemd-sysusers</code> / <code>man 8 systemd-tmpfiles</code></li>
+</ul>

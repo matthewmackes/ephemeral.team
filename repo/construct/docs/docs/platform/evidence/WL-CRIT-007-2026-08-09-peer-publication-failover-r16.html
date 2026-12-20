@@ -1,0 +1,63 @@
+<h1 id="wl-crit-007-peer-publication-aware-etcd-failover-r16">WL-CRIT-007 — peer-publication-aware etcd failover (r16)</h1>
+<p>Date: 2026-08-09</p>
+<h2 id="incident-and-live-correction">Incident and live correction</h2>
+<p>Dell (<code>172.20.146.225</code>, Nebula <code>10.42.0.4</code>) was physically online with Nebula,<br>
+all six grouped <code>mackesd</code> services, the shell, and Syncthing active, but every<br>
+roster consumer reported its approximately ten-day-old peer row as offline.<br>
+The heartbeat journal repeated:</p>
+<pre><code class="language-text">peer-record: lease-backed peer/claim transaction failed; will retry next heartbeat
+</code></pre>
+<p>The configured voters were <code>10.42.0.1</code>, <code>.2</code>, and <code>.3</code>. Members <code>.2</code> and <code>.3</code><br>
+committed; <code>.1</code> remained reachable at the network layer but could not commit an<br>
+etcd proposal. A bounded DigitalOcean soft reboot (action <code>3338686624</code>) and hard<br>
+power cycle (action <code>3338687660</code>) did not restore <code>.1</code>.</p>
+<p>As a recoverable live correction, Dell and seat 15 client endpoint files were<br>
+backed up and changed to the two committing voters only, then their six grouped<br>
+workers were restarted. Backups:</p>
+<ul>
+<li>Dell: <code>/etc/mackesd/etcd-endpoints.pre-lh1-recovery-20260809T1159Z</code></li>
+<li>seat 15: <code>/etc/mackesd/etcd-endpoints.pre-lh1-recovery-20260809T1200Z</code></li>
+</ul>
+<p>Dell then published a fresh healthy online row at <code>1786277164623</code>; seat 15<br>
+published online at <code>1786277108142</code> (degraded only by its pre-existing disk<br>
+alarm). Dell's shell also completed one controlled restart. The failed <code>.1</code><br>
+member remains in etcd membership for console/data inspection; it was not<br>
+deleted. T480 and Surface rejected the available SSH identity, and Eagle's<br>
+<code>mackesd.target</code> was inactive, so this record does not claim full-fleet<br>
+convergence.</p>
+<h2 id="corrected-forward-implementation">Corrected-forward implementation</h2>
+<ul>
+<li>The shared etcd connector now probes configured members one at a time with a<br>
+  bounded linearizable read, returns the first member that can actually commit,<br>
+  and remembers that member as the next preferred endpoint. A merely reachable<br>
+  non-committing first URL can no longer poison every short-lived peer<br>
+  transaction.</li>
+<li>The heartbeat writes <code>/run/mesh-health/peer-publication.ok</code> atomically only<br>
+  after its peer-row and overlay-identity-claim transaction succeeds.</li>
+<li><code>mesh-health-check</code> requires that success stamp to remain fresh on etcd-backed<br>
+  nodes. Missing/stale publication is degraded health, requests a bounded<br>
+  observation-group restart, and exits nonzero instead of printing <code>ok</code>.</li>
+<li>The existing deterministic health fixture now covers the exact one-bad,<br>
+  one-good-or-better coordination case and proves that quorum reachability does<br>
+  not mask stale own-peer publication.</li>
+</ul>
+<h2 id="focused-verification">Focused verification</h2>
+<ul>
+<li>Machine 9 (<code>172.20.0.50</code>), slot <code>crit007-health-fixture-r1</code>:<br>
+<code>install-helpers/test-syncthing-device-scope.sh</code> — PASS, including stale<br>
+  publication refusal and bounded recovery request.</li>
+<li>Machine 193 (<code>172.20.0.90</code>), slot <code>crit007-etcd-failover-r1</code>:<br>
+<code>endpoint_failover_starts_at_last_committing_member_and_wraps_once</code> — PASS,<br>
+  1 passed, 0 failed, 4,386 filtered out.</li>
+<li>Machine 194 (<code>172.20.0.170</code>), slot <code>crit007-publication-stamp-r1</code>:<br>
+<code>successful_peer_publication_stamp_is_atomic_and_refreshable</code> — PASS, 1<br>
+  passed, 0 failed, 4,386 filtered out.</li>
+<li>Machine 196 (<code>172.20.0.196</code>), slot <code>crit007-fmt-r1</code>: direct <code>rustfmt
+  --edition 2021 --check</code> on both changed Rust files — PASS. The package-wide<br>
+  fmt check remains red on pre-existing unrelated files and is not claimed.</li>
+<li>Local <code>bash -n</code>, deterministic fixture, worklist lint, and <code>git diff --check</code><br>
+  passed. No broad suite was run.</li>
+</ul>
+<p>The corrected-forward bytes were not deployed to the live fleet in this lane;<br>
+the live endpoint-file correction above restored Dell and seat 15 while the<br>
+package path remains subject to CRIT-006 release gates.</p>

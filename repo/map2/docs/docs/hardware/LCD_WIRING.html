@@ -1,0 +1,191 @@
+<h1 id="lcd-hardware-wiring-map2">LCD Hardware Wiring — MAP2</h1>
+<p><strong>Last updated:</strong> 2026-04-23 (T2430)</p>
+<p>Two 20×4 HD44780 character LCDs with PCF8574 I²C backpacks, driven via<br>
+native I²C bus and/or an FT232H USB-to-I²C bridge.</p>
+<hr>
+<h2 id="hd44780-pcf8574-backpack">HD44780 + PCF8574 backpack</h2>
+<p>Standard 20×4 character LCDs with an I²C backpack (PCF8574 chip) soldered<br>
+on the back. Common module pinout (backpack → MCU):</p>
+<table>
+<thead>
+<tr>
+<th>Backpack pin</th>
+<th>Function</th>
+<th>Connect to</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>GND</td>
+<td>Ground</td>
+<td>Bus GND</td>
+</tr>
+<tr>
+<td>VCC</td>
+<td>5 V power</td>
+<td>5 V supply</td>
+</tr>
+<tr>
+<td>SDA</td>
+<td>I²C data</td>
+<td>SDA line</td>
+</tr>
+<tr>
+<td>SCL</td>
+<td>I²C clock</td>
+<td>SCL line</td>
+</tr>
+</tbody>
+</table>
+<p>PCF8574 I²C address is fixed at board manufacture — common variants are<br>
+<code>0x27</code> (default) and <code>0x3F</code> (some suppliers). Solder jumpers on the<br>
+backpack (<code>A0/A1/A2</code>) can select <code>0x20</code>–<code>0x27</code> or <code>0x38</code>–<code>0x3F</code>.</p>
+<p>The MAP2 default config expects:<br>
+- LCD 0 @ <code>0x27</code><br>
+- LCD 1 @ <code>0x3F</code></p>
+<p>Change these in <code>/devices/lcd/settings</code> if your hardware is different.</p>
+<hr>
+<h2 id="native-i2c-path">Native I²C path</h2>
+<p>Host: Linux with native I²C controller exposed as <code>/dev/i2c-1</code><br>
+(Intel/AMD workstations typically use <code>i2c-1</code> on the SMBus; Raspberry<br>
+Pi uses <code>i2c-1</code> on the GPIO header).</p>
+<h3 id="permissions">Permissions</h3>
+<pre><code class="language-bash">sudo usermod -aG i2c $USER
+# log out + back in for group change to take effect
+</code></pre>
+<h3 id="verify-the-bus">Verify the bus</h3>
+<pre><code class="language-bash">i2cdetect -y 1
+# Should show addresses like 27 and/or 3F marked as present.
+</code></pre>
+<h3 id="pull-ups">Pull-ups</h3>
+<p>PCF8574 modules usually have 10 kΩ pull-ups on SDA/SCL built in. For<br>
+long runs (&gt; 30 cm) or multiple displays on the same bus, lower the<br>
+bus frequency (<code>frequency=50_000</code>) or add external 4.7 kΩ pull-ups to<br>
+VCC.</p>
+<hr>
+<h2 id="ft232h-path">FT232H path</h2>
+<p>FT232H is an FTDI USB-to-multi-protocol bridge. MAP2 uses its MPSSE<br>
+engine to drive I²C over USB. Requirements:</p>
+<ul>
+<li>FT232H breakout (Adafruit 2264 or similar)</li>
+<li>USB cable to host</li>
+<li>Python: <code>pip install pyftdi</code> in the MAP2 venv</li>
+</ul>
+<h3 id="ft232h-lcd-wiring">FT232H → LCD wiring</h3>
+<table>
+<thead>
+<tr>
+<th>FT232H pin</th>
+<th>Function</th>
+<th>LCD backpack pin</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>D0</td>
+<td>SCL</td>
+<td>SCL</td>
+</tr>
+<tr>
+<td>D1 + D2 (tied)</td>
+<td>SDA</td>
+<td>SDA</td>
+</tr>
+<tr>
+<td>GND</td>
+<td>Ground</td>
+<td>GND</td>
+</tr>
+<tr>
+<td>5V out</td>
+<td>Power</td>
+<td>VCC</td>
+</tr>
+</tbody>
+</table>
+<p>D1 and D2 must be tied together for bidirectional SDA (pyftdi I2C mode).<br>
+Pull-ups (4.7 kΩ to 5 V) on SDA and SCL are required — most backpack<br>
+modules already include them.</p>
+<h3 id="permissions_1">Permissions</h3>
+<p>pyftdi needs direct access to the USB device. Install the udev rule:</p>
+<pre><code class="language-bash">sudo tee /etc/udev/rules.d/11-ftdi.rules &gt;/dev/null &lt;&lt;'EOF'
+SUBSYSTEM==&quot;usb&quot;, ATTRS{idVendor}==&quot;0403&quot;, ATTRS{idProduct}==&quot;6014&quot;, GROUP=&quot;plugdev&quot;, MODE=&quot;0660&quot;
+EOF
+sudo udevadm control --reload-rules
+# unplug + replug FT232H
+sudo usermod -aG plugdev $USER
+</code></pre>
+<h3 id="ft232h-url-format">FT232H URL format</h3>
+<p>Default URL: <code>ftdi://ftdi:232h/1</code>. Multi-FT232H setups: enumerate with<br>
+<code>pyftdi.ftdi.Ftdi.list_devices()</code> and use serial-number-qualified URLs<br>
+like <code>ftdi://ftdi:232h:FT1ABC2D/1</code>.</p>
+<h3 id="verify">Verify</h3>
+<pre><code class="language-bash">python3 -m pyftdi.ftdi  # lists attached FT232H devices
+</code></pre>
+<p>Then in MAP2: <code>/devices/lcd/hardware</code> → <strong>Scan FT232H</strong> button. Should<br>
+report <code>connected=true</code> and list discovered I²C addresses.</p>
+<hr>
+<h2 id="multi-adapter-dual-lcd-setup">Multi-adapter dual-LCD setup</h2>
+<p>Two common configurations:</p>
+<h3 id="dual-native-most-common">Dual native (most common)</h3>
+<p>Both LCDs on the same I²C bus at <code>0x27</code> and <code>0x3F</code>. Set both displays<br>
+to <code>adapter: native-i2c</code> in Settings.</p>
+<h3 id="native-ft232h-devtest-bench">Native + FT232H (dev/test bench)</h3>
+<p>LCD 0 on native I²C bus (<code>0x27</code>), LCD 1 on FT232H (<code>0x3F</code>). Set<br>
+<code>lcd.displays[0].adapter = native-i2c</code>, <code>lcd.displays[1].adapter = ft232h</code>.</p>
+<p>The LCD manager's multi-adapter support handles this natively — each<br>
+driver runs independently.</p>
+<hr>
+<h2 id="troubleshooting">Troubleshooting</h2>
+<h3 id="scan-shows-no-devices">Scan shows no devices</h3>
+<ul>
+<li>Verify backpack is powered (VCC = 5 V, GND connected).</li>
+<li>Check <code>i2cdetect -y 1</code> sees the addresses.</li>
+<li>Check for cold solder joints on the backpack's pin header.</li>
+<li>For FT232H: <code>dmesg | grep FTDI</code> — USB device should enumerate.</li>
+<li>Lower bus frequency: <code>frequency_hz=50000</code> in the driver constructor.</li>
+</ul>
+<h3 id="garbage-characters-or-wrong-text">Garbage characters or wrong text</h3>
+<ul>
+<li>Wrong I²C address — the PCF8574 acknowledged but a different chip is<br>
+  there. Try writing to alternate addresses via the raw-write debug tool.</li>
+<li>Contrast pot on the LCD is misadjusted — twist the blue potentiometer<br>
+  on the backpack until characters appear.</li>
+<li>Wrong number of lines or character width — HD44780 20×4 init uses<br>
+  the <code>0x28</code> function-set command. Non-standard LCDs may need different<br>
+  values.</li>
+</ul>
+<h3 id="backlight-wont-turn-off">Backlight won't turn off</h3>
+<ul>
+<li>Check <code>driver.set_backlight(0)</code> was called — <code>/api/lcd/backlight/{id}</code><br>
+  with <code>enabled=false</code>.</li>
+<li>PCF8574 backpack backlight is on/off only (no PWM dim). The<br>
+<code>brightness</code> field is simulated as on-above-zero / off-at-zero for<br>
+  this backpack.</li>
+</ul>
+<h3 id="ft232h-fails-with-backenderror">FT232H fails with <code>BackendError</code></h3>
+<ul>
+<li>pyftdi not installed: <code>pip install pyftdi</code>.</li>
+<li>udev rule missing or user not in <code>plugdev</code> group.</li>
+<li>Another process (like a serial terminal) has the FT232H open.</li>
+</ul>
+<hr>
+<h2 id="recommended-bill-of-materials">Recommended bill of materials</h2>
+<ul>
+<li>2× 20×4 HD44780 LCD with PCF8574 I²C backpack (any supplier; look for<br>
+  "20x4 I2C LCD blue green yellow")</li>
+<li>1× FT232H breakout (Adafruit 2264 or Glyn/Mouser equivalent) for dual<br>
+  adapter setups</li>
+<li>4.7 kΩ resistors (2× pull-ups if the backpack doesn't include them)</li>
+<li>Dupont jumper wires or ribbon cable</li>
+<li>USB-A → micro-USB for FT232H</li>
+</ul>
+<hr>
+<h2 id="references">References</h2>
+<ul>
+<li>HD44780 datasheet: Hitachi LCD controller — character codes and timing.</li>
+<li>PCF8574 datasheet: NXP I²C 8-bit I/O expander — backlight + register<br>
+  layout.</li>
+<li>pyftdi documentation: https://eblot.github.io/pyftdi/</li>
+<li>Driver source: <code>app/drivers/lcd_display.py</code>, <code>app/drivers/ft232h_lcd_display.py</code></li>
+</ul>

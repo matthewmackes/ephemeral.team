@@ -1,0 +1,65 @@
+<h1 id="per-appliance-router-instances-appliances">Per-appliance router instances (<code>appliances/</code>)</h1>
+<p>WL-RUN-006 generalized this root from a single hardcoded appliance (the farm<br>
+gateway) to <strong>per-appliance</strong> management: one tofu <strong>state</strong> + one <strong>tfvars</strong> per<br>
+router, so more than one Vyatta-family appliance (EdgeOS / VyOS) can be managed<br>
+from this single root without them sharing state or clobbering each other.</p>
+<h2 id="the-general-form">The general form</h2>
+<p>An appliance is keyed by its <strong>gateway MAC</strong> — the same <code>router/&lt;mac&gt;</code> id the<br>
+mackesd <code>router_registry</code> seals a credential under and the Device-Manager surface<br>
+renders as a <code>HostKind::Router</code>. Each appliance is one instance:</p>
+<table>
+<thead>
+<tr>
+<th>Piece</th>
+<th>Path</th>
+<th>Selects</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Variables</td>
+<td><code>appliances/&lt;mac&gt;.tfvars</code></td>
+<td><code>appliance_id</code>, <code>edgeos_host</code>, reservations, firewall/NAT/VPN</td>
+</tr>
+<tr>
+<td>State</td>
+<td><code>state/router/&lt;mac&gt;</code> (etcd http backend key)</td>
+<td><code>appliances/&lt;mac&gt;.backend.hcl</code></td>
+</tr>
+<tr>
+<td>Credential</td>
+<td><code>router/&lt;mac&gt;</code> in the mesh secret store</td>
+<td><code>edgeos_cred_file</code> (unsealed by <code>tofu-env.sh</code>)</td>
+</tr>
+</tbody>
+</table>
+<p>Drive an instance through the wrapper (it selects the right var-file <strong>and</strong><br>
+backend-config, and refuses a mismatched pair):</p>
+<pre><code class="language-sh"># manage a second router (converge its config):
+./scripts/tofu-appliance.sh aa:bb:cc:dd:ee:ff plan
+./scripts/tofu-appliance.sh aa:bb:cc:dd:ee:ff apply
+
+# the farm gateway is the reserved `gateway` alias (auto-loaded terraform.tfvars):
+./scripts/tofu-appliance.sh gateway plan
+</code></pre>
+<h2 id="the-grandfathered-gateway">The grandfathered gateway</h2>
+<p>The <strong>farm gateway</strong> (172.20.0.1) is the default instance: its values live in the<br>
+auto-loaded <code>terraform.tfvars</code> (<code>appliance_id = "gateway"</code>) and its LIVE state is<br>
+grandfathered at <code>state/edgeos</code> (backend.tf). Re-keying it to <code>state/router/&lt;mac&gt;</code><br>
+is an <strong>operator-gated migration</strong> (a <code>tofu init -migrate-state</code>, same class as the<br>
+local→etcd migration in the top-level README), never automatic — so nothing here<br>
+moves the gateway's live state on its own.</p>
+<h2 id="adding-a-second-appliance">Adding a second appliance</h2>
+<ol>
+<li>Seal the credential: <code>router/&lt;mac&gt;</code> in the mesh secret store.</li>
+<li>Copy the templates and fill them in:<br>
+<code>sh
+   cp appliances/example-router.tfvars.example       appliances/aa-bb-cc-dd-ee-ff.tfvars
+   cp appliances/example-router.backend.hcl.example  appliances/aa-bb-cc-dd-ee-ff.backend.hcl</code><br>
+   (The wrapper normalizes MAC <code>:</code> → <code>-</code> for the filename, so both<br>
+<code>aa:bb:cc:dd:ee:ff</code> and <code>aa-bb-cc-dd-ee-ff</code> select the same files.)</li>
+<li><code>./scripts/tofu-appliance.sh aa:bb:cc:dd:ee:ff plan</code> → review → <code>apply</code>.</li>
+</ol>
+<p>Real <code>appliances/*.tfvars</code> and <code>appliances/*.backend.hcl</code> are <strong>gitignored</strong> (they<br>
+carry per-site reservations + backend addresses); only the <code>*.example</code> templates<br>
+are tracked.</p>

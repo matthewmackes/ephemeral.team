@@ -1,0 +1,44 @@
+<h1 id="wl-func-021-music-mutation-authorization-delivery-2026-08-06">WL-FUNC-021 — Music mutation authorization delivery (2026-08-06)</h1>
+<p>Status: implementation and farm-test evidence; live authorized mutation,<br>
+rotation, and installed-seat acceptance remain open.</p>
+<h2 id="delivered-boundary">Delivered boundary</h2>
+<p>The Music lane now has a dedicated asymmetric contract in<br>
+<code>crates/mesh/mackes-mesh-types/src/music_auth.rs</code>:</p>
+<ul>
+<li>domain-separated Ed25519 signatures use key id <code>music-action-ed25519-v1</code>;</li>
+<li>the signature binds the exact canonical request digest, verb, node, target,<br>
+  nonce, and 30-second expiry;</li>
+<li>the verifier bounds nonce/signature/digest fields and rejects wrong scope,<br>
+  wrong key, body tampering, expiry, and replay;</li>
+<li>the legacy HMAC path remains available only for its existing compatibility<br>
+  tests and non-Music lanes.</li>
+</ul>
+<p>The root DRM shell signs <code>music-workspace</code> actions using the dedicated<br>
+<code>music-action-private-key</code> systemd credential. <code>mde-musicd</code> loads only<br>
+<code>/etc/mde/music-action-public-key</code>, rejecting non-regular, oversized, malformed,<br>
+or non-absolute configured paths. The separate provisioning helper derives the<br>
+public key, encrypts the seed with <code>systemd-creds</code>, installs the root-shell<br>
+drop-in, and reconciles rotation without copying private bytes to the user<br>
+unit, Bus, catalog, or logs.</p>
+<h2 id="verification">Verification</h2>
+<ul>
+<li><code>MCNF_BUILD_HOST=172.20.0.90 MCNF_BUILD_SLOT=music-auth-tests-20260806-r2 ./install-helpers/xcp-build.sh cargo test --locked -p mackes-mesh-types -p mde-musicd --lib</code> passed <strong>431/431</strong> shared-type tests and <strong>174/174</strong> daemon tests.</li>
+<li><code>MCNF_BUILD_HOST=172.20.0.130 MCNF_BUILD_SLOT=music-auth-check-20260806-r2 ./install-helpers/xcp-build.sh cargo check -p mackes-mesh-types -p mde-musicd -p mde-shell-egui</code> passed.</li>
+<li><code>install-helpers/provision-music-action-credential.sh --self-test</code> passed;<br>
+<code>bash -n</code> passed for the helper and both loopback helpers.</li>
+<li><code>git diff --check</code> passed.</li>
+<li>The expiry boundary was hardened after this audit: both legacy HMAC and<br>
+  Music Ed25519 capabilities now reject <code>now &gt;= expires_at</code>, and replay-claim<br>
+  cleanup removes entries at the same boundary. Farm <code>.90</code> passed the four<br>
+  focused authorization regressions.</li>
+</ul>
+<p>The farm-wide <code>cargo fmt --all -- --check</code> remains red on unrelated existing<br>
+dirty files, including older unformatted shell/mesh sources. The new helper<br>
+and source changes were inspected and the shared auth module is formatter-safe;<br>
+the formatter infrastructure also lost <code>.170</code> to a full filesystem during a<br>
+parallel attempt.</p>
+<h2 id="remaining-acceptance">Remaining acceptance</h2>
+<p>No credential was provisioned on Dell or seat 15, no service was restarted,<br>
+and no private seed was collected. Live authorized mutation delivery, wrong-key<br>
+rotation, and package-installed public-key verification still require a<br>
+controlled operator-owned seat test.</p>

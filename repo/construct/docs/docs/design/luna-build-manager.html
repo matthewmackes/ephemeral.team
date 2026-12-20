@@ -1,0 +1,509 @@
+<h1 id="luna-dependable-24-hour-build-manager-and-worklist-workhorse">Luna — dependable 24-hour build manager and worklist workhorse</h1>
+<p><strong>Status:</strong> Design for implementation<br>
+<strong>Owner:</strong> Build platform / farm automation<br>
+<strong>Authority:</strong> <code>AI_GOVERNANCE.md</code> §7/§10, <code>docs/BUILD-ENVIRONMENT.md</code>, <code>docs/design/build-platform.md</code>, <code>docs/design/devops-automation-rebuild.md</code><br>
+<strong>Purpose:</strong> turn the existing farm from a set of scripts into a dependable, always-on build-management system that drains the worklist continuously, proves results with evidence, recovers from partial failure, and never depends on an AI babysitter.</p>
+<p>Luna is <strong>not</strong> a new central scheduler. It is the management layer that makes the existing governed pieces dependable:</p>
+<ul>
+<li><code>install-helpers/farm-topology.sh</code> remains the canonical fleet roster.</li>
+<li><code>automation/lib/farm-dispatch.sh</code> remains the slot-aware executor.</li>
+<li><code>automation/reconciler/farm-reconcile.sh</code> remains the canonical <code>@farm</code> convergence lane.</li>
+<li>Forgejo Actions remains the self-hosted CI control plane.</li>
+<li>etcd remains the durable coordination store.</li>
+<li><code>mackesd</code> remains the platform authority and audit surface.</li>
+</ul>
+<p>Luna adds the missing dependable-management contract around them.</p>
+<hr>
+<h2 id="1-goals">1. Goals</h2>
+<ol>
+<li><strong>Continuous drain:</strong> every runnable worklist unit is dispatched, verified, and reconciled without manual kicks.</li>
+<li><strong>Dependability:</strong> a crash, stale agent, wedged node, full disk, or duplicate dispatch is detected and corrected automatically.</li>
+<li><strong>No duplicate work:</strong> identical job IDs and identical commands at the same commit are never run twice.</li>
+<li><strong>Capacity-aware execution:</strong> jobs are admitted only when the target slot can actually hold the work.</li>
+<li><strong>Evidence-first completion:</strong> no worklist item is considered done without a result record, log, and evidence pointer.</li>
+<li><strong>24-hour operation:</strong> Luna must run unattended through retries, node churn, and agent failures.</li>
+<li><strong>No AI in the steady-state loop:</strong> AI is used for design, triage, and repair, not for routine scheduling.</li>
+</ol>
+<hr>
+<h2 id="2-non-goals">2. Non-goals</h2>
+<ul>
+<li>No Jenkins/Buildkite/GitLab/Nomad/Kubernetes control plane.</li>
+<li>No second scheduler competing with the reconciler.</li>
+<li>No raw shell execution on seats as a normal work path.</li>
+<li>No “AI watches the farm” model.</li>
+<li>No hidden mutable state outside the governed repo/state directories.</li>
+</ul>
+<hr>
+<h2 id="3-current-failure-modes-luna-must-eliminate">3. Current failure modes Luna must eliminate</h2>
+<p>Observed in production on 2026-08-21:</p>
+<ol>
+<li><strong>Stale implementation worktrees were treated as active work</strong> because <code>native-agent-dispatch.sh</code> used directory existence as its only liveness test.</li>
+<li><strong>Duplicate dispatches</strong> occurred when multiple reconciler trees saw the same job.</li>
+<li><strong>A wedged node could hold a reservation</strong> because SSH probes were not bounded end-to-end.</li>
+<li><strong>Disk, not CPU, was the real constraint</strong>; nodes that looked “ready” could not admit heavy workspace jobs.</li>
+<li><strong>The monitor/noise path matched historical log lines</strong> and produced false fanout alerts.</li>
+<li><strong>Manual salvage was required</strong> because the system had no durable lifecycle state for implementation agents.</li>
+</ol>
+<p>Luna exists to make those states impossible to misread and unnecessary to fix by hand.</p>
+<hr>
+<h2 id="4-architecture">4. Architecture</h2>
+<p>Luna is a <strong>management plane</strong> with four cooperating components:</p>
+<pre><code class="language-text">WORKLIST.md
+   │
+   ▼
+agent-dispatch.sh ──▶ native-agent-dispatch.sh ──▶ isolated implementation worktrees
+   │                         │
+   │                         ├─ lifecycle state: queued/running/blocked/completed/stale
+   │                         ├─ heartbeat: pid, start time, log mtime, last result
+   │                         └─ salvage/requeue policy
+   │
+   ▼
+farm-reconcile.sh ──▶ farm-dispatch.sh ──▶ farm slots on build VMs
+   │                         │
+   │                         ├─ slot reservation
+   │                         ├─ disk-shaped admission
+   │                         ├─ bounded probes
+   │                         └─ result JSON + logs
+   │
+   ▼
+Forgejo Actions (farm runner) ──▶ CI gates / status publication
+   │
+   ▼
+etcd / Bus / evidence files ──▶ durable state, audit, and reporting
+</code></pre>
+<h3 id="41-component-roles">4.1 Component roles</h3>
+<table>
+<thead>
+<tr>
+<th>Component</th>
+<th>Role</th>
+<th>Must not do</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>farm-topology.sh</code></td>
+<td>canonical node roster and capacity</td>
+<td>drift from live farm</td>
+</tr>
+<tr>
+<td><code>farm-dispatch.sh</code></td>
+<td>execute one job on one slot</td>
+<td>schedule policy beyond admission</td>
+</tr>
+<tr>
+<td><code>farm-reconcile.sh</code></td>
+<td>converge active <code>@farm</code> jobs</td>
+<td>implement agent lifecycle</td>
+</tr>
+<tr>
+<td><code>agent-dispatch.sh</code></td>
+<td>plan and invoke implementation adapter</td>
+<td>invent prompts or bypass ownership</td>
+</tr>
+<tr>
+<td><code>native-agent-dispatch.sh</code></td>
+<td>create isolated worktrees and launch native agents</td>
+<td>treat directory existence as liveness</td>
+</tr>
+<tr>
+<td>Forgejo Actions</td>
+<td>CI orchestration and status publication</td>
+<td>become the only source of truth for worklist state</td>
+</tr>
+<tr>
+<td>Luna manager</td>
+<td>lifecycle accounting, recovery, evidence, and reporting</td>
+<td>replace the dispatcher or reconciler</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="5-luna-state-model">5. Luna state model</h2>
+<p>Luna introduces a durable, explicit lifecycle for every work item.</p>
+<h3 id="51-work-item-states">5.1 Work item states</h3>
+<table>
+<thead>
+<tr>
+<th>State</th>
+<th>Meaning</th>
+<th>Entry condition</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>queued</code></td>
+<td>eligible for dispatch</td>
+<td>active worklist unit with <code>@farm</code> marker</td>
+</tr>
+<tr>
+<td><code>dispatching</code></td>
+<td>reservation or agent start in progress</td>
+<td>dispatcher invoked</td>
+</tr>
+<tr>
+<td><code>running</code></td>
+<td>work is actively executing</td>
+<td>live PID or active slot reservation</td>
+</tr>
+<tr>
+<td><code>blocked</code></td>
+<td>cannot proceed without a named blocker</td>
+<td>explicit blocker evidence</td>
+</tr>
+<tr>
+<td><code>completed</code></td>
+<td>result recorded and accepted</td>
+<td>pass/fail result + evidence written</td>
+</tr>
+<tr>
+<td><code>stale</code></td>
+<td>worktree or process appears abandoned</td>
+<td>heartbeat timeout or dead PID</td>
+</tr>
+<tr>
+<td><code>salvaged</code></td>
+<td>work preserved for review/retry</td>
+<td>diff/log archived</td>
+</tr>
+<tr>
+<td><code>requeued</code></td>
+<td>eligible for another attempt</td>
+<td>stale/blocked item reset with evidence</td>
+</tr>
+</tbody>
+</table>
+<h3 id="52-required-per-item-fields">5.2 Required per-item fields</h3>
+<p>Each item record must carry:</p>
+<ul>
+<li><code>job_id</code></li>
+<li><code>epic</code></li>
+<li><code>command</code></li>
+<li><code>runtime</code> (<code>cursor</code>, <code>codex</code>, <code>claude</code>)</li>
+<li><code>worktree</code></li>
+<li><code>pid</code> (when running)</li>
+<li><code>started_at</code></li>
+<li><code>heartbeat_at</code></li>
+<li><code>last_log_mtime</code></li>
+<li><code>result_path</code></li>
+<li><code>evidence_path</code></li>
+<li><code>commit</code></li>
+<li><code>status</code></li>
+<li><code>failure_class</code> (<code>infra</code>, <code>source</code>, <code>capacity</code>, <code>agent</code>, <code>unknown</code>)</li>
+<li><code>retry_count</code></li>
+</ul>
+<h3 id="53-liveness-rule">5.3 Liveness rule</h3>
+<p>A worktree is <strong>not</strong> evidence of life.</p>
+<p>A unit is <code>running</code> only if:</p>
+<ol>
+<li>its recorded PID is alive, or</li>
+<li>its farm slot reservation is held and the remote command is active, or</li>
+<li>its heartbeat/log mtime is fresh within the configured window.</li>
+</ol>
+<p>Anything else is <code>stale</code> and eligible for salvage/requeue.</p>
+<hr>
+<h2 id="6-scheduling-and-admission">6. Scheduling and admission</h2>
+<p>Luna keeps the existing slot-aware dispatcher as the execution engine.</p>
+<h3 id="61-slot-model">6.1 Slot model</h3>
+<ul>
+<li>One slot = one lock + one isolated remote workspace.</li>
+<li>Slot capacity comes from <code>farm-topology.sh</code>.</li>
+<li>BigBoy remains the long-pole node.</li>
+<li><code>.170</code> and <code>.196</code> remain light-only until their storage grows.</li>
+</ul>
+<h3 id="62-admission-policy">6.2 Admission policy</h3>
+<p>Admission must check, in order:</p>
+<ol>
+<li>node reachability</li>
+<li>toolchain readiness</li>
+<li>free disk headroom</li>
+<li>slot reservation availability</li>
+<li>shape fit (<code>heavy</code> vs <code>light</code>)</li>
+<li>duplicate suppression by job ID and command</li>
+</ol>
+<h3 id="63-disk-shaped-admission">6.3 Disk-shaped admission</h3>
+<ul>
+<li><code>heavy</code>: whole-workspace, release, rpm</li>
+<li><code>light</code>: per-crate build/test/clippy</li>
+<li>heavy jobs require large headroom</li>
+<li>light jobs require smaller headroom</li>
+<li>every additional reserved slot on a node raises the required envelope</li>
+</ul>
+<h3 id="64-bounded-probes">6.4 Bounded probes</h3>
+<p>All remote probes must be time-bounded end-to-end, not merely connection-bounded.</p>
+<p>A node that accepts TCP but cannot complete SSH banner/login is <strong>not ready</strong>.</p>
+<hr>
+<h2 id="7-duplicate-prevention">7. Duplicate prevention</h2>
+<p>Luna must enforce two layers of duplicate prevention:</p>
+<ol>
+<li><strong>Per-job-id idempotence</strong> — the same worklist unit cannot run twice concurrently.</li>
+<li><strong>Per-command dedupe</strong> — identical commands at the same clean commit reuse the existing result.</li>
+</ol>
+<p>A duplicate request must wait for the owner and adopt the result, not burn another slot.</p>
+<hr>
+<h2 id="8-agent-lifecycle-management">8. Agent lifecycle management</h2>
+<p>This is the core missing piece Luna adds.</p>
+<h3 id="81-launch-contract">8.1 Launch contract</h3>
+<p>For every implementation agent, Luna records:</p>
+<ul>
+<li>runtime</li>
+<li>job id</li>
+<li>epic</li>
+<li>command</li>
+<li>worktree path</li>
+<li>PID</li>
+<li>start time</li>
+<li>prompt hash</li>
+<li>source commit</li>
+</ul>
+<h3 id="82-heartbeats">8.2 Heartbeats</h3>
+<p>A running agent must update at least one of:</p>
+<ul>
+<li>process liveness</li>
+<li>log mtime</li>
+<li>explicit heartbeat file</li>
+</ul>
+<p>If none are fresh, the item becomes <code>stale</code>.</p>
+<h3 id="83-completion">8.3 Completion</h3>
+<p>An agent is complete only when:</p>
+<ul>
+<li>it exits successfully, and</li>
+<li>its result is recorded, and</li>
+<li>its evidence file exists, and</li>
+<li>the parent coordinator can review or fold the diff</li>
+</ul>
+<h3 id="84-stale-recovery">8.4 Stale recovery</h3>
+<p>When an item goes stale:</p>
+<ol>
+<li>preserve the diff and log outside the repo</li>
+<li>remove the abandoned worktree registration</li>
+<li>mark the item <code>salvaged</code></li>
+<li>requeue if still runnable</li>
+<li>record the reason and timestamp</li>
+</ol>
+<h3 id="85-blocked-recovery">8.5 Blocked recovery</h3>
+<p>A blocked item must name the blocker class:</p>
+<ul>
+<li><code>capacity</code></li>
+<li><code>source</code></li>
+<li><code>infra</code></li>
+<li><code>agent</code></li>
+<li><code>operator</code></li>
+</ul>
+<p>Blocked items are not retried blindly; they are surfaced for correction.</p>
+<hr>
+<h2 id="9-checks-and-management">9. Checks and management</h2>
+<p>Luna must expose checks that are cheap, deterministic, and machine-readable.</p>
+<h3 id="91-health-checks">9.1 Health checks</h3>
+<table>
+<thead>
+<tr>
+<th>Check</th>
+<th>Question answered</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>luna status</code></td>
+<td>what is queued/running/blocked/completed?</td>
+</tr>
+<tr>
+<td><code>luna doctor</code></td>
+<td>what is misconfigured or stale?</td>
+</tr>
+<tr>
+<td><code>luna slots</code></td>
+<td>what capacity exists right now?</td>
+</tr>
+<tr>
+<td><code>luna evidence &lt;job&gt;</code></td>
+<td>where is the proof?</td>
+</tr>
+<tr>
+<td><code>luna salvage &lt;job&gt;</code></td>
+<td>preserve and requeue a stale unit</td>
+</tr>
+<tr>
+<td><code>luna reap</code></td>
+<td>clean abandoned worktrees and dead reservations</td>
+</tr>
+</tbody>
+</table>
+<h3 id="92-invariants">9.2 Invariants</h3>
+<p>Luna must continuously assert:</p>
+<ul>
+<li>no duplicate active job IDs</li>
+<li>no duplicate active commands at the same commit</li>
+<li>no stale worktree is treated as active</li>
+<li>no node is admitted without disk headroom</li>
+<li>no result is accepted without evidence</li>
+<li>no farm script is edited in place while running</li>
+<li>no agent is considered complete without a result record</li>
+</ul>
+<h3 id="93-logging-and-observability">9.3 Logging and observability</h3>
+<p>Every state transition must emit a structured log line:</p>
+<ul>
+<li><code>ts</code></li>
+<li><code>job_id</code></li>
+<li><code>epic</code></li>
+<li><code>from_state</code></li>
+<li><code>to_state</code></li>
+<li><code>reason</code></li>
+<li><code>node</code> / <code>slot</code> when applicable</li>
+<li><code>evidence_path</code> when applicable</li>
+</ul>
+<hr>
+<h2 id="10-recovery-behavior">10. Recovery behavior</h2>
+<p>Luna must recover forward, not roll back blindly.</p>
+<h3 id="101-node-wedge">10.1 Node wedge</h3>
+<p>If a node wedges:</p>
+<ol>
+<li>stop admitting new work to it</li>
+<li>preserve evidence</li>
+<li>reboot or repair from dom0 if authorized</li>
+<li>reclaim disk</li>
+<li>rejoin only after readiness checks pass</li>
+</ol>
+<h3 id="102-agent-crash">10.2 Agent crash</h3>
+<p>If an agent crashes:</p>
+<ol>
+<li>mark stale</li>
+<li>salvage diff/log</li>
+<li>requeue if the worklist unit remains open</li>
+<li>preserve the failure class for triage</li>
+</ol>
+<h3 id="103-disk-pressure">10.3 Disk pressure</h3>
+<p>If a node approaches the admission floor:</p>
+<ol>
+<li>reclaim only provably idle rebuildable trees</li>
+<li>never delete a reserved slot’s workspace</li>
+<li>never delete a source tree</li>
+<li>re-probe once, then skip if still short</li>
+</ol>
+<h3 id="104-duplicate-supervisor-trees">10.4 Duplicate supervisor trees</h3>
+<p>If two supervisors race:</p>
+<ol>
+<li>the job-id lock wins</li>
+<li>the loser waits and adopts the result</li>
+<li>no second slot is consumed</li>
+</ol>
+<hr>
+<h2 id="11-evidence-model">11. Evidence model</h2>
+<p>Every completed item must leave evidence that survives the turn.</p>
+<h3 id="111-evidence-requirements">11.1 Evidence requirements</h3>
+<p>A completed item must have:</p>
+<ul>
+<li>result JSON</li>
+<li>build/test log</li>
+<li>evidence markdown or equivalent record</li>
+<li>source commit</li>
+<li>node/slot/workspace metadata</li>
+<li>outcome</li>
+<li>duration</li>
+</ul>
+<h3 id="112-evidence-storage">11.2 Evidence storage</h3>
+<p>Evidence belongs in the governed repo or governed state store, not in ad-hoc scratch only.</p>
+<p>Recommended paths:</p>
+<ul>
+<li><code>automation/.state/results/&lt;jobid&gt;.json</code></li>
+<li><code>automation/.state/logs/&lt;jobid&gt;.log</code></li>
+<li><code>docs/platform/evidence/&lt;epic&gt;-&lt;date&gt;-&lt;slug&gt;.md</code></li>
+</ul>
+<hr>
+<h2 id="12-24-hour-workhorse-behavior">12. 24-hour workhorse behavior</h2>
+<p>Luna must be safe to run continuously.</p>
+<h3 id="121-steady-state-loop">12.1 Steady-state loop</h3>
+<p>Every tick:</p>
+<ol>
+<li>read worklist</li>
+<li>classify runnable units</li>
+<li>reconcile stale/blocked/running/completed states</li>
+<li>dispatch only missing work</li>
+<li>verify capacity</li>
+<li>publish status</li>
+</ol>
+<h3 id="122-backoff-policy">12.2 Backoff policy</h3>
+<ul>
+<li>saturated farm: back off</li>
+<li>repeated infra failure: increase delay and surface triage</li>
+<li>source failure: do not retry without a code change or explicit requeue</li>
+</ul>
+<h3 id="123-quiet-success">12.3 Quiet success</h3>
+<p>A healthy farm should be boring:</p>
+<ul>
+<li>no repeated historical-log alerts</li>
+<li>no duplicate dispatch noise</li>
+<li>no false “already dispatched” spam</li>
+<li>no hidden stale worktrees</li>
+</ul>
+<hr>
+<h2 id="13-security-and-governance">13. Security and governance</h2>
+<p>Luna must preserve the existing locks:</p>
+<ul>
+<li>no new central scheduler</li>
+<li>no new MDE-private D-Bus names</li>
+<li>no raw shell on seats</li>
+<li>no unbounded remote execution</li>
+<li>no unreviewed auto-commit of unfinished agent work</li>
+<li>no secret material in repo or logs</li>
+</ul>
+<p>All destructive farm actions must be explicit, recorded, and limited to authorized infrastructure.</p>
+<hr>
+<h2 id="14-implementation-plan">14. Implementation plan</h2>
+<h3 id="phase-1-lifecycle-truth">Phase 1 — Lifecycle truth</h3>
+<ul>
+<li>add durable per-item state store</li>
+<li>add heartbeat/liveness detection</li>
+<li>add stale/salvage/requeue transitions</li>
+<li>add structured status output</li>
+</ul>
+<h3 id="phase-2-dependable-dispatch">Phase 2 — Dependable dispatch</h3>
+<ul>
+<li>keep slot-aware dispatcher</li>
+<li>keep command/job dedupe</li>
+<li>keep disk-shaped admission</li>
+<li>add bounded probes everywhere</li>
+<li>add timeout handling for sync and build phases</li>
+</ul>
+<h3 id="phase-3-evidence-and-reporting">Phase 3 — Evidence and reporting</h3>
+<ul>
+<li>require evidence for completion</li>
+<li>publish status summaries</li>
+<li>add <code>luna doctor</code> and <code>luna status</code></li>
+<li>add invariant checks</li>
+</ul>
+<h3 id="phase-4-continuous-operation">Phase 4 — Continuous operation</h3>
+<ul>
+<li>run under the existing supervisor/timer model</li>
+<li>add safe requeue and retry policy</li>
+<li>add 24-hour soak validation</li>
+</ul>
+<hr>
+<h2 id="15-acceptance-criteria">15. Acceptance criteria</h2>
+<p>Luna is ready only when all of the following are true:</p>
+<ol>
+<li>a stale worktree is never mistaken for a live agent</li>
+<li>a duplicate job ID or command cannot consume a second slot</li>
+<li>a wedged node cannot hold a reservation indefinitely</li>
+<li>a heavy job is admitted only when disk headroom is sufficient</li>
+<li>every completed item has result + log + evidence</li>
+<li>the system can run unattended for 24 hours without manual salvage</li>
+<li>the farm can drain the worklist without false fanout alerts</li>
+<li>the design is implementable against the current repo without a new central scheduler</li>
+</ol>
+<hr>
+<h2 id="16-initial-verification-checklist">16. Initial verification checklist</h2>
+<ul>
+<li><code>farm-dispatch.sh --self-test</code></li>
+<li><code>farm-reconcile.sh --self-test</code></li>
+<li><code>farm-jobs.sh --self-test</code></li>
+<li><code>agent-dispatch.sh --self-test</code></li>
+<li><code>ship-coordinator.sh --self-test</code></li>
+<li><code>lint-doc-supersession.sh</code></li>
+<li><code>lint-worklist.sh --self-test</code></li>
+<li>live farm smoke: one light job and one heavy job on separate slots</li>
+</ul>
+<hr>
+<h2 id="17-design-decision">17. Design decision</h2>
+<p>The build manager should be <strong>dependable because it is explicit about state, evidence, and recovery</strong>, not because it adds another platform.</p>
+<p>Luna is the management contract that makes the existing farm behave like a 24-hour workhorse.</p>

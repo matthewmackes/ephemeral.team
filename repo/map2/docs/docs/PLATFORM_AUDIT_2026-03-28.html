@@ -1,0 +1,1009 @@
+<h1 id="map2-audio-platform-full-forensic-audit">MAP2 Audio Platform — Full Forensic Audit</h1>
+<p><strong>Date:</strong> 2026-03-28<br>
+<strong>Scope:</strong> End-to-end platform audit — dead code, unfinished work, architectural consistency, production readiness<br>
+<strong>Method:</strong> Automated multi-agent static analysis + cross-layer workflow tracing across ~15,000 source files</p>
+<hr>
+<h1 id="1-executive-summary">1. Executive Summary</h1>
+<h2 id="overall-health-good-with-targeted-cleanup-opportunities">Overall Health: GOOD — with targeted cleanup opportunities</h2>
+<p>The MAP2 Audio Platform is architecturally sound and remarkably well-connected across layers. All 10 major end-to-end workflows (audio chains, plugins, MIDI, MPX-1, drums, Tesira, AVB/AVDECC, cluster, backup, library) are <strong>fully wired</strong> from UI → API → service → engine with zero critical disconnects.</p>
+<p><strong>Main risks:</strong><br>
+- <strong>Documentation truthfulness:</strong> README claims "sub-3ms latency" but measured performance is 4–7ms with xrun issues<br>
+- <strong>CI/CD broken:</strong> Main CI workflow triggers on <code>main</code>/<code>develop</code> branches that don't exist (repo uses <code>master</code>)<br>
+- <strong>2 missing systemd scripts:</strong> <code>map2-system-check.sh</code> and <code>run_pipedal_boot_test.sh</code> referenced by services but absent<br>
+- <strong>Legacy frontend layer:</strong> ~35 components in <code>web/src/map2/components/</code> are superseded by <code>web/src/app/</code> but still on disk</p>
+<p><strong>Degree of dead code:</strong> LOW — 4 orphaned Python services, 4 dead C++ files, ~12 legacy React components, 22 C++ plugin stub directories<br>
+<strong>Degree of unfinished work:</strong> LOW — Phase tests are weak placeholders; Milan Mode AVDECC docs overstate progress<br>
+<strong>Degree of architectural drift:</strong> MINIMAL — cross-layer consistency is excellent; file organization in <code>pages/</code> needs cleanup</p>
+<hr>
+<h1 id="2-platform-map">2. Platform Map</h1>
+<table>
+<thead>
+<tr>
+<th>Subsystem</th>
+<th>Role</th>
+<th>Files</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>app/</strong></td>
+<td>FastAPI Python backend</td>
+<td>~408 .py</td>
+<td>Active, production</td>
+</tr>
+<tr>
+<td><strong>app/routes/</strong></td>
+<td>REST API endpoints</td>
+<td>95 route files</td>
+<td>All mounted in main.py</td>
+</tr>
+<tr>
+<td><strong>app/services/</strong></td>
+<td>Business logic layer</td>
+<td>200+ service files</td>
+<td>Active, 4 orphaned</td>
+</tr>
+<tr>
+<td><strong>web/src/app/</strong></td>
+<td>React/Carbon frontend (current)</td>
+<td>~600 .tsx/.ts</td>
+<td>Active, production</td>
+</tr>
+<tr>
+<td><strong>web/src/map2/</strong></td>
+<td>Legacy React frontend</td>
+<td>~120 .tsx/.ts</td>
+<td>Partially superseded</td>
+</tr>
+<tr>
+<td><strong>juce-engine/Source/</strong></td>
+<td>C++ JUCE audio engine</td>
+<td>~120 .cpp/.h</td>
+<td>Active, 4 dead files</td>
+</tr>
+<tr>
+<td><strong>juce-engine/*Plugin/</strong></td>
+<td>Standalone VST3 plugin stubs</td>
+<td>22 directories</td>
+<td>Scaffolding only</td>
+</tr>
+<tr>
+<td><strong>tui/</strong></td>
+<td>Terminal UI (Textual)</td>
+<td>~50 files</td>
+<td>Active</td>
+</tr>
+<tr>
+<td><strong>lcd/</strong></td>
+<td>LCD display system</td>
+<td>19 .py</td>
+<td>Active</td>
+</tr>
+<tr>
+<td><strong>systemd/</strong></td>
+<td>Service definitions</td>
+<td>10 units + 3 modes</td>
+<td>2 broken references</td>
+</tr>
+<tr>
+<td><strong>scripts/</strong></td>
+<td>Build/deploy/diagnostic</td>
+<td>~100 scripts</td>
+<td>Mostly active</td>
+</tr>
+<tr>
+<td><strong>config/</strong></td>
+<td>System templates + Grafana</td>
+<td>~30 files</td>
+<td>Active</td>
+</tr>
+<tr>
+<td><strong>tests/</strong></td>
+<td>Pytest test suite</td>
+<td>264 test files</td>
+<td>Active, phase tests weak</td>
+</tr>
+<tr>
+<td><strong>docs/</strong></td>
+<td>Architecture + plans</td>
+<td>175+ .md</td>
+<td>Some stale claims</td>
+</tr>
+<tr>
+<td><strong>installer/</strong></td>
+<td>Installation automation</td>
+<td>~20 files</td>
+<td>Active</td>
+</tr>
+<tr>
+<td><strong>data/</strong></td>
+<td>Factory content (drums, SFZ)</td>
+<td>~800 assets</td>
+<td>Active</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h1 id="3-findings-by-severity">3. Findings by Severity</h1>
+<h2 id="critical">CRITICAL</h2>
+<h3 id="c1-readme-latency-claim-is-false">C1: README latency claim is false</h3>
+<ul>
+<li><strong>Category:</strong> Documentation truthfulness</li>
+<li><strong>Location:</strong> <code>README.md:52</code></li>
+<li><strong>Evidence:</strong> Claims "Sub-3ms round-trip latency." Measured performance per <code>docs/LATENCY_AUDIT_COMPREHENSIVE_2026.md</code>: 4–7ms realistic, 38.4ms peak jitter, 2579 xruns in 30-minute soak</li>
+<li><strong>Why it matters:</strong> External stakeholders, contributors, or users may rely on this claim</li>
+<li><strong>Confidence:</strong> Confirmed</li>
+<li><strong>Action:</strong> Add qualifier: "Theoretical 2.67ms buffer floor (64 samples @ 48kHz); measured ~4–7ms with current tuning. See latency audit for details."</li>
+</ul>
+<h3 id="c2-cicd-pipeline-broken-wrong-branch-triggers">C2: CI/CD pipeline broken — wrong branch triggers</h3>
+<ul>
+<li><strong>Category:</strong> Infrastructure</li>
+<li><strong>Location:</strong> <code>.github/workflows/ci-cd.yml:5,7</code></li>
+<li><strong>Evidence:</strong> Triggers on <code>branches: [main, develop]</code> but repo uses <code>master</code> branch. Push/PR events never fire CI.</li>
+<li><strong>Why it matters:</strong> No automated test-backend, test-web, or lint jobs run on push</li>
+<li><strong>Confidence:</strong> Confirmed</li>
+<li><strong>Action:</strong> Change to <code>branches: [master]</code></li>
+</ul>
+<h3 id="c3-missing-systemd-scripts-services-will-fail">C3: Missing systemd scripts — services will fail</h3>
+<ul>
+<li><strong>Category:</strong> Infrastructure</li>
+<li><strong>Location:</strong> <code>systemd/map2-system-check.service:13</code> → <code>scripts/map2-system-check.sh</code> (MISSING); <code>systemd/map2-pipedal-test.service:13</code> → <code>run_pipedal_boot_test.sh</code> (MISSING)</li>
+<li><strong>Evidence:</strong> <code>test -f</code> confirms both files absent</li>
+<li><strong>Why it matters:</strong> If enabled, systemd startup fails</li>
+<li><strong>Confidence:</strong> Confirmed</li>
+<li><strong>Action:</strong> Create the scripts or disable/remove the service units</li>
+</ul>
+<h2 id="high">HIGH</h2>
+<h3 id="h1-milan-mode-avdecc-docs-overstate-progress">H1: Milan Mode AVDECC docs overstate progress</h3>
+<ul>
+<li><strong>Category:</strong> Documentation truthfulness</li>
+<li><strong>Location:</strong> <code>docs/AVB_STANDARDS_RATING_REPORT.md:52</code> — "Milan Mode in progress"</li>
+<li><strong>Evidence:</strong> <code>docs/AVDECC_FUTURE_IMPLEMENTATION_GUIDE.md</code> classifies it as "Phase 11+ Planning, Not Yet Implemented" with 10.5 hours estimated. No ACMP or format negotiation code exists.</li>
+<li><strong>Confidence:</strong> Confirmed</li>
+<li><strong>Action:</strong> Change "in progress" to "Phase 11+ roadmap — not started"</li>
+</ul>
+<h3 id="h2-avb-routing-ci-script-audit-note-was-stale-and-is-now-resolved">H2: AVB-routing CI script audit note was stale and is now resolved</h3>
+<ul>
+<li><strong>Category:</strong> Infrastructure</li>
+<li><strong>Location:</strong> <code>.github/workflows/ci-cd.yml:123</code> — <code>npm run test:avb-routing</code></li>
+<li><strong>Evidence:</strong> <code>test:avb-routing</code> exists in the repository root <code>package.json</code>, which is where the CI workflow invokes it. <code>web/package.json</code> intentionally does not duplicate that root-level script.</li>
+<li><strong>Confidence:</strong> Confirmed stale audit note</li>
+<li><strong>Action:</strong> No code change is required for this specific finding; future audit passes should verify the root manifest before flagging the CI step as broken again.</li>
+</ul>
+<h3 id="h3-standalone-service-and-orphan-service-audit-bucket-was-over-broad-and-is-now-resolved">H3: Standalone-service and orphan-service audit bucket was over-broad and is now resolved</h3>
+<ul>
+<li><strong>Category:</strong> Dead code</li>
+<li><strong>Location:</strong></li>
+<li><code>app/services/port80_proxy.py</code> — standalone TCP proxy launched by <code>systemd/map2-port80-proxy.service</code></li>
+<li><code>app/services/secrets_manager.py</code> — standalone encrypted secret-store utility with CLI/module helpers</li>
+<li><code>app/services/connection_pool_integration.py</code> — never imported and not referenced by runtime/service units</li>
+<li><code>app/services/resilience_middleware.py</code> — utility module only kept alive by its own dedicated tests</li>
+<li><strong>Confidence:</strong> Resolved via split follow-up tasks <code>T483</code>-<code>T487</code></li>
+<li><strong>Action:</strong> Completed follow-up split: retained <code>port80_proxy.py</code> and <code>secrets_manager.py</code> as supported standalone utilities, deleted <code>connection_pool_integration.py</code> and <code>resilience_middleware.py</code>, and preserved this section as historical audit context rather than a live cleanup queue.</li>
+</ul>
+<h3 id="h4-legacy-map2-dashboard-components-never-used-by-app">H4: Legacy map2/ dashboard components never used by app/</h3>
+<ul>
+<li><strong>Category:</strong> Dead code</li>
+<li><strong>Location:</strong> <code>web/src/map2/components/</code> — MAP2Dashboard, WorkFlow, HistoryPanel, SessionManager, MetricsDashboard, NetworkPanel, FeaturesPanel, FeatureToolbar, SessionStatusIndicator, BackupStatusWidget, SnapshotBar, ChainBuilder (top-level)</li>
+<li><strong>Evidence:</strong> These are only imported by each other and <code>map2/index.ts</code>. No <code>app/</code> code imports <code>map2/index.ts</code> or these components. The <code>app/</code> layer has its own implementations.</li>
+<li><strong>Confidence:</strong> Highly likely dead — needs runtime verification that no lazy/dynamic import exists</li>
+<li><strong>Action:</strong> Verify tree-shaking excludes them from build, then delete</li>
+</ul>
+<h2 id="medium">MEDIUM</h2>
+<h3 id="m1-phase-tests-are-weak-placeholders">M1: Phase tests are weak placeholders</h3>
+<ul>
+<li><strong>Category:</strong> Test quality</li>
+<li><strong>Location:</strong> <code>tests/test_phase1_integration.py</code> (57 lines, <code>assert status_code in (200, 400)</code>), <code>tests/test_phase3_profiling.py</code> (15 lines, <code>assert result is None</code>), <code>tests/test_phase5_smoke.py</code> (disabled by default via env var)</li>
+<li><strong>Evidence:</strong> Overly permissive assertions that pass on error codes; minimal coverage</li>
+<li><strong>Confidence:</strong> Confirmed</li>
+<li><strong>Action:</strong> Tighten assertions or remove if superseded by more specific tests</li>
+</ul>
+<h3 id="m2-4-dead-c-files-on-disk-but-not-in-cmake">M2: 4 dead C++ files on disk but not in CMake</h3>
+<ul>
+<li><strong>Category:</strong> Dead code</li>
+<li><strong>Location:</strong> <code>juce-engine/Source/PluginHost.h</code>, <code>PluginHost.cpp</code>, <code>PluginGraph.h</code>, <code>PluginGraph.cpp</code></li>
+<li><strong>Evidence:</strong> Not in CMakeLists.txt. Superseded by JucePluginHost and JuceAudioGraph.</li>
+<li><strong>Confidence:</strong> Confirmed dead</li>
+<li><strong>Action:</strong> Delete all 4 files</li>
+</ul>
+<h3 id="m3-22-standalone-plugin-stub-directories">M3: 22 standalone plugin stub directories</h3>
+<ul>
+<li><strong>Category:</strong> Dead scaffolding</li>
+<li><strong>Location:</strong> <code>juce-engine/BossXS1PolyShifterPlugin/</code>, <code>ChorusPlugin/</code>, <code>CircularDelayPlugin/</code>, <code>ConvolutionPlugin/</code>, <code>DelayPlugin/</code>, <code>DynamicsPlugin/</code>, <code>EventideH9Plugin/</code>, <code>FilterPlugin/</code>, <code>H3000Plugin/</code>, <code>IntelliFX8VoiceChorusPlugin/</code>, <code>LexiLovePlugin/</code>, <code>Marshall800Plugin/</code>, <code>MesaDualRectifierPlugin/</code>, <code>NAMPlugin/</code>, <code>ParallelMixerPlugin/</code>, <code>PassionFXPlugin/</code>, <code>Peavey5150Plugin/</code>, <code>PhaserPlugin/</code>, <code>PitchShifterPlugin/</code>, <code>ShoeGazePlugin/</code>, <code>TweedBassmanPlugin/</code>, <code>WDFAmpPlugin/</code></li>
+<li><strong>Evidence:</strong> Each has its own CMakeLists.txt for standalone VST3/AU builds. Not part of the main engine build. Real processor implementations are in <code>Source/</code> and compiled.</li>
+<li><strong>Confidence:</strong> Likely scaffolding — verify if standalone plugin builds are needed</li>
+<li><strong>Action:</strong> Keep if standalone plugin distribution is planned; otherwise delete</li>
+</ul>
+<h3 id="m4-misplaced-files-in-pages-directory">M4: Misplaced files in pages/ directory</h3>
+<ul>
+<li><strong>Category:</strong> Organization</li>
+<li><strong>Location:</strong> <code>web/src/app/pages/</code> contains 4 modal components (AudioNodesModal, ChainAssignmentModal, JuceGridAudioPortModal, RoutingTopologyModal), 6+ sub-component panels, 3 utility/state files, 2 helper functions</li>
+<li><strong>Evidence:</strong> These are not page-level route components but support components and utilities</li>
+<li><strong>Confidence:</strong> Confirmed</li>
+<li><strong>Action:</strong> Move modals to <code>components/modals/</code>, JuceGrid helpers to <code>components/JuceGrid/</code>, utilities to <code>utils/</code></li>
+</ul>
+<h3 id="m5-orphaned-css-for-stubredirect-pages">M5: Orphaned CSS for stub/redirect pages</h3>
+<ul>
+<li><strong>Category:</strong> Dead code</li>
+<li><strong>Location:</strong> <code>web/src/app/pages/PlatformShellPage.css</code> (836 lines for a null-returning page), <code>MidiHubPage.css</code> (727 lines for a redirect), IntelFX view CSS files</li>
+<li><strong>Confidence:</strong> Highly likely dead</li>
+<li><strong>Action:</strong> Verify no other component imports these CSS files, then delete</li>
+</ul>
+<h3 id="m6-unused-config-schema-sections">M6: Unused config schema sections</h3>
+<ul>
+<li><strong>Category:</strong> Dead configuration</li>
+<li><strong>Location:</strong> <code>app/config.py</code> — <code>ConfigSection.AUTOMATION</code> (line 58) has no usage in app codebase</li>
+<li><strong>Confidence:</strong> Highly likely dead</li>
+<li><strong>Action:</strong> Remove unused schema sections</li>
+</ul>
+<h3 id="m7-buffer-size-documentation-conflict">M7: Buffer size documentation conflict</h3>
+<ul>
+<li><strong>Category:</strong> Documentation consistency</li>
+<li><strong>Location:</strong> README says "down to 128 samples"; MEMORY.md says DEFAULT_BUFFER_SIZE=64; Latency audit doc says 128</li>
+<li><strong>Confidence:</strong> Confirmed mismatch</li>
+<li><strong>Action:</strong> Reconcile all docs to reflect actual <code>Common.h</code> value (64)</li>
+</ul>
+<h2 id="low">LOW</h2>
+<h3 id="l1-juceaudiographviz-component-never-imported">L1: JuceAudioGraphViz component never imported</h3>
+<ul>
+<li><strong>Category:</strong> Dead code</li>
+<li><strong>Location:</strong> <code>web/src/app/components/JuceAudioGraphViz.tsx</code></li>
+<li><strong>Confidence:</strong> Confirmed dead</li>
+<li><strong>Action:</strong> Delete</li>
+</ul>
+<h3 id="l2-23-empty-function-bodies-across-python-routes">L2: 23 empty function bodies across Python routes</h3>
+<ul>
+<li><strong>Category:</strong> Code quality</li>
+<li><strong>Location:</strong> <code>app/routes/audio_diagnostics.py:286</code>, <code>cluster_admin.py:210,216,222,908,915</code>, <code>dashboard.py:55,77,400</code>, <code>dsp.py:124</code>, <code>impulse_response.py:289</code>, <code>profiling.py:155</code>, <code>soundfonts.py:159,184</code>, <code>latency_v2.py:103</code>, <code>sidechain.py:71</code>, <code>delay.py:115</code></li>
+<li><strong>Evidence:</strong> Bodies contain only <code>pass</code> or <code>...</code></li>
+<li><strong>Confidence:</strong> Confirmed</li>
+<li><strong>Action:</strong> Implement or document why they're intentionally empty</li>
+</ul>
+<h3 id="l3-disabled-build-script-without-explanation">L3: Disabled build script without explanation</h3>
+<ul>
+<li><strong>Category:</strong> Organization</li>
+<li><strong>Location:</strong> <code>scripts/build-airwindows.sh.disabled</code></li>
+<li><strong>Confidence:</strong> Confirmed stale</li>
+<li><strong>Action:</strong> Delete or add comment explaining why disabled</li>
+</ul>
+<h3 id="l4-tui-documentation-redundancy">L4: TUI documentation redundancy</h3>
+<ul>
+<li><strong>Category:</strong> Documentation</li>
+<li><strong>Location:</strong> <code>tui/</code> contains 40+ "PROJECT_COMPLETE" / "PHASE_COMPLETE" markdown files</li>
+<li><strong>Confidence:</strong> Confirmed redundant</li>
+<li><strong>Action:</strong> Consolidate into 1–2 canonical status files</li>
+</ul>
+<h3 id="l5-todo-in-c-engine">L5: TODO in C++ engine</h3>
+<ul>
+<li><strong>Category:</strong> Unfinished work</li>
+<li><strong>Location:</strong> <code>juce-engine/Source/Map2AudioEngine.cpp:2122</code> — <code>// TODO: Implement impulse-response calibration</code></li>
+<li><strong>Confidence:</strong> Confirmed</li>
+<li><strong>Action:</strong> Implement or remove</li>
+</ul>
+<hr>
+<h1 id="4-dead-code-register">4. Dead Code Register</h1>
+<table>
+<thead>
+<tr>
+<th>Item</th>
+<th>Type</th>
+<th>Location</th>
+<th>Why Dead</th>
+<th>Confidence</th>
+<th>Action</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>PluginHost.h/cpp</td>
+<td>C++ files</td>
+<td>juce-engine/Source/</td>
+<td>Not in CMake, superseded by JucePluginHost</td>
+<td>Confirmed</td>
+<td>Delete now</td>
+</tr>
+<tr>
+<td>PluginGraph.h/cpp</td>
+<td>C++ files</td>
+<td>juce-engine/Source/</td>
+<td>Not in CMake, superseded by JuceAudioGraph</td>
+<td>Confirmed</td>
+<td>Delete now</td>
+</tr>
+<tr>
+<td>port80_proxy.py</td>
+<td>Python standalone utility</td>
+<td>app/services/</td>
+<td>Not imported, but launched by <code>map2-port80-proxy.service</code></td>
+<td>Confirmed live standalone</td>
+<td>Retained and tested in T484</td>
+</tr>
+<tr>
+<td>secrets_manager.py</td>
+<td>Python standalone utility</td>
+<td>app/services/</td>
+<td>Not route-wired, but exposes real encrypted storage + CLI helpers</td>
+<td>Confirmed standalone utility</td>
+<td>Retained as an explicit standalone utility in T485</td>
+</tr>
+<tr>
+<td>connection_pool_integration.py</td>
+<td>Python service</td>
+<td>app/services/</td>
+<td>Never imported and no runtime owner</td>
+<td>Confirmed dead</td>
+<td>Deleted in T483</td>
+</tr>
+<tr>
+<td>resilience_middleware.py</td>
+<td>Python utility</td>
+<td>app/services/</td>
+<td>No production imports; only dedicated self-tests</td>
+<td>Confirmed dead</td>
+<td>Deleted in T486</td>
+</tr>
+<tr>
+<td>MAP2Dashboard.tsx</td>
+<td>React component</td>
+<td>web/src/map2/components/</td>
+<td>Only self-referenced, not used by app/</td>
+<td>Highly likely</td>
+<td>Verify build, then delete</td>
+</tr>
+<tr>
+<td>WorkFlow.tsx</td>
+<td>React component</td>
+<td>web/src/map2/components/</td>
+<td>Only used by MAP2Dashboard</td>
+<td>Highly likely</td>
+<td>Delete with MAP2Dashboard</td>
+</tr>
+<tr>
+<td>HistoryPanel.tsx</td>
+<td>React component</td>
+<td>web/src/map2/components/</td>
+<td>Only used by WorkFlow</td>
+<td>Highly likely</td>
+<td>Delete with chain</td>
+</tr>
+<tr>
+<td>SessionManager.tsx</td>
+<td>React component</td>
+<td>web/src/map2/components/</td>
+<td>Only used by WorkFlow</td>
+<td>Highly likely</td>
+<td>Delete with chain</td>
+</tr>
+<tr>
+<td>MetricsDashboard.tsx</td>
+<td>React component</td>
+<td>web/src/map2/components/</td>
+<td>Only used by MAP2Dashboard</td>
+<td>Highly likely</td>
+<td>Delete with chain</td>
+</tr>
+<tr>
+<td>NetworkPanel.tsx</td>
+<td>React component</td>
+<td>web/src/map2/components/</td>
+<td>Only used by MAP2Dashboard</td>
+<td>Highly likely</td>
+<td>Delete with chain</td>
+</tr>
+<tr>
+<td>FeaturesPanel.tsx</td>
+<td>React component</td>
+<td>web/src/map2/components/</td>
+<td>Only used by MAP2Dashboard</td>
+<td>Highly likely</td>
+<td>Delete with chain</td>
+</tr>
+<tr>
+<td>FeatureToolbar.tsx</td>
+<td>React component</td>
+<td>web/src/map2/components/</td>
+<td>Only used by FeaturesPanel</td>
+<td>Highly likely</td>
+<td>Delete with chain</td>
+</tr>
+<tr>
+<td>SessionStatusIndicator.tsx</td>
+<td>React component</td>
+<td>web/src/map2/components/</td>
+<td>Only used by FeaturesPanel</td>
+<td>Highly likely</td>
+<td>Delete with chain</td>
+</tr>
+<tr>
+<td>BackupStatusWidget.tsx</td>
+<td>React component</td>
+<td>web/src/map2/components/</td>
+<td>Only used by FeaturesPanel</td>
+<td>Highly likely</td>
+<td>Delete with chain</td>
+</tr>
+<tr>
+<td>SnapshotBar.tsx</td>
+<td>React component</td>
+<td>web/src/map2/components/</td>
+<td>Only used by ChainBuilder/FeaturesPanel</td>
+<td>Highly likely</td>
+<td>Delete with chain</td>
+</tr>
+<tr>
+<td>JuceAudioGraphViz.tsx</td>
+<td>React component</td>
+<td>web/src/app/components/</td>
+<td>Never imported anywhere</td>
+<td>Confirmed</td>
+<td>Delete now</td>
+</tr>
+<tr>
+<td>PlatformShellPage.css</td>
+<td>CSS file</td>
+<td>web/src/app/pages/</td>
+<td>836 lines for a null-returning page</td>
+<td>Highly likely</td>
+<td>Verify, then delete</td>
+</tr>
+<tr>
+<td>MidiHubPage.css</td>
+<td>CSS file</td>
+<td>web/src/app/pages/</td>
+<td>727 lines for a redirect page</td>
+<td>Highly likely</td>
+<td>Verify, then delete</td>
+</tr>
+<tr>
+<td>ConfigSection.AUTOMATION</td>
+<td>Config schema</td>
+<td>app/config.py:58</td>
+<td>No usage in codebase</td>
+<td>Highly likely</td>
+<td>Delete</td>
+</tr>
+<tr>
+<td>map2-system-check.sh</td>
+<td>Script</td>
+<td>scripts/ (MISSING)</td>
+<td>Referenced by service but doesn't exist</td>
+<td>Confirmed missing</td>
+<td>Create or remove service</td>
+</tr>
+<tr>
+<td>run_pipedal_boot_test.sh</td>
+<td>Script</td>
+<td>root (MISSING)</td>
+<td>Referenced by service but doesn't exist</td>
+<td>Confirmed missing</td>
+<td>Create or remove service</td>
+</tr>
+<tr>
+<td>build-airwindows.sh.disabled</td>
+<td>Script</td>
+<td>scripts/</td>
+<td>Disabled, reason undocumented</td>
+<td>Confirmed stale</td>
+<td>Delete</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h1 id="5-unfinished-work-register">5. Unfinished Work Register</h1>
+<table>
+<thead>
+<tr>
+<th>Feature</th>
+<th>Evidence</th>
+<th>Layers</th>
+<th>What's Missing</th>
+<th>Recommendation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Milan Mode AVDECC</td>
+<td>Docs say "in progress"; code says Phase 11+</td>
+<td>Service, Engine, Docs</td>
+<td>ACMP connect, format negotiation, controller mode</td>
+<td>Update docs; keep as roadmap item</td>
+</tr>
+<tr>
+<td>IR calibration</td>
+<td><code>TODO</code> comment at Map2AudioEngine.cpp:2122</td>
+<td>Engine</td>
+<td>Implementation</td>
+<td>Implement or remove TODO</td>
+</tr>
+<tr>
+<td>Phase 1 integration tests</td>
+<td>test_phase1_integration.py: 57 lines, permissive assertions</td>
+<td>Tests</td>
+<td>Real validation logic</td>
+<td>Tighten or replace</td>
+</tr>
+<tr>
+<td>Phase 3 profiling tests</td>
+<td>test_phase3_profiling.py: 15 lines, <code>assert result is None</code></td>
+<td>Tests</td>
+<td>Meaningful assertions</td>
+<td>Tighten or replace</td>
+</tr>
+<tr>
+<td>Phase 5 smoke tests</td>
+<td>Disabled by env var <code>MAP2_RUN_INTEGRATION_TESTS</code></td>
+<td>Tests</td>
+<td>CI enablement decision</td>
+<td>Document intent</td>
+</tr>
+<tr>
+<td>23 empty function bodies</td>
+<td><code>pass</code>/<code>...</code> in route handlers</td>
+<td>API</td>
+<td>Actual implementation</td>
+<td>Implement or document</td>
+</tr>
+<tr>
+<td>Standalone plugin builds</td>
+<td>22 plugin directories with CMakeLists.txt</td>
+<td>Engine</td>
+<td>Build pipeline, distribution</td>
+<td>Decide if needed</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h1 id="6-duplicate-redundant-logic-register">6. Duplicate / Redundant Logic Register</h1>
+<table>
+<thead>
+<tr>
+<th>Item A</th>
+<th>Item B</th>
+<th>Type</th>
+<th>Recommendation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>web/src/map2/components/MAP2Dashboard</code></td>
+<td><code>web/src/app/pages/</code> (various dashboards)</td>
+<td>UI dashboard</td>
+<td>Keep app/, delete map2/ dashboard chain</td>
+</tr>
+<tr>
+<td><code>web/src/map2/components/IRManager</code></td>
+<td><code>web/src/app/components/IRManagerDialog</code></td>
+<td>IR management UI</td>
+<td>Keep app/, delete map2/</td>
+</tr>
+<tr>
+<td><code>web/src/map2/components/NAMManager</code></td>
+<td><code>web/src/app/components/NAMManagerDialog</code></td>
+<td>NAM management UI</td>
+<td>Keep app/, delete map2/</td>
+</tr>
+<tr>
+<td><code>web/src/map2/components/ChainBuilder</code> (top-level)</td>
+<td><code>web/src/map2/components/ChainBuilder/</code> (directory)</td>
+<td>Chain builder UI</td>
+<td>Keep directory version</td>
+</tr>
+<tr>
+<td><code>PluginHost.h/cpp</code></td>
+<td><code>JucePluginHost.h/cpp</code></td>
+<td>C++ plugin hosting</td>
+<td>Keep Juce version, delete legacy</td>
+</tr>
+<tr>
+<td><code>PluginGraph.h/cpp</code></td>
+<td><code>JuceAudioGraph.h/cpp</code></td>
+<td>C++ audio graph</td>
+<td>Keep Juce version, delete legacy</td>
+</tr>
+<tr>
+<td><code>app/routes/midi.py</code> + <code>midi_v2.py</code> + <code>midi_hub.py</code></td>
+<td>Three MIDI route files</td>
+<td>MIDI API</td>
+<td>Verify v1 is still needed or consolidate</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h1 id="7-workflow-completion-audit">7. Workflow Completion Audit</h1>
+<table>
+<thead>
+<tr>
+<th>Workflow</th>
+<th>Intended Outcome</th>
+<th>Completion</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Audio Chain CRUD</td>
+<td>Create, configure, deploy signal chains</td>
+<td><strong>Complete</strong></td>
+<td>Full UI → API → service → engine path</td>
+</tr>
+<tr>
+<td>Plugin Management</td>
+<td>Discover, load, configure, preset plugins</td>
+<td><strong>Complete</strong></td>
+<td>Multi-format support (VST3, AU, LV2, LADSPA)</td>
+</tr>
+<tr>
+<td>MIDI Routing</td>
+<td>Route MIDI between devices, learn, map</td>
+<td><strong>Complete</strong></td>
+<td>MIDI Hub v2 with 21 micro-services</td>
+</tr>
+<tr>
+<td>MPX-1 Control</td>
+<td>Full Lexicon MPX-1 parameter control</td>
+<td><strong>Complete</strong></td>
+<td>601 params, SYX import, scenes, morphing (T022–T042)</td>
+</tr>
+<tr>
+<td>Drum Machine</td>
+<td>Pattern sequencing, kit management, recording</td>
+<td><strong>Complete</strong></td>
+<td>25 model classes, sample editor</td>
+</tr>
+<tr>
+<td>Tesira Integration</td>
+<td>Biamp device control via TTP</td>
+<td><strong>Complete</strong></td>
+<td>11 service modules, SSH+TTP, fleet management</td>
+</tr>
+<tr>
+<td>AVB/AVDECC</td>
+<td>Network audio discovery, streaming, routing</td>
+<td><strong>Complete</strong></td>
+<td>la_avdecc v4.3.1.1; Milan Mode is roadmap only</td>
+</tr>
+<tr>
+<td>Cluster Management</td>
+<td>Multi-node orchestration, failover</td>
+<td><strong>Complete</strong></td>
+<td>RAFT consensus, mTLS, ZTP, 30+ service modules</td>
+</tr>
+<tr>
+<td>Backup/Restore</td>
+<td>Snapshot and restore platform state</td>
+<td><strong>Complete</strong></td>
+<td>File-based, configurable retention</td>
+</tr>
+<tr>
+<td>Library Management</td>
+<td>IR, SoundFont, preset browsing/download</td>
+<td><strong>Complete</strong></td>
+<td>16 scrapers across IR + SoundFont sources</td>
+</tr>
+</tbody>
+</table>
+<p><strong>All 10 workflows: COMPLETE end-to-end. No breakpoints or missing layers.</strong></p>
+<hr>
+<h1 id="8-test-reality-audit">8. Test Reality Audit</h1>
+<h2 id="what-is-not-tested">What is NOT tested</h2>
+<ul>
+<li>Standalone VST3 plugin builds (22 plugin directories)</li>
+<li>Milan Mode AVDECC (not implemented, correctly untested)</li>
+<li>Frontend CSS coverage (no visual regression tests)</li>
+<li>The earlier four-file orphan-service bucket was over-broad: <code>port80_proxy.py</code> and <code>secrets_manager.py</code> now have focused retained-contract coverage, while <code>connection_pool_integration.py</code> and <code>resilience_middleware.py</code> were deleted in the <code>T483</code>-<code>T491</code> follow-up cleanup.</li>
+</ul>
+<h2 id="what-is-misleadingly-tested">What is MISLEADINGLY tested</h2>
+<ul>
+<li><code>test_phase1_integration.py</code>: Accepts both 200 and 400 as "passing" — masks real failures</li>
+<li><code>test_phase3_profiling.py</code>: Asserts <code>result is None</code> — validates nothing meaningful</li>
+<li><code>test_phase5_smoke.py</code>: Disabled by default — gives false confidence if not run</li>
+</ul>
+<h2 id="what-obsolete-tests-exist">What OBSOLETE tests exist</h2>
+<ul>
+<li><code>web/src/map2/components/MAP2Dashboard.test.tsx</code>: Tests legacy dashboard that's unused by app/</li>
+</ul>
+<h2 id="what-integration-tests-are-missing">What integration tests are MISSING</h2>
+<ul>
+<li>End-to-end CI integration (CI/CD pipeline is broken — doesn't trigger on master)</li>
+<li>JUCE engine tests skip entirely if engine not compiled (no mock fallback)</li>
+</ul>
+<hr>
+<h1 id="9-cleanup-plan">9. Cleanup Plan</h1>
+<h2 id="phase-a-safe-deletions-no-functional-impact">Phase A: Safe Deletions (no functional impact)</h2>
+<ol>
+<li>Delete <code>juce-engine/Source/PluginHost.h</code>, <code>PluginHost.cpp</code>, <code>PluginGraph.h</code>, <code>PluginGraph.cpp</code></li>
+<li>Delete <code>web/src/app/components/JuceAudioGraphViz.tsx</code></li>
+<li>Delete <code>app/services/connection_pool_integration.py</code> [completed in T483]</li>
+<li>Delete <code>app/services/resilience_middleware.py</code> [completed in T486]</li>
+<li>Delete <code>scripts/build-airwindows.sh.disabled</code></li>
+<li>Remove <code>ConfigSection.AUTOMATION</code> from <code>app/config.py</code> if grep confirms zero usage</li>
+</ol>
+<h2 id="phase-b-verified-deletions-verify-no-runtimestandalone-usage-first">Phase B: Verified Deletions (verify no runtime/standalone usage first)</h2>
+<ol>
+<li>Verify and retain <code>app/services/port80_proxy.py</code> as a systemd-backed standalone service [completed in T484]</li>
+<li>Verify and retain <code>app/services/secrets_manager.py</code> as a standalone secret-store utility with optional dependency guard [completed in T485]</li>
+<li>Verify tree-shaking and delete legacy <code>web/src/map2/components/</code> dashboard chain (MAP2Dashboard, WorkFlow, HistoryPanel, SessionManager, MetricsDashboard, NetworkPanel, FeaturesPanel, FeatureToolbar, SessionStatusIndicator, BackupStatusWidget, SnapshotBar)</li>
+<li>Verify and delete orphaned CSS files (PlatformShellPage.css, MidiHubPage.css)</li>
+<li>Decide on 22 plugin stub directories — delete if standalone builds not needed</li>
+</ol>
+<h2 id="phase-c-fix-broken-infrastructure">Phase C: Fix Broken Infrastructure</h2>
+<ol>
+<li>Fix <code>.github/workflows/ci-cd.yml</code> branch triggers: <code>main,develop</code> → <code>master</code></li>
+<li>Fix or remove <code>npm run test:avb-routing</code> CI reference</li>
+<li>Create <code>scripts/map2-system-check.sh</code> or disable <code>map2-system-check.service</code></li>
+<li>Create <code>run_pipedal_boot_test.sh</code> or disable <code>map2-pipedal-test.service</code></li>
+</ol>
+<h2 id="phase-d-documentation-corrections">Phase D: Documentation Corrections</h2>
+<ol>
+<li>README.md: Qualify latency claim with measured data</li>
+<li>AVB_STANDARDS_RATING_REPORT.md: Change Milan Mode from "in progress" to "roadmap"</li>
+<li>Reconcile buffer size docs (README vs MEMORY vs audit doc) to match Common.h value (64)</li>
+<li>Consolidate TUI completion docs (40+ files → 1–2)</li>
+</ol>
+<h2 id="phase-e-code-quality-improvements">Phase E: Code Quality Improvements</h2>
+<ol>
+<li>Implement or document 23 empty function bodies in routes</li>
+<li>Tighten phase test assertions or replace with meaningful tests</li>
+<li>Move misplaced modals/utilities from <code>pages/</code> to proper component directories</li>
+<li>Consider MIDI route consolidation (midi.py + midi_v2.py + midi_hub.py)</li>
+</ol>
+<hr>
+<h1 id="10-global-worklist">10. Global Worklist</h1>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Task</th>
+<th>Rationale</th>
+<th>Scope</th>
+<th>Risk</th>
+<th>Priority</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Fix CI branch triggers</td>
+<td>CI/CD completely non-functional on master</td>
+<td><code>.github/workflows/ci-cd.yml</code></td>
+<td>None</td>
+<td><strong>P0</strong></td>
+</tr>
+<tr>
+<td>2</td>
+<td>Fix README latency claim</td>
+<td>False marketing claim</td>
+<td><code>README.md</code></td>
+<td>None</td>
+<td><strong>P0</strong></td>
+</tr>
+<tr>
+<td>3</td>
+<td>Resolve missing systemd scripts</td>
+<td>Services fail if enabled</td>
+<td>2 service files + 2 scripts</td>
+<td>Low</td>
+<td><strong>P0</strong></td>
+</tr>
+<tr>
+<td>4</td>
+<td>Delete 4 dead C++ files</td>
+<td>Confusion, misleading includes</td>
+<td><code>juce-engine/Source/</code></td>
+<td>None</td>
+<td><strong>P1</strong></td>
+</tr>
+<tr>
+<td>5</td>
+<td>Delete 4 orphaned Python services</td>
+<td>Dead code bloat</td>
+<td><code>app/services/</code></td>
+<td>Verify first</td>
+<td><strong>P1</strong></td>
+</tr>
+<tr>
+<td>6</td>
+<td>Fix CI test:avb-routing reference</td>
+<td>CI step fails</td>
+<td><code>.github/workflows/ci-cd.yml</code></td>
+<td>None</td>
+<td><strong>P1</strong></td>
+</tr>
+<tr>
+<td>7</td>
+<td>Correct Milan Mode docs</td>
+<td>Overstated progress</td>
+<td>2 doc files</td>
+<td>None</td>
+<td><strong>P1</strong></td>
+</tr>
+<tr>
+<td>8</td>
+<td>Delete legacy map2/ dashboard chain</td>
+<td>~12 unused components</td>
+<td><code>web/src/map2/components/</code></td>
+<td>Verify build</td>
+<td><strong>P2</strong></td>
+</tr>
+<tr>
+<td>9</td>
+<td>Delete orphaned CSS files</td>
+<td>~1500 lines of dead CSS</td>
+<td><code>web/src/app/pages/</code></td>
+<td>Verify imports</td>
+<td><strong>P2</strong></td>
+</tr>
+<tr>
+<td>10</td>
+<td>Delete JuceAudioGraphViz</td>
+<td>Never imported</td>
+<td><code>web/src/app/components/</code></td>
+<td>None</td>
+<td><strong>P2</strong></td>
+</tr>
+<tr>
+<td>11</td>
+<td>Remove AUTOMATION config section</td>
+<td>Unused schema</td>
+<td><code>app/config.py</code></td>
+<td>None</td>
+<td><strong>P2</strong></td>
+</tr>
+<tr>
+<td>12</td>
+<td>Reconcile buffer size docs</td>
+<td>Conflicting values across docs</td>
+<td>3+ doc files</td>
+<td>None</td>
+<td><strong>P2</strong></td>
+</tr>
+<tr>
+<td>13</td>
+<td>Tighten phase test assertions</td>
+<td>False confidence from weak tests</td>
+<td>3 test files</td>
+<td>None</td>
+<td><strong>P2</strong></td>
+</tr>
+<tr>
+<td>14</td>
+<td>Implement empty function bodies</td>
+<td>23 stub handlers in routes</td>
+<td><code>app/routes/</code></td>
+<td>Verify intent</td>
+<td><strong>P3</strong></td>
+</tr>
+<tr>
+<td>15</td>
+<td>Reorganize pages/ directory</td>
+<td>Misplaced modals/utilities</td>
+<td><code>web/src/app/pages/</code></td>
+<td>Medium (imports)</td>
+<td><strong>P3</strong></td>
+</tr>
+<tr>
+<td>16</td>
+<td>Decide on plugin stub directories</td>
+<td>22 directories, scaffolding only</td>
+<td><code>juce-engine/*Plugin/</code></td>
+<td>Verify need</td>
+<td><strong>P3</strong></td>
+</tr>
+<tr>
+<td>17</td>
+<td>Consolidate MIDI route files</td>
+<td>3 overlapping route modules</td>
+<td><code>app/routes/midi*.py</code></td>
+<td>Medium</td>
+<td><strong>P3</strong></td>
+</tr>
+<tr>
+<td>18</td>
+<td>Consolidate TUI docs</td>
+<td>40+ redundant completion files</td>
+<td><code>tui/</code></td>
+<td>None</td>
+<td><strong>P4</strong></td>
+</tr>
+<tr>
+<td>19</td>
+<td>Delete disabled build script</td>
+<td>Stale, undocumented</td>
+<td><code>scripts/</code></td>
+<td>None</td>
+<td><strong>P4</strong></td>
+</tr>
+<tr>
+<td>20</td>
+<td>Remove C++ TODO or implement</td>
+<td>IR calibration placeholder</td>
+<td><code>Map2AudioEngine.cpp:2122</code></td>
+<td>None</td>
+<td><strong>P4</strong></td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h1 id="11-completion-scoring-by-subsystem">11. Completion Scoring by Subsystem</h1>
+<table>
+<thead>
+<tr>
+<th>Subsystem</th>
+<th>Score</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Python Backend (app/)</td>
+<td><strong>Complete</strong></td>
+<td>95+ routes mounted, 200+ services active, 4 orphaned</td>
+</tr>
+<tr>
+<td>React Frontend (app/)</td>
+<td><strong>Complete</strong></td>
+<td>All pages routed, all workflows connected</td>
+</tr>
+<tr>
+<td>React Legacy (map2/)</td>
+<td><strong>Partially Abandoned</strong></td>
+<td>Core APIs/hooks still used; dashboard components dead</td>
+</tr>
+<tr>
+<td>C++ Audio Engine</td>
+<td><strong>Complete</strong></td>
+<td>All processors compiled, 4 dead files, 1 TODO</td>
+</tr>
+<tr>
+<td>MIDI Hub</td>
+<td><strong>Complete</strong></td>
+<td>21 micro-services, full UI</td>
+</tr>
+<tr>
+<td>MPX-1</td>
+<td><strong>Complete</strong></td>
+<td>T022–T042 done, 87+ tests, 8 views</td>
+</tr>
+<tr>
+<td>Tesira</td>
+<td><strong>Complete</strong></td>
+<td>11 service modules, TTP protocol, fleet management</td>
+</tr>
+<tr>
+<td>AVB/AVDECC</td>
+<td><strong>Mostly Complete</strong></td>
+<td>Core discovery/streaming done; Milan Mode is roadmap</td>
+</tr>
+<tr>
+<td>Cluster</td>
+<td><strong>Complete</strong></td>
+<td>RAFT, mTLS, ZTP, 30+ modules</td>
+</tr>
+<tr>
+<td>Drum Machine</td>
+<td><strong>Complete</strong></td>
+<td>Full CRUD, sequencing, sample editor</td>
+</tr>
+<tr>
+<td>CI/CD</td>
+<td><strong>Broken</strong></td>
+<td>Wrong branch triggers, missing test script</td>
+</tr>
+<tr>
+<td>Systemd</td>
+<td><strong>Mostly Complete</strong></td>
+<td>2 services reference missing scripts</td>
+</tr>
+<tr>
+<td>Documentation</td>
+<td><strong>Mostly Complete</strong></td>
+<td>3 truthfulness issues, some redundancy</td>
+</tr>
+<tr>
+<td>Tests</td>
+<td><strong>Mostly Complete</strong></td>
+<td>264 files, but phase tests are weak placeholders</td>
+</tr>
+</tbody>
+</table>

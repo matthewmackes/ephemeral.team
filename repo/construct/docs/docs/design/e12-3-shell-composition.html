@@ -1,0 +1,57 @@
+<h1 id="e12-3-shell-composition-the-six-surfaces-become-panels-in-the-one-shell">E12-3 shell composition — the six surfaces become panels in the one shell</h1>
+<blockquote>
+<p><strong>Design-standard note (2026-07-22):</strong> look-and-feel guidance in this doc is subordinate to the platform interface standard — see <a href="platform-interfaces.md">platform-interfaces.md</a> (Apple-HIG-principled Construct + Car). Feature/behavior content remains authoritative.</p>
+</blockquote>
+<p><strong>Status:</strong> LOCKED + executing 2026-06-30 (operator: "yes, E12-3 execute").<br>
+<strong>Scope of this doc:</strong> the <em>composition</em> piece of E12-3 — mounting the polished<br>
+surfaces into <code>mde-shell-egui</code>. (The DRM-seat boot + PAM login/lock parts of the<br>
+E12-3 worklist item ride E12-2's DRM runner + a later login unit; they are<br>
+hardware/PAM-gated, not this doc.)</p>
+<h2 id="decision-embed-not-broker">Decision: EMBED, not broker</h2>
+<p>The surfaces (Music / Files / Voice) run as <strong>embedded egui widgets inside the<br>
+shell process</strong>, not as separate windows/processes the shell composites. Forced by<br>
+three facts, so no survey was needed:</p>
+<ol>
+<li><strong>Construct §5 lock:</strong> "the mesh-control surfaces (Workbench/Files/Music/Voice) are<br>
+<strong>panels inside the one shell</strong>, not separate clients."</li>
+<li><strong>No compositor (§5):</strong> the egui shell owns the DRM/KMS seat directly — there is<br>
+   no Wayland compositor to composite other processes' windows. So a surface is<br>
+   either an embedded widget in the shell's <code>egui::Context</code>, or a texture (the VDI<br>
+   path, which is for VM desktops, not our own control surfaces).</li>
+<li><strong>The surfaces are already libraries:</strong> <code>mde-music-egui</code> / <code>mde-files-egui</code> /<br>
+<code>mde-voice-egui</code> each already have a <code>lib.rs</code> holding the <code>eframe::App</code> view<br>
+   logic. Embedding is a small extraction, not a rewrite.</li>
+</ol>
+<p>The monolith trade-off (one process runs Music+Files+Voice+Workbench) is inherent<br>
+to the seat-owning model and acceptable: these are lightweight mesh-control<br>
+surfaces; real apps live in VM guests (the isolation boundary), rendered as<br>
+textures. A surface panic is contained by egui's per-frame error handling, not a<br>
+separate process.</p>
+<h2 id="decomposition-farm-dispatchable-file-disjoint">Decomposition (farm-dispatchable, file-disjoint)</h2>
+<ul>
+<li><strong>E12-3a-{music,files,voice}</strong> — each surface lib exposes<br>
+<code>pub fn &lt;name&gt;_panel(ui: &amp;mut egui::Ui, state: &amp;mut &lt;its state&gt;)</code> that renders its<br>
+  central view into a given <code>ui</code>. Its own binary's <code>App::update</code> calls the same fn<br>
+  (behaviour unchanged standalone). Pure extraction + a headless render smoke test.<br>
+  Three disjoint units, parallel.</li>
+<li><strong>E12-3b-mount</strong> — <code>mde-shell-egui</code> depends on the three surface crates and mounts<br>
+  them as shell panels (a dock/launcher alongside the Workbench). The Datacenter /<br>
+  Fleet plane is already mounted (MV-6 <code>datacenter.show</code>); this adds the app panels.<br>
+  Depends on E12-3a.</li>
+</ul>
+<h2 id="acceptance-composition-slice-7">Acceptance (composition slice, §7)</h2>
+<ul>
+<li>The shell renders the Music / Files / Voice surfaces as in-shell panels (their<br>
+  real views + live data, the same the standalone binaries show), reached from the<br>
+  shell chrome/launcher — no separate window, no external process.</li>
+<li>Each surface's standalone binary still builds + runs (the extraction kept it a<br>
+  thin frame wrapper over the shared panel fn).</li>
+<li>Everything draws through <code>mde_egui::Style</code>; the workspace builds + tests green.</li>
+</ul>
+<h2 id="out-of-scope-other-e12-3-later-units">Out of scope (other E12-3 / later units)</h2>
+<ul>
+<li>DRM-seat boot via systemd + "no display manager" (E12-2 DRM runner + a boot unit).</li>
+<li>PAM login/lock against mesh identity (a later shell-session unit).</li>
+<li>Wiring the under-populated Workbench planes (ThisNode/Controller/Network/<br>
+  Provisioning currently show descriptive copy) — a follow-up; Fleet is live (MV-6).</li>
+</ul>

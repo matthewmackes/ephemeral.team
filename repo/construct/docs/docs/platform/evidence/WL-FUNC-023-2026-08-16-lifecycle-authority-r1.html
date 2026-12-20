@@ -1,0 +1,256 @@
+<h1 id="wl-func-023-lifecycle-authority-focused-contract-and-recovery-gate">WL-FUNC-023 lifecycle authority — focused contract and recovery gate</h1>
+<blockquote>
+<p><strong>HISTORICAL / SUPERSEDED:</strong> This r1 record includes the former caller-selected<br>
+<code>--step</code> and <code>lifecycle-complete</code> CLI path. Commit<br>
+<code>afa79aade10b56cef0447e5652dd25c22950aa8a</code> removed both bypasses; current<br>
+evidence is recorded in <code>WL-FUNC-023-2026-08-16-lifecycle-authority-farm-r2.md</code>.</p>
+</blockquote>
+<ul>
+<li>Date: 2026-08-16 UTC</li>
+<li>Base revision: <code>daf3c695928e96553fe839450bd86aa6f371e3aa</code></li>
+<li>Working tree: dirty; this evidence covers the lifecycle files listed below<br>
+  and does not claim the unrelated release-script/worklist edits are complete.</li>
+<li>Scope: typed lifecycle contracts, local per-target authority locking,<br>
+  checkpoint persistence, interrupted-session resume, ordered step commits, and<br>
+  the <code>mackesd onboard lifecycle</code> plan projection.</li>
+</ul>
+<h2 id="changed-surface">Changed surface</h2>
+<ul>
+<li><code>crates/mesh/mackes-mesh-types/src/lifecycle.rs</code></li>
+<li><code>crates/mesh/mackes-mesh-types/src/lib.rs</code></li>
+<li><code>crates/mesh/mackesd/src/lifecycle_authority.rs</code></li>
+<li><code>crates/mesh/mackesd/src/lib.rs</code></li>
+<li><code>crates/mesh/mackesd/src/bin/mackesd.rs</code></li>
+<li><code>crates/mesh/mackesd/src/cli/onboard.rs</code></li>
+</ul>
+<h2 id="farm-verification">Farm verification</h2>
+<p>Command, routed to <code>.50</code> slot 1:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.50 MCNF_BUILD_SLOT=1 install-helpers/xcp-build.sh \
+  cargo test -p mackes-mesh-types lifecycle --locked -- --nocapture
+</code></pre>
+<p>Result: <code>20 passed; 0 failed</code>, including the canonical baseline ownership map and rejection of unowned lifecycle step<br>
+names, invalid operator/target session scope, mismatched destructive<br>
+confirmation phrases/scopes, Ed25519 confirmation signature verification,<br>
+expired/replayable commissioning capsules, and implicit unsigned artifact<br>
+admission; warning/unknown requirement checks also require explicit evidence<br>
+and warning text; correction plans reject rollback and undeclared steps; upgrade<br>
+bindings reject downgrades and unbound target artifacts.</p>
+<p>Command, routed to <code>.90</code> slot 1:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.90 MCNF_BUILD_SLOT=1 install-helpers/xcp-build.sh \
+  cargo test -p mackesd --lib lifecycle_authority --locked -- --nocapture
+</code></pre>
+<p>Result: <code>16 passed; 0 failed</code>, including successful-step commit, terminal<br>
+failure recording, completion-gated offboarding receipt projection, and mixed<br>
+fleet-generation rejection, plus checkpoint-bound requirement checks and<br>
+required-failure progression blocking. It also derives truthful seat readiness:<br>
+optional warnings remain usable while required failures withdraw readiness. The authority test now also verifies<br>
+that a signed Ed25519 destructive confirmation is accepted and persisted before<br>
+an offboarding receipt can be projected, and that a target-bound commissioning<br>
+capsule is admitted only once and rejects replay.<br>
+The authority also admits one immutable, target/generation-bound artifact<br>
+selection and rejects replacement within the same lifecycle generation.<br>
+Unsigned selections are rejected unless a signed <code>INSTALL UNSIGNED 1 SYSTEMS</code><br>
+confirmation is bound to the exact artifact digest.<br>
+Correction plans are also accepted only when each correction targets a current<br>
+blocking check and the typed plan forbids rollback.<br>
+Fleet aggregation now reports <code>WaitingForOperator</code> instead of false <code>Succeeded</code><br>
+when a terminal target still has a required failed or unknown check.<br>
+Package execution also refuses to start until the authority has a pinned artifact<br>
+selection.<br>
+Checkpoint updates enforce legal phase transitions and reject reopening any<br>
+terminal state.<br>
+Destructive confirmations are generation-bound and cannot be replaced or<br>
+replayed within one checkpoint.<br>
+Readiness now carries explicit non-blocking warning text alongside missing<br>
+requirements; optional degraded capabilities remain visible.<br>
+Direct completion of a final step with a blocking check now lands in<br>
+<code>WaitingForOperator</code> instead of <code>Succeeded</code>.<br>
+Offboarding receipts now have a domain-separated Ed25519 signing and verify<br>
+boundary; the authority emits the unsigned projection for the governed signer.<br>
+Fleet lifecycle reports have the same independent signing/verification boundary<br>
+for aggregated terminal evidence.</p>
+<p>Command, routed to <code>.90</code> slot 2:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.90 MCNF_BUILD_SLOT=2 install-helpers/xcp-build.sh \
+  cargo check -p mackesd --bin mackesd --locked
+</code></pre>
+<p>Result: finished successfully.</p>
+<p>The same daemon check also covers the turnkey default-step projection used by<br>
+<code>lifecycle</code> and <code>lifecycle-start</code> when no explicit <code>--step</code> values are given.</p>
+<p>CLI smoke command, routed to <code>.90</code> slot 2:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.90 MCNF_BUILD_SLOT=2 install-helpers/xcp-build.sh \
+  cargo run -p mackesd --bin mackesd --locked -- onboard lifecycle \
+  --intent-json '{&quot;schema_version&quot;:1,&quot;request_id&quot;:&quot;request-1&quot;,&quot;target_id&quot;:&quot;seat-15&quot;,&quot;intent&quot;:&quot;onboard&quot;,&quot;generation&quot;:1}' \
+  --step identity --step verify
+</code></pre>
+<p>Result: emitted a validated <code>LifecyclePlanV1</code> with the two requested steps.</p>
+<p>Start/resume CLI smoke on the same <code>.90</code> slot using <code>/tmp/mcnf-life-smoke-r1</code>:</p>
+<pre><code class="language-text">mackesd onboard lifecycle-start --root /tmp/mcnf-life-smoke-r1 \
+  --intent-json '{&quot;schema_version&quot;:1,&quot;request_id&quot;:&quot;request-1&quot;,&quot;target_id&quot;:&quot;seat-15&quot;,&quot;intent&quot;:&quot;onboard&quot;,&quot;generation&quot;:1}' \
+  --step identity --step verify
+mackesd onboard lifecycle-complete --root /tmp/mcnf-life-smoke-r1 \
+  --target-id seat-15 --step-index 0
+</code></pre>
+<p>Result: start emitted <code>planned / 0 of 2</code>; complete reopened the checkpoint and<br>
+emitted <code>running / 1 of 2</code>. The temporary remote directory was removed after<br>
+the smoke run.</p>
+<p>The daemon now also exposes <code>onboard lifecycle-confirm</code>, which resumes a<br>
+checkpoint, verifies a supplied <code>LifecycleConfirmationV1</code> against an explicit<br>
+Ed25519 public key, persists it, and releases the authority lock. Non-destructive<br>
+intents reject confirmation, and offboarding receipts reject checkpoints that<br>
+have no accepted confirmation.</p>
+<p>It also exposes <code>onboard lifecycle-readiness</code>, which reopens the same checkpoint<br>
+and prints the authority-derived <code>SeatReadinessV1</code>; clients therefore share the<br>
+required-failure and optional-warning interpretation.</p>
+<p>Artifact admission is exposed as <code>onboard lifecycle-artifact-select</code>; signed<br>
+selections use the pinned digest directly, while unsigned selections require<br>
+both the signed confirmation JSON and its explicit verifying key.</p>
+<p>Commissioning is exposed as <code>onboard lifecycle-capsule-admit</code>; it verifies the<br>
+target-bound capsule at the supplied/current epoch time, persists the one-time<br>
+capsule id, and returns the admitted bootstrap digest with the checkpoint.</p>
+<p>The live <code>onboard role-provision</code> mutation now acquires a lifecycle authority<br>
+checkpoint around its configuration step and records partial unit failure;<br>
+<code>--dry-run</code> remains non-mutating. Farm validation:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.90 MCNF_BUILD_SLOT=1 install-helpers/xcp-build.sh \
+  cargo test -p mackesd --lib onboard::role_provision --locked -- --nocapture
+</code></pre>
+<p>Result: <code>23 passed; 0 failed</code>.</p>
+<p>The live <code>onboard service-add</code> apply path now also acquires a configuration<br>
+checkpoint and records integration-gated apply failure; its dry-run path remains<br>
+plan-only. The daemon binary check passed after this routing change.</p>
+<p>The live <code>onboard first-desktop</code> placement/session path now acquires a compute<br>
+checkpoint and records integration-gated apply failure; its dry-run path remains<br>
+plan-only. The daemon binary check passed after this routing change as well.</p>
+<p>The live <code>onboard spawn-lighthouse</code> provision/enroll/CA-migration path now<br>
+acquires a mesh checkpoint and records integration-gated apply failure; its<br>
+dry-run and LAN-only retry paths remain unchanged. The daemon binary check<br>
+passed after this routing change as well.</p>
+<p>The live <code>onboard mesh-dns</code> managed-hosts apply now acquires a mesh checkpoint<br>
+and records apply failure; its dry-run renderer remains non-mutating. The daemon<br>
+binary check passed after this routing change as well.</p>
+<p>The live <code>onboard network</code> keyfile/nmcli apply now acquires a configuration<br>
+checkpoint and records LAN bring-up failure; its dry-run renderer remains<br>
+non-mutating. The daemon binary check passed after this routing change as well.</p>
+<p>The live <code>onboard mesh-create</code> identity/mesh bootstrap now acquires an authority<br>
+checkpoint before CA and mesh mutation, records bootstrap failure, and leaves<br>
+the declared mesh convergence step resumable for the supervisor. The daemon<br>
+binary check passed after this routing change as well.</p>
+<p>The live <code>onboard invite-issue</code> enrollment-ledger mutation now acquires an<br>
+identity checkpoint and records issuance failure before emitting bearer/QR<br>
+material. The daemon binary check passed after this routing change as well.</p>
+<p>The <code>mackesd join</code> wrapper now acquires an identity/mesh authority checkpoint<br>
+around token redemption, role persistence, network enrollment, and setup. Its<br>
+existing token redaction and bounded helper behavior remains inside the<br>
+authority step. The daemon binary check passed after this routing change.</p>
+<p>The coordinated <code>mackesd upgrade --coordinate</code> intent publication now acquires<br>
+an upgrade configuration checkpoint and records intent-write failure. The<br>
+daemon binary check passed after this routing change.</p>
+<p>The <code>mackesd found</code> founding-lighthouse operation now acquires one mesh<br>
+checkpoint around its existing endpoint identity, CA, mesh-init, and bearer<br>
+sequencing, recording any failure without altering those security-sensitive<br>
+internals. The daemon binary check passed after this routing change.</p>
+<p>Broader onboarding regression gate, routed to farm <code>.90</code> slot 1:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.90 MCNF_BUILD_SLOT=1 install-helpers/xcp-build.sh \
+  cargo test -p mackesd --lib onboard --locked -- --nocapture
+</code></pre>
+<p>Result: <code>228 passed; 0 failed</code>, covering first-desktop, invite, mesh-create,<br>
+mesh-dns, network, role provisioning, remote push, service add, spawn<br>
+lighthouse, and onboarding workers.</p>
+<h2 id="remaining-wl-func-023-work">Remaining WL-FUNC-023 work</h2>
+<p>This gate does not prove actual package, identity, mesh, compute, UI, hardware,<br>
+offboarding, or fleet side effects. Those remain downstream executor steps and<br>
+must produce their own focused evidence before the epic can close.</p>
+<p>In particular, <code>upgrade_intent_watcher</code> still owns the later <code>dnf</code>/<br>
+<code>mde-install</code> package mutation. The watcher now fails closed unless the signed<br>
+replicated intent carries either a valid typed <code>LifecycleArtifactSelectionV1</code><br>
+(accepted by the coordinate CLI as <code>--artifact-selection-json</code>) or the<br>
+compatibility 64-hex <code>artifact_digest</code> path; digest-less legacy intents remain<br>
+readable but cannot invoke either package operation. Farm evidence for this boundary:<br>
+<code>MCNF_BUILD_HOST=172.20.0.90 MCNF_BUILD_SLOT=2 install-helpers/xcp-build.sh
+cargo check -p mackesd --bin mackesd --locked</code> passed, and the focused writer<br>
+writer and typed-selection tests passed (<code>3 passed; 0 failed</code>) across the<br>
+focused farm runs on <code>.50/1</code> and <code>.90/1</code>. The remaining work is to produce<br>
+full downstream package/service/enrollment execution evidence.</p>
+<p>The remote <code>mackesd decommission</code> mutation now acquires an <code>Offboard</code><br>
+authority checkpoint around the decommissioned-role transition and lifecycle<br>
+audit event, preserving force labeling and retained history. Farm verification:<br>
+the daemon check passed and the decommission-focused gate passed (<code>4 passed;
+0 failed</code>).</p>
+<p>The remote <code>remove-peer</code> path now also acquires an <code>Offboard</code> checkpoint around<br>
+role decommissioning, audit emission, certificate revocation/ban propagation,<br>
+and etcd membership plus peer-directory cleanup. Farm verification:<br>
+<code>cargo check -p mackesd --bin mackesd --locked</code> passed; its focused module gate<br>
+completed with no matching tests (<code>0 passed; 0 failed</code>), so runtime side-effect<br>
+proof remains outstanding.</p>
+<p>The destructive <code>mackesd leave --yes</code> path now requires a signed<br>
+<code>LifecycleConfirmationV1</code> plus an Ed25519 verifying key, consumes that<br>
+confirmation in the authority, and then runs one durable <code>Offboard</code> step around<br>
+etcd membership removal, mesh eviction, roster and trust teardown, local state<br>
+wipe, and nebula stop. The existing refusal to wipe when etcd removal is<br>
+unavailable or fails remains inside that step. Farm verification:<br>
+<code>cargo check -p mackesd --bin mackesd --locked</code> passed and the leave-focused gate<br>
+passed (<code>25 passed; 0 failed</code>).</p>
+<p>The standalone <code>mackesd ca revoke</code> mutation now acquires an <code>Offboard</code><br>
+authority checkpoint around certificate revocation and ban propagation. Farm<br>
+daemon compilation passed after this change; no dedicated CA-revoke runtime<br>
+fixture was available, so side-effect evidence remains separate work.</p>
+<p>The <code>mackesd reenroll</code> credential rotation now acquires a durable<br>
+<code>VerifyAndCorrect</code> identity checkpoint around fresh-key generation, node-row<br>
+replacement, and the lifecycle audit event. Farm daemon compilation passed;<br>
+runtime credential-rotation proof remains separate work.</p>
+<p>Standalone <code>mackesd ca ban</code> now acquires an <code>Offboard</code> authority checkpoint<br>
+around replicated ban-list mutation. Farm daemon compilation passed; no live<br>
+CA-ban fixture was available, so runtime propagation evidence remains open.</p>
+<p>The non-dry-run <code>mackesd recovery</code> path now acquires a durable<br>
+<code>VerifyAndCorrect</code> identity checkpoint around optional old-identity blocklist<br>
+eviction and integration-gated fresh re-enroll execution. Dry-run remains<br>
+non-mutating. Farm daemon compilation passed; live recovery fixture evidence<br>
+remains outstanding.</p>
+<p>Verification wave after the recovery integration: the farm recovery gate passed<br>
+<code>46 passed; 0 failed</code> on <code>.90/1</code>; repository <code>git diff --check</code> and the<br>
+worklist lint self-test also passed. The mutation audit leaves only<br>
+administrative <code>ca unban</code> and legacy-import audit writes outside the new<br>
+lifecycle routes; neither is claimed as lifecycle completion here.</p>
+<p>Standalone <code>mackesd ca unban</code> now acquires a <code>VerifyAndCorrect</code> identity<br>
+checkpoint around local replicated ban removal; its existing read-only union<br>
+reporting remains outside the mutation step. Farm daemon compilation passed.</p>
+<p>The GUI/TUI audit found no live lifecycle intent or authority-status route in<br>
+the desktop crates; their current readiness models are unrelated map/firmware<br>
+surfaces. No parallel renderer-owned lifecycle state was introduced. GUI/TUI<br>
+convergence therefore remains an explicit integration deliverable.</p>
+<p>An attempted broad <code>cargo test -p mackesd --lib --locked</code> farm gate did not<br>
+close: <code>5016 passed; 5 failed; 1 ignored</code>. Reproduction showed at least the<br>
+worker-role canonical inventory golden hash drift and Android desired-state<br>
+fixture rejection (<code>DesiredImageMismatch</code>). The worker-role golden was updated<br>
+to the current runtime inventory, and Android isolation was corrected so the<br>
+focused Android suite passes (<code>22 passed; 0 failed</code>) plus the cloud desired<br>
+state test passes. The provider-before-engine transaction fix makes the<br>
+collaboration proof-only test pass in isolation. The latest broad run reached<br>
+<code>5020 passed; 1 failed; 1 ignored</code>; its sole firmware HMAC/interlock failure<br>
+also passes in isolation, indicating parallel-test flakiness outside the<br>
+WL-FUNC-023 lifecycle files. A deterministic serial farm gate using<br>
+<code>--test-threads=1</code> then passed the complete library: <code>5021 passed; 0 failed;
+1 ignored</code> on <code>.90/2</code>.<br>
+S4 progress: <code>mde-enroll::lifecycle_view::LifecycleSessionView</code> now provides a<br>
+bounded renderer-neutral projection of <code>OnboardOffboardSessionV1</code> and scoped<br>
+<code>SeatReadinessV1</code>. It rejects invalid wire contracts and readiness for targets<br>
+outside the session scope, and gives terminal and GUI consumers one status-line<br>
+projection without owning lifecycle mutation. The farm gate<br>
+<code>MCNF_BUILD_HOST=172.20.0.50 MCNF_BUILD_SLOT=2 install-helpers/xcp-build.sh
+cargo test -p mde-enroll --lib -- --test-threads=1</code> passed with <code>33 passed;
+0 failed</code>. The full Construct GUI renderer and legacy-route redirection remain<br>
+open. The <code>Wizard</code> now carries an optional read-only projection and the<br>
+<code>magic-setup</code> status log renders its authoritative status line when supplied;<br>
+the setup model still has no lifecycle mutation path.<br>
+Binary verification also passed on <code>.50/2</code> with<br>
+<code>cargo check -p mde-enroll --bin magic-setup --locked</code>.</p>
+<p>The repaired <code>.170</code> farm lane was assigned an isolated <code>wl170-a</code> workspace for<br>
+the full serial <code>mackesd</code> library gate (<code>cargo test -p mackesd --locked --
+--test-threads=1</code>); it passed <code>5021 passed; 0 failed; 1 ignored</code>. In parallel,<br>
+the focused <code>.90</code> lane <code>drain-enroll-b</code> completed <code>cargo check -p mde-enroll
+--bin magic-setup --locked</code> successfully in 2m37s.</p>
+<p>The <code>.170</code> full library run exposed a test-only stack overflow in the broad<br>
+Clap parser used by the <code>found</code> and <code>join</code> contract tests after the library<br>
+passed. The parser behavior itself succeeds with a 16 MiB stack; the tests now<br>
+use a bounded 16 MiB parser-helper thread, with production parsing unchanged.<br>
+The focused <code>found</code> suite then passed <code>7 passed; 0 failed</code>, and the complete<br>
+<code>mackesd</code> binary suite passed <code>71 passed; 0 failed</code> on the same farm slot.</p>

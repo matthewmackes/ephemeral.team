@@ -1,0 +1,303 @@
+<h1 id="snapshot-activation-assurance-audit">Snapshot Activation Assurance Audit</h1>
+<p>Updated: 2026-04-15 19:02 EDT<br>
+Status: <code>T2295</code> audit complete. Implementation evidence reviewed against the current shipped code.</p>
+<h2 id="scope">Scope</h2>
+<ul>
+<li>Included:</li>
+<li><code>app/services/state_authority_activation_service.py</code></li>
+<li><code>app/services/snapshot_service.py</code></li>
+<li><code>app/services/snapshot_runtime_state_service.py</code></li>
+<li><code>app/services/audio_state_authority.py</code></li>
+<li><code>app/services/publish_readiness_service.py</code></li>
+<li><code>app/routes/unified_snapshots.py</code></li>
+<li><code>app/routes/audio_state.py</code></li>
+<li>focused regressions in <code>tests/test_snapshot_service.py</code>, <code>tests/test_snapshot_runtime_state_progress.py</code>, <code>tests/test_publish_readiness_service.py</code>, and <code>tests/test_state_authority_activation_service.py</code></li>
+<li>Excluded:</li>
+<li>host-level crash injection, multi-process chaos, and distributed etcd failure drills. Those remain follow-on qualification work under <code>T2298</code>.</li>
+</ul>
+<h2 id="executive-summary">Executive Summary</h2>
+<ul>
+<li>The current canonical activation path is <code>POST /api/snapshots/{id}/activate</code> -&gt; <code>StateAuthorityActivationService.activate_snapshot()</code> -&gt; runtime intent/event pipeline in <code>SnapshotRuntimeStateService</code> -&gt; post-confirm authority publish in <code>SnapshotService._publish_confirmed_live_state_to_audio_authority()</code>.</li>
+<li>This path now records activation intent phases, durable activation events, runtime live-state, typed node/channel confirmations, and a post-runtime authority confirm step. That is a meaningful improvement over the previous desired-state-only behavior.</li>
+<li>The platform is still not rock-solid enough to claim strict committed-snapshot activation integrity.</li>
+<li>The main reason is not the happy path. The main reason is that runtime live-state, authority state, and live snapshot edits can still diverge through non-canonical mutation paths and through post-confirm failure windows that are logged but not surfaced as explicit degraded state.</li>
+</ul>
+<h2 id="verdict-matrix">Verdict Matrix</h2>
+<table>
+<thead>
+<tr>
+<th>Area</th>
+<th>Verdict</th>
+<th>Evidence-backed reason</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Commitment integrity</td>
+<td><code>PARTIAL</code></td>
+<td>Activation intent, runtime live-state, and durable activation events are recorded consistently, but authority confirmation is still a best-effort follow-on step rather than an atomic part of runtime confirmation.</td>
+</tr>
+<tr>
+<td>Activation-path exclusivity</td>
+<td><code>FAIL</code></td>
+<td>Multiple non-canonical paths mutate live runtime payloads and/or desired authority outside the committed activation flow.</td>
+</tr>
+<tr>
+<td>Authority-update correctness</td>
+<td><code>MEDIUM-STRONG</code></td>
+<td>The canonical activation path now degrades explicitly when post-runtime authority confirmation fails or is unavailable, and the authority result carries the ordered desired/committed/observed/reconcile step timeline.</td>
+</tr>
+<tr>
+<td>Runtime-authority lock-step guarantee</td>
+<td><code>PARTIAL</code></td>
+<td>Canonical activation no longer reports plain success when runtime is live but authority confirmation is degraded; remaining risk is now crash/restart qualification rather than silent happy-path success.</td>
+</tr>
+<tr>
+<td>Operator feedback quality</td>
+<td><code>MEDIUM-STRONG</code></td>
+<td>Preflight, stale-observation, confirmation, divergence, and post-runtime authority-confirm failures are typed and durable; richer reconciliation/runbook messaging remains follow-on work under <code>T2299</code>.</td>
+</tr>
+<tr>
+<td>Auditability</td>
+<td><code>MEDIUM-STRONG</code></td>
+<td><code>SnapshotActivationEvent</code> plus phase history, <code>authority_publication</code>, and ordered <code>publication_steps</code> now record whether authority desired/committed/observed publication completed, failed, or was unavailable after runtime confirmation.</td>
+</tr>
+<tr>
+<td>Concurrency safety</td>
+<td><code>PARTIAL</code></td>
+<td>The runtime path is phased and auditable, but no explicit activation lock/CAS guarantee proves correctness under overlapping activation requests.</td>
+</tr>
+<tr>
+<td>Recovery safety</td>
+<td><code>PARTIAL</code></td>
+<td>Health refresh and reconciliation exist, but crash windows between runtime-live confirmation and authority publication are still real and not yet qualified.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="canonical-activation-sequence">Canonical Activation Sequence</h2>
+<ol>
+<li><code>app/routes/unified_snapshots.py</code> routes <code>POST /api/snapshots/{id}/activate</code> into <code>StateAuthorityActivationService.activate_snapshot()</code>.</li>
+<li><code>StateAuthorityActivationService.activate_snapshot()</code> computes the normalized snapshot revision and creates an activation intent through <code>SnapshotRuntimeStateService.create_activation_intent()</code>.</li>
+<li>The service runs preflight validation and records <code>VALIDATING</code>, <code>STAGING</code>, <code>APPLYING</code>, and <code>VERIFYING</code> phases through <code>mark_intent_phase()</code>.</li>
+<li>Runtime staging/materialization and engine apply happen before the node is marked live.</li>
+<li><code>SnapshotRuntimeStateService.confirm_live_intent()</code> records local node live-state and marks the activation event successful.</li>
+<li>The shipped follow-on step <code>SnapshotService._publish_confirmed_live_state_to_audio_authority()</code> republishes desired state, writes committed state, writes a node observation, then calls <code>AudioStateAuthorityService.reconcile_committed_state()</code>.</li>
+<li>Post-confirm hook updates and websocket broadcasts refresh the live payload and controller-side projections.</li>
+</ol>
+<h2 id="source-of-truth-inventory">Source-Of-Truth Inventory</h2>
+<ul>
+<li>Persisted snapshot definition:</li>
+<li><code>snapshots.document</code> / revision history behind <code>SnapshotService</code></li>
+<li>Node-local runtime truth:</li>
+<li><code>SnapshotNodeLiveState</code> via <code>SnapshotRuntimeStateService</code></li>
+<li>Durable activation audit trail:</li>
+<li><code>SnapshotActivationEvent</code></li>
+<li>Control-plane desired/committed/observed state:</li>
+<li>etcd-backed <code>AudioStateAuthorityService</code></li>
+<li>Compatibility surfaces still influencing behavior:</li>
+<li>snapshot relational projection rows</li>
+<li>live snapshot payload sync helpers in <code>SnapshotService</code></li>
+<li>route-local authority writes in <code>app/routes/audio_state.py</code></li>
+</ul>
+<h2 id="what-is-strong-today">What Is Strong Today</h2>
+<ul>
+<li>The canonical GUI/MIDI activation route uses one orchestrator: <code>StateAuthorityActivationService.activate_snapshot()</code>.</li>
+<li>Activation progress is explicit and durable:</li>
+<li>phase history</li>
+<li>blockers</li>
+<li>warnings</li>
+<li>node confirmations</li>
+<li>channel confirmations</li>
+<li>Runtime live-state is node-local and freshness-aware in <code>SnapshotRuntimeStateService</code>.</li>
+<li>Publish-readiness already detects several important failure families:</li>
+<li>preflight blockers</li>
+<li>stale/missing node observations</li>
+<li>runtime-vs-authority divergence</li>
+<li>retry-publish repair affordances</li>
+<li>The shipped regression <code>test_activate_snapshot_confirms_audio_authority_after_runtime_live</code> now locks the intended happy-path ordering more tightly than before.</li>
+</ul>
+<h2 id="confirmed-gaps">Confirmed Gaps</h2>
+<h3 id="1-authority-publication-is-still-post-confirm-and-best-effort">1. Authority publication is still post-confirm and best-effort</h3>
+<ul>
+<li><code>SnapshotRuntimeStateService.confirm_live_intent()</code> marks the node <code>live</code> before <code>_publish_confirmed_live_state_to_audio_authority()</code> runs.</li>
+<li><code>_publish_confirmed_live_state_to_audio_authority()</code> catches all exceptions and only logs a debug message.</li>
+<li>Result:</li>
+<li>the runtime can report success while authority desired/committed/observed state is stale, partial, or missing.</li>
+<li>no explicit degraded state is emitted when that happens.</li>
+</ul>
+<h3 id="2-non-canonical-live-mutation-paths-still-exist">2. Non-canonical live mutation paths still exist</h3>
+<p>The following paths can mutate live runtime payloads and sometimes desired authority outside the canonical activation workflow:</p>
+<ul>
+<li><code>SnapshotService.update_snapshot(...)</code></li>
+<li>syncs live payload and runtime-adjacent bindings when editing the live snapshot.</li>
+<li><code>SnapshotService.update_channel(...)</code></li>
+<li>syncs live payload, applies channel-state runtime changes, then republishes desired authority.</li>
+<li><code>SnapshotService.update_plugin_parameter_by_position(...)</code></li>
+<li>syncs the live payload for the currently live snapshot.</li>
+<li><code>SnapshotService.update_routing(...)</code></li>
+<li>syncs live payload, applies routing/morph to runtime, then republishes desired authority.</li>
+<li><code>SnapshotService.replace_midi_map(...)</code></li>
+<li>syncs live payload and pushes runtime MIDI-map changes.</li>
+<li><code>ChainService.activate_chain(...)</code></li>
+<li>updates live path/runtime chain projections and resyncs live snapshot payload.</li>
+<li><code>app/routes/audio_state.py:/snapshots/{snapshot_id}/activate</code></li>
+<li>writes desired + committed authority directly without going through runtime activation confirmation.</li>
+</ul>
+<p>These paths may be intentional operator-edit surfaces, but they prove the current system does not yet enforce one committed activation gate.</p>
+<h3 id="3-route-level-authority-activation-bypass-remains-open">3. Route-level authority activation bypass remains open</h3>
+<ul>
+<li><code>POST /api/audio-state/snapshots/{snapshot_id}/activate</code> builds and writes committed authority directly.</li>
+<li>It does not require runtime confirmation from <code>SnapshotRuntimeStateService</code>.</li>
+<li>It therefore bypasses the same canonical activation contract that the main snapshot route now tries to enforce.</li>
+<li>This is the clearest single exclusivity violation in the current codebase.</li>
+</ul>
+<h3 id="4-post-confirm-hook-failures-are-not-modeled-as-degraded-state">4. Post-confirm hook failures are not modeled as degraded state</h3>
+<ul>
+<li>After live confirmation, activation hooks and payload resyncs still run in a best-effort <code>try/except</code> block.</li>
+<li>Failures are logged and skipped, but the activation remains successful with no degraded contract emitted to operators.</li>
+</ul>
+<h3 id="5-concurrency-and-crash-safety-are-not-yet-proven">5. Concurrency and crash safety are not yet proven</h3>
+<ul>
+<li>The code is structured enough to support future qualification, but there is no evidence of:</li>
+<li>overlapping activation request exclusion</li>
+<li>authority publish retry/idempotency guarantees after a crash</li>
+<li>restart-safe continuation when runtime apply succeeds but authority publish does not</li>
+</ul>
+<h2 id="t2296-closure-addendum">T2296 Closure Addendum</h2>
+<p>The original <code>T2296</code> findings above were accurate at audit time. They have since been addressed as follows:</p>
+<table>
+<thead>
+<tr>
+<th>Entry point / helper</th>
+<th>Classification after remediation</th>
+<th>Current status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>POST /api/snapshots/{id}/activate</code></td>
+<td>Canonical activation gate</td>
+<td>Delegates to <code>StateAuthorityActivationService.activate_snapshot()</code></td>
+</tr>
+<tr>
+<td><code>POST /api/audio-state/snapshots/{id}/activate</code></td>
+<td>Canonical activation gate</td>
+<td>Route-local authority bypass removed; now delegates to canonical activation and verifies committed authority</td>
+</tr>
+<tr>
+<td><code>POST /api/snapshots/{id}/repair/*</code></td>
+<td>Canonical repair path</td>
+<td>Replays canonical activation after typed repair steps; does not write authority directly</td>
+</tr>
+<tr>
+<td><code>SnapshotService.update_snapshot()</code></td>
+<td>Retained compatibility mutation</td>
+<td>Live payload/runtime sync retained, but now records durable <code>runtime_metrics.retained_runtime_edits</code></td>
+</tr>
+<tr>
+<td><code>SnapshotService.update_channel()</code></td>
+<td>Retained compatibility mutation</td>
+<td>Desired-authority republish removed; runtime sync retained with durable audit breadcrumb</td>
+</tr>
+<tr>
+<td><code>SnapshotService.update_plugin_parameter_by_position()</code></td>
+<td>Retained compatibility mutation</td>
+<td>Live payload sync retained with durable audit breadcrumb</td>
+</tr>
+<tr>
+<td><code>SnapshotService.update_routing()</code></td>
+<td>Retained compatibility mutation</td>
+<td>Desired-authority republish removed; runtime sync retained with durable audit breadcrumb</td>
+</tr>
+<tr>
+<td><code>SnapshotService.replace_midi_map()</code></td>
+<td>Retained compatibility mutation</td>
+<td>Runtime MIDI-map sync retained with durable audit breadcrumb</td>
+</tr>
+<tr>
+<td><code>snapshot_controller_display_push_service.refresh_live_snapshot_controller_display_for_parameter_updates()</code></td>
+<td>Retained compatibility mutation</td>
+<td>Live payload preview refresh retained with durable audit breadcrumb</td>
+</tr>
+<tr>
+<td><code>ChainService.activate_chain()</code> for <code>snapshot_path</code> runtime chains</td>
+<td>Canonical-only helper</td>
+<td>Generic route usage is denied unless canonical activation explicitly opts in</td>
+</tr>
+</tbody>
+</table>
+<p>Remaining work after <code>T2296</code> closure is no longer about hidden bypass inventory. It is now the stricter invariant work in <code>T2297</code> through <code>T2299</code>: making authority confirmation part of the canonical success contract, surfacing degraded/drift semantics, and qualifying crash/restart/concurrency behavior.</p>
+<h2 id="failure-feedback-matrix">Failure-Feedback Matrix</h2>
+<table>
+<thead>
+<tr>
+<th>Failure family</th>
+<th>Current state</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Snapshot preflight invalid</td>
+<td>Strong. Typed blockers and repair hints exist.</td>
+</tr>
+<tr>
+<td>Runtime apply failure before live confirm</td>
+<td>Strong. <code>fail_intent()</code> records blockers and failed confirmations.</td>
+</tr>
+<tr>
+<td>Missing/stale node confirmation</td>
+<td>Strong. <code>PublishReadinessService</code> escalates to <code>observation_stale</code> and exposes <code>retry_publish</code>.</td>
+</tr>
+<tr>
+<td>Runtime-authority disagreement</td>
+<td>Medium-strong. <code>authority_diverged</code> is detected in readiness.</td>
+</tr>
+<tr>
+<td>Runtime live but authority publish failed after confirmation</td>
+<td>Weak. No typed degraded/drift contract is emitted today.</td>
+</tr>
+<tr>
+<td>Live edit mutated runtime/desired outside canonical activation</td>
+<td>Weak. No explicit degraded state or exclusivity barrier exists.</td>
+</tr>
+<tr>
+<td>Reconciliation corrected drift after the fact</td>
+<td>Medium. Metrics are recorded, but operator messaging is not yet first-class.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="audit-conclusion">Audit Conclusion</h2>
+<ul>
+<li>The current implementation is substantially improved and auditable on the happy path.</li>
+<li>It is not yet a rock-solid committed control-plane activation path.</li>
+<li>The decisive remaining blockers are:</li>
+<li>unqualified crash/restart/concurrency behavior</li>
+<li>operator-grade feedback for reconciliation side effects and degraded-state detail polish</li>
+</ul>
+<h2 id="required-follow-on-work">Required Follow-On Work</h2>
+<ul>
+<li><code>T2298</code></li>
+<li>add crash/restart/concurrency qualification and fault-injection evidence</li>
+<li><code>T2299</code></li>
+<li>promote post-confirm authority failures, degraded states, and reconciliation side effects to operator-grade contracts</li>
+</ul>
+<h2 id="evidence-references">Evidence References</h2>
+<ul>
+<li>Canonical activation orchestration:</li>
+<li><code>app/services/state_authority_activation_service.py</code></li>
+<li>Runtime intent/live-state/audit event contract:</li>
+<li><code>app/services/snapshot_runtime_state_service.py</code></li>
+<li>Authority desired/committed/observed storage:</li>
+<li><code>app/services/audio_state_authority.py</code></li>
+<li>Post-runtime authority publication:</li>
+<li><code>app/services/snapshot_service.py</code></li>
+<li>Route-level canonical activation:</li>
+<li><code>app/routes/unified_snapshots.py</code></li>
+<li>Route-level bypass authority activation:</li>
+<li><code>app/routes/audio_state.py</code></li>
+<li>Supporting regressions:</li>
+<li><code>tests/test_snapshot_service.py</code></li>
+<li><code>tests/test_snapshot_runtime_state_progress.py</code></li>
+<li><code>tests/test_publish_readiness_service.py</code></li>
+<li><code>tests/test_state_authority_activation_service.py</code></li>
+</ul>

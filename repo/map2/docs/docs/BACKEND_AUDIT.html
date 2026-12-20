@@ -1,0 +1,698 @@
+<p>Add P2 Audio Platform — Backend Architecture Audit</p>
+<p><strong>Date:</strong> 2026-04-06<br>
+<strong>Scope:</strong> All Python backend services, middleware, database layer, and integration points<br>
+<strong>Method:</strong> Static analysis of ~50,000 LOC across 200+ source files  </p>
+<hr>
+<h2 id="table-of-contents">Table of Contents</h2>
+<ol>
+<li><a href="#executive-summary">Executive Summary</a></li>
+<li><a href="#concept-enumeration">Concept Enumeration</a></li>
+<li><a href="#concept-by-concept-design-review">Concept-by-Concept Design Review</a></li>
+<li><a href="#cross-cutting-concerns">Cross-Cutting Concerns</a></li>
+<li><a href="#priority-recommendations">Priority Recommendations</a></li>
+</ol>
+<hr>
+<h2 id="executive-summary">Executive Summary</h2>
+<p>The MAP2 backend is an ambitious system that manages a JUCE C++ audio engine, 10+ hardware devices, a multi-node cluster with Raft consensus, AVB/TSN network audio, and a real-time WebSocket control plane — all from a single Python FastAPI process. The architecture follows a clean service-layer pattern with a singleton orchestrator, and the codebase demonstrates deep domain expertise in audio, MIDI, and network protocols.</p>
+<p>However, the audit identified <strong>12 high-severity issues</strong>, <strong>18 medium-severity issues</strong>, and numerous low-severity concerns across five categories:</p>
+<table>
+<thead>
+<tr>
+<th>Category</th>
+<th>High</th>
+<th>Medium</th>
+<th>Low</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Concurrency / Race Conditions</td>
+<td>5</td>
+<td>6</td>
+<td>4</td>
+</tr>
+<tr>
+<td>Correctness Bugs</td>
+<td>3</td>
+<td>3</td>
+<td>2</td>
+</tr>
+<tr>
+<td>Design / Architecture</td>
+<td>2</td>
+<td>5</td>
+<td>6</td>
+</tr>
+<tr>
+<td>Resource Leaks</td>
+<td>1</td>
+<td>3</td>
+<td>2</td>
+</tr>
+<tr>
+<td>Maintainability / Duplication</td>
+<td>1</td>
+<td>1</td>
+<td>4</td>
+</tr>
+</tbody>
+</table>
+<p>The three most impactful findings are:<br>
+1. <strong>The Raft consensus implementation has correctness bugs</strong> (wrong majority calculation, no persistent state, off-by-one in log application) that make distributed cluster operations unsafe<br>
+2. <strong>The MIDI ring buffer has a functional bug in overwrite mode</strong> that silently drops the newest message instead of the oldest<br>
+3. <strong>4,000+ lines of duplicated code</strong> between <code>mpx1_service.py</code> and <code>intelfx_service.py</code></p>
+<hr>
+<h2 id="concept-enumeration">Concept Enumeration</h2>
+<p>The backend implements 30 distinct functional concepts:</p>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Concept</th>
+<th>Primary Files</th>
+<th>LOC</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Application Lifecycle &amp; Startup</td>
+<td><code>main.py</code>, <code>service_orchestrator.py</code></td>
+<td>2,688</td>
+</tr>
+<tr>
+<td>2</td>
+<td>JUCE Audio Engine Bridge</td>
+<td><code>juce_engine_service.py</code>, <code>engine_runtime_facade.py</code></td>
+<td>5,200+</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Plugin Management (LV2/NAM/IR)</td>
+<td><code>plugin_scanner.py</code>, <code>plugin_loader_unified.py</code>, <code>plugin_catalog.py</code></td>
+<td>3,000+</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Signal Chain Management</td>
+<td><code>chain_service.py</code>, <code>chain_analyzer.py</code></td>
+<td>3,200+</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Snapshot System (Preset/Rig)</td>
+<td><code>snapshot_service.py</code> + 8 sub-services</td>
+<td>6,000+</td>
+</tr>
+<tr>
+<td>6</td>
+<td>MIDI Hub</td>
+<td><code>midi_hub/hub.py</code>, <code>router.py</code>, <code>ring_buffer.py</code> + 20 modules</td>
+<td>4,000+</td>
+</tr>
+<tr>
+<td>7</td>
+<td>Real-Time Parameter Bridge</td>
+<td><code>realtime_parameter_bridge.py</code></td>
+<td>740</td>
+</tr>
+<tr>
+<td>8</td>
+<td>Automation Engine</td>
+<td><code>automation_engine.py</code></td>
+<td>1,111</td>
+</tr>
+<tr>
+<td>9</td>
+<td>AVB/TSN Network Audio</td>
+<td><code>avb/</code> (8 files)</td>
+<td>3,000+</td>
+</tr>
+<tr>
+<td>10</td>
+<td>Biamp Tesira Integration</td>
+<td><code>tesira/</code> (14 files)</td>
+<td>4,000+</td>
+</tr>
+<tr>
+<td>11</td>
+<td>Multi-Node Cluster</td>
+<td><code>cluster/</code> (30+ files)</td>
+<td>10,000+</td>
+</tr>
+<tr>
+<td>12</td>
+<td>Lexicon MPX-1 Bridge</td>
+<td><code>mpx1_service.py</code></td>
+<td>2,014</td>
+</tr>
+<tr>
+<td>13</td>
+<td>DBX IntelFX Bridge</td>
+<td><code>intelfx_service.py</code></td>
+<td>2,027</td>
+</tr>
+<tr>
+<td>14</td>
+<td>Ground Control Pro</td>
+<td><code>ground_control_pro/</code> (8 files)</td>
+<td>1,500+</td>
+</tr>
+<tr>
+<td>15</td>
+<td>Ableton Push Surface</td>
+<td><code>push_surface/</code> (20+ files)</td>
+<td>4,000+</td>
+</tr>
+<tr>
+<td>16</td>
+<td>Maschine MK1</td>
+<td><code>maschine/</code>, <code>maschine_service.py</code></td>
+<td>1,500+</td>
+</tr>
+<tr>
+<td>17</td>
+<td>Performance Brain</td>
+<td><code>performance_brain_service.py</code></td>
+<td>1,966</td>
+</tr>
+<tr>
+<td>18</td>
+<td>Drum Machine / Sequencer</td>
+<td><code>drum_machine_service.py</code>, <code>drum_sequencer_service.py</code></td>
+<td>2,000+</td>
+</tr>
+<tr>
+<td>19</td>
+<td>NAM Library</td>
+<td><code>nam_processor.py</code>, <code>nam_library.py</code></td>
+<td>1,500+</td>
+</tr>
+<tr>
+<td>20</td>
+<td>IR/Convolution Library</td>
+<td><code>ir_loader.py</code>, <code>ir_library/</code></td>
+<td>2,000+</td>
+</tr>
+<tr>
+<td>21</td>
+<td>PipeWire/JACK Integration</td>
+<td><code>pipewire_service.py</code>, <code>jack_audio.py</code></td>
+<td>1,500+</td>
+</tr>
+<tr>
+<td>22</td>
+<td>WebSocket Manager</td>
+<td><code>websocket_manager.py</code></td>
+<td>426</td>
+</tr>
+<tr>
+<td>23</td>
+<td>Configuration System</td>
+<td><code>config.py</code>, <code>config_hot_reload.py</code></td>
+<td>2,000+</td>
+</tr>
+<tr>
+<td>24</td>
+<td>Database Layer</td>
+<td><code>database.py</code>, <code>database_session.py</code>, <code>db_pool_manager.py</code></td>
+<td>2,500+</td>
+</tr>
+<tr>
+<td>25</td>
+<td>Health &amp; Observability</td>
+<td><code>health_monitor.py</code>, <code>metrics_daemon.py</code>, <code>api_observatory.py</code></td>
+<td>2,000+</td>
+</tr>
+<tr>
+<td>26</td>
+<td>Cluster Proxy Middleware</td>
+<td><code>middleware/cluster_proxy.py</code></td>
+<td>400+</td>
+</tr>
+<tr>
+<td>27</td>
+<td>Event Bus</td>
+<td><code>event_bus.py</code></td>
+<td>300+</td>
+</tr>
+<tr>
+<td>28</td>
+<td>Circuit Breaker / Degradation</td>
+<td><code>circuit_breaker.py</code>, <code>graceful_degradation.py</code></td>
+<td>800+</td>
+</tr>
+<tr>
+<td>29</td>
+<td>Session &amp; Transport</td>
+<td><code>session_manager.py</code>, <code>transport_service.py</code></td>
+<td>800+</td>
+</tr>
+<tr>
+<td>30</td>
+<td>Deployment &amp; Updates</td>
+<td><code>deployment/</code>, <code>cluster/update_orchestrator.py</code></td>
+<td>2,000+</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="concept-by-concept-design-review">Concept-by-Concept Design Review</h2>
+<h3 id="1-application-lifecycle-startup">1. Application Lifecycle &amp; Startup</h3>
+<p><strong>Design:</strong> A single <code>lifespan()</code> async context manager in <code>main.py</code> (~500 lines) manually constructs, wires, and tears down ~30 services. A <code>ServiceOrchestrator</code> singleton provides dependency-aware parallel startup but <code>main.py</code> still micromanages many services around it.</p>
+<p><strong>What works:</strong> The ordered startup with priority levels and the deferred optional-service pattern are sound. GC tuning for RT workloads is a good touch.</p>
+<p><strong>Issues:</strong><br>
+- <strong><code>lifespan()</code> is a 500-line God Function.</strong> Startup and shutdown are hand-mirrored with no structural guarantee they stay in sync. Adding a service requires editing two places.<br>
+- <strong><code>ServiceOrchestrator._register_all_services</code> is a 200+ line method</strong> that hard-codes every service definition. Services should self-register.<br>
+- <strong><code>ServiceDefinition.is_async</code> flag</strong> is fragile — <code>asyncio.iscoroutinefunction()</code> introspection would be automatic and correct.<br>
+- <strong><code>_stop_service</code> catches all exceptions and returns <code>True</code></strong> regardless, making clean vs failed stops indistinguishable.<br>
+- <strong>The orchestrator lock is held for the entire startup sequence</strong>, blocking all status queries and health checks during init.</p>
+<p><strong>Better approach:</strong> Extract startup into a <code>StartupOrchestrator</code> class. Have each service module register itself via a decorator (<code>@register_service(priority=CRITICAL, deps=["database"])</code>). The orchestrator should release its lock between dependency levels. Stop errors should propagate distinct status codes.</p>
+<hr>
+<h3 id="2-juce-audio-engine-bridge">2. JUCE Audio Engine Bridge</h3>
+<p><strong>Design:</strong> Singleton wrapper around a C++ Python extension module (<code>.so</code>). ~100 async methods covering device management, plugins, parameters, MIDI, metering, and snapshots.</p>
+<p><strong>What works:</strong> The <code>asyncio.to_thread</code> pattern for C++ calls is correct where applied. The facade layer (<code>engine_runtime_facade.py</code>) provides good decoupling.</p>
+<p><strong>Issues:</strong><br>
+- <strong>4,836 LOC monolith</strong> mixing 6+ responsibilities. This is the single largest service file.<br>
+- <strong>Inconsistent <code>asyncio.to_thread</code> usage.</strong> Several methods (<code>set_bypass</code>, <code>get_current_snapshot</code>, <code>load_snapshot</code>, <code>enable_midi</code>, <code>get_midi_devices</code>, <code>reorder_chain</code>) call into C++ directly on the event loop thread. Chain reordering involves graph topology mutation and is particularly dangerous to call without thread isolation.<br>
+- <strong><code>is_audio_running()</code> silently falls back to <code>True</code></strong> when the C++ flag check fails, conflating "initialized" with "running."<br>
+- <strong><code>resolve_instance_id</code> makes up to three <code>asyncio.to_thread</code> calls</strong> on every parameter get/set — a latency hotspot. The pedalboard state should be cached with dirty-flagging.<br>
+- <strong>Lexicon MPX-1 hardware plugin injected into <code>list_plugins()</code></strong> — hardware business logic mixed into software plugin listing.</p>
+<p><strong>Better approach:</strong> Break into <code>AudioDeviceService</code>, <code>PluginLifecycleService</code>, <code>ParameterService</code>, <code>MidiService</code>, <code>MeteringService</code>. Apply a <code>@engine_thread</code> decorator that automatically wraps C++ calls in <code>asyncio.to_thread</code>. Cache pedalboard topology with invalidation on topology change events.</p>
+<hr>
+<h3 id="3-signal-chain-management">3. Signal Chain Management</h3>
+<p><strong>Design:</strong> Per-request <code>ChainService</code> instances with a <code>CommandQueue</code>, class-level plugin meta cache, and engine chain deployment.</p>
+<p><strong>Issues:</strong><br>
+- <strong><code>ChainService</code> is instantiated per-request</strong> but owns a <code>CommandQueue(max_size=100)</code> whose worker task is never started. Dead infrastructure per instance.<br>
+- <strong>Class-level <code>_plugin_meta_cache</code></strong> has no TTL, no auto-invalidation on plugin rescan, and a check-then-initialize guard with no lock.<br>
+- <strong>Plugin URI constants duplicated</strong> across <code>chain_service.py</code>, <code>snapshot_service.py</code>, and <code>juce_engine_service.py</code>.</p>
+<p><strong>Better approach:</strong> Make <code>ChainService</code> application-scoped (singleton or DI). Connect <code>CommandQueue</code> lifecycle to the service. Consolidate plugin URI constants into <code>app/constants.py</code>. Wire cache invalidation to the plugin scanner's rescan event.</p>
+<hr>
+<h3 id="4-snapshot-system">4. Snapshot System</h3>
+<p><strong>Design:</strong> 4,117 LOC service with three sub-service delegates (document, activation, revision). Full revision history with JSON + graph document payloads. Compilation pipeline from snapshot → <code>CompiledSnapshotIntent</code> → engine activation.</p>
+<p><strong>What works:</strong> The delegation to sub-services is a good decomposition signal. Revision history is well-modeled.</p>
+<p><strong>Issues:</strong><br>
+- <strong><code>_utcnow()</code> strips timezone from a timezone-aware datetime</strong>, producing naive datetimes labeled as UTC.<br>
+- <strong><code>SNAPSHOT_NAME_PATTERN</code> only allows alphanumeric</strong> — no spaces, hyphens, or common punctuation. Users can't name presets naturally.<br>
+- <strong>Module-level <code>_snapshot_preload_tasks</code> dict</strong> is a hidden global that makes the module non-reentrant.<br>
+- <strong>Heavy import coupling</strong> — imports from 20+ modules making unit testing impossible without mocking the platform.</p>
+<p><strong>Better approach:</strong> Fix <code>_utcnow()</code> to preserve timezone. Relax name validation. Move preload scheduling into a dedicated class. Further decompose by extracting bundle import/export and activation pre-flight into separate classes.</p>
+<hr>
+<h3 id="5-midi-hub">5. MIDI Hub</h3>
+<p><strong>Design:</strong> Central message bus with a dedicated I/O thread polling ALSA ports every 2ms via a lock-free ring buffer. Hot-plug thread rescans every 1.5s. Subscriber callback pattern.</p>
+<p><strong>What works:</strong> The architecture is fundamentally sound for real-time MIDI. The separation of I/O thread from subscribers is correct.</p>
+<p><strong>Issues:</strong></p>
+<h4 id="ring-buffer-bug-high">Ring Buffer Bug (HIGH)</h4>
+<p>The "lock-free" ring buffer has a <strong>functional bug in overwrite mode</strong>. When full:</p>
+<pre><code class="language-python">self._buf[self._tail] = value   # write new at tail
+self._tail = (self._tail + 1) % self._capacity
+self._head = self._tail         # advance head PAST the new value
+</code></pre>
+<p>Setting <code>_head = _tail</code> means the just-written slot is immediately considered consumed. The buffer drops BOTH the oldest AND newest message. Fix: advance head by one <em>before</em> writing the new value.</p>
+<p>Additionally, the buffer claims to be "lock-free" but relies on CPython's GIL for atomicity. Compound operations (<code>read size → compare → write → increment size</code>) are not atomic at the bytecode level.</p>
+<h4 id="hub-lifecycle-race">Hub Lifecycle Race</h4>
+<p><code>_running = True</code> is set AFTER the I/O and hotplug threads are started. The hotplug thread's first scan sees <code>_running = False</code> and silently skips port opening.</p>
+<h4 id="router-timer-leak">Router Timer Leak</h4>
+<p>Every MIDI message routed with <code>delay_ms &gt; 0</code> creates a new <code>threading.Timer</code> (which is a <code>Thread</code>). No registry, no cap, no cancellation on <code>stop()</code>. At 128 messages/second with latency compensation, this is an unbounded thread leak.</p>
+<h4 id="asynciorun-from-non-main-thread"><code>asyncio.run()</code> from Non-Main Thread</h4>
+<p>WebSocket broadcasts from the hub's I/O thread create a new event loop per call. Should use <code>loop.call_soon_threadsafe()</code> or a dedicated background loop.</p>
+<p><strong>Better approach:</strong> Fix the ring buffer overwrite logic. Add a <code>threading.Lock</code> and rename to <code>ThreadSafeRingBuffer</code>, or document the single-producer/single-consumer contract. Set <code>_running = True</code> before starting threads. Replace <code>threading.Timer</code> with a priority-queue scheduler on a single thread.</p>
+<hr>
+<h3 id="6-real-time-parameter-bridge">6. Real-Time Parameter Bridge</h3>
+<p><strong>Design:</strong> WebSocket-backed fast path for parameter updates with binary protocol, value caching, and source priority (UI &lt; MIDI &lt; AUTOMATION &lt; PRESET &lt; INTERNAL).</p>
+<p><strong>What works:</strong> The source priority system and value caching are well-designed. The binary protocol reduces overhead.</p>
+<p><strong>Issues:</strong><br>
+- <strong>Sequential WebSocket sends</strong> — for N subscribers, N sequential <code>await send()</code> calls in the critical update path. The first slow subscriber invalidates the "&lt;10ms latency" claim.<br>
+- <strong><code>_latency_samples.pop(0)</code></strong> is O(N) on a Python list. Should be <code>collections.deque(maxlen=1000)</code>.<br>
+- <strong>No locks on <code>_clients</code>, <code>_subscriptions</code>, <code>_param_cache</code></strong> — concurrent <code>disconnect_client()</code> from an exception handler can mutate dicts while the processor loop iterates them.<br>
+- <strong>Binary message bounds not validated</strong> — a malformed <code>PARAM_BATCH</code> with inflated <code>count</code> will cause <code>struct.unpack</code> to read past the buffer.</p>
+<p><strong>Better approach:</strong> Broadcast to subscribers concurrently with <code>asyncio.gather()</code>. Use <code>deque</code> for latency samples. Validate binary message bounds before unpacking.</p>
+<hr>
+<h3 id="7-websocket-manager">7. WebSocket Manager</h3>
+<p><strong>Design:</strong> Singleton hub for all real-time push with topic subscriptions, gzip compression, and slow-client disconnect.</p>
+<p><strong>Issues:</strong><br>
+- <strong><code>disconnect()</code> is synchronous but <code>connect()</code>/<code>subscribe()</code> are async.</strong> <code>disconnect()</code> mutates shared dicts without holding <code>self._lock</code>, creating TOCTOU races with <code>broadcast()</code>.<br>
+- <strong>Compression wraps binary in base64+JSON</strong> — three layers of processing for what should be a WebSocket binary frame with a protocol header.<br>
+- <strong><code>bytes_saved</code> counter mutated without lock</strong> from <code>broadcast_json</code>.</p>
+<p><strong>Better approach:</strong> Make <code>disconnect()</code> async with lock. Use native WebSocket binary frames instead of base64-in-JSON.</p>
+<hr>
+<h3 id="8-automation-engine">8. Automation Engine</h3>
+<p><strong>Design:</strong> Timeline curves, 8 LFO waveforms, tempo sync, envelope following with numpy.</p>
+<p><strong>Issues:</strong><br>
+- <strong><code>threading.Lock</code> used in async-only code</strong> — blocks the event loop. Should be <code>asyncio.Lock</code> or eliminated.<br>
+- <strong>RANDOM waveform logic bug</strong> — <code>last_random_value</code> is used as both phase-tracker and amplitude value. The phase comparison <code>if phase &lt; lfo.last_random_value</code> is semantically wrong; it should track phase wrap, not compare against an amplitude.<br>
+- <strong><code>save_to_database</code> is destructive</strong> — DELETE-all then re-INSERT with no transaction safety. Should use UPSERT.</p>
+<hr>
+<h3 id="9-raft-consensus-high-severity">9. Raft Consensus (HIGH SEVERITY)</h3>
+<p><strong>Design:</strong> HTTP-based Raft for cluster state replication with leader election and log commitment.</p>
+<p><strong>This implementation has multiple correctness bugs that make it unsafe for production use:</strong></p>
+<h4 id="majority-calculation-is-wrong">Majority Calculation is Wrong</h4>
+<p><code>cluster_nodes</code> excludes the local node. With a 3-node cluster, <code>majority = len([2 nodes]) // 2 + 1 = 2</code>. The self-vote is not counted in the gathered votes. Result: a 3-node cluster requires ALL 3 votes (not the correct 2), making elections impossible when any node is down.</p>
+<h4 id="no-persistent-state">No Persistent State</h4>
+<p><code>current_term</code>, <code>voted_for</code>, and <code>log</code> are in-memory only. Raft REQUIRES these on stable storage before responding to any RPC. A crash-restart will forget term and vote, violating election safety (could vote for two different candidates in the same term).</p>
+<h4 id="off-by-one-in-log-application">Off-by-One in Log Application</h4>
+<p><code>last_applied</code> is incremented BEFORE reading <code>self.log[self.last_applied]</code>, skipping <code>self.log[0]</code> — the first committed entry is never applied.</p>
+<h4 id="missing-term-updates-on-rpc-response">Missing Term Updates on RPC Response</h4>
+<p><code>_request_vote</code> ignores the <code>term</code> field in responses. Stale leaders will not step down when they discover a higher term.</p>
+<h4 id="busy-wait-replication">Busy-Wait Replication</h4>
+<p><code>replicate_command</code> polls <code>last_applied</code> with 10ms sleep for up to 5 seconds instead of using <code>asyncio.Event</code>.</p>
+<p><strong>Better approach:</strong> Either adopt an existing Raft library (e.g., <code>pysyncobj</code>, <code>raftify</code>) or fix: majority to include self-vote, add SQLite-backed persistent state, fix the off-by-one, process response terms, replace busy-wait with <code>asyncio.Event</code>.</p>
+<hr>
+<h3 id="10-cluster-registry">10. Cluster Registry</h3>
+<p><strong>Issues:</strong><br>
+- <strong>N+1 query pattern</strong> in <code>get_cluster_summary</code> — five separate SQL queries where one aggregation would suffice.<br>
+- <strong><code>add_or_update_node</code> has TOCTOU</strong> — SELECT then INSERT without a transaction. Use <code>INSERT OR REPLACE</code>.<br>
+- <strong>Thread-local connections never closed</strong> — no <code>close()</code>, no <code>__del__</code>, no context manager.</p>
+<hr>
+<h3 id="11-heartbeat-monitor">11. Heartbeat Monitor</h3>
+<p><strong>Issues:</strong><br>
+- <strong><code>httpx.AsyncClient</code> recreated per check</strong> — 10 nodes = 10 connection pool setups per second.<br>
+- <strong>No exclusion of the local node</strong> — monitors itself via HTTP loopback.<br>
+- <strong><code>node_health</code> grows indefinitely</strong> — removed nodes retain stale entries.<br>
+- <strong>First-seen-online nodes don't fire <code>NODE_ONLINE</code> event.</strong></p>
+<hr>
+<h3 id="12-pipewire-service">12. PipeWire Service</h3>
+<p><strong>Issues:</strong><br>
+- <strong>Hardcoded UID 1000 and <code>/home/mm</code></strong> as fallbacks. Will fail for any other user/container.<br>
+- <strong><code>set_quantum</code>/<code>set_rate</code> return <code>True</code> regardless</strong> of whether <code>pw-metadata</code> succeeded.<br>
+- <strong><code>uptime_seconds</code> measures Python object lifetime</strong>, not PipeWire daemon uptime.<br>
+- <strong>O(n²) stream direction detection</strong> — two list comprehensions over entire <code>pw-dump</code> output per stream.</p>
+<hr>
+<h3 id="13-mpx-1-and-intelfx-bridges-duplication">13. MPX-1 and IntelFX Bridges (DUPLICATION)</h3>
+<p><strong>Finding:</strong> <code>mpx1_service.py</code> (2,014 LOC) and <code>intelfx_service.py</code> (2,027 LOC) are <strong>near-verbatim copies</strong>. Every method is identical except:<br>
+- SysEx prefix bytes<br>
+- Device discovery keywords<br>
+- Decode frame offsets<br>
+- Library preset names</p>
+<p><strong>4,000+ LOC of duplicated logic.</strong> Every bug fix must be applied twice. The T036 (echo-loop, readback, ownership, drift, write-lock) and T037 (audition, librarian) features are copy-pasted including comment labels.</p>
+<p><strong>Better approach:</strong> Extract <code>MidiSysexBridgeBase</code> abstract class (~600 LOC) with the shared scaffolding. Each device subclass provides only its protocol constants and decode logic (~150 LOC each). This collapses 4,041 LOC → ~900 LOC.</p>
+<hr>
+<h3 id="14-tesira-integration">14. Tesira Integration</h3>
+<p><strong>What works:</strong> Clean lifecycle, exponential backoff, concurrent device connection via <code>asyncio.gather</code>. The TTP client has proper Telnet IAC negotiation and subscription replay on reconnect.</p>
+<p><strong>Issues:</strong><br>
+- <strong><code>_on_meter_push</code> creates unbounded fire-and-forget tasks</strong> — no reference tracking, no cap.<br>
+- <strong>Reconnect task is not stored</strong> — <code>disconnect()</code> cannot cancel an in-progress reconnect, risking double-connection.<br>
+- <strong>SSH password stored as plain <code>str</code></strong> in <code>TesiraDeviceConfig</code> — visible in <code>repr()</code> and logs.</p>
+<hr>
+<h3 id="15-push-surface-manager">15. Push Surface Manager</h3>
+<p><strong>What works:</strong> Dependency-injected, testable. Proper task lifecycle. Thread-safe MIDI routing via <code>call_soon_threadsafe</code>.</p>
+<p><strong>Issues:</strong><br>
+- <strong><code>scan_devices</code> mutates persisted config</strong> — device discovery has a permanent side-effect on the operator config file. Runtime state should be separate from saved preferences.</p>
+<hr>
+<h3 id="16-performance-brain">16. Performance Brain</h3>
+<p><strong>Issues:</strong><br>
+- <strong>30+ Pydantic models in a single 1,966-line file</strong> — should be in a <code>models/</code> subpackage.<br>
+- <strong>Filesystem <code>rglob</code> walks under <code>threading.RLock</code></strong> — latency hazard on large sample libraries.</p>
+<hr>
+<h3 id="17-ground-control-pro">17. Ground Control Pro</h3>
+<p><strong>What works:</strong> Atomic artifact archiving with SHA-256, validation gate before transmit, job tracking.</p>
+<p><strong>Issues:</strong><br>
+- <strong>All state is in-memory</strong> — process restart loses sessions including backup artifacts needed before hardware push (safety risk).<br>
+- <strong><code>fixture_dir</code> points into <code>tests/</code></strong> — production runtime depends on test directory.</p>
+<hr>
+<h3 id="18-database-layer">18. Database Layer</h3>
+<p><strong>What works:</strong> WAL mode, retry sessions with UOW replay, good indexing, coherent snapshot hierarchy.</p>
+<p><strong>Issues:</strong><br>
+- <strong>Dual engine / dual session-maker proliferation</strong> — four module-level globals plus <code>DatabasePoolManager</code> create five competing session boundaries.<br>
+- <strong>Hand-rolled schema migration</strong> — ten sync/async function pairs with no version tracking, no rollback path. Unconditional <code>DROP TABLE</code> on startup.<br>
+- <strong><code>health_check</code> passes bare string to <code>execute</code></strong> — <code>"SELECT 1"</code> requires <code>text("SELECT 1")</code> in SQLAlchemy 2.x. Health checks silently always fail.<br>
+- <strong><code>datetime.utcnow</code> throughout</strong> — deprecated in Python 3.12, naive datetimes.<br>
+- <strong><code>Plugin.parameters</code> is <code>Text</code> (manual JSON)</strong> while <code>SnapshotChainPlugin.parameters</code> is proper <code>JSON</code>. Inconsistent type handling.</p>
+<hr>
+<h3 id="19-middleware-stack">19. Middleware Stack</h3>
+<p><strong>Ordering bug (HIGH):</strong> FastAPI middleware stacking is LIFO. The registration order causes:</p>
+<pre><code>Request → ClusterProxy → TrafficCapture → RequestLogging → APIAuth → CORS → Routes
+</code></pre>
+<p><strong><code>ClusterProxyMiddleware</code> runs before <code>APIAuthMiddleware</code>.</strong> Any unauthenticated client that sends a valid <code>node_id</code> can proxy requests to other nodes, bypassing auth entirely.</p>
+<p><strong><code>request_id</code> collision:</strong> <code>TrafficCaptureMiddleware</code> and <code>RequestLoggingMiddleware</code> each generate independent UUIDs because of the execution order. Response <code>X-Request-ID</code> header value depends on which middleware runs last on the return path.</p>
+<hr>
+<h3 id="20-event-bus">20. Event Bus</h3>
+<p><strong>Issues:</strong><br>
+- <strong>No lock on <code>_subscribers</code></strong> — <code>publish</code> iterates while <code>unsubscribe</code> can concurrently call <code>.remove()</code>, causing <code>RuntimeError</code>.<br>
+- <strong><code>_event_history</code> is a list replaced on trim</strong> — not safe under concurrent access. Use <code>deque(maxlen=N)</code>.<br>
+- <strong>No backpressure or subscriber timeout</strong> — a slow subscriber delays all others.</p>
+<hr>
+<h3 id="21-circuit-breaker">21. Circuit Breaker</h3>
+<p><strong>Issues:</strong><br>
+- <strong>HALF_OPEN allows multiple concurrent probe calls</strong> — the function execution runs outside the lock. Standard circuit breakers allow only one probe.<br>
+- <strong>Failure counting is absolute, not windowed</strong> — a single success resets the counter. 4 failures, 1 success, 4 more failures never trips threshold=5 even though 8 of 9 calls failed.<br>
+- <strong><code>DegradationStrategy.should_attempt_recovery</code> is implemented but never called.</strong></p>
+<hr>
+<h3 id="22-configuration-system">22. Configuration System</h3>
+<p><strong>Issues:</strong><br>
+- <strong><code>locked</code> key enforcement not visible</strong> — if purely advisory, runtime changes to <code>audio.buffer_size</code> silently succeed.<br>
+- <strong>List-typed config values have no element-type validation</strong> — <code>audio.allowed_rates_hz</code> accepts <code>["not", "integers"]</code>.</p>
+<hr>
+<h3 id="23-graceful-degradation">23. Graceful Degradation</h3>
+<p><strong>Issues:</strong><br>
+- <strong><code>asyncio.Lock</code> used from synchronous callers</strong> — <code>register_feature()</code> mutates <code>self.features</code> without holding <code>_lock</code>.<br>
+- <strong>No recovery from <code>UNAVAILABLE</code></strong> — <code>should_attempt_recovery()</code> exists but is never called.<br>
+- <strong>Health check loop has no exception guard</strong> — any unhandled error kills the loop permanently.</p>
+<hr>
+<h2 id="cross-cutting-concerns">Cross-Cutting Concerns</h2>
+<h3 id="a-singleton-thread-safety">A. Singleton Thread Safety</h3>
+<p>Every singleton factory (<code>get_midi_hub()</code>, <code>get_midi_router()</code>, <code>get_cluster_registry()</code>, <code>get_event_bus()</code>, <code>get_deployment_config()</code>, etc.) is a bare module global with no lock. Only <code>DatabasePoolManager</code> and <code>HealthMonitor</code> use the <code>Singleton</code> base class with its <code>threading.Lock</code>. All others are vulnerable to double-initialization.</p>
+<h3 id="b-datetimeutcnow-deprecation">B. <code>datetime.utcnow()</code> Deprecation</h3>
+<p>Used in 20+ locations across ORM models, services, and middleware. Deprecated in Python 3.12, removed in 3.14. All instances should migrate to <code>datetime.now(timezone.utc)</code>.</p>
+<h3 id="c-module-level-mutable-state">C. Module-Level Mutable State</h3>
+<p>Hidden globals in <code>snapshot_service.py</code>, <code>chain_service.py</code>, <code>main.py</code>, <code>traffic_capture.py</code>, and <code>deployment.py</code>. These make modules non-reentrant, untestable, and prone to stale state across ASGI reloads.</p>
+<h3 id="d-inconsistent-lock-primitives">D. Inconsistent Lock Primitives</h3>
+<p>The codebase mixes <code>threading.Lock</code>, <code>threading.RLock</code>, <code>asyncio.Lock</code>, and no-lock across services that all run in the same async event loop. <code>threading.Lock</code> in async code blocks the event loop. <code>asyncio.Lock</code> in code called from sync contexts raises errors.</p>
+<h3 id="e-websocket-broadcast-coupling">E. WebSocket Broadcast Coupling</h3>
+<p>Every hardware service directly imports and calls the WebSocket manager. There is no publish abstraction — 15+ services each know about WebSocket internals. A thin event bus → WebSocket bridge would reduce coupling.</p>
+<h3 id="f-bare-except-exception-pass">F. Bare <code>except Exception: pass</code></h3>
+<p>Appears in 30+ locations across the codebase. Silent exception swallowing in an audio system means operator-invisible failures. At minimum, <code>logger.debug()</code> should replace <code>pass</code>.</p>
+<hr>
+<h2 id="priority-recommendations">Priority Recommendations</h2>
+<h3 id="critical-fix-before-relying-on-the-feature">Critical (fix before relying on the feature)</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Issue</th>
+<th>Location</th>
+<th>Fix</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Raft majority excludes self-vote</td>
+<td><code>raft_consensus.py:280</code></td>
+<td>Include local node in majority calculation</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Raft has no persistent state</td>
+<td><code>raft_consensus.py</code></td>
+<td>Add SQLite storage for term/vote/log</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Raft off-by-one in apply</td>
+<td><code>raft_consensus.py:379</code></td>
+<td>Increment <code>last_applied</code> after apply, not before</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Ring buffer overwrite drops newest</td>
+<td><code>ring_buffer.py:76-80</code></td>
+<td>Advance head by one before writing at tail</td>
+</tr>
+<tr>
+<td>5</td>
+<td>ClusterProxy bypasses auth</td>
+<td><code>main.py</code> middleware order</td>
+<td>Register ClusterProxy BEFORE APIAuth (LIFO reversal)</td>
+</tr>
+</tbody>
+</table>
+<h3 id="high-correctness-or-resource-issues">High (correctness or resource issues)</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Issue</th>
+<th>Location</th>
+<th>Fix</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>6</td>
+<td>MPX1/IntelFX 4,000 LOC duplication</td>
+<td><code>mpx1_service.py</code>, <code>intelfx_service.py</code></td>
+<td>Extract <code>MidiSysexBridgeBase</code></td>
+</tr>
+<tr>
+<td>7</td>
+<td>Engine methods missing <code>to_thread</code></td>
+<td><code>juce_engine_service.py</code> (7 methods)</td>
+<td>Apply <code>@engine_thread</code> decorator</td>
+</tr>
+<tr>
+<td>8</td>
+<td>Sequential WS sends in RT bridge</td>
+<td><code>realtime_parameter_bridge.py:516</code></td>
+<td>Use <code>asyncio.gather()</code></td>
+</tr>
+<tr>
+<td>9</td>
+<td>Router timer leak</td>
+<td><code>midi_hub/router.py:426</code></td>
+<td>Priority-queue scheduler</td>
+</tr>
+<tr>
+<td>10</td>
+<td>Hub lifecycle race (<code>_running</code>)</td>
+<td><code>midi_hub/hub.py:107</code></td>
+<td>Set flag before thread start</td>
+</tr>
+<tr>
+<td>11</td>
+<td><code>disconnect()</code> not holding lock</td>
+<td><code>websocket_manager.py:158</code></td>
+<td>Make async, acquire lock</td>
+</tr>
+<tr>
+<td>12</td>
+<td>DB health check <code>text()</code> missing</td>
+<td><code>db_pool_manager.py:215</code></td>
+<td>Wrap in <code>text()</code></td>
+</tr>
+<tr>
+<td>13</td>
+<td>Dual engine/session globals</td>
+<td><code>database.py</code></td>
+<td>Consolidate to single <code>DatabasePoolManager</code></td>
+</tr>
+<tr>
+<td>14</td>
+<td>Automation RANDOM phase bug</td>
+<td><code>automation_engine.py:505</code></td>
+<td>Split <code>last_random_value</code> into phase + amplitude</td>
+</tr>
+</tbody>
+</table>
+<h3 id="medium-design-improvements">Medium (design improvements)</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Issue</th>
+<th>Fix</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>15</td>
+<td>Hand-rolled schema migration</td>
+<td>Adopt Alembic or at minimum add version tracking</td>
+</tr>
+<tr>
+<td>16</td>
+<td><code>datetime.utcnow()</code> (20+ sites)</td>
+<td>Global find-replace with <code>datetime.now(timezone.utc)</code></td>
+</tr>
+<tr>
+<td>17</td>
+<td>Event bus no subscriber lock</td>
+<td>Add <code>asyncio.Lock</code>; use <code>deque(maxlen=N)</code></td>
+</tr>
+<tr>
+<td>18</td>
+<td>Circuit breaker HALF_OPEN race</td>
+<td>Allow single probe under lock</td>
+</tr>
+<tr>
+<td>19</td>
+<td>Circuit breaker no windowed counting</td>
+<td>Add sliding window (time or count based)</td>
+</tr>
+<tr>
+<td>20</td>
+<td><code>juce_engine_service.py</code> monolith</td>
+<td>Split into 5 focused services</td>
+</tr>
+<tr>
+<td>21</td>
+<td>Singleton factories unguarded</td>
+<td>Use <code>Singleton</code> base class consistently</td>
+</tr>
+<tr>
+<td>22</td>
+<td><code>snapshot_service.py</code> naive datetimes</td>
+<td>Fix <code>_utcnow()</code> to preserve timezone</td>
+</tr>
+<tr>
+<td>23</td>
+<td>PipeWire hardcoded UID/user</td>
+<td>Derive from <code>/proc/self/status</code> at startup</td>
+</tr>
+<tr>
+<td>24</td>
+<td>GCP sessions in-memory only</td>
+<td>Add session index file for crash recovery</td>
+</tr>
+<tr>
+<td>25</td>
+<td>Alert deduplication absent</td>
+<td>Track "alert already firing" state in health monitor</td>
+</tr>
+<tr>
+<td>26</td>
+<td>Heartbeat creates client per check</td>
+<td>Share single <code>httpx.AsyncClient</code></td>
+</tr>
+<tr>
+<td>27</td>
+<td>Proxy clients never closed</td>
+<td>Add shutdown hook to close <code>httpx</code> clients</td>
+</tr>
+</tbody>
+</table>
+<h3 id="low-cleanup">Low (cleanup)</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Issue</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>28</td>
+<td>Plugin URI constants duplicated across 3 files</td>
+</tr>
+<tr>
+<td>29</td>
+<td><code>threading.Lock</code> in async middleware (traffic capture)</td>
+</tr>
+<tr>
+<td>30</td>
+<td>Performance Brain models in single file (30+ classes)</td>
+</tr>
+<tr>
+<td>31</td>
+<td><code>from __future__ import annotations</code> inconsistent</td>
+</tr>
+<tr>
+<td>32</td>
+<td>Emoji characters in logger calls</td>
+</tr>
+<tr>
+<td>33</td>
+<td>GCP <code>fixture_dir</code> points into <code>tests/</code></td>
+</tr>
+<tr>
+<td>34</td>
+<td><code>_latency_samples.pop(0)</code> O(N) in RT bridge</td>
+</tr>
+<tr>
+<td>35</td>
+<td><code>config.py</code> schema in single 1,200-line dict</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<p><em>End of audit.</em></p>

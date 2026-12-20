@@ -1,0 +1,66 @@
+<h1 id="wl-func-024-s5-source-media-plane-honesty-no-recorded-intent-r1">WL-FUNC-024 S5 source — media-plane honesty (no recorded intent) — r1</h1>
+<p>Date: 2026-08-26<br>
+Classification: source honesty; <strong>not</strong> two-seat audio, <strong>not</strong> chirp-correlation<br>
+production proof, <strong>not</strong> LiveKit SFU, <strong>not</strong> PSTN, <strong>not</strong><br>
+<code>production_admitted</code><br>
+Source worktree: <code>agent/drain-worklist-20260725</code><br>
+Control host: <code>rocky9-kvm2</code><br>
+<code>production_admitted: false</code></p>
+<p>No dest invented. No PSTN credentials. No Sunshine. Seat 15, Dell, and Surface<br>
+Construct were not occupied (peer live workers hold those DRM seats).</p>
+<h2 id="correctness-seam">Correctness seam</h2>
+<p>The Calls UI still had recorded-intent paths that could look like media was<br>
+flowing:</p>
+<ul>
+<li><code>set_call_muted</code> / <code>send_dtmf</code> emitted <code>SetCallMuted</code> / <code>SendDtmf</code> with no<br>
+  published <a href="crates/shared/mde-collab-types/src/media.rs"><code>MediaSessionV1</code></a>.</li>
+<li><code>reconcile_media_intent</code> kept camera/screen bits while signaling<br>
+<code>CallParticipantState::Connected</code> even when <code>state/calls/media/&lt;session&gt;</code><br>
+  was empty.</li>
+<li>mute/DTMF classified <code>Negotiating</code> / <code>Reconnecting</code> as live if<br>
+<code>audio_bound</code> was set.</li>
+<li>collab-bus <code>CallMediaAdmission::AdapterReady</code> had no <code>claims_live_media</code><br>
+  helper, so a caller could confuse signed-state admission with frames.</li>
+</ul>
+<p>Those paths now bind only to existing typed topics:</p>
+<ul>
+<li>mute/DTMF emit only when <code>MediaSessionV1::binds_live_mute</code> /<br>
+<code>binds_live_dtmf</code> (Connected + observed frames + the matching sender).</li>
+<li>camera/screen bits follow <code>MediaSessionV1::offered_live_track</code> only.</li>
+<li>roster copy is <code>· N connected</code> only with live frames; otherwise<br>
+<code>· N in call · media unavailable</code> (or negotiating).</li>
+<li><code>CallMediaReadiness::claims_live_media</code> is always false. AdapterReady<br>
+  cannot enable mute/DTMF. Verification <code>LiveMediaVerified</code> still does not<br>
+  substitute for the session bind.</li>
+<li><code>PstnAgentDrive::claims_live_pstn</code> is always false. Ready is driveable,<br>
+  not a live SIP dialog.</li>
+</ul>
+<h2 id="focused-farm-verification">Focused farm verification</h2>
+<p><code>.170</code> was <code>FULL(disk)</code> (7.4G free, 8G light headroom). Light crates went to<br>
+<code>.50</code> / <code>.90</code>.</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.50 MCNF_BUILD_SLOT=2 \
+  install-helpers/xcp-build.sh cargo test -p mde-collab-types
+Result: 102 passed, 0 failed
+Admission: 30260280 KiB free on .50 (required 8388608 KiB).
+
+MCNF_BUILD_HOST=172.20.0.90 MCNF_BUILD_SLOT=2 \
+  install-helpers/xcp-build.sh cargo test -p mde-voice-hud
+Result: 65 passed, 0 failed
+Admission: 45986496 KiB free on .90 (required 8388608 KiB).
+
+MCNF_BUILD_HOST=172.20.0.90 MCNF_BUILD_SLOT=2 \
+  install-helpers/xcp-build.sh cargo test -p mde-collab-egui
+Result: 193 passed, 0 failed
+Admission: 39793320 KiB free on .90 (required 8388608 KiB).
+</code></pre>
+<p>No ENOSPC. No workspace grind.</p>
+<h2 id="remaining-live-leftover-still-required">Remaining live leftover (still required)</h2>
+<p>Live leftover stays open. Closing it needs two-seat audio with objective<br>
+chirp/tone correlation on current-revision seats after a current unpublished<br>
+candidate is installed. This unit did not SSH Seat 15, Dell, or Surface.</p>
+<p>Blocker (unchanged from Surface 2026-08-25 dest-cut probe): collaboration<br>
+identity receipt <code>source_revision</code> is still <code>7e3474eeb</code> vs installed SHA<br>
+<code>4071ed295</code>. <code>collab</code> did not spawn; there is no <code>state/calls/media</code>. That is<br>
+FUNC-023 identity leftover, not a <code>calls.rs</code> gap. PSTN still depends on<br>
+FUNC-030 <code>gateway.toml</code>. Do not invent a dest. Do not flip<br>
+<code>production_admitted</code>.</p>

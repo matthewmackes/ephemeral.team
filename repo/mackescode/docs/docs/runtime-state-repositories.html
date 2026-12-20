@@ -1,0 +1,46 @@
+<h1 id="runtime-state-repositories">Runtime State Repositories</h1>
+<p>Runtime state repositories live under <code>src/console/store/</code> and provide shared file primitives for local console state.</p>
+<p>The operational SQLite store (<code>src/console/services/operational_store.py</code>) is<br>
+the runtime source of truth for typed operational reads. JSON/JSONL files remain<br>
+as append/export rollback seams and are backfilled into SQLite before reads.</p>
+<h2 id="base-repository">Base Repository</h2>
+<p><code>RuntimeStateRepository</code> owns the common behavior:</p>
+<ul>
+<li>atomic JSON writes through temp-file, fsync, chmod, and replace</li>
+<li>locked JSONL appends using sidecar <code>.lock</code> files</li>
+<li>bounded JSONL reads with malformed-row tolerance</li>
+<li>recursive redaction for configured sensitive keys</li>
+<li>schema version and retention metadata</li>
+<li>SHA-256 source fingerprints</li>
+<li>backup and archive candidate discovery</li>
+<li>migration hooks for JSON reads</li>
+<li>SQLite runtime-state mirroring for JSON documents</li>
+</ul>
+<p>Repositories are local file abstractions. They do not decide policy, call providers, or emit events.</p>
+<h2 id="migrated-state">Migrated State</h2>
+<p>The migrated repositories are:</p>
+<ul>
+<li><code>TraceRepository</code>: writes <code>traces.jsonl</code>, mirrors to <code>operational_records(kind='traces')</code>, backfills existing JSONL rows, and reads from SQLite with source-path filters.</li>
+<li><code>AuditRepository</code>: writes <code>audit.jsonl</code>, mirrors to <code>operational_records(kind='audit')</code>, backfills existing JSONL rows, and reads from SQLite with source-path filters.</li>
+<li><code>UsageService</code>: backfills the proxy cost JSONL into <code>operational_records(kind='usage')</code> before local usage reports and 24-hour cost estimates.</li>
+<li>Runtime JSON repositories: write the file and mirror the redacted payload into <code>runtime_state</code> so a missing file can be restored from SQLite.</li>
+</ul>
+<p>The shared console <code>tail_jsonl</code> helper now uses the same bounded JSONL reader, so existing read-only services get consistent malformed-line handling while they await full typed repository migration.</p>
+<h2 id="ownership">Ownership</h2>
+<p>Services still own domain normalization:</p>
+<ul>
+<li><code>TraceService</code> assigns trace IDs, timestamps, and <code>TraceRecord</code> validation.</li>
+<li><code>AuditService</code> builds actor/action/outcome records and applies audit-specific truncation.</li>
+<li>Repositories own persistence mechanics, redaction-at-write, metadata, and file safety.</li>
+</ul>
+<h2 id="backup-metadata">Backup Metadata</h2>
+<p><code>metadata()</code> returns:</p>
+<ul>
+<li><code>name</code></li>
+<li><code>schema_version</code></li>
+<li><code>path</code></li>
+<li><code>retention</code></li>
+<li><code>fingerprint</code></li>
+<li><code>backups</code></li>
+</ul>
+<p>Backup discovery looks for common adjacent files such as <code>.bak</code>, <code>.backup</code>, <code>*-backup*</code>, and <code>*-archive*</code> variants. Rollback and bundle services can consume this metadata without knowing service-specific file naming details.</p>

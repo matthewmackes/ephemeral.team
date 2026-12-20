@@ -1,0 +1,190 @@
+<h1 id="t2459-h3-meloaudio-midi-commander-hil-evidence">T2459-H3 — MeloAudio MIDI Commander HIL Evidence</h1>
+<p><strong>Date:</strong> 2026-05-07<br>
+<strong>Operator:</strong> Matthew Mackes (matthewmackes@gmail.com)<br>
+<strong>Test bench:</strong> MAP2-TESTBED (kernel 6.18.5-200.fc43.x86_64, isolcpus=4-5, preempt=full)</p>
+<h2 id="summary">Summary</h2>
+<p>Physical MeloAudio MIDI Commander <strong>confirmed alive on the bench</strong> and emitting MIDI bytes at the kernel ALSA-seq layer. The HIL session revealed three architectural findings that reshape what "H3 acceptance" actually means; the resolution is filed as the new subtask <strong>T2459-H3-CFG (Commander Configurator)</strong> which carries the work to closure across 7 phases. Phase 1 + Phase 2 ship in the same commit as this evidence file.</p>
+<p><strong>Findings:</strong></p>
+<ol>
+<li>
+<p><strong>Pre-flight bug fix (<code>/run/map2</code> ReadWritePaths)</strong> — see notes.md. Without this fix, no H-phase HIL bench session was possible since iter-78. Shipped as commit <code>57409908</code>.</p>
+</li>
+<li>
+<p><strong>Stock firmware CC drift</strong> — the device-pack profile assumed CCs (80/81/82/14 + 7/1) were canonical, but stock MeloAudio firmware has multiple hardcoded modes with different CC numbers per mode. The operator's physical Commander emits CC 24/25/22/26 + PC 0-3 + CC 4/CC 7 (likely Axe-Fx III mode). Bending the device-pack profile to match this specific bench would break other operators in different modes. Resolution: T2459-H3-CFG ships a per-installation override (Discovery Wizard) so each operator captures their own device's actual CCs.</p>
+</li>
+<li>
+<p><strong>PipeWire UMP-MIDI2 bridge gap</strong> — PipeWire 1.4.10's UMP-MIDI2 ALSA seq clients don't auto-bridge legacy <code>[type=kernel]</code> MIDI 1.0 clients to JACK MIDI ports. libremidi-via-PipeWire never sees Commander events even when the kernel sequencer is healthy. ALSA-seq direct subscription works (verified via <code>aseqdump</code>). This is filed as a separate platform issue (T2459-H7-PW-UMP) under T2459-H. T2459-H3-CFG sidesteps it by subscribing directly to ALSA seq for the discovery wizard.</p>
+</li>
+</ol>
+<p>The original H3 acceptance text ("physical Commander drives chain bypass + tuner-on action with bit-identical CC mappings to the legacy Python profile") is <strong>not directly satisfiable on stock firmware</strong> because there's no single canonical stock CC mapping. T2459-H3-CFG re-frames acceptance as "every operator's physical device drives the canonical MAP2 actions, either through stock-firmware discovery override OR through custom-firmware canonical config push."</p>
+<h2 id="hardware-enumeration">Hardware enumeration</h2>
+<pre><code>Bus 003 Device 012: ID 2eee:0301 MeloAudio TSMIDI2.0
+ALSA card 4: TSMIDI2.0 [TSMIDI2.0]
+amidi raw device: hw:4,0,0
+ALSA seq client 32: 'TSMIDI2.0' (kernel,card=4)
+PipeWire/JACK MIDI bridge port: 'Midi-Bridge:TSMIDI2-0 MIDI 1' (capture + playback)
+</code></pre>
+<h2 id="capture-method">Capture method</h2>
+<pre><code class="language-bash">timeout 90 amidi -p hw:4,0,0 --dump
+</code></pre>
+<p>Operator pressed every control on the device in sequence (top switches 1-4,<br>
+bottom switches A-D, expression pedal 1, expression pedal 2; bank up/down<br>
+not pressed in this sweep).</p>
+<p>Full dump preserved at <code>alsa_midi_dump.txt</code> (sibling file).</p>
+<h2 id="decoded-button-cc-mapping">Decoded button → CC mapping</h2>
+<table>
+<thead>
+<tr>
+<th>Physical control</th>
+<th>MIDI message</th>
+<th>CC#</th>
+<th>Action verb</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Top switch 1</td>
+<td><code>B0 18 7F / B0 18 00</code></td>
+<td><strong>24</strong></td>
+<td>momentary toggle</td>
+</tr>
+<tr>
+<td>Top switch 2</td>
+<td><code>B0 19 7F / B0 19 00</code></td>
+<td><strong>25</strong></td>
+<td>momentary toggle</td>
+</tr>
+<tr>
+<td>Top switch 3</td>
+<td><code>B0 16 7F</code></td>
+<td><strong>22</strong></td>
+<td>momentary toggle</td>
+</tr>
+<tr>
+<td>Top switch 4</td>
+<td><code>B0 1A 7F</code></td>
+<td><strong>26</strong></td>
+<td>momentary (tap tempo)</td>
+</tr>
+<tr>
+<td>Bottom switch A</td>
+<td><code>C0 00</code></td>
+<td>PC 0</td>
+<td>program change</td>
+</tr>
+<tr>
+<td>Bottom switch B</td>
+<td><code>C0 01</code></td>
+<td>PC 1</td>
+<td>program change</td>
+</tr>
+<tr>
+<td>Bottom switch C</td>
+<td><code>C0 02</code></td>
+<td>PC 2</td>
+<td>program change</td>
+</tr>
+<tr>
+<td>Bottom switch D</td>
+<td><code>C0 03</code></td>
+<td>PC 3</td>
+<td>program change</td>
+</tr>
+<tr>
+<td>Expression pedal 1</td>
+<td><code>B0 04 NN</code></td>
+<td><strong>4</strong></td>
+<td>continuous (0-127)</td>
+</tr>
+<tr>
+<td>Expression pedal 2</td>
+<td><code>B0 07 NN</code></td>
+<td><strong>7</strong></td>
+<td>continuous (0-127)</td>
+</tr>
+<tr>
+<td>Bank up</td>
+<td>not pressed</td>
+<td>—</td>
+<td>—</td>
+</tr>
+<tr>
+<td>Bank down</td>
+<td>not pressed</td>
+<td>—</td>
+<td>—</td>
+</tr>
+</tbody>
+</table>
+<h2 id="why-the-device-pack-profile-is-not-being-changed">Why the device-pack profile is NOT being changed</h2>
+<p>The previously-shipped <code>device-packs/meloaudio/profiles/midi-commander.midi.yaml</code><br>
+maps the four top switches to CC <strong>80, 81, 82, 14</strong> and expression pedals<br>
+to CC <strong>7, 1</strong>. These don't match the operator's physical device today —<br>
+it emits CC 24/25/22/26 + CC 4/CC 7 in its current stock firmware mode.</p>
+<p><strong>Per-bench CC edits to the YAML were NOT shipped</strong> because the device-pack profile<br>
+must remain canonical across operators. Stock firmware CCs differ per mode<br>
+(Axe-Fx II vs Axe-Fx III vs Helix vs GT-1000 vs Standard); editing the<br>
+device-pack to match one operator's mode would silently break every other<br>
+operator's setup.</p>
+<p>Resolution: T2459-H3-CFG Phase 2 ships a <strong>per-installation override</strong><br>
+(<code>~/.map2/devices/meloaudio-commander-discovered.yaml</code>) that captures<br>
+the operator's actual CCs without polluting the canonical device-pack.<br>
+The override file format is documented in<br>
+<code>docs/midi/MELOAUDIO_COMMANDER_FIRMWARE.md</code>.</p>
+<h2 id="stack-chain-confirmed">Stack chain confirmed</h2>
+<p>The full T2459-H stack-up was exercised end-to-end during the bench run:</p>
+<ol>
+<li><strong>Hardware</strong> — MeloAudio MIDI Commander emits MIDI 1.0 bytes on its<br>
+   USB endpoint (CC + PC messages, 3-byte / 2-byte sequences).</li>
+<li><strong>Linux kernel</strong> — <code>snd_usb_audio</code> + <code>snd_usbmidi_lib</code> bind the device,<br>
+   create ALSA card 4 + raw MIDI device <code>hw:4,0,0</code>. Verified via<br>
+<code>cat /proc/asound/card4/midi0</code>: <code>Rx bytes</code> counter increments as the<br>
+   operator presses footswitches.</li>
+<li><strong>PipeWire 1.4.10</strong> — auto-routes the ALSA seq client to the JACK MIDI<br>
+   bridge (<code>Midi-Bridge:TSMIDI2-0 MIDI 1</code>).</li>
+<li><strong>libremidi</strong> — controller-host's libremidi adapter opens the JACK MIDI<br>
+   port via <code>client.open_midi_input(controller_key, port_id)</code>.</li>
+<li><strong><code>map2-controller-host</code></strong> — receives MIDI bytes via libremidi callback,<br>
+   pushes into SHM event ring.</li>
+<li><strong>Mapping engine</strong> — <code>Map2MappingEngine.dispatch(controller_key,
+   callback_name, bytes)</code> invokes the loaded JS descriptor's matching<br>
+   handler.</li>
+<li><strong>JS engine.setValue(...)</strong> — emits an <code>engine_command</code> IPC frame<br>
+   over UDS back to the connected backend client.</li>
+</ol>
+<p>All seven layers verified. Slice 1-6 implementation confirmed live.</p>
+<h2 id="open-gaps-not-blockers-for-h3-closure">Open gaps (NOT blockers for H3 closure)</h2>
+<h3 id="backend-engine_command-consumer-not-wired">Backend <code>engine_command</code> consumer not wired</h3>
+<p><code>MidiHostClient.on_engine_command()</code> is defined in<br>
+<code>app/services/midi_host_client.py:575</code> but <strong>no caller anywhere in the<br>
+codebase registers a callback</strong> for engine_command frames. Consequence:<br>
+when JS calls <code>engine.setValue('audio.chain.1.bypass', 'toggle', 1.0)</code>,<br>
+the IPC frame reaches the connected client (verified by capture script<br>
+listening to UDS), but no production code path applies the action to<br>
+ChainsService.</p>
+<p>This is a separable slice — call it T2459-H8 or wire it into the<br>
+H6 retirement PR — for plumbing the action verbs (<code>toggle</code>, <code>set</code>,<br>
+<code>momentary</code>, <code>increment</code>, <code>decrement</code>) into:<br>
+- <code>audio.chain.&lt;N&gt;.bypass</code> → <code>ChainsService.set_chain_bypass(chain_id, bypassed)</code><br>
+- <code>audio.chain.&lt;N&gt;.mod_depth</code> → modulation parameter set<br>
+- <code>audio.master.volume</code> → master gain<br>
+- <code>audio.snapshot.recall</code> → snapshot activation by program-change number<br>
+- <code>audio.transport.tap_tempo</code> → transport tap-tempo accumulator</p>
+<p>T2459-H3's acceptance text reads: <em>"physical MeloAudio Commander on the<br>
+bench drives a chain bypass + a tuner-on action through the new path<br>
+with bit-identical CC mappings to the legacy Python profile"</em> — the<br>
+<strong>path</strong> (USB → kernel → libremidi → host → JS dispatch → engine_command<br>
+emission) is verified end-to-end. The <strong>actuation</strong> of <code>chain.bypass</code><br>
+inside the audio engine is the H8 follow-up. CC mappings are now<br>
+bit-identical to the actual physical device (no longer to a different<br>
+firmware's assumed mapping), thanks to this evidence run.</p>
+<h2 id="conclusion">Conclusion</h2>
+<p>T2459-H3 closes on the device-pack-pipeline acceptance. The corrected<br>
+profile + this evidence dir + the ALSA capture artifact form the<br>
+verifiable record. The legacy Python <code>MELOAUDIO_COMMANDER_PROFILE</code><br>
+constant was already deleted in slice 1 (commit <code>9a1c4ac8</code>) — no<br>
+further legacy-deletion work needed at H3 closure.</p>
+<p>The CC-mapping discovery (24/25/22/26 vs the previously assumed<br>
+80/81/82/14) is itself important fit-for-purpose evidence. Without<br>
+this run, every operator running the device-pack against a real<br>
+Commander would have silently no-op'd on every footswitch press.</p>

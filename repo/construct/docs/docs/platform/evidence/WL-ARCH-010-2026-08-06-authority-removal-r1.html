@@ -1,0 +1,55 @@
+<h1 id="wl-arch-010-retired-shell-lifecycle-authority-removal-2026-08-06">WL-ARCH-010 — retired shell lifecycle authority removal (2026-08-06)</h1>
+<p>Status: implementation and focused farm verification complete; WL-ARCH-010<br>
+remains <code>Remaining</code> because live Workload adapters, Display1/KMS, restart and<br>
+crash recovery, Dell/seat acceptance, and the remaining caller inventory are<br>
+still open.</p>
+<h2 id="implementation">Implementation</h2>
+<ul>
+<li>Removed the unreachable <code>WorkloadsState::issue_lifecycle_direct</code> forwarding<br>
+  helper from <code>crates/desktop/mde-shell-egui/src/iac/mod.rs</code>. The helper was the<br>
+  last shell-side compatibility-shaped entry point that could make a legacy<br>
+  lifecycle arm look like a direct Workload caller.</li>
+<li>Preserved the typed <code>issue_workload_direct</code> path as the sole VM/container<br>
+  review/publish seam. The retired <code>ArmAction::Lifecycle</code> remains only as a<br>
+  bounded render/test shape and <code>perform_cloud</code> rejects it before any Bus<br>
+  write, with an explicit refusal.</li>
+<li>Updated lifecycle regression coverage in <code>iac/tests.rs</code> to prove the retired<br>
+  shape leaves <code>mutation_pending</code> empty and reports <code>Nothing was sent</code>.</li>
+<li>Updated the Front Door service accessibility regression to assert the<br>
+  canonical <code>action/workload/operation</code> fields (<code>workload_id</code>, <code>target_node</code>,<br>
+<code>backend</code>, and closed <code>action</code>) and to reject the retired untyped service<br>
+  metadata shape.</li>
+</ul>
+<h2 id="farm-verification">Farm verification</h2>
+<p>The heavy shell test ran with an explicit farm host and isolated slot:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.50 MCNF_BUILD_SLOT=execute-authority-removal-ui-r2 \
+  install-helpers/xcp-build.sh cargo test -p mde-shell-egui \
+  --no-default-features lifecycle
+result: 25 passed, 0 failed; 1,426 filtered out
+</code></pre>
+<p>The package formatter was also attempted on <code>.90</code> with an explicit slot, but<br>
+the package has unrelated pre-existing rustfmt drift in dirty files including<br>
+<code>chooser</code>, <code>datacenter</code>, <code>display1_client</code>, <code>health_modal</code>, and other shell<br>
+modules. No broad formatter rewrite was applied. <code>git diff --check</code> passed.</p>
+<p>The workload-authority guard passed both its self-test and repository scan:</p>
+<pre><code class="language-text">install-helpers/lint-workload-authority.sh --self-test
+install-helpers/lint-workload-authority.sh
+result: clean — one typed Workload shell authority and one spawned
+workload_compute actuator
+</code></pre>
+<p>The negative search found no <code>issue_lifecycle_direct</code>,<br>
+<code>action/vm/lifecycle</code>, <code>action/container/lifecycle</code>, <code>VmPowerRequest</code>, or<br>
+<code>LIFECYCLE_TOPIC</code> production-shell symbol. The separate cloud-object<br>
+<code>action/cloud/instance-*</code> lane is intentionally outside this VM/container<br>
+authority migration; its live cloud-provider proof remains open.</p>
+<h2 id="remaining-risk">Remaining risk</h2>
+<p>The retired daemon <code>lifecycle_exec</code> implementation is not spawned; its<br>
+directory responder remains as an explicit refusal/result-compatibility seam<br>
+during migration. A complete daemon inventory and removal proof, live<br>
+libvirt/Quadlet execution, crash/restart recovery, Display1/KMS proof, and<br>
+Dell/seat-15 acceptance are still required before WL-ARCH-010 can close.</p>
+<h2 id="source-hashes">Source hashes</h2>
+<pre><code class="language-text">439145e46445984c08d8ced1adfee7769173792b27f61ef2d52be1d0e1937e72  crates/desktop/mde-shell-egui/src/iac/mod.rs
+1679cee699161d555549cf84e001ad7bb06d874bc18636b8718b47accfe87c71  crates/desktop/mde-shell-egui/src/iac/tests.rs
+1a98a22fcea870a0ce777e8fd856db26ad992dd29d07da66f0023729c8103dfc  crates/desktop/mde-shell-egui/src/front_door.rs
+</code></pre>

@@ -1,0 +1,261 @@
+<pre>&quot;&quot;&quot;
+Centralized Configuration System for MAP2 Audio Platform
+
+Features:
+- JSON file persistence with automatic backup
+- Environment variable overrides (MAP2_* prefix)
+- Type-safe accessors with validation
+- Observer pattern for change notifications
+- Schema definition with defaults and descriptions
+- Multiple config sections with dot notation access
+- Singleton pattern for global access
+- Database integration for session-specific settings
+&quot;&quot;&quot;
+
+import json
+import logging
+import os
+import copy
+from pathlib import Path
+from typing import Any, Dict, Optional, List, Callable, TypeVar, Generic, Set
+from dataclasses import dataclass, field
+from enum import Enum
+
+logger = logging.getLogger(__name__)
+
+T = TypeVar(&#x27;T&#x27;)
+
+
+# ============================================================================
+# Configuration Schema Definition
+# ============================================================================
+
+@dataclass
+class ConfigOption:
+    &quot;&quot;&quot;Definition of a single configuration option.&quot;&quot;&quot;
+    key: str
+    default: Any
+    description: str
+    value_type: type
+    env_var: Optional[str] = None
+    min_value: Optional[float] = None
+    max_value: Optional[float] = None
+    choices: Optional[List[Any]] = None
+    sensitive: bool = False  # Don&#x27;t log sensitive values
+    restart_required: bool = False  # Requires restart to apply
+    locked: bool = False  # Locked settings cannot be changed at runtime (systemd service only)
+
+
+class ConfigSection(Enum):
+    &quot;&quot;&quot;Configuration sections.&quot;&quot;&quot;
+    APP = &quot;app&quot;
+    AUDIO = &quot;audio&quot;
+    MIDI = &quot;midi&quot;
+    LCD = &quot;lcd&quot;
+    BACKEND = &quot;backend&quot;
+    DATABASE = &quot;database&quot;
+    AUTOMATION = &quot;automation&quot;
+    PLUGINS = &quot;plugins&quot;
+    WEBSOCKET = &quot;websocket&quot;
+    MONITORING = &quot;monitoring&quot;
+    BACKUP = &quot;backup&quot;
+    STORAGE = &quot;storage&quot;
+    AVB = &quot;avb&quot;  # AVB/TSN network audio transport
+
+
+# Configuration schema with all options
+CONFIG_SCHEMA: Dict[str, ConfigOption] = {
+    # Application settings
+    &quot;app.name&quot;: ConfigOption(
+        key=&quot;app.name&quot;,
+        default=&quot;Mackes Audio Platform V2&quot;,
+        description=&quot;Application display name&quot;,
+        value_type=str,
+    ),
+    &quot;app.version&quot;: ConfigOption(
+        key=&quot;app.version&quot;,
+        default=&quot;1.0.0-beta&quot;,
+        description=&quot;Application version&quot;,
+        value_type=str,
+    ),
+    &quot;app.debug&quot;: ConfigOption(
+        key=&quot;app.debug&quot;,
+        default=False,
+        description=&quot;Enable debug mode&quot;,
+        value_type=bool,
+        env_var=&quot;MAP2_DEBUG&quot;,
+    ),
+    &quot;app.log_level&quot;: ConfigOption(
+        key=&quot;app.log_level&quot;,
+        default=&quot;INFO&quot;,
+        description=&quot;Logging level&quot;,
+        value_type=str,
+        env_var=&quot;MAP2_LOG_LEVEL&quot;,
+        choices=[&quot;DEBUG&quot;, &quot;INFO&quot;, &quot;WARNING&quot;, &quot;ERROR&quot;, &quot;CRITICAL&quot;],
+    ),
+
+    # Audio settings
+    &quot;audio.engine&quot;: ConfigOption(
+        key=&quot;audio.engine&quot;,
+        default=&quot;juce&quot;,
+        description=&quot;Audio engine to use: &#x27;juce&#x27; (recommended) or &#x27;python&#x27; (deprecated)&quot;,
+        value_type=str,
+        env_var=&quot;MAP2_AUDIO_ENGINE&quot;,
+        choices=[&quot;juce&quot;, &quot;python&quot;],
+        restart_required=True,
+    ),
+    &quot;audio.allow_python_io&quot;: ConfigOption(
+        key=&quot;audio.allow_python_io&quot;,
+        default=False,
+        description=&quot;Allow deprecated Python audio I/O (NOT recommended for production)&quot;,
+        value_type=bool,
+        env_var=&quot;MAP2_ALLOW_PYTHON_IO&quot;,
+        restart_required=True,
+    ),
+    &quot;audio.sample_rate&quot;: ConfigOption(
+        key=&quot;audio.sample_rate&quot;,
+        default=48000,
+        description=&quot;Audio sample rate in Hz (LOCKED for Tier A performance - set in systemd service only)&quot;,
+        value_type=int,
+        env_var=&quot;MAP2_SAMPLE_RATE&quot;,
+        choices=[44100, 48000, 88200, 96000, 192000],
+        restart_required=True,
+        locked=True,  # Tier A: prevent runtime changes, must restart service
+    ),
+    &quot;audio.buffer_size&quot;: ConfigOption(
+        key=&quot;audio.buffer_size&quot;,
+        default=64,
+        description=&quot;Audio buffer size in samples (LOCKED at 64 for &lt;3ms latency - set in systemd service only)&quot;,
+        value_type=int,
+        env_var=&quot;MAP2_BUFFER_SIZE&quot;,
+        choices=[64, 128, 256, 512, 1024, 2048],
+        restart_required=True,
+        locked=True,  # Tier A: 64 samples @ 48kHz = 1.33ms - prevent runtime changes
+    ),
+    &quot;audio.channels&quot;: ConfigOption(
+        key=&quot;audio.channels&quot;,
+        default=2,
+        description=&quot;Number of audio channels&quot;,
+        value_type=int,
+        min_value=1,
+        max_value=32,
+        restart_required=True,
+    ),
+    &quot;audio.device&quot;: ConfigOption(
+        key=&quot;audio.device&quot;,
+        default=None,
+        description=&quot;Audio device name (None for PipeWire/system default via JACK)&quot;,
+        value_type=str,
+        env_var=&quot;MAP2_AUDIO_DEVICE&quot;,
+        restart_required=True,
+    ),
+    &quot;audio.backend&quot;: ConfigOption(
+        key=&quot;audio.backend&quot;,
+        default=&quot;pipewire&quot;,
+        description=&quot;Audio backend (LOCKED at &#x27;pipewire&#x27; for Tier A stability - set in systemd service only)&quot;,
+        value_type=str,
+        env_var=&quot;MAP2_AUDIO_BACKEND&quot;,
+        choices=[&quot;pipewire&quot;, &quot;jack&quot;, &quot;alsa&quot;],
+        restart_required=True,
+        locked=True,  # Tier A: prevent runtime backend switching
+    ),
+    &quot;audio.pipewire_use_jack&quot;: ConfigOption(
+        key=&quot;audio.pipewire_use_jack&quot;,
+        default=True,
+        description=&quot;Use PipeWire&#x27;s JACK compatibility layer (recommended)&quot;,
+        value_type=bool,
+        env_var=&quot;MAP2_PIPEWIRE_USE_JACK&quot;,
+        restart_required=True,
+    ),
+    &quot;audio.latency_compensation&quot;: ConfigOption(
+        key=&quot;audio.latency_compensation&quot;,
+        default=0.0,
+        description=&quot;Additional latency compensation in ms&quot;,
+        value_type=float,
+        min_value=-100.0,
+        max_value=100.0,
+    ),
+
+    # MIDI settings
+    &quot;midi.enabled&quot;: ConfigOption(
+        key=&quot;midi.enabled&quot;,
+        default=True,
+        description=&quot;Enable MIDI functionality&quot;,
+        value_type=bool,
+        env_var=&quot;MAP2_MIDI_ENABLED&quot;,
+    ),
+    &quot;midi.learn_timeout&quot;: ConfigOption(
+        key=&quot;midi.learn_timeout&quot;,
+        default=10.0,
+        description=&quot;MIDI learn mode timeout in seconds&quot;,
+        value_type=float,
+        min_value=1.0,
+        max_value=60.0,
+    ),
+    &quot;midi.cc14_enabled&quot;: ConfigOption(
+        key=&quot;midi.cc14_enabled&quot;,
+        default=True,
+        description=&quot;Enable 14-bit CC (high resolution) support&quot;,
+        value_type=bool,
+    ),
+    &quot;midi.default_curve&quot;: ConfigOption(
+        key=&quot;midi.default_curve&quot;,
+        default=&quot;linear&quot;,
+        description=&quot;Default MIDI response curve&quot;,
+        value_type=str,
+        choices=[&quot;linear&quot;, &quot;logarithmic&quot;, &quot;exponential&quot;, &quot;s_curve&quot;],
+    ),
+
+    # LCD settings
+    &quot;lcd.enabled&quot;: ConfigOption(
+        key=&quot;lcd.enabled&quot;,
+        default=False,
+        description=&quot;Enable LCD display support&quot;,
+        value_type=bool,
+        env_var=&quot;MAP2_ENABLE_LCD&quot;,
+    ),
+    &quot;lcd.addresses&quot;: ConfigOption(
+        key=&quot;lcd.addresses&quot;,
+        default=[0x27, 0x3F],
+        description=&quot;I2C addresses for LCD displays&quot;,
+        value_type=list,
+    ),
+    &quot;lcd.simulation&quot;: ConfigOption(
+        key=&quot;lcd.simulation&quot;,
+        default=False,
+        description=&quot;Use LCD simulation mode&quot;,
+        value_type=bool,
+        env_var=&quot;MAP2_LCD_SIMULATION&quot;,
+    ),
+
+    # Backend settings
+    &quot;backend.host&quot;: ConfigOption(
+        key=&quot;backend.host&quot;,
+        default=&quot;0.0.0.0&quot;,
+        description=&quot;Backend API host address&quot;,
+        value_type=str,
+        env_var=&quot;MAP2_HOST&quot;,
+    ),
+    &quot;backend.port&quot;: ConfigOption(
+        key=&quot;backend.port&quot;,
+        default=8080,
+        description=&quot;Backend API port&quot;,
+        value_type=int,
+        env_var=&quot;MAP2_PORT&quot;,
+        min_value=1,
+        max_value=65535,
+    ),
+    &quot;backend.workers&quot;: ConfigOption(
+        key=&quot;backend.workers&quot;,
+        default=2,
+        description=&quot;Number of worker processes&quot;,
+        value_type=int,
+        min_value=1,
+        max_value=16,
+    ),
+    &quot;backend.cors_origins&quot;: ConfigOption(
+        key=&quot;backend.cors_origins&quot;,
+        default=[&quot;*&quot;],
+        description=&quot;Allowed CORS origins&quot;,
+        value_type=list,
+</pre>

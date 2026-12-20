@@ -1,0 +1,101 @@
+<h1 id="surface-pro-56-acceptance-evidence-collection">Surface Pro 5/6 acceptance evidence collection</h1>
+<p>This is a bounded operations procedure, not a second worklist. The only active<br>
+tracker remains <code>docs/platform/WORKLIST.md</code>.</p>
+<p><code>install-helpers/collect-surface-acceptance.py</code> takes a read-only inventory of a<br>
+Surface candidate. It does not start or stop services, trigger udev, install<br>
+packages, query for firmware updates, enroll keys, change radio state, suspend,<br>
+reboot, play or record audio, or open a camera stream. It inventories libcamera<br>
+and separately reads the newest result from the exact local<br>
+<code>state/hardware/surface/&lt;local-node&gt;/camera-proof</code> Bus lane. That result must be<br>
+a shared schema-1 <code>passed</code> result for the exact Pro 5/6 model and generation,<br>
+no more than 90 seconds old (with at most five seconds future skew). The<br>
+collector opens <code>/run/mde-bus/index.sqlite</code> read-only and never requests a new<br>
+proof. Network connection names, addresses, MAC addresses,<br>
+and common secret forms are excluded or redacted.</p>
+<p>The interactive Surface card has a separate functional camera proof. The<br>
+collector never triggers that action; sealing only reads its closed result.<br>
+The action requires an exact-body capability,<br>
+the fixed operator phrase, and exact Pro 5/6 generation, asks the fixed provider<br>
+for one frame, records only a closed outcome, and immediately discards the frame.<br>
+It accepts no output path or device selector and never publishes image bytes.<br>
+Fingerprint collection remains read-only, non-claiming fprintd device enumeration;<br>
+neither path proves biometric enrollment or authentication.</p>
+<p>Run it locally on the named seat. Use output paths on a root-only local<br>
+filesystem; the tool refuses to overwrite a path and writes files mode <code>0600</code>.<br>
+Use the two-phase flow so slow inventory cannot consume the camera result's<br>
+90-second lifetime:</p>
+<pre><code class="language-bash">sudo install-helpers/collect-surface-acceptance.py prepare \
+  --seat Surface --expected-generation 6 \
+  --out /var/tmp/surface-pro6-prepared
+
+# In the local Surface card, type PROVE CAMERA and run the authorized action.
+# Do not preview, save, or copy a frame: the provider obtains exactly one frame,
+# decides the closed result, and discards that frame immediately.
+
+sudo install-helpers/collect-surface-acceptance.py seal \
+  --prepared /var/tmp/surface-pro6-prepared \
+  --out /var/tmp/surface-pro6-acceptance
+
+sudo install-helpers/collect-surface-acceptance.py validate \
+  /var/tmp/surface-pro6-acceptance
+</code></pre>
+<p><code>prepare</code> binds its start and completion timestamps, the exact local node,<br>
+seat, generation, collector SHA-256, and<br>
+every inventory artifact's size, SHA-256, and status. It contains no<br>
+<code>camera-proof.json</code>, final <code>manifest.json</code>, or acceptance claim. <code>seal</code> accepts<br>
+prepared inventory for at most five minutes after preparation completes and<br>
+rejects preparation lasting more than 30 minutes. It rechecks the exact file set,<br>
+regular-file type, bounds, hashes, statuses, identity, node, and collector<br>
+revision, including a fresh comparison with local DMI, before copying through<br>
+no-follow file descriptors. It then reads a<br>
+fresh successful local camera result and atomically publishes a new final<br>
+bundle. Missing, modified, stale, future-dated, foreign, failed, or identifying<br>
+input fails closed and leaves no final bundle. If five minutes elapse, discard<br>
+the prepared directory and run <code>prepare</code> again; never edit or refresh its<br>
+timestamp.</p>
+<p>The final schema-1 <code>captured_at_utc</code> is the seal time. Its inventory artifacts<br>
+were collected during the preceding bounded 30-minute preparation, which must<br>
+have completed no more than five minutes before sealing.<br>
+This limitation is intentional and recorded here; changing an artifact or<br>
+collector between phases requires recollection. The legacy <code>collect</code> command<br>
+remains a fail-closed one-shot convenience, but it can only use a proof that is<br>
+still fresh after all serial probes. Prefer <code>prepare</code> and <code>seal</code>.</p>
+<p>For the later Surface Pro 5 parity seat, select generation 5 and use a distinct<br>
+seat label and output directory. Both generations require exact DMI vendor<br>
+<code>Microsoft Corporation</code>. Generation 5 requires product name <code>Surface Pro</code> plus<br>
+exact product SKU <code>Surface_Pro_1796</code> (Wi-Fi) or<br>
+<code>Surface_Pro_1807</code> (LTE). Generation 6 requires product name <code>Surface Pro 6</code> and<br>
+also records its SKU. A mismatch makes the collection incomplete.</p>
+<p>The collector and validator exit <code>0</code> only when every inventory probe succeeds,<br>
+<code>3</code> for a hash-valid but incomplete bundle, and <code>2</code> for invalid arguments,<br>
+unsafe output, tampering, or corrupt evidence. A <code>complete</code> collection is not a<br>
+physical acceptance result. The manifest always records<br>
+<code>physical_acceptance_claimed: false</code> and lists the recorder's canonical twelve<br>
+hands-on checks: touch; pen; Type Cover; buttons; microSD; rotation; camera<br>
+privacy; audio/microphone; suspend/S0ix; reboot/upgrade; DRM modes; and<br>
+fingerprint. The collector records whether the kernel advertises suspend and<br>
+hibernation modes but never enters either state. It does not claim fingerprint<br>
+authentication, media contents, audio quality, or any other physical result.</p>
+<p>Run the Surface card's explicitly armed <code>PROVE CAMERA</code> action between <code>prepare</code><br>
+and <code>seal</code>. <code>camera-proof.json</code> retains only the exact node, normalized model,<br>
+generation, completion time, closed <code>passed</code> outcome, and SHA-256 of the shared<br>
+result. It explicitly records that frame bytes, device identifiers, and the<br>
+request identifier were not retained. An absent, stale, failed, foreign, or<br>
+mismatched result prevents sealing; it never becomes a manual camera-preview<br>
+claim. Existing bundles carrying the former grouped nine-item checklist are a<br>
+different schema-1 contract and must be recollected before recording under the<br>
+canonical twelve-check workflow; do not hand-edit their manifests.</p>
+<p>The bundle contains structured JSON for DMI identity, Fedora/package NEVRAs,<br>
+kernel/module signing, iptsd instances, input classes, SAM/IIO, DRM connector,<br>
+mode, framebuffer, and available atomic-state inventory, libcamera,<br>
+the privacy-safe hash-bound camera functional proof,<br>
+Wi-Fi/Bluetooth state without identifiers, read-only fwupd device inventory,<br>
+audio nodes without media activity, battery/power/S0ix snapshots, and core<br>
+service/binary revisions. Button candidates, the MMC reader/media topology, and<br>
+the current/available platform performance profiles are also recorded without<br>
+pressing a button, reading media, or changing a profile. <code>manifest.json</code> binds<br>
+every artifact by byte count and SHA-256. Validate the bundle before copying it<br>
+into a governed evidence path.</p>
+<p>Run the parser/admission regression without hardware:</p>
+<pre><code class="language-bash">install-helpers/collect-surface-acceptance.py --self-test
+</code></pre>

@@ -1,0 +1,80 @@
+<h1 id="app-vm-guest-image">App VM guest image</h1>
+<p><code>Containerfile</code> defines the immutable <code>wayland-standard</code> guest profile used by<br>
+<code>app-vm-wayland-standard.qcow2</code>. It is separate from the Construct host image:<br>
+the guest owns Sway, xdg-desktop-portal, Flatpak, PipeWire, input, and the VDI<br>
+application surface.</p>
+<p>The image does not add a public Flatpak remote. Deployment must provision a<br>
+signed remote named <code>curated</code>; the App VM first-boot runtime refuses to install<br>
+anything if that remote is missing. Catalog data supplies only a validated app<br>
+identity, never a URL, command, mount, environment, or socket.</p>
+<p>The image also carries <code>validate-runtime-inputs.sh</code>. Cloud-init invokes this<br>
+validator before admission; it bounds and allowlists the app, catalog revision,<br>
+guest profile, session, VM hostname, and capabilities metadata. Missing or<br>
+malformed validator/image inputs fail closed. <code>verify-image.sh</code> inspects a<br>
+built image before any disk artifact is emitted, and fails if the immutable<br>
+guest contract or required runtime packages are missing, or if a public<br>
+Flatpak remote has been pre-admitted. It also carries the immutable<br>
+<code>image-contract.json</code> profile marker; cloud-init refuses to admit an app when<br>
+the image does not identify the <code>wayland-standard</code>/Sway/<code>curated</code> contract.<br>
+The canonical build also binds the Git source revision into an image label and<br>
+the guest-readable <code>/usr/share/mcnf/app-vm/source-commit</code> file; the static<br>
+verifier rejects an image when either provenance value is absent or malformed.<br>
+The image additionally carries strict, single-valued <code>image-provenance</code> and<br>
+<code>runtime-readiness</code> manifests. The former binds the profile, resolved<br>
+base-image digest, and source revision inside the guest to the immutable image<br>
+labels. The latter names the guest-owned Sway executable, App VM supervisor<br>
+entrypoint, readiness topic/state, and disabled host-fallback policy; missing,<br>
+duplicated, unknown, or ambiguous evidence fails the static gate before a disk<br>
+artifact can be emitted.<br>
+Run <code>verify-contract.sh</code> for the focused static and fixture checks. The<br>
+verifier includes a bounded terminal-runtime evidence fixture: <code>connected</code> and<br>
+<code>reconnecting</code> are admitted, <code>failed</code> is rejected for readiness, and<br>
+<code>unavailable</code> is retained as an admitted-but-not-ready observation. The<br>
+fixture advances generations monotonically and rejects a replay; it also<br>
+rejects command, path, mount, environment, socket, and host-fallback fields.<br>
+Every connected, reconnecting, unavailable, or terminal observation is also<br>
+bound to the admitted session, VM, and application identities; an identity<br>
+drift during reconnect is rejected rather than being allowed to supersede the<br>
+guest session.<br>
+This is a contract check, not a claim that a live guest or VDI transport is<br>
+available.</p>
+<p>The guest launcher also owns shutdown: TERM, INT, and HUP are trapped, the<br>
+Flatpak child is terminated and waited for, and a terminal <code>failed</code> observation<br>
+is published before the launcher exits. This prevents a stopped or reconnecting<br>
+session from leaving an orphaned application painting a stale VDI surface.</p>
+<p>Before the launcher starts Flatpak, the image-owned<br>
+<code>mcnf-app-vm-runtime-probe</code> performs a bounded guest preflight. It requires the<br>
+immutable image contract, the active Sway control socket, the session bus's<br>
+portal service, PipeWire/Pulse compatibility with at least one sink, the<br>
+<code>curated</code> system remote, and the already-admitted Flatpak identity. It writes a<br>
+mode-0600 <code>runtime-preflight.json</code> record under <code>/run/mcnf-app-vm</code>; a missing or<br>
+non-responsive dependency records <code>state=unavailable</code> and exits non-zero, so<br>
+the launcher publishes <code>unavailable</code> and never presents a host fallback as a<br>
+connected App VM. A <code>ready</code> preflight is only a prerequisite: the launcher<br>
+publishes <code>connected</code> only after the guest Flatpak process is started.</p>
+<p><code>verify-contract.sh</code> runs the probe against both a complete fixture and a<br>
+failed-Sway fixture. These are bounded guest-runtime checks, not live VDI or<br>
+remote-seat acceptance; a deployed guest still needs an actual portal,<br>
+PipeWire, Flatpak, and VDI session to produce a ready record.</p>
+<p>Build from the repository root with <code>build-image.sh</code>. The driver resolves the<br>
+base image before invoking Podman, bounds a registry probe with<br>
+<code>MCNF_PULL_TIMEOUT</code>, and exits with <code>3</code> when the farm cannot reach the registry;<br>
+an image is never claimed or passed to disk conversion in that state. The<br>
+successful path runs <code>verify-image.sh</code> before any disk output. The repo lane<br>
+pins that channel to the committed Magic Mesh RPM key, then requires both<br>
+installed production binaries to carry compile-time BuildInfo matching the<br>
+requested source revision and the installed RPM version. The local lane accepts<br>
+exactly one regular, bounded, non-group/other-writable <code>magic-mesh-*.rpm</code>,<br>
+verifies that its package name is exactly <code>magic-mesh</code>, and checks its signature<br>
+against the same governed key before and after staging. The Containerfile<br>
+repeats the signature gate on the actual build-context bytes and enables DNF's<br>
+local-package signature check. The candidate manifest is deliberately treated<br>
+only as a consistency record: its revision, NEVRA, and payload digest do not<br>
+authenticate themselves. Revision authority comes from the exact compile-time<br>
+BuildInfo carried by both signed RPM binaries. The verifier streams only those<br>
+two ELF members, without filesystem extraction or execution, and requires each<br>
+to carry the requested source revision before staging, after staging, and at<br>
+the Containerfile boundary. Thus a forged current-revision manifest cannot make<br>
+an older correctly signed RPM eligible. This lane remains useful for an<br>
+air-gapped farm build. The Containerfile uses <code>context.containerignore</code> so only<br>
+the packaging inputs enter the build context.</p>

@@ -1,0 +1,177 @@
+<h1 id="workbench-storage-plane-gparted-for-the-mesh-e12-20e12-23">Workbench Storage Plane — GParted for the Mesh (E12-20..E12-23)</h1>
+<blockquote>
+<p><strong>Status: LOCKED 2026-07-01</strong> — 10-question operator survey (this session, per<br>
+<code>/plan</code>). GParted-class disk/partition management as a <strong>sixth Workbench<br>
+plane</strong>, with <strong>virtual disks (KVM images + Podman storage) as first-class<br>
+citizens</strong> beside physical block devices, staged through an authentic<br>
+pending-operations queue and executed by a privileged <code>mackesd</code> worker —<br>
+locally and, with full parity, on any mesh peer.</p>
+<p><strong>Correction 2026-07-10:</strong> QC-15 deleted <code>mde-kvm</code>/cloud-hypervisor outright.<br>
+Lock 10 and the Architecture section below originally described virtual-disk<br>
+ops as reusing <code>mde-kvm</code>'s <code>VmSpec</code>/live-attach broker — the shipped<br>
+<code>workers/virtual_storage.rs</code> instead manages QEMU images at rest via<br>
+<code>qemu-img</code> only, with in-use walls now sourced from libvirt. Corrected inline<br>
+below; the lifecycle/UX decisions themselves are unaffected.</p>
+</blockquote>
+<h2 id="the-locks">The locks</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Fork</th>
+<th>Lock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Ownership</td>
+<td>The <strong><code>mackesd</code> <code>storage</code> worker executes everything</strong> — the op queue is worker state (async, progress on the Bus, survives a shell restart mid-format). The Workbench renders + submits typed verbs, even locally (§9 renderers-not-authorities).</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Backend</td>
+<td><strong>UDisks2 over D-Bus</strong> via zbus (§2 FDO-interop exception, alongside BlueZ/UPower/logind): enumeration + change signals, partition ops, format, mount, LUKS.</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Placement</td>
+<td>A <strong>sixth Workbench plane: Storage</strong> (This Node · Controller · Network · Fleet · Provisioning · <strong>Storage</strong>). This node's disks in GParted layout, plus the fleet-wide storage rollup with a peer picker.</td>
+</tr>
+<tr>
+<td>4</td>
+<td>UX</td>
+<td><strong>GParted-authentic</strong>: per-disk horizontal segment bar (colored, used/free shading) + partition table + the <strong>pending-operations queue</strong> — edits stage, nothing touches a disk until <strong>Apply</strong>, per-op progress streams during apply, staged ops reorder/undo. Rendered in Construct <code>Style</code>.</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Op scope</td>
+<td><strong>GParted parity</strong>: GPT/MBR table create, partition create/delete, format, label, flags, mount/unmount, resize <strong>grow + shrink</strong>, move — <strong>plus virtual-disk operations as first-class queue citizens</strong> (lock 10).</td>
+</tr>
+<tr>
+<td>6</td>
+<td>Filesystems</td>
+<td><strong>ext4 · xfs · vfat · exfat · btrfs (incl. subvolume list/create/delete/snapshot) · LUKS (create/unlock/lock; format-inside-LUKS as one staged op) · ntfs · swap</strong>.</td>
+</tr>
+<tr>
+<td>7</td>
+<td>Protection</td>
+<td><strong>Hard typed refusals</strong> (not confirms) for: the node's <strong>root/boot/EFI</strong> chain (the bootc host disk), the <strong>/mnt/mesh-storage backing device</strong>, and devices/images <strong>backing running VMs or containers</strong>. Shown as locked rows with the reason + a deep-link to the freeing action (VM shutdown in Instances, etc.).</td>
+</tr>
+<tr>
+<td>8</td>
+<td>Apply gate</td>
+<td><strong>Typed arming on every Apply</strong>, destructive or not: the operator types the target device name (remote: peer + device) to arm.</td>
+</tr>
+<tr>
+<td>9</td>
+<td>Mesh reach</td>
+<td><strong>Full remote parity</strong>: stage a queue against any peer's disks; the verbs run on THAT node's storage worker, and <strong>the hard walls live in the executor</strong>, not the UI.</td>
+</tr>
+<tr>
+<td>10</td>
+<td>Virtual depth</td>
+<td><strong>Full lifecycle.</strong> KVM images (<code>~/Local</code>, raw/qcow2): create, resize, <strong>snapshot/revert/delete-snapshot</strong>, convert raw⇄qcow2, clone-from-golden — via <code>qemu-img</code>, images at rest (QC-15 retired the <code>mde-kvm</code>/cloud-hypervisor live-attach broker; in-use walls now source from libvirt, §6 glue, no parallel model). Podman: volume create/inspect/<strong>prune</strong>, image-store + per-container usage views.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="architecture">Architecture</h2>
+<pre><code>mde-shell-egui (Workbench)                 mackesd
+┌───────────────────────────────┐          ┌─────────────────────────────────┐
+│ Storage plane                 │          │ storage worker                  │
+│  ├ disk picker (local+peers)  │  verbs   │  · UDisks2 zbus client          │
+│  ├ segment bar + table        │─────────▶│  · op queue executor (staged →  │
+│  ├ pending-ops queue          │   Bus    │    Apply → per-op progress)     │
+│  ├ Apply (typed arming)       │◀─────────│  · hard-wall interlocks         │
+│  └ virtual disks: KVM images  │  state/  │  · KVM image ops (qemu-img) +   │
+│    + podman volumes/usage     │  progress│    podman API                   │
+└───────────────────────────────┘          │  · state/storage/&lt;node&gt; mirror  │
+                                           │  · action/storage/&lt;node&gt; verbs  │
+                                           └─────────────────────────────────┘
+</code></pre>
+<ul>
+<li><strong>The queue is data</strong>: staged ops are a typed <code>Vec&lt;StorageOp&gt;</code> (serde) — the UI<br>
+  builds it, the worker validates each op against the live topology + walls at<br>
+  BOTH stage-time (advisory) and apply-time (authoritative), then executes with<br>
+  progress events. An op that fails mid-queue halts the queue and reports typed<br>
+  state (never a silent partial).</li>
+<li><strong>Resize choreography lives in the worker</strong>: shrink = fs-check → fs-shrink →<br>
+  partition-shrink (ordered, each a progress step); grow is the reverse. Move is<br>
+  UDisks2/parted-mediated with an explicit "this rewrites data, slow" flag.</li>
+<li><strong>Virtual ops reuse the owners</strong>: KVM image ops call <code>qemu-img</code>-class tooling<br>
+  through a typed runner, managing images at rest (QC-15 retired the old<br>
+<code>mde-kvm</code>/cloud-hypervisor live-attach broker); Podman ops go through the<br>
+  podman socket API. The in-use walls query <strong>libvirt</strong> (running VM) and<br>
+  podman (mounted volume) — the same sources the Instances panel uses (§6).</li>
+<li><strong>§2/§6/§9 compliance</strong>: UDisks2 is FDO D-Bus (allowed interop); the plane is<br>
+  desktop-shell, the worker platform-services, nothing in mesh-substrate grows a<br>
+  desktop dep; remote actions are typed verbs + signed job bundles, the verb set<br>
+  is the allowlist, typed-arming echo (device name) rides the verb payload.</li>
+</ul>
+<h2 id="safety-model-extends-the-host-controls-interlocks">Safety model (extends the host-controls interlocks)</h2>
+<ol>
+<li><strong>Hard walls</strong> (lock 7) are enforced in the worker at apply-time — a UI bug<br>
+   cannot bypass them; remote queues hit the same wall on the executor node.</li>
+<li><strong>Typed arming always</strong> (lock 8): the Apply verb carries the operator-typed<br>
+   device string; the worker refuses on mismatch.</li>
+<li><strong>Stage-vs-apply revalidation</strong>: topology drift between staging and Apply<br>
+   (device unplugged, VM started, partition mounted) invalidates the affected<br>
+   ops with a typed diff — never applies against a stale picture.</li>
+<li><strong>Honest gating</strong> (§7): no UDisks2 → the plane renders the typed unavailable<br>
+   state; a peer without the worker version shows "storage verbs unsupported".</li>
+</ol>
+<h2 id="the-units">The units</h2>
+<ul>
+<li><strong>E12-20 — storage worker core.</strong> UDisks2 zbus client (enumerate + signals),<br>
+  the <code>StorageOp</code> model + queue executor + progress events, hard-wall<br>
+  interlocks, <code>state/storage/&lt;node&gt;</code> mirror + <code>action/storage/&lt;node&gt;</code> verbs<br>
+  (typed-arming echo). Injectable UDisks/qemu-img/podman transports; headless<br>
+  tests for queue validate/execute/halt + every wall.</li>
+<li><strong>E12-21 — the Storage plane (GParted-authentic UI).</strong> Sixth Workbench plane:<br>
+  segment bar + table + pending queue + Apply with typed arming; locked rows<br>
+  with reasons + deep-links; fleet rollup + peer picker driving remote queues<br>
+  through the same verbs. <em>(Serializes on E12-15's shell wiring; owns<br>
+  workbench.rs nav for this wave.)</em></li>
+<li><strong>E12-22 — virtual disks first-class.</strong> The KVM image lifecycle (create/<br>
+  resize/snapshot/revert/convert/clone, at rest via <code>qemu-img</code>; QC-15 retired<br>
+  the <code>mde-kvm</code>/cloud-hypervisor attach-detach broker) + Podman storage<br>
+  (volumes, prune, usage) staged in the same queue, walled by the same<br>
+  in-use checks (now libvirt-sourced).</li>
+<li><strong>E12-23 — filesystem depth + packaging.</strong> The full fs set incl. btrfs<br>
+  subvolumes, LUKS flows, shrink/move choreography per fs; udisks2 + e2fsprogs/<br>
+  xfsprogs/btrfs-progs/exfatprogs/ntfs-3g/cryptsetup/qemu-img into the RPM<br>
+  requires + bootc Containerfile + ansible farm toolchain where needed.</li>
+</ul>
+<p><strong>Serialization</strong>: E12-20 is mackesd-only (dispatchable now, after the clippy-debt<br>
+unit lands); E12-21 waits for E12-15 (shell wiring); E12-22/23 parallelize after<br>
+E12-20 (22 = kvm/podman lane, 23 = fs depth + packaging).</p>
+<h2 id="acceptance-epic-level-runtime-observable">Acceptance (epic-level, runtime-observable)</h2>
+<ol>
+<li>A USB disk: staged GPT + two partitions (ext4 + LUKS-ext4) + labels applies<br>
+   with one typed-armed Apply, progress bar per op; the segment bar re-renders<br>
+   live from UDisks2 signals.</li>
+<li>A staged shrink of a mounted partition is refused typed at stage time;<br>
+   unmounted, the shrink choreography (check → fs-shrink → part-shrink)<br>
+   completes and the freed space accepts a new staged partition in the same<br>
+   queue.</li>
+<li>The node's root disk, the mesh-storage backer, and a running VM's image all<br>
+   render locked with reasons; the VM row's deep-link lands in Instances, and<br>
+   after shutdown the image unlocks.</li>
+<li>A qcow2 image: snapshot → risky change → revert works from the plane; a raw<br>
+   golden clones to <code>~/Local</code> and attaches to a libvirt domain that then boots.</li>
+<li>Podman: a staged volume-prune shows exactly what dies before arming; usage<br>
+   views match <code>podman system df</code>.</li>
+<li>From node A, a staged queue against node B's USB disk applies (typed arming<br>
+<code>B:/dev/sdX</code>), B's worker enforcing every wall; B's disks live-update in A's<br>
+   fleet rollup.</li>
+</ol>
+<h2 id="risks-out-of-scope">Risks / out of scope</h2>
+<ul>
+<li><strong>Risks</strong>: shrink/move data-loss edges (mitigated: fs-check first, staged<br>
+  choreography, typed arming); UDisks2 coverage gaps for exotic ops (fall back<br>
+  to typed tool-runners, never raw shell verbs); qcow2 snapshot semantics on<br>
+  libvirt/QEMU-KVM (qcow2 ops are image-at-rest only via <code>qemu-img</code>, walls<br>
+  keep in-use disks offline); podman socket availability on headless roles.</li>
+<li><strong>Out of scope v1</strong>: RAID/mdadm, LVM, ZFS, multipath, iSCSI/network block<br>
+  devices, SMART health (a Fleet-plane candidate later), whole-disk secure-erase.</li>
+</ul>

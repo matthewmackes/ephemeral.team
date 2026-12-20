@@ -1,0 +1,247 @@
+<h1 id="map2-delta-report">MAP2 Delta Report</h1>
+<h2 id="metadata">Metadata</h2>
+<ul>
+<li>Audit timestamp: 2026-02-23T12:39:10Z</li>
+<li>Hostname: MAP2-TESTBED</li>
+<li>Fedora release: Fedora Linux 43 (Server Edition)</li>
+<li>Kernel: 6.18.5-200.fc43.x86_64 (PREEMPT_DYNAMIC)</li>
+<li>Architecture: x86_64</li>
+<li>Baseline model: Fedora Server baseline approximated from dnf5 comps groups (<code>core</code>, <code>server-product</code>, <code>standard</code>, <code>hardware-support</code>, <code>headless-management</code>, <code>networkmanager-submodules</code>)</li>
+<li>Raw evidence root: <code>/var/tmp/map2-audit-20260223-073844/raw</code></li>
+</ul>
+<h2 id="baseline-assumptions">Baseline Assumptions</h2>
+<ul>
+<li>A pristine baseline host was not available; baseline package expectations were derived from Fedora comps group metadata on this host.</li>
+<li><code>dnf group info "Fedora Server Edition"</code> returned no body in dnf5, so <code>server-product</code> was used as the practical server-core proxy.</li>
+<li>Baseline service posture assumed Fedora defaults (<code>preset: enabled</code>) plus core/server defaults (not MAP2-specific units).</li>
+<li>Root-required evidence was supplemented with <code>sudo -n</code> captures in <code>docs/installer-revisit/20260223-073844/evidence/</code>.</li>
+</ul>
+<h2 id="summary-table">Summary Table</h2>
+<table>
+<thead>
+<tr>
+<th>Category</th>
+<th>Baseline Value</th>
+<th>Current Value</th>
+<th>Delta</th>
+<th>Required?</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>OS / Kernel</td>
+<td>Fedora Server on standard kernel</td>
+<td>Fedora 43 Server, kernel <code>6.18.5</code>, custom cmdline (<code>isolcpus</code>, <code>nohz_full</code>, <code>rcu_nocbs</code>, <code>threadirqs</code>)</td>
+<td>Host is latency-tuned but not PREEMPT_RT</td>
+<td>REQUIRED for MAP2 audio stability, OPTIONAL for generic server baseline</td>
+</tr>
+<tr>
+<td>Packages</td>
+<td>~132 packages from installed comps groups</td>
+<td>1264 installed packages</td>
+<td>+1153 beyond baseline model</td>
+<td>REQUIRED (MAP2 + build/runtime footprint)</td>
+</tr>
+<tr>
+<td>Repositories</td>
+<td>Fedora defaults</td>
+<td><code>fedora</code>, <code>updates</code>, <code>fedora-cisco-openh264</code></td>
+<td>No third-party repos enabled</td>
+<td>OK</td>
+</tr>
+<tr>
+<td>Modules</td>
+<td>None enabled by default</td>
+<td>None enabled</td>
+<td>No module delta</td>
+<td>OK</td>
+</tr>
+<tr>
+<td>Services</td>
+<td><code>firewalld</code> preset enabled on Fedora server</td>
+<td><code>firewalld</code> installed but inactive/disabled; MAP2 services active/enabled mix</td>
+<td>Security/network control plane drift; MAP2 runtime active</td>
+<td>REQUIRED</td>
+</tr>
+<tr>
+<td>MAP2 Services</td>
+<td>None in baseline</td>
+<td><code>map2-backend</code> active but disabled; <code>map2-web-prod</code> active+enabled; <code>map2-web-dev</code> enabled but inactive; <code>map2-selinux-disable.service</code> not found</td>
+<td>Inconsistent enablement and one missing unit reference</td>
+<td>REQUIRED</td>
+</tr>
+<tr>
+<td>Security</td>
+<td>SELinux enforcing, least-privilege sudo expected</td>
+<td>SELinux enforcing; <code>/etc/sudoers.d/mm</code> grants <code>NOPASSWD:ALL</code></td>
+<td>Elevated operator privilege beyond least-privilege target</td>
+<td>SHOULD (security hardening)</td>
+</tr>
+<tr>
+<td>Firewall / Network</td>
+<td>Managed by <code>firewalld</code></td>
+<td><code>firewalld</code> not running; network interface <code>enp0s25</code> carries MAP2 traffic; port 80/3000/8080 listening</td>
+<td>No active zone/rule enforcement despite exposed services</td>
+<td>REQUIRED</td>
+</tr>
+<tr>
+<td>Audio Stack</td>
+<td>Fedora audio defaults</td>
+<td>PipeWire/WirePlumber active in user session; multiple MAP2 limits/sysctl drop-ins</td>
+<td>Audio runtime present, but tuning overlaps conflict (<code>swappiness</code>, <code>sched_rt_runtime_us</code>)</td>
+<td>REQUIRED</td>
+</tr>
+<tr>
+<td>AVB / TSN</td>
+<td>No AVB stack in stock baseline</td>
+<td>NIC supports HW timestamping and <code>/dev/ptp0</code> exists; <code>linuxptp</code> absent; <code>pmc</code> absent; <code>iproute-tc</code> absent; no ptp services</td>
+<td>AVB readiness partial (hardware yes, software stack missing)</td>
+<td>REQUIRED for AVB profile</td>
+</tr>
+<tr>
+<td>Plugin Subsystem</td>
+<td>Minimal baseline plugin footprint</td>
+<td>LV2 and VST3 trees populated (<code>/usr/lib64/lv2</code>, <code>/home/mm/.vst3</code>)</td>
+<td>MAP2 plugin ecosystem present</td>
+<td>REQUIRED for standard profile</td>
+</tr>
+</tbody>
+</table>
+<h2 id="prioritized-action-list">Prioritized Action List</h2>
+<h3 id="must">Must</h3>
+<ul>
+<li>Install AVB tooling: <code>linuxptp</code> and <code>iproute-tc</code>; add <code>ptp4l</code>/<code>phc2sys</code> units and config under <code>/etc/linuxptp</code> for AVB profile.</li>
+<li>Enable and manage <code>firewalld</code>; define MAP2 service policy (web <code>3000/tcp</code>, API <code>8080/tcp</code>, AVB-related multicast/PTP rules as needed).</li>
+<li>Normalize conflicting realtime tuning in <code>/etc/sysctl.d/*.conf</code> and <code>/etc/security/limits.d/*.conf</code> to one profile-driven source of truth.</li>
+<li>Reconcile MAP2 service intent: ensure <code>map2-backend</code> enablement matches desired boot behavior and disable <code>map2-web-dev.service</code> in production profile.</li>
+<li>Remove stale/missing unit references (<code>map2-selinux-disable.service</code>) from runtime expectations or provide packaged unit.</li>
+</ul>
+<h3 id="should">Should</h3>
+<ul>
+<li>Replace broad <code>mm ALL=(ALL) NOPASSWD:ALL</code> with least-privilege command aliases for installer/operations tasks.</li>
+<li>Add explicit SELinux labeling plan for <code>/var/lib/map2</code> and <code>/var/log/map2</code> via <code>semanage fcontext</code> + <code>restorecon</code>.</li>
+<li>Add AVB verification health checks to installer <code>verify</code> report (ptp state, qdisc/class checks, multicast reachability).</li>
+</ul>
+<h3 id="could">Could</h3>
+<ul>
+<li>Add optional plugin cache prewarm and integrity checks for LV2/VST3 discovery.</li>
+<li>Provide optional <code>map2-avb</code> profile helper that toggles NIC/queue policy templates per interface.</li>
+</ul>
+<h2 id="capability-matrix">Capability Matrix</h2>
+<table>
+<thead>
+<tr>
+<th>Capability</th>
+<th>Packages</th>
+<th>Services</th>
+<th>Config / Drop-ins</th>
+<th>Firewall</th>
+<th>SELinux</th>
+<th>Verification</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Core runtime</td>
+<td><code>map2-core</code>, <code>map2-config</code>, <code>map2-services</code></td>
+<td><code>map2-backend.service</code>, <code>map2-boot-manager.service</code></td>
+<td><code>/etc/map2/environment</code>, backend unit drop-ins</td>
+<td>API access rules</td>
+<td><code>fcontext</code> for <code>/var/lib/map2</code></td>
+<td><code>systemctl is-active map2-backend</code></td>
+</tr>
+<tr>
+<td>Audio subsystem</td>
+<td><code>pipewire</code>, <code>alsa-lib</code>, <code>rtkit</code></td>
+<td>user <code>pipewire</code>, <code>wireplumber</code></td>
+<td><code>/etc/security/limits.d/99-map2-audio.conf</code>, <code>/etc/sysctl.d/91-94-map2*</code></td>
+<td>none required</td>
+<td>inherit targeted policy</td>
+<td><code>ulimit -r</code>, <code>ulimit -l</code>, PipeWire service state</td>
+</tr>
+<tr>
+<td>Plugin subsystem</td>
+<td><code>lv2</code>, <code>lilv</code>, optional VST3 host deps</td>
+<td>MAP2 backend plugin scan path</td>
+<td><code>/usr/lib64/lv2</code>, <code>/home/mm/.vst3</code></td>
+<td>none required</td>
+<td>read access labels</td>
+<td>plugin discovery command / API endpoint</td>
+</tr>
+<tr>
+<td>Web/UI/API</td>
+<td><code>map2-web</code>, node runtime</td>
+<td><code>map2-web-prod.service</code></td>
+<td><code>/etc/systemd/system/map2-web-prod.service</code></td>
+<td><code>3000/tcp</code>, <code>8080/tcp</code>, optional <code>80/tcp</code> proxy</td>
+<td>log/data labels</td>
+<td><code>ss -ltnp</code>, health/version endpoints</td>
+</tr>
+<tr>
+<td>Operations</td>
+<td><code>logrotate</code>, diagnostics tooling</td>
+<td>MAP2 health/system-check units</td>
+<td><code>/var/log/map2</code>, backup/state dirs</td>
+<td>optional admin access policy</td>
+<td>policy for logs/state</td>
+<td>installer <code>verify</code> JSON output</td>
+</tr>
+<tr>
+<td>Security posture</td>
+<td><code>policycoreutils</code>, <code>firewalld</code></td>
+<td><code>firewalld.service</code></td>
+<td><code>/etc/sudoers.d/*</code>, systemd hardening</td>
+<td>zone/service rules</td>
+<td>enforcing + map2 fcontexts</td>
+<td><code>getenforce</code>, <code>firewall-cmd --state</code></td>
+</tr>
+<tr>
+<td>AVB/TSN subsystem</td>
+<td><code>linuxptp</code>, <code>iproute-tc</code></td>
+<td><code>ptp4l.service</code>, <code>phc2sys.service</code></td>
+<td><code>/etc/linuxptp/ptp4l.conf</code>, qdisc scripts/drop-ins</td>
+<td>multicast/PTP allowances</td>
+<td>optional policy module only if required</td>
+<td><code>ethtool -T</code>, <code>pmc</code>, <code>tc qdisc/class</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="reuse-first-installer-plan">Reuse-First Installer Plan</h2>
+<p>For every mutating step, emit WHAT / WHY / COMMANDS / VERIFY / ROLLBACK.</p>
+<h3 id="step-ids">Step IDs</h3>
+<ul>
+<li>STEP-001 (<code>audit</code>): capture pre-change state under <code>/var/tmp/map2-audit-&lt;ts&gt;</code> and baseline assumptions.</li>
+<li>STEP-010 (<code>install</code>): inventory and adopt existing packages/services/configs before installing.</li>
+<li>STEP-020 (<code>install</code>): install missing packages by profile (<code>minimal</code>, <code>standard</code>, <code>avb</code>).</li>
+<li>STEP-030 (<code>install</code>): apply drop-ins/config templates with backup+hash and state manifest ownership attribution.</li>
+<li>STEP-040 (<code>install</code>): enable/disable profile-specific services with idempotent checks.</li>
+<li>STEP-050 (<code>install</code>): apply firewall and SELinux actions.</li>
+<li>STEP-060 (<code>verify</code>): produce structured post-install verification JSON.</li>
+<li>STEP-070 (<code>uninstall</code>): remove installer-owned assets only and restore backups where requested.</li>
+</ul>
+<h2 id="verification-plan">Verification Plan</h2>
+<ul>
+<li><code>systemctl is-active map2-backend.service</code></li>
+<li>Expected: <code>active</code></li>
+<li><code>systemctl is-enabled map2-backend.service</code></li>
+<li>Expected: <code>enabled</code> (target production intent)</li>
+<li><code>systemctl is-active firewalld.service</code></li>
+<li>Expected: <code>active</code></li>
+<li><code>firewall-cmd --list-services</code></li>
+<li>Expected: includes MAP2 required services</li>
+<li><code>ls -l /dev/ptp*</code></li>
+<li>Expected: at least one PHC device</li>
+<li><code>systemctl is-active ptp4l phc2sys</code></li>
+<li>Expected: <code>active</code> for AVB profile</li>
+<li><code>pmc -u -b 0 'GET CURRENT_DATA_SET'</code></li>
+<li>Expected: stable dataset output</li>
+<li><code>tc qdisc show dev enp0s25</code></li>
+<li>Expected: configured qdisc policy (not command-not-found)</li>
+</ul>
+<h2 id="rollback-plan">Rollback Plan</h2>
+<ul>
+<li>Package rollback: <code>dnf history undo &lt;transaction-id&gt;</code> or remove installer-owned packages from <code>/var/lib/map2/installer/state.json</code>.</li>
+<li>Config rollback: restore timestamped backups captured before mutation and rerun <code>systemctl daemon-reload</code> / <code>sysctl --system</code> as applicable.</li>
+<li>Service rollback: disable newly enabled services and re-enable prior service state from installer state manifest.</li>
+<li>SELinux rollback: remove added fcontext rules with <code>semanage fcontext -d</code>, then <code>restorecon</code>.</li>
+</ul>

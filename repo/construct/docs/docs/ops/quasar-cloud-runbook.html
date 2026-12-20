@@ -1,0 +1,251 @@
+<h1 id="construct-cloud-operator-runbook-standing-up-and-running-the-mesh-cloud">CONSTRUCT-CLOUD operator runbook — standing up and running the mesh cloud</h1>
+<blockquote>
+<p><strong>HISTORICAL / SUPERSEDED (2026-07-22):</strong> do not operate from this runbook.<br>
+The OpenStack/Kolla backend was removed; current Workloads operations use<br>
+OpenTofu + Ansible + local libvirt/KVM and Podman/Quadlet.</p>
+<p><strong>Status: tracks the LOCKED design</strong> (<code>docs/design/quasar-cloud.md</code>,<br>
+2026-07-03) and is written as the QC-21 docs deliverable while the build-out<br>
+(QC-1..QC-20) lands. Steps that depend on an unshipped task carry that task<br>
+id; anything the design leaves open says <strong>decided at implementation</strong> rather<br>
+than guessing. Update this file as each task ships — QC-21's acceptance is<br>
+that the docs match the shipped behavior.</p>
+<p><strong>Provider-neutral runway note, 2026-07-18:</strong> the OpenStack/Kolla deployment<br>
+below remains the installed backend until replacement-provider proof exists,<br>
+but it is now an adapter behind Construct Cloud contracts. New operator<br>
+surfaces, Bus verbs, persisted mirrors, and docs should prefer provider-neutral<br>
+names and keep OpenStack terms in compatibility diagnostics.</p>
+</blockquote>
+<p>Every MCNF node is a <strong>universal OpenStack node</strong>: the one bootc image carries<br>
+the host virt bits, and a mackesd <code>openstack</code> worker runs Red-Hat-convention<br>
+<strong>Kolla service containers under Podman</strong> on any node the fleet state says.<br>
+There is <strong>no controller box</strong> — APIs run on every OpenStack-carrying node, and<br>
+the control plane is distributed (leader-hosted MariaDB, clustered RabbitMQ,<br>
+tooz on the mesh etcd). All API traffic is plaintext <strong>bound to the Nebula<br>
+overlay interface only — Nebula is the transport security</strong> (Q23). Red Hat<br>
+<em>conventions</em> (SELinux, systemd/Quadlet, OpenSCAP discipline) are the standard;<br>
+the deployment machinery is mesh-native (fleet state rendered into Kolla<br>
+config), not TripleO/RHOSO (Q3).</p>
+<h2 id="1-what-runs-where">1. What runs where</h2>
+<table>
+<thead>
+<tr>
+<th>Layer</th>
+<th>Component</th>
+<th>Where</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Host image</td>
+<td>libvirt/QEMU-KVM, OVN, kernel modules</td>
+<td>every node</td>
+<td>baked into the one bootc image (QC-1, Q11/12); cloud-hypervisor is absent</td>
+</tr>
+<tr>
+<td>Host image</td>
+<td><code>python-openstackclient</code></td>
+<td>every node</td>
+<td>the CLI, ships in the image (Q27)</td>
+</tr>
+<tr>
+<td>Supervisor</td>
+<td>mackesd <code>openstack</code> worker</td>
+<td>every OpenStack-carrying node</td>
+<td>renders Kolla config from fleet state, owns the Podman units, reports per-service health on the Bus (Q20/30, QC-2)</td>
+</tr>
+<tr>
+<td>MVP APIs</td>
+<td>Keystone, Nova + Placement, Neutron (ML2/OVN), Glance, Cinder</td>
+<td><strong>every</strong> OpenStack-carrying node</td>
+<td>API containers bound plaintext to the Nebula interface (Q22/23/24, QC-6)</td>
+</tr>
+<tr>
+<td>Wave 2</td>
+<td>Heat (rendered from fleet state), Designate, Octavia, optional Horizon</td>
+<td>per fleet state</td>
+<td>Q25/61/46/47; Horizon, if deployed, is mesh-only</td>
+</tr>
+<tr>
+<td>Database</td>
+<td>MariaDB</td>
+<td><strong>the etcd leader</strong></td>
+<td>a workload that re-places on leader failover (Q15, QC-4)</td>
+</tr>
+<tr>
+<td>Messaging</td>
+<td>RabbitMQ, quorum queues</td>
+<td>clustered</td>
+<td><strong>OpenStack-internal RPC only</strong> — mde-bus stays THE platform bus (Q16/67)</td>
+</tr>
+<tr>
+<td>Coordination</td>
+<td>tooz → mesh etcd; memcached</td>
+<td>etcd mesh-wide; memcached per node</td>
+<td>Q17</td>
+</tr>
+<tr>
+<td>Block storage</td>
+<td>Cinder LVM</td>
+<td>per node (volumes node-local)</td>
+<td>carved from the writable partition alongside the Swift dir + Nova ephemeral space (Q51/59)</td>
+</tr>
+<tr>
+<td>Images</td>
+<td>Glance, local file store + replication/caching between API nodes</td>
+<td>API nodes</td>
+<td>fed by the diskimage-builder pipeline (Q36/53, QC-9)</td>
+</tr>
+<tr>
+<td>Object storage</td>
+<td>Swift (hot tier) + DO Spaces (off-site)</td>
+<td>ring-based, no center</td>
+<td>cinder-backups land here (Q54/55/57, QC-18)</td>
+</tr>
+</tbody>
+</table>
+<p>Which nodes carry OpenStack duties is declared in fleet state (one-state<br>
+doctrine: etcd + TOML-on-Syncthing, Q30). The exact fleet-state keys and verbs<br>
+are <strong>decided at implementation</strong> (QC-2).</p>
+<h2 id="2-leader-placement-and-failover">2. Leader placement and failover</h2>
+<p>MariaDB is <strong>leader-hosted</strong>: it rides the etcd leader and re-places when<br>
+leadership moves (Q15). Accepted consequence: a <strong>brief control-plane write<br>
+outage on failover</strong> — running instances and workloads keep running; only API<br>
+writes stall until the DB re-places.</p>
+<p>The acceptance drill (design acceptance #3): kill the node hosting MariaDB —<br>
+the etcd leader moves, the DB workload re-places, the APIs recover. <strong>No<br>
+permanently-special node.</strong> Run this drill on the farm-VM dev cloud before<br>
+trusting it live.</p>
+<h2 id="3-standing-up-the-cloud">3. Standing up the cloud</h2>
+<ol>
+<li><strong>Prove convergence on the dev cloud first.</strong> Disposable farm VMs act as<br>
+   virtual mesh nodes, IaC'd (Q75, QC-16). "Everywhere at once" (Q71) is the<br>
+   hardest bring-up mode; the dev cloud is the mitigation.</li>
+<li><strong>Mirror the Kolla images onto the mesh</strong> (§4 below) — deploys must work<br>
+   offline, no registry.</li>
+<li><strong>Declare the cloud in fleet state.</strong> The fleet state declares which nodes<br>
+   carry which services; <strong>every node converges together</strong> (Q71) — there is no<br>
+   node-by-node bring-up. The mackesd <code>openstack</code> worker on each node<br>
+   materializes the Podman units and Kolla config (QC-2). Exact declaration<br>
+   format: <strong>decided at implementation</strong> (QC-2).</li>
+<li><strong>Verify:</strong> per-service health green on the Bus from every carrying node;<br>
+<code>openstack endpoint list</code> resolves to a mesh name reaching any healthy node;<br>
+   APIs unreachable from non-Nebula interfaces (QC-6).</li>
+</ol>
+<h2 id="4-kolla-image-mirror-the-airgap-lane">4. Kolla image mirror (the airgap lane)</h2>
+<p>There is <strong>no registry</strong> (Q18). Service images travel the mesh as archives on<br>
+the Syncthing share and are loaded locally:</p>
+<ol>
+<li><strong>Pin one Kolla release</strong> — whatever installs clean on the Fedora base<br>
+   (CentOS-Stream-based Kolla images, Q4/19). Stay pinned until CVEs/EOL force<br>
+   a move (Q69).</li>
+<li>On a connected host, pull the pinned images and save them as archives<br>
+   (<code>podman save</code>), with checksums.</li>
+<li>Drop the archives on <code>/mnt/mesh-storage</code> (the Syncthing lane) — Syncthing<br>
+   replicates them to every node (QC-3).</li>
+<li>Each node's <code>openstack</code> worker verifies checksums and <code>podman load</code>s<br>
+   locally. <strong>No <code>quay.io</code> (or any registry) pull at deploy time</strong> (QC-3<br>
+   acceptance).</li>
+</ol>
+<p>Archive directory layout and naming: <strong>decided at implementation</strong> (QC-3).</p>
+<h2 id="5-network-facts-operators-must-know">5. Network facts operators must know</h2>
+<ul>
+<li><strong>Nebula stays the substrate</strong> (Q41) — identity, WAN traversal, NAT punch.<br>
+  OVN rides on top of it.</li>
+<li><strong>One flat provider network bridged into the mesh</strong> (Q43): every instance is<br>
+  peer-equivalent — "inside" with <strong>no per-instance Nebula certs</strong> (Q44).</li>
+<li><strong>Default-open security groups inside</strong> (Q45); the <strong>host firewalld keeps the<br>
+  public boundary</strong>. The blast-radius consequences are documented in<br>
+<code>DISCLAIMER.md</code> ("Blast radius").</li>
+<li><strong>MTU:</strong> Geneve-over-Nebula double encapsulation is accepted; the tenant MTU<br>
+  must be set correctly (<strong>~1342</strong>) (Q49). Symptom of getting this wrong:<br>
+  small packets pass, large transfers/TLS handshakes inside instances stall.</li>
+<li><strong>Floating IPs come from each site's LAN</strong> (Q48).</li>
+<li><strong>IPv4-only</strong> (Q50).</li>
+<li><strong>DNS:</strong> endpoints resolve via Nebula-DNS/peer-directory (Q22); wave 2 hands<br>
+  naming to <strong>Designate</strong>, fed by the peer directory — which remains the source<br>
+  that can <strong>re-seed Designate from scratch</strong> if it is lost (Q46, QC-17).</li>
+<li><strong>Ingress:</strong> Octavia serves <em>instance</em> workloads; <strong>Lighthouse Caddy keeps<br>
+  platform ingress</strong> (Q47).</li>
+</ul>
+<h2 id="6-identity-and-quotas">6. Identity and quotas</h2>
+<ul>
+<li><strong>The mesh account IS the cloud account</strong> (Q81): enrollment provisions<br>
+  Keystone users + app credentials (Q21); tokens are minted invisibly (Q87) —<br>
+  no login step anywhere.</li>
+<li><strong>Single tenant</strong> — one domain/project (Q7).</li>
+<li>The mesh <strong>CA/KDC narrows to machine certs</strong>; Keystone absorbs human users<br>
+  (Q62, QC-5).</li>
+<li><strong>Flavors and quotas are capacity-derived</strong> from real node shapes/capacity<br>
+  (Q29/39); quotas are <strong>hard per-user Keystone limits</strong> — the mesh's first<br>
+  hard authorization boundary (Q89, QC-10). Exceeding one is rejected by<br>
+  Keystone/Nova and surfaced in the UI.</li>
+</ul>
+<h2 id="7-health-and-monitoring">7. Health and monitoring</h2>
+<ul>
+<li>The mackesd <code>openstack</code> worker publishes <strong>per-service health on the Bus</strong>;<br>
+  a killed container restarts; <code>[!]</code>-grade failures surface in chat (QC-2).</li>
+<li><strong>netdata + mesh-health stay</strong>, extended with cloud checks (Q64).</li>
+<li><strong>OpenStack notifications fold into mesh chat</strong>: services appear as roster<br>
+  contacts; an instance failure arrives as a signed chat message from the<br>
+  service contact (Q65, QC-20).</li>
+<li><strong>Idle instances nudge their owners</strong> in chat — no auto-delete (Q90).</li>
+</ul>
+<h2 id="8-troubleshooting">8. Troubleshooting</h2>
+<table>
+<thead>
+<tr>
+<th>Symptom</th>
+<th>Check</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>API unreachable from a node</td>
+<td>The overlay first: APIs bind <strong>only</strong> to the Nebula interface (Q23). No <code>nebula1</code>/overlay IP ⇒ no cloud API.</td>
+</tr>
+<tr>
+<td>API writes erroring, reads fine</td>
+<td>Leader failover in progress — MariaDB is re-placing (Q15). Expected to self-heal; verify the etcd leader and the DB workload placement.</td>
+</tr>
+<tr>
+<td>Instance reachable for pings, stalls on bulk transfer</td>
+<td>Tenant MTU. Must be ~1342 for Geneve-over-Nebula (Q49).</td>
+</tr>
+<tr>
+<td>Names stop resolving (wave 2)</td>
+<td>Designate rides the cloud's availability. The peer directory can re-seed it from scratch (Q46).</td>
+</tr>
+<tr>
+<td>A service container keeps dying</td>
+<td>The worker restarts it and reports on the Bus (QC-2); check the per-service health lane and the container logs via Podman.</td>
+</tr>
+<tr>
+<td>Deploy tries to reach a registry</td>
+<td>Broken mirror lane — deploys must load from <code>/mnt/mesh-storage</code> archives only (QC-3, §4 above).</td>
+</tr>
+<tr>
+<td>AVC denials from OpenStack domains</td>
+<td>Expected initially: OpenStack service domains run <strong>permissive</strong> at first (Q14). Record them — they feed the QC-22 tightening; do not silently <code>setenforce 0</code> the host, which stays enforcing.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="9-selinux-posture">9. SELinux posture</h2>
+<p>The host is enforcing; <strong>OpenStack service domains start permissive</strong> (Q14).<br>
+This is a tracked hardening gap, not an accepted end state: QC-22 moves the<br>
+domains to enforcing with proper policy modules after a clean soak. Until then,<br>
+collect AVCs (see §8) rather than working around them.</p>
+<h2 id="10-upgrades">10. Upgrades</h2>
+<p><strong>Pin until forced</strong> (Q69): stay on the pinned Kolla release until CVEs or EOL<br>
+force a move. An upgrade is a new mirrored archive set (§4) plus a fleet-state<br>
+change — procedure <strong>decided at implementation</strong> when the first forced upgrade<br>
+arrives.</p>
+<h2 id="related-documents">Related documents</h2>
+<ul>
+<li><code>docs/design/quasar-cloud.md</code> — the locked design (90-Q survey, lock table).</li>
+<li><code>docs/ops/quasar-cloud-cutover-map.md</code> — what dies at cutover and what<br>
+  replaces it.</li>
+<li><code>docs/help/cloud-self-service.md</code> — the member how-to for the Cloud plane.</li>
+<li><code>DISCLAIMER.md</code> — the blast radius, extended for cloud instances.</li>
+<li><code>docs/help/mesh-recovery.md</code> — mesh-level DR (unchanged by this epic).</li>
+</ul>

@@ -1,0 +1,43 @@
+<h1 id="wl-func-021-bounded-provider-loss-reconnect-implementation-2026-08-06">WL-FUNC-021 bounded provider-loss reconnect implementation — 2026-08-06</h1>
+<p>Status: implementation and farm-test evidence; live provider-loss transition<br>
+remains unproven because the approved seat was observed read-only and no outage<br>
+was naturally present.</p>
+<h2 id="implementation">Implementation</h2>
+<p><code>crates/services/mde-musicd/src/engine.rs</code> now distinguishes a mid-stream<br>
+provider error from a clean EOF and, when the source is a Subsonic <code>/stream</code><br>
+URL with a valid song id, retries the same logical track from the audible<br>
+playhead. The reconnect path:</p>
+<ul>
+<li>waits on the existing bounded exponential schedule (1, 2, and 4 seconds);</li>
+<li>allows at most <code>MAX_MIDTRACK_RECONNECTS = 3</code> attempts;</li>
+<li>uses the provider's integer-second <code>timeOffset</code> resume contract;</li>
+<li>clears decoded-but-not-yet-audible samples before retrying, so buffered audio<br>
+  is not replayed;</li>
+<li>never writes an offset response into the complete-track cache; and</li>
+<li>refuses arbitrary direct/radio URLs that cannot prove a resumable endpoint,<br>
+  then advances without a from-zero fallback.</li>
+</ul>
+<h2 id="farm-verification">Farm verification</h2>
+<p>BigBoy <code>172.20.0.130</code>, isolated slot<br>
+<code>MCNF_BUILD_SLOT=music-reconnect-full-20260806-r1</code>:</p>
+<pre><code class="language-text">MCNF_BUILD_HOST=172.20.0.130 \
+MCNF_BUILD_SLOT=music-reconnect-full-20260806-r1 \
+./install-helpers/xcp-build.sh cargo test --locked -p mde-musicd --lib -- --nocapture
+result: 176 passed, 0 failed
+</code></pre>
+<p>The focused engine lane in slot <code>music-reconnect-engine-20260806-r1</code> also<br>
+passed 21/21, including the resumable URL identity/offset and reconnect-budget<br>
+tests. Local <code>git diff --check</code> passed.</p>
+<h2 id="live-observation">Live observation</h2>
+<p>The observation-only helper<br>
+<code>install-helpers/verify-music-live-provider-loss.sh</code> was run against seat 15<br>
+with a six-second bounded window:</p>
+<pre><code class="language-text">[sample 1] service=active provider=ok catalog=ok state=ok class=healthy
+[sample 2] service=active provider=ok catalog=ok state=ok class=healthy
+[REFUSAL] no natural provider loss was observed before the deadline
+[REFUSAL] live provider-loss transition was not fully observed
+</code></pre>
+<p>The helper does not interrupt playback, alter network state, restart a service,<br>
+or expose credentials. Live provider loss/recovery, audible continuity, and<br>
+current-package seat proof therefore remain open rather than being inferred<br>
+from the implementation or fixture tests.</p>

@@ -1,0 +1,225 @@
+<h1 id="mde-notification-hub-design">MDE-Notification-Hub — design</h1>
+<blockquote>
+<p><strong>HISTORICAL / SUPERSEDED (2026-07-19):</strong> describes the retired <code>libcosmic</code> layer-shell notification hub. The live desktop is the egui-native, DRM-native shell <code>mde-shell-egui</code> — see <a href="quasar-vdi-desktop.md"><code>quasar-vdi-desktop.md</code></a> and the current <a href="notification-hub-redesign.md"><code>notification-hub-redesign.md</code></a>. Retained as a historical design record.</p>
+</blockquote>
+<p><strong>Epic prefix:</strong> <code>NOTIFY</code><br>
+<strong>Status:</strong> locked 2026-06-14 (operator survey, 4 forks)<br>
+<strong>Surface crate:</strong> new <code>crates/services/mde-notify</code><br>
+<strong>Depends on:</strong> <code>mde-bus</code> (alert lane + DND), <code>mde-theme</code> (Carbon tokens), libcosmic layer-shell (the <code>mde-mesh-wallpaper</code> pattern)</p>
+<hr>
+<h2 id="1-why">1. Why</h2>
+<p>Today a "notification" in MCNF is a forward-only path: mackesd workers<br>
+(<code>alert_relay</code>, <code>presence_watch</code>, <code>firewall_monitor</code>, <code>compute_event_toast</code>,<br>
+<code>metrics_exporter</code>, the <code>events.rs</code> hooks) drop alert JSON / publish to the bus,<br>
+and the <code>bus_bridge</code> mirrors every <code>org.freedesktop.Notifications</code> call into<br>
+<code>fdo/*</code> topics. Cosmic's daemon renders the transient toast and forgets it.<br>
+There is <strong>no operator-facing place that shows the alert history</strong>, groups it,<br>
+or lets the operator triage it — the Workbench <code>notifications.rs</code> panel is a<br>
+<em>settings</em> page (DND / placement / expire-ms), not a viewer. The retired<br>
+<code>toast_chip</code> was deleted (GUI-5) on the assumption "Cosmic owns rendering."</p>
+<p>The operator wants a <strong>professional notification center</strong> — a desktop-wide,<br>
+themed, table-driven hub that shows the full mesh + desktop alert stream,<br>
+grouped and color-coded, with sound + motion. This is the <strong>MDE-Notification-Hub</strong>.</p>
+<h2 id="2-locked-decisions-operator-survey-2026-06-14">2. Locked decisions (operator survey 2026-06-14)</h2>
+<table>
+<thead>
+<tr>
+<th>Fork</th>
+<th>Decision</th>
+<th>Consequence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Surface</strong></td>
+<td>Standalone center <strong>+</strong> toasts (new binary)</td>
+<td>A layer-shell slide-out center panel opened from a panel/applet entry, <strong>plus</strong> transient toast popups. True replacement for the Cosmic tray. Links <code>mde-theme</code> for the look. Not gated on the Workbench window being open.</td>
+</tr>
+<tr>
+<td><strong>FDO scope</strong></td>
+<td><strong>Render the bus, don't own FDO</strong></td>
+<td>The Hub is a <em>reader</em> of the <code>mde-bus</code> alert lane. The existing <code>bus_bridge</code> already intercepts every <code>org.freedesktop.Notifications.Notify</code> into <code>fdo/*</code> topics, so the Hub sees desktop-app notifications <strong>and</strong> mesh alerts without seizing the FDO D-Bus name from Cosmic. Non-invasive, reversible, and compliant with §2 (FDO interop only, no MDE-private name takeover). Cosmic's daemon keeps rendering live toasts; the Hub adds its own themed toast layer + the persistent center.</td>
+</tr>
+<tr>
+<td><strong>Grouping</strong></td>
+<td><strong>Group by source, color by severity</strong></td>
+<td>Top-level collapsible groups per source lane (Security, Presence, Firewall, Compute, Desktop apps, Per-peer). Row accent + severity glyph encode severity via <code>mde-theme</code> status tokens. Two signals at once.</td>
+</tr>
+<tr>
+<td><strong>Effects</strong></td>
+<td><strong>Configurable per-group sound packs</strong></td>
+<td>A settings surface: per-group sound-pack picker + per-group sound enable/mute + animation style (slide / fade / none). Bundled OGG sound packs. <strong>All effects DND-aware</strong> (gated by <code>mde_bus::dnd</code>).</td>
+</tr>
+</tbody>
+</table>
+<h2 id="3-architecture">3. Architecture</h2>
+<pre><code>                    org.freedesktop.Notifications (Cosmic owns)
+ desktop app ─────────────────┬───────────────────────────────► Cosmic toast
+                              ▼
+                 mackesd bus_bridge  → bus topic  fdo/&lt;app&gt;
+ mackesd workers ───────────────────► bus topics  peer/&lt;h&gt;/alerts
+   alert_relay / presence_watch /                  fleet/sec
+   firewall_monitor / compute_event_toast /        event/firewall/&lt;h&gt;
+   metrics_exporter / events.rs hooks              compute/event/&lt;h&gt;
+                              │
+                              ▼  (read-only tail, cursor per topic)
+        ┌───────────────────────────────────────────────┐
+        │  crates/services/mde-notify  (shared lib)       │
+        │  • AlertItem model + severity/source classifier │
+        │  • bus tail (Persist::list_since per lane)       │
+        │  • grouping + dedup + retention                  │
+        │  • mde-theme severity→token map                  │
+        │  • sound-pack player (cpal+symphonia, DND-gated) │
+        └───────────────┬───────────────────┬─────────────┘
+                        ▼                   ▼
+            mde-notify-center          (toast layer)
+        layer-shell Overlay panel   layer-shell Top, transient
+        (slide-out, table view)     slide/fade, auto-expire
+</code></pre>
+<ul>
+<li><strong>One new binary</strong> <code>mde-notify-center</code> (auto-discovered bin in <code>mde-notify</code> or<br>
+  its own <code>[[bin]]</code>). It owns <strong>two</strong> layer-shell surfaces: the <strong>center</strong> (an<br>
+  Overlay-layer slide-out anchored right, opened on demand) and the <strong>toast<br>
+  stack</strong> (a Top-layer, non-interactive, auto-expiring surface). Mirrors the<br>
+<code>mde-mesh-wallpaper</code> layer-shell pattern (<code>get_layer_surface</code>, libcosmic fork).</li>
+<li><strong>Data</strong>: the lib tails the bus lanes with <code>Persist::list_since(topic, cursor)</code><br>
+  on a cadence (reusing the worker poll idiom) — no new bus responder needed; it<br>
+  is a pure consumer. Bus root resolves via <code>mde_bus::client_data_dir()</code> (the<br>
+  SUBAUDIT fix — survives session-env staleness so the center reaches the live<br>
+  system bus).</li>
+<li><strong>Opening the center</strong>: the existing <code>mde-cosmic-applet</code> gains a bell/quick<br>
+  action that publishes <code>action/notify/toggle</code> (or launches the center binary);<br>
+  the center also self-registers a small bus toggle topic so the applet pip can<br>
+  reflect unread count.</li>
+</ul>
+<h2 id="4-data-model">4. Data model</h2>
+<pre><code class="language-rust">struct AlertItem {
+    id: String,            // bus ULID (stable, dedup key)
+    ts: i64,               // epoch seconds
+    severity: Severity,    // Critical | Warning | Info | Success
+    source: Source,        // Security | Presence | Firewall | Compute | DesktopApp | Peer(name) | System
+    topic: String,         // raw bus topic (for drill / filter)
+    host: Option&lt;String&gt;,  // originating mesh node, when present
+    title: String,
+    body: String,
+    actions: Vec&lt;AlertAction&gt;, // BUS-2.7 action buttons (label + url), ≤5
+    read: bool,
+}
+enum Severity { Critical, Warning, Info, Success }
+</code></pre>
+<ul>
+<li><strong>Severity</strong> derives from the alert JSON <code>severity</code> field<br>
+  (<code>crit</code>/<code>error</code> → Critical, <code>warn</code> → Warning, <code>info</code> → Info, else Info) and/or<br>
+  the bus message <code>Priority</code> (<code>urgent</code>→Critical, <code>high</code>→Warning, …) — one<br>
+  classifier function, unit-tested against both inputs.</li>
+<li><strong>Source</strong> is classified from the topic prefix:<br>
+<code>fleet/sec</code>→Security, <code>*/presence</code>→Presence, <code>event/firewall</code>→Firewall,<br>
+<code>compute/event</code>→Compute, <code>fdo/*</code>→DesktopApp, <code>peer/&lt;h&gt;/alerts</code>→Peer(h),<br>
+<code>mackesd::alert</code>/metrics→System.</li>
+<li><strong>Dedup</strong> by bus ULID (<code>id</code>); the lib keeps a per-lane cursor so a restart<br>
+  replays from the retention horizon, not from zero.</li>
+</ul>
+<h2 id="5-color-token-mapping-4-carbon-no-raw-hex">5. Color + token mapping (§4 Carbon, no raw hex)</h2>
+<p>Severity → <code>mde_theme::Palette</code> token (single-sourced; the lib NEVER hardcodes a<br>
+hex/RGB — §4 lint-gated):</p>
+<table>
+<thead>
+<tr>
+<th>Severity</th>
+<th>Token</th>
+<th>Carbon</th>
+<th>Glyph</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Critical</td>
+<td><code>palette.danger</code></td>
+<td>Red 60</td>
+<td>● filled</td>
+</tr>
+<tr>
+<td>Warning</td>
+<td><code>palette.warning</code></td>
+<td>Yellow/amber</td>
+<td>◐ half</td>
+</tr>
+<tr>
+<td>Info</td>
+<td><code>palette.accent</code></td>
+<td>Blue 60</td>
+<td>○ open</td>
+</tr>
+<tr>
+<td>Success</td>
+<td><code>palette.success</code></td>
+<td>Green</td>
+<td>✓ check</td>
+</tr>
+</tbody>
+</table>
+<p>Group rows use <code>palette.raised</code> backgrounds + <code>palette.border</code>; a group's accent<br>
+bar takes the token of its <strong>highest open severity</strong>. Spacing/typography come<br>
+from <code>mde_theme</code> density + <code>TypeRole</code> (same as the Workbench panels).</p>
+<h2 id="6-effects-all-dnd-aware">6. Effects (all DND-aware)</h2>
+<ul>
+<li><strong>Sound</strong>: bundled OGG packs under <code>/usr/share/mde/sounds/&lt;pack&gt;/&lt;severity&gt;.ogg</code><br>
+  (≥2 packs: "Alert" prominent, "Subtle" soft). Played via a small<br>
+<code>cpal</code>+<code>symphonia</code> helper (the AIR audio chain already links both). Per-group<br>
+  enable/mute + pack selection persisted to the settings sidecar. A <code>paplay</code><br>
+  fallback if the device is busy. <strong>Silent when <code>mde_bus::dnd</code> is active</strong> unless<br>
+  the message carries <code>override=dnd</code>.</li>
+<li><strong>Visual</strong>: toast slide-in + fade (or fade-only / none per the animation<br>
+  setting); unread badge pulse on the applet pip; center row highlight on new.<br>
+  Adaptive-budget like the wallpaper — no idle animation loop; motion only on<br>
+  events.</li>
+<li><strong>DND</strong>: a single check against the replicated <code>dnd.yaml</code> gates BOTH sound and<br>
+  toast; the <strong>center still fills</strong> (history is never suppressed, only the<br>
+  interruptive surfaces are).</li>
+</ul>
+<h2 id="7-settings">7. Settings</h2>
+<p>Fold the existing Workbench <code>notifications.rs</code> settings (DND / placement /<br>
+expire-ms) into the Hub's own settings page, and <strong>add</strong>: per-group sound-pack +<br>
+mute, animation style, retention window, and a "clear all / mark all read"<br>
+action. The Workbench panel becomes a thin deep-link into the Hub settings (or<br>
+is retired in favour of the Hub's gear) — decided at build time; no duplicate<br>
+state (one settings sidecar, single-sourced).</p>
+<h2 id="8-acceptance-criteria-runtime-observable-7">8. Acceptance criteria (runtime-observable, §7)</h2>
+<ol>
+<li>Launching <code>mde-notify-center</code> on a Cosmic session shows a themed slide-out<br>
+   center listing real bus alerts grouped by source, colored by severity — no<br>
+<code>demo_data</code>, the rows come from <code>Persist::list_since</code> over the live bus.</li>
+<li>A new bus alert (e.g. <code>mackesd publish peer/&lt;h&gt;/alerts …</code> or a real firewall<br>
+   denial) appears as a toast <strong>and</strong> a new center row within one poll cycle.</li>
+<li>Toasts + sound respect DND: with DND active, no toast/sound fires but the<br>
+   center still records the alert.</li>
+<li>Per-group sound pack + mute + animation settings persist across a restart and<br>
+   change the observed effect.</li>
+<li>No raw hex / RGB literal in <code>mde-notify</code> (the §4 lint passes); every color is<br>
+   an <code>mde-theme</code> token.</li>
+<li>The applet bell/pip reflects unread count and toggles the center.</li>
+<li><code>cargo test -p mde-notify</code> covers: severity+source classifier, dedup by ULID,<br>
+   DND gating, severity→token map, retention horizon.</li>
+</ol>
+<h2 id="9-risks-open-items">9. Risks / open items</h2>
+<ul>
+<li><strong>Two layer-shell surfaces from one app</strong> — confirm the libcosmic fork<br>
+  supports an Overlay center + a Top toast surface concurrently (the wallpaper<br>
+  uses one Background surface; validate multi-surface early — RISK).</li>
+<li><strong>Sound asset licensing</strong> — bundle CC0/self-authored OGG only; add to NOTICE.</li>
+<li><strong>Double-toast</strong> — Cosmic's daemon ALSO toasts <code>fdo/*</code> app notifications. To<br>
+  avoid showing each desktop-app notification twice, the Hub toasts <strong>mesh<br>
+  alerts only</strong> by default and shows <code>fdo/*</code> app notifications in the center<br>
+  table (not as a second toast); operator can opt into Hub-toasting FDO too.</li>
+<li><strong>Retention</strong> — cap the in-memory ring + honor the bus retention so a long<br>
+  uptime doesn't grow unbounded.</li>
+</ul>
+<h2 id="10-out-of-scope-this-epic">10. Out of scope (this epic)</h2>
+<ul>
+<li>Owning <code>org.freedesktop.Notifications</code> (explicitly rejected — Q2).</li>
+<li>Cross-device (KDC) notification mirror integration — tracked separately<br>
+  (<code>mde-kdc-proto</code> notification plugin already queues; host integration is its<br>
+  own follow-on).</li>
+<li>Per-rule routing / external webhooks (operators wire <code>curl</code> via <code>events.rs</code><br>
+  alert hooks; the Hub is a viewer, not an alert router).</li>
+</ul>

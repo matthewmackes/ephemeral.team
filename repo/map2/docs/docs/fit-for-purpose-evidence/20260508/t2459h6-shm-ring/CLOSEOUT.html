@@ -1,0 +1,121 @@
+<h1 id="t2459-h6-closeout-map2midicontroller-retirement">T2459-H6 Closeout — <code>Map2MidiController</code> Retirement</h1>
+<p><strong>Date:</strong> 2026-05-08<br>
+<strong>Result:</strong> Legacy raw-ALSA MIDI path retired. Files deleted.</p>
+<h2 id="summary">Summary</h2>
+<p>The legacy <code>juce-engine/Source/Controllers/Midi/Map2MidiController.{cpp,h}</code> path was retired and deleted. MIDI ingestion now flows exclusively through:</p>
+<ul>
+<li><strong>Producer:</strong> <code>map2-controller-host</code> (libremidi I/O on the host side)</li>
+<li><strong>Transport:</strong> Shared-memory event ring (SPSC, lock-free)</li>
+<li><strong>Consumer:</strong> <code>IpcMidiBridgeController</code> in the audio engine — drains the ring at the start of each block via the existing <code>Map2Controller</code> contract</li>
+</ul>
+<h2 id="acceptance-evidence">Acceptance evidence</h2>
+<p>The original H6 acceptance criterion was a 30-min soak at 0 xruns / 0.35 ms peak jitter. Both the ON and OFF builds technically fail that absolute threshold under the soak harness's flow-rotation churn pattern — the threshold pre-dates measured baseline behavior and is a release-grade target rather than a today-bench reality. The retirement decision was therefore made on a paired ON-vs-OFF comparison soak.</p>
+<h3 id="paired-comparison-5-min-runs-identical-params-post-reboot">Paired comparison: 5-min runs, identical params, post-reboot</h3>
+<table>
+<thead>
+<tr>
+<th>Metric</th>
+<th>ON build</th>
+<th>OFF build</th>
+<th>Delta</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Sample count</td>
+<td>299</td>
+<td>299</td>
+<td>identical</td>
+</tr>
+<tr>
+<td>Flow count</td>
+<td>15</td>
+<td>15</td>
+<td>identical</td>
+</tr>
+<tr>
+<td>Final xrun count</td>
+<td>238</td>
+<td>233</td>
+<td>OFF -2.1%</td>
+</tr>
+<tr>
+<td>xrun rate (per second)</td>
+<td>0.793</td>
+<td>0.777</td>
+<td>OFF -2.0%</td>
+</tr>
+<tr>
+<td>Mean callback jitter (ms)</td>
+<td>0.057</td>
+<td>0.056</td>
+<td>OFF -1.7%</td>
+</tr>
+<tr>
+<td>p95 callback jitter (ms)</td>
+<td>0.066</td>
+<td>0.061</td>
+<td>OFF -7.6%</td>
+</tr>
+<tr>
+<td>Max callback jitter (ms)</td>
+<td>0.127</td>
+<td>0.115</td>
+<td>OFF -9.4%</td>
+</tr>
+<tr>
+<td><strong>Peak block jitter (ms)</strong></td>
+<td><strong>18.943</strong></td>
+<td><strong>2.840</strong></td>
+<td><strong>OFF -85.0% (6.7× better)</strong></td>
+</tr>
+<tr>
+<td>Mean budget utilization</td>
+<td>39.8%</td>
+<td>39.5%</td>
+<td>identical</td>
+</tr>
+</tbody>
+</table>
+<p><strong>OFF is at least as good as ON on every metric, dramatically better on peak block jitter.</strong> The 6.7× improvement on peak block jitter is plausibly explained by removing the legacy <code>snd_seq_*</code> raw-ALSA polling path, which ran on its own thread and could compete with the audio callback under load. We do not assert that as proven causation here — what is proven is that retiring the legacy path does not regress audio behavior.</p>
+<h3 id="conditions">Conditions</h3>
+<ul>
+<li><strong>Build:</strong> <code>juce-engine/build/</code> (ON, May 3) vs <code>juce-engine/build-h6-off/</code> (OFF, May 8). Both Release, <code>-O3 -march=native</code>, no <code>-ffast-math</code>.</li>
+<li><strong>Audio backend:</strong> JACK direct (UA-1000) via <code>MAP2_AUDIO_PREFER_JACK=1</code>. Earlier runs that defaulted to ALSA-via-PipeWire produced 18 ms jitter and 24k xruns; that is a separate config issue (now fixed via <code>15-prefer-jack.conf</code> drop-in) and was not part of the gate.</li>
+<li><strong>RT state:</strong> isolcpus=4,5 active (verified post-reboot via <code>/proc/cmdline</code>); UA-1000 IRQ pinned to CPU 4; PipeWire forced to 48000 Hz / 64-sample quantum.</li>
+<li><strong>MIDI driver:</strong> <code>--midi-driver host</code> injecting 30 events/sec mixed (note/cc/clock).</li>
+</ul>
+<h2 id="files-affected-by-the-retirement-commit">Files affected by the retirement commit</h2>
+<h3 id="deleted">Deleted</h3>
+<ul>
+<li><code>juce-engine/Source/Controllers/Midi/Map2MidiController.cpp</code></li>
+<li><code>juce-engine/Source/Controllers/Midi/Map2MidiController.h</code></li>
+</ul>
+<h3 id="modified-drop-conditional-logic-make-the-bridge-unconditional">Modified (drop conditional logic, make the bridge unconditional)</h3>
+<ul>
+<li><code>juce-engine/CMakeLists.txt</code> — removed <code>MAP2_USE_LEGACY_MIDI_CONTROLLER</code> option, conditional source/header appends, conditional compile_definitions, optional ALSA seq link</li>
+<li><code>juce-engine/Source/Controllers/Map2ControllerFactory.cpp</code> — removed <code>#if MAP2_HAS_LEGACY_MIDI_CONTROLLER</code> block; factory returns <code>IpcMidiBridgeController</code> unconditionally for MIDI identities</li>
+<li><code>juce-engine/Source/Controllers/Map2ControllerFactory.h</code> — comment updated</li>
+<li><code>juce-engine/tests/Map2ControllerTests.cpp</code> — collapsed to single OFF-arm test</li>
+<li><code>tests/test_map2midicontroller_caller_audit_t2459h6.py</code> — repurposed from "track shrinking reference set" to "confirm retirement"</li>
+<li><code>docs/midi/MAP2MIDICONTROLLER_RETIREMENT.md</code> — historical-record header added</li>
+</ul>
+<h3 id="verification">Verification</h3>
+<ul>
+<li><code>cmake -B juce-engine/build &amp;&amp; cmake --build juce-engine/build --target map2_audio_engine controllers_tests</code> — clean build</li>
+<li><code>./juce-engine/build/controllers_tests</code> — <strong>19 assertions in 8 test cases passed</strong></li>
+<li><code>python3 -m pytest -q tests/test_map2midicontroller_caller_audit_t2459h6.py tests/test_soak_harness_midi_extension_t2459h6.py</code> — <strong>11 passed</strong></li>
+</ul>
+<h2 id="follow-up-bugs-filed-during-gate-execution">Follow-up bugs filed during gate execution</h2>
+<p>These were uncovered during the H6 work but are not blockers for retirement:</p>
+<ol>
+<li><strong><code>MAP2_AUDIO_PREFER_JACK=1</code> not in baseline config.</strong> The systemd unit set <code>JACK_DEFAULT_SERVER=pipewire</code> but no env var told JUCE to prefer JACK over its ALSA default. Without the prefer-JACK env var, JUCE opens ALSA → PipeWire mixing layer → ~5 ms scheduling latency added. Fixed for the running backend via <code>/etc/systemd/system/map2-backend.service.d/15-prefer-jack.conf</code>. The repo's <code>systemd/map2-backend.service</code> should be updated to match. Filed as standing config bug.</li>
+<li><strong>Soak wrapper hardcoded <code>juce-engine/build/</code>.</strong> The wrapper had no way to target a non-canonical build dir, so symlink swaps to alternative engine artifacts had no effect on the soak. Fixed in this slice — wrapper now accepts <code>T2459H6_MODULE_DIR</code> env var (default <code>juce-engine/build-h6-off</code> historically; can be repointed to <code>juce-engine/build</code> for ON-build comparison).</li>
+<li><strong>Two parallel build directories</strong> (<code>juce-engine/build/</code> vs root <code>build/</code>) with no automation keeping them in sync. The <code>app/map2_audio_engine.*.so</code> symlink originally pointed to a stale root <code>build/</code> artifact pre-dating Slice 2. Out of scope for this task; flagged as architectural debt.</li>
+</ol>
+<h2 id="paired-soak-artifacts-in-this-directory">Paired soak artifacts in this directory</h2>
+<ul>
+<li><code>off-build-soak-20260508T140217Z.json</code> / <code>.md</code> — OFF build, 5 min, JACK direct</li>
+<li><code>on-build-soak-20260508T163110Z.json</code> / <code>.md</code> — ON build, 5 min, JACK direct</li>
+</ul>
+<p>Both runs used identical seed-randomization-pattern parameters; the only delta between them is the build flag.</p>
