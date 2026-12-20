@@ -1,8 +1,8 @@
 # ephemeral.team
 
-Source for the [ephemeral.team](https://www.ephemeral.team) product information site.
+Source for the [Ephemeral Team Project Portal](https://ephemeral.team/).
 
-Static HTML/CSS, deployed via GitHub Pages from the `main` branch.
+Static HTML and CSS. The portal uses the same Carbon-inspired layout, IBM Plex type and Mackes-Carbon icons as [matthewmackes.com](https://matthewmackes.com/).
 
 ## Local preview
 
@@ -11,3 +11,9 @@ python3 -m http.server 8000
 ```
 
 Then open http://localhost:8000
+
+## Pages
+
+- `index.html` — the Project Portal
+- `1994.html`, `pedal.html`, `map2.html`, `midi-matrix.html` — Audio
+- `mde-construct.html`, `browser-stack.html`, `fedora-ws-setup.html`, `mackescode.html`, `kdeconnect.html` — Systems
