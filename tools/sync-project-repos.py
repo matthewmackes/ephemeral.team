@@ -421,6 +421,8 @@ def extract_public_docs(html_path: Path) -> dict[str, str]:
     docs["overview.md"] = overview
     for heading, body in sections:
         name = re.sub(r"[^a-z0-9]+", "-", heading.lower()).strip("-") + ".md"
+        if name in {"gallery.md", "document-repository.md"}:
+            continue
         plain = re.sub(r"<br\s*/?>", "\n", body)
         plain = re.sub(r"</p>", "\n\n", plain)
         plain = re.sub(r"</h3>", "\n\n", plain)
@@ -443,7 +445,15 @@ def main() -> None:
         "1994",
         "1994",
         extract_public_docs(ROOT / "1994.html"),
-        [],
+        [
+            ("bios-window.png", ROOT / "art/1994/bios-window.png"),
+            ("parameters-view.png", ROOT / "art/1994/parameters-view.png"),
+            ("flow-view.png", ROOT / "art/1994/flow-view.png"),
+            ("curves-view.png", ROOT / "art/1994/curves-view.png"),
+            ("patches-view.png", ROOT / "art/1994/patches-view.png"),
+            ("system-view.png", ROOT / "art/1994/system-view.png"),
+            ("front-panel-view.png", ROOT / "art/1994/front-panel-view.png"),
+        ],
     )
     write_local_project(
         "pedal",

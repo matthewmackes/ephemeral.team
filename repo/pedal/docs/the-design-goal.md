@@ -36,8 +36,9 @@ Eight effect types, each two effects deep
         
           One sound everywhere
 
-          Plugin, app and pedal are meant to share one kernel and one file for each sound. A sound
-            built on the computer would travel to the pedal over USB.
+          Plugin, desktop app and pedal are meant to share one kernel and one file for each sound.
+            The desktop app is the editor and Favorites manager. A sound built on the computer would
+            travel to the pedal over USB MIDI.
 
         
 

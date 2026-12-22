@@ -7,14 +7,10 @@ These were listed earlier as if 1994 already had them. The kernel does not
       
         
           
-            VST3
-            Not built. The current plugin format is LV2 only.
-          
-
-          
-            Live MIDI
-            No MIDI port, no program-change receive, no MIDI clock send or follow, no bulk
-              dump over a cable. Program files are the only MIDI-related path that works today.
+            Live MIDI in the kernel
+            The kernel stores and evaluates patches. It does not open a MIDI port. The app's
+              port is a shell around the kernel, and the window does not yet play from that
+              port.
           
 
           
@@ -40,6 +36,8 @@ These were listed earlier as if 1994 already had them. The kernel does not
           
 
           
-            Rack front panel
-            No two-line rack display, no Select and Adjust knobs, no card eject. The app has
-              its own window. The pedal screen is still a plan.
+            Rack hardware
+            The kernel has no analog front panel, no card eject and no rack lamps. The
+              desktop app has its own window. A Front panel view appears only when a ROM is
+              loaded, and it runs that ROM. The pedal has its own planned screens. The desktop
+              app is no longer planned as a picture of a pedal.

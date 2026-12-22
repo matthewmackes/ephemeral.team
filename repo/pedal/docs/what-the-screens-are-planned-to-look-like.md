@@ -1,7 +1,8 @@
 # What the screens are planned to look like
 
-These are design drawings, not photographs of a working pedal. They show the plan for
-        the pedal's small screen and for the app on a computer.
+These are design drawings, not photographs of a working pedal. They show the plan
+        for the pedal's small screen. The computer app is no longer planned as a picture of a pedal.
+        The current desktop app is the one window described on the 1994 page.
 
       
         
@@ -19,4 +20,4 @@ These are design drawings, not photographs of a working pedal. They show the pla
       
       
         
-        The app. The computer app is planned as a picture of a pedal that works: the knobs, keys and footswitch can be clicked. With no pedal plugged in, it plays the effects through the computer, so sounds can be made and saved without one.
+        An earlier app drawing. This drawing shows an earlier plan for a pedal-shaped computer app. That plan has been replaced. The current desktop app is one window, with Parameters, Flow, Curves, Patches, System and, when a ROM is loaded, Front panel. With no pedal plugged in, that app is meant to play the effects on the computer.

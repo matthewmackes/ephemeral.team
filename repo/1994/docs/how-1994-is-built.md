@@ -2,8 +2,8 @@
 
 One kernel, written in C
 
-          The core that makes the sound is written in C so the same code can run in a plugin, a
-            standalone app and, later, on a pedal. The wrappers change. The kernel does not.
+          The core that makes the sound is written in C so the same code can run in a plugin, the
+            desktop app and, later, on a pedal. The wrappers change. The kernel does not.
 
         
 
@@ -27,4 +27,5 @@ One kernel, written in C
           No public download yet
 
           A private test package exists for the maker's own machines. It is not offered here.
-            When there is a public release, the download will be published on this page.
+            The desktop app in that work is now one window. When there is a public release, the
+            download will be published on this page.
